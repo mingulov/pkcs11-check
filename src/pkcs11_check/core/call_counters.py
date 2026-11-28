@@ -342,7 +342,9 @@ class EvidenceSink(Protocol):
     def close(self) -> None: ...
 
 
-_WAL_HOT_KINDS = frozenset({"entry", "exit", "direct"})
+_WAL_HOT_KINDS = frozenset({"entry", "exit"})
+_WAL_BULK_KINDS = frozenset({"ingest", "lost", "spawn"})
+_WAL_KINDS = _WAL_HOT_KINDS | _WAL_BULK_KINDS
 _WAL_RESERVED_FIELDS = frozenset({"seq", "epoch", "kind"})
 
 
@@ -437,6 +439,8 @@ class WalSink(EvidenceSink):
         return self._directory / wal_segment_name(self._stem, index)
 
     def _encode(self, kind: str, fields: Mapping[str, Any], seq: int, epoch: int) -> str:
+        if kind not in _WAL_KINDS:
+            raise ValueError(f"unknown WAL kind: {kind!r}")
         if kind in _WAL_HOT_KINDS:
             return self._encode_hot(kind, fields, seq, epoch)
         record: dict[str, Any] = {"seq": seq, "epoch": epoch, "kind": kind}
@@ -456,8 +460,8 @@ class WalSink(EvidenceSink):
         has_rv = "rv" in fields
         if kind == "entry" and has_rv:
             raise ValueError("WAL entry line must not carry rv")
-        if kind in ("exit", "direct") and not has_rv:
-            raise ValueError(f"WAL {kind} line misses required field: 'rv'")
+        if kind == "exit" and not has_rv:
+            raise ValueError("WAL exit line misses required field: 'rv'")
         extra = set(fields) - {"module", "bucket", "fn", "mech", "rv"}
         if extra:
             raise ValueError(f"WAL {kind} line has unexpected fields: {sorted(extra)}")
