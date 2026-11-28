@@ -358,3 +358,139 @@ class TestWalReplay:
         lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0]
+
+
+def _wexit(seq: int, epoch: int, rv: int, fn: str = "C_Sign") -> str:
+    return _wline(seq, epoch, "exit", module="m", bucket="test", fn=fn, rv=rv)
+
+
+class TestWalFold:
+    """WAL tail fold: lines to counts, loss, spawn, receipts (M1/B1)."""
+
+    def test_entry_exit_fold_to_block_cells(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [
+            json.loads(_entry(0, 0)),
+            json.loads(_entry(1, 0)),
+            json.loads(_wexit(2, 0, 0)),
+            json.loads(_wexit(3, 0, 7)),
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.block is not None
+        assert folded.block["total_calls"] == 2
+        fn = folded.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["calls"] == 2
+        assert fn["by_rv"]["0"]["count"] == 1
+        assert fn["by_rv"]["7"]["count"] == 1
+
+    def test_mech_lines_fold_to_mechanism_cells(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [
+            json.loads(_wline(0, 0, "entry", module="m", bucket="t", fn="C_E", mech=0x1081)),
+            json.loads(_wline(1, 0, "exit", module="m", bucket="t", fn="C_E", rv=0, mech=0x1081)),
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.block is not None
+        assert folded.block["total_calls"] == 1
+        fn = folded.block["by_module"]["m"]["buckets"]["t"]["by_fn"]["C_E"]
+        mech = fn["by_mechanism"]["0x00001081"]
+        assert mech["calls"] == 1
+        assert mech["by_rv"]["0"]["count"] == 1
+
+    def test_ingest_rows_fold_with_receipts_and_consumed(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        units = [["m", "C_Sign", 0, 3, None], ["m", "C_Sign", None, 2, None]]
+        receipts = [{"worker_uuid": "c" * 32, "probe_seq": 4}]
+        consumed = [{"worker_uuid": "d" * 32, "probe_seq": 5}]
+        lines = [
+            json.loads(
+                _wline(
+                    0, 0, "ingest", bucket="t", units=units, receipts=receipts, consumed=consumed
+                )
+            )
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.block is not None
+        assert folded.block["total_calls"] == 5
+        assert folded.receipts == receipts
+        assert folded.consumed == [{"worker_uuid": "d" * 32, "probe_seq": 5}]
+
+    def test_malformed_ingest_row_conflicts_and_folds_valid(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        units = [["m", "C_Sign", 0, 3, None], ["bogus"]]
+        lines = [
+            json.loads(_wline(0, 0, "ingest", bucket="t", units=units, receipts=[], consumed=[]))
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is True
+        assert folded.block is not None
+        assert folded.block["total_calls"] == 3
+
+    def test_lost_keys_union_and_unkeyed_sum(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [
+            json.loads(
+                _wline(
+                    0,
+                    0,
+                    "lost",
+                    keys=[{"parent_uuid": "a" * 32, "probe_seq": 1}],
+                    unkeyed=2,
+                )
+            ),
+            json.loads(
+                _wline(
+                    1,
+                    0,
+                    "lost",
+                    keys=[{"parent_uuid": "b" * 32, "probe_seq": 2}],
+                    unkeyed=0,
+                )
+            ),
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.block is None
+        assert folded.unkeyed == 2
+        assert {(k["parent_uuid"], k["probe_seq"]) for k in folded.loss_keys} == {
+            ("a" * 32, 1),
+            ("b" * 32, 2),
+        }
+
+    def test_malformed_lost_key_floors_to_unkeyed(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [
+            json.loads(
+                _wline(0, 0, "lost", keys=[{"parent_uuid": "nope", "probe_seq": 1}], unkeyed=0)
+            )
+        ]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.loss_keys == []
+        assert folded.unkeyed == 1
+
+    def test_spawn_lines_append(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        rec = {"probe_seq": 4, "slot": "s", "pid": 4242}
+        lines = [json.loads(_wline(0, 0, "spawn", **rec))]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.spawned == [rec]
+
+    def test_empty_fold_yields_no_block(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        folded = durability._fold_wal_lines([])
+        assert folded.conflict is False
+        assert folded.block is None
+        assert folded.receipts == [] and folded.unkeyed == 0
