@@ -9,6 +9,7 @@ import subprocess
 import sys
 import warnings
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -1479,6 +1480,92 @@ class TestWalSinkCheckpoint:
             assert (tmp_path / "wkr-nonce.wal-0.jsonl").exists()
             assert not (tmp_path / "wkr-nonce.wal-1.jsonl").exists()
         finally:
+            sink.close()
+
+    def test_poison_clear_rotates_and_retry_folds(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core.call_counters import _serialize
+
+        sink = _sink(tmp_path)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            real_write = os.write
+            calls = 0
+
+            def _partial_then_fail(fd: int, data: bytes) -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return real_write(fd, data[:-1])
+                if calls == 2:
+                    raise OSError(errno.ENOSPC, "injected full disk")
+                return real_write(fd, data)
+
+            with mock.patch.object(os, "write", _partial_then_fail):
+                with pytest.raises(Exception):
+                    sink.persist(
+                        "entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0
+                    )
+            assert sink.poisoned is True
+            sink.note_snapshot(2)
+            assert sink.poisoned is False
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "C"}, epoch=0)
+        finally:
+            sink.close()
+        seg1 = tmp_path / "wkr-nonce.wal-1.jsonl"
+        assert seg1.exists()
+        key = ("m", "test", "A")
+        sidecar = _gap_sidecar(
+            wal_seq=2, journal_seq=0, in_progress=_serialize({key: 1}, {}, {}, {})
+        )
+        segs = []
+        for index in (0, 1):
+            path = tmp_path / f"wkr-nonce.wal-{index}.jsonl"
+            segs.append((index, path.read_text(encoding="utf-8").splitlines()))
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 2
+
+    def test_poison_clear_rotation_failure_stays_poisoned(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        sink = _sink(tmp_path)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            real_write = os.write
+            calls = 0
+
+            def _partial_then_fail(fd: int, data: bytes) -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return real_write(fd, data[:-1])
+                if calls == 2:
+                    raise OSError(errno.ENOSPC, "injected full disk")
+                return real_write(fd, data)
+
+            with mock.patch.object(os, "write", _partial_then_fail):
+                with pytest.raises(Exception):
+                    sink.persist(
+                        "entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0
+                    )
+            assert sink.poisoned is True
+
+            def _refuse(*args: object, **kwargs: object) -> object:
+                raise OSError(errno.EACCES, "injected rotation refusal")
+
+            monkeypatch.setattr(call_counters, "JsonlAppender", _refuse)
+            with pytest.raises(durability.CounterPersistenceError):
+                sink.note_snapshot(2)
+            assert sink.poisoned is True
+            with pytest.raises(durability.CounterPersistenceError, match="poisoned"):
+                sink.persist("entry", {"module": "m", "bucket": "test", "fn": "X"}, epoch=0)
+        finally:
+            monkeypatch.undo()
             sink.close()
 
     def test_o1_partial_bytes_poison_and_resume_past(
