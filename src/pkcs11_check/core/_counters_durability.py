@@ -62,6 +62,8 @@ from uuid import uuid4
 
 from pkcs11_check.core._run_guard import guard_path_for, try_lock_file, unlock_file
 from pkcs11_check.core.counters_schema import (
+    BUCKETS_5,
+    BUCKETS_RC1,
     LOST_REPORT_TYPE,
     MAX_MECH_ID,
     PARTIAL_ALLOWED_KEYS,
@@ -8119,6 +8121,13 @@ def _valid_journal_windows(journal_lines: list[str]) -> tuple[list[dict[str, Any
 
 
 _WAL_LINE_KINDS = frozenset({"entry", "exit", "ingest", "lost", "spawn"})
+#: Buckets a WAL line may carry: exactly the live admission set (==
+#: ``call_counters.BUCKETS``; preflight persists via snapshots, never
+#: per-unit lines). Pinned against drift by
+#: ``test_wal_buckets_match_live_admission``.
+_WAL_LIVE_BUCKETS = frozenset(BUCKETS_RC1)
+#: Buckets the halves merger may emit: the serialized contract.
+_WAL_SERIAL_BUCKETS = frozenset(BUCKETS_5)
 
 
 def _valid_wal_line(rec: Any) -> dict[str, Any] | None:
@@ -8137,20 +8146,26 @@ def _valid_wal_line(rec: Any) -> dict[str, Any] | None:
     if not _is_nonneg_int(rec.get("seq")) or not _is_nonneg_int(rec.get("epoch")):
         return None
     if kind in ("entry", "exit"):
-        for key in ("module", "bucket", "fn"):
-            if not isinstance(rec.get(key), str) or not rec[key]:
-                return None
-        if "mech" in rec and not _is_nonneg_int(rec["mech"]):
+        # Module is any string ("" marks handle-less calls, UNKNOWN_MODULE);
+        # bucket is the live admission set; fn is non-empty (mirrors
+        # record_call/record_return, which admit exactly these).
+        if not isinstance(rec.get("module"), str):
+            return None
+        if rec.get("bucket") not in _WAL_LIVE_BUCKETS:
+            return None
+        if not isinstance(rec.get("fn"), str) or not rec["fn"]:
+            return None
+        if "mech" in rec and (not _is_nonneg_int(rec["mech"]) or rec["mech"] > MAX_MECH_ID):
             return None
         if kind == "exit":
-            if type(rec.get("rv")) is not int:
+            if not _is_nonneg_int(rec.get("rv")):
                 return None
         elif "rv" in rec:
             return None
         if set(rec) - {"seq", "epoch", "kind", "module", "bucket", "fn", "mech", "rv"}:
             return None
     elif kind == "ingest":
-        if not isinstance(rec.get("bucket"), str) or not rec["bucket"]:
+        if rec.get("bucket") not in _WAL_LIVE_BUCKETS:
             return None
         if not isinstance(rec.get("units"), list):
             return None
@@ -8261,19 +8276,37 @@ class _WalFold(NamedTuple):
     conflict: bool
 
 
-def _fold_wal_lines(lines: list[dict[str, Any]]) -> _WalFold:
-    """Fold validated WAL lines to counts + metadata (B1/M1).
+class _WalHalves(NamedTuple):
+    """WAL count halves: entries and exits accumulated separately."""
+
+    entry: Counter[tuple[str, str, str]]
+    exits: Counter[tuple[str, str, str, int]]
+    entry_mech: Counter[tuple[str, str, str, int]]
+    exit_mech: Counter[tuple[str, str, str, int, int]]
+
+
+class _WalAccumulation(NamedTuple):
+    """One WAL tail accumulated: halves plus metadata channels."""
+
+    halves: _WalHalves
+    receipts: list[dict[str, Any]]
+    loss_keys: list[dict[str, str]]
+    unkeyed: int
+    spawned: list[dict[str, Any]]
+    consumed: list[dict[str, Any]]
+    conflict: bool
+
+
+def _accumulate_wal_lines(lines: list[dict[str, Any]]) -> _WalAccumulation:
+    """Accumulate validated WAL lines to halves + metadata (B1/M1).
 
     Entry/exit lines accumulate count halves; ingest rows reuse the
     canonical flat-row rules; receipts/consumed reuse the receipt
     validator (length mismatch conflicts); malformed loss keys floor
     to unkeyed per R7-F3 (warned once); spawn records pass through.
-    Counts render through the shared serializer so WAL folds match
-    snapshot blocks exactly.
     """
     from pkcs11_check.core.call_counters import (  # lazy: call_counters imports this module
         _parse_flat_rows,
-        _serialize,
     )
 
     entry: Counter[tuple[str, str, str]] = Counter()
@@ -8339,12 +8372,206 @@ def _fold_wal_lines(lines: list[dict[str, Any]]) -> _WalFold:
             conflict = True
     if malformed_keys:
         unkeyed += _warn_malformed_loss_keys(malformed_keys, context="wal tail")
-    block = None
-    if entry or exits or entry_mech or exit_mech:
-        block = _serialize(entry, exits, entry_mech, exit_mech)
-    return _WalFold(
-        block, receipts_out, loss_keys_out, unkeyed, spawned_out, consumed_out, conflict
+    return _WalAccumulation(
+        _WalHalves(entry, exits, entry_mech, exit_mech),
+        receipts_out,
+        loss_keys_out,
+        unkeyed,
+        spawned_out,
+        consumed_out,
+        conflict,
     )
+
+
+def _wal_fn_cell(gap: dict[str, Any], module: str, bucket: str, fn: str) -> dict[str, Any] | None:
+    """The fn cell for one halves key, else None (no entry evidenced)."""
+    by_fn = (
+        gap.get("by_module", {}).get(module, {}).get("buckets", {}).get(bucket, {}).get("by_fn", {})
+    )
+    cell = by_fn.get(fn)
+    return cell if isinstance(cell, dict) else None
+
+
+def _wal_rv_total(by_rv: dict[str, Any]) -> int:
+    """Sum one ``by_rv`` map's counts (validated shape)."""
+    total = 0
+    for row in by_rv.values():
+        count = row.get("count", 0) if isinstance(row, dict) else 0
+        if isinstance(count, int) and not isinstance(count, bool):
+            total += count
+    return total
+
+
+def _merge_wal_halves(gap: dict[str, Any], halves: _WalHalves) -> bool:
+    """Merge WAL halves into a module-first block; True when conflicted.
+
+    Entries add calls (always fit, creating cells); exits spend the
+    room the entries evidenced (fn calls minus RV rows): an exit whose
+    entry sits in the snapshot joins its cell with no double count,
+    while a lone exit (entry nowhere evidenced, or room exhausted by
+    contradiction) drops and conflicts. Mechanism halves follow the
+    same rule per mech cell, and each mech RV row must additionally
+    fit inside the fn's own row for that code (the exit's fn RV lands
+    first, so consistent evidence always fits). Buckets, names, and
+    ids re-check the serialized contract so the merged block stays
+    valid by construction; new modules gain the uniform five buckets.
+    """
+    from pkcs11_check.raw.api import ckm_name
+    from pkcs11_check.raw.rv import ckr_name
+
+    conflict = False
+    created_modules: set[str] = set()
+    by_module = gap.setdefault("by_module", {})
+
+    def _key_ok(module: object, bucket: object, fn: object) -> bool:
+        return (
+            isinstance(module, str)
+            and bucket in _WAL_SERIAL_BUCKETS
+            and isinstance(fn, str)
+            and bool(fn)
+        )
+
+    for (module, bucket, fn), calls in halves.entry.items():
+        if calls <= 0:
+            continue
+        if not _key_ok(module, bucket, fn):
+            conflict = True
+            continue
+        assert isinstance(module, str) and isinstance(bucket, str) and isinstance(fn, str)
+        if module not in by_module:
+            created_modules.add(module)
+        module_block = by_module.setdefault(module, {"calls": 0, "buckets": {}})
+        bucket_block = module_block["buckets"].setdefault(bucket, {"calls": 0, "by_fn": {}})
+        fn_cell = bucket_block["by_fn"].setdefault(fn, {"calls": 0, "by_rv": {}})
+        fn_cell["calls"] += calls
+        bucket_block["calls"] += calls
+        module_block["calls"] += calls
+        gap["total_calls"] += calls
+    for (module, bucket, fn, rv), count in halves.exits.items():
+        if count <= 0:
+            continue
+        if not _key_ok(module, bucket, fn) or not _is_nonneg_int(rv):
+            conflict = True
+            continue
+        assert isinstance(module, str) and isinstance(bucket, str) and isinstance(fn, str)
+        assert isinstance(rv, int)
+        fn_cell = _wal_fn_cell(gap, module, bucket, fn)
+        if fn_cell is None:
+            conflict = True
+            continue
+        room = fn_cell["calls"] - _wal_rv_total(fn_cell["by_rv"])
+        fit = min(count, room) if room > 0 else 0
+        if fit <= 0:
+            conflict = True
+            continue
+        rv_row = fn_cell["by_rv"].setdefault(str(rv), {"name": ckr_name(rv), "count": 0})
+        rv_row["count"] += fit
+        if fit < count:
+            conflict = True
+    for (module, bucket, fn, mech), calls in halves.entry_mech.items():
+        if calls <= 0:
+            continue
+        if not _key_ok(module, bucket, fn) or not _is_nonneg_int(mech) or mech > MAX_MECH_ID:
+            conflict = True
+            continue
+        assert isinstance(module, str) and isinstance(bucket, str) and isinstance(fn, str)
+        assert isinstance(mech, int)
+        fn_cell = _wal_fn_cell(gap, module, bucket, fn)
+        if fn_cell is None:
+            # Entry-mech always rides an entry line: a missing cell is
+            # corruption, never a lone half.
+            conflict = True
+            continue
+        by_mech = fn_cell.setdefault("by_mechanism", {})
+        mech_cell = by_mech.setdefault(
+            f"0x{mech:08x}", {"name": ckm_name(mech), "calls": 0, "by_rv": {}}
+        )
+        mech_cell["calls"] += calls
+    for (module, bucket, fn, rv, mech), count in halves.exit_mech.items():
+        if count <= 0:
+            continue
+        if (
+            not _key_ok(module, bucket, fn)
+            or not _is_nonneg_int(rv)
+            or not _is_nonneg_int(mech)
+            or mech > MAX_MECH_ID
+        ):
+            conflict = True
+            continue
+        assert isinstance(module, str) and isinstance(bucket, str) and isinstance(fn, str)
+        assert isinstance(rv, int) and isinstance(mech, int)
+        fn_cell = _wal_fn_cell(gap, module, bucket, fn)
+        mech_cell = (fn_cell.get("by_mechanism", {}) if fn_cell is not None else {}).get(
+            f"0x{mech:08x}"
+        )
+        if fn_cell is None or not isinstance(mech_cell, dict):
+            conflict = True
+            continue
+        fn_code_row = fn_cell["by_rv"].get(str(rv), {})
+        fn_code_count = fn_code_row.get("count", 0) if isinstance(fn_code_row, dict) else 0
+        mech_code_sum = 0
+        for other in fn_cell.get("by_mechanism", {}).values():
+            if not isinstance(other, dict):
+                continue
+            other_row = other.get("by_rv", {}).get(str(rv), {})
+            other_count = other_row.get("count", 0) if isinstance(other_row, dict) else 0
+            if isinstance(other_count, int) and not isinstance(other_count, bool):
+                mech_code_sum += other_count
+        mech_room = mech_cell["calls"] - _wal_rv_total(mech_cell["by_rv"])
+        code_room = fn_code_count - mech_code_sum
+        fit = min(count, mech_room, code_room) if min(mech_room, code_room) > 0 else 0
+        if fit <= 0:
+            conflict = True
+            continue
+        rv_row = mech_cell["by_rv"].setdefault(str(rv), {"name": ckr_name(rv), "count": 0})
+        rv_row["count"] += fit
+        if fit < count:
+            conflict = True
+    for module in created_modules:
+        module_block = by_module.get(module)
+        if isinstance(module_block, dict):
+            module_block["buckets"] = ensure_five_buckets(module_block["buckets"])
+    return conflict
+
+
+def _fold_wal_lines(lines: list[dict[str, Any]]) -> _WalFold:
+    """Fold validated WAL lines to counts + metadata (B1/M1).
+
+    Accumulates halves, then merges them into an empty block: the same
+    merger the gap uses against its snapshot, so lone exits conflict
+    and drop here exactly as they would with no snapshot to join.
+    """
+    acc = _accumulate_wal_lines(lines)
+    gap: dict[str, Any] = {"total_calls": 0, "by_module": {}}
+    merge_conflict = _merge_wal_halves(gap, acc.halves)
+    block = gap if gap["total_calls"] > 0 else None
+    return _WalFold(
+        block,
+        acc.receipts,
+        acc.loss_keys,
+        acc.unkeyed,
+        acc.spawned,
+        acc.consumed,
+        acc.conflict or merge_conflict,
+    )
+
+
+class _ProducerGap(NamedTuple):
+    """One dead producer's gap: counts block plus metadata channels."""
+
+    block: dict[str, Any] | None
+    receipts: list[dict[str, Any]]
+    conflict: bool
+    included: bool
+    loss_keys: list[dict[str, str]]
+    unkeyed_lost: int
+    spawned: list[dict[str, Any]]
+    consumed: list[dict[str, Any]]
+
+
+def _empty_gap(receipts: list[dict[str, Any]], conflict: bool) -> _ProducerGap:
+    """The gap with no recoverable counts (lost record only)."""
+    return _ProducerGap(None, receipts, conflict, False, [], 0, [], [])
 
 
 def _gap_for_producer(
@@ -8352,8 +8579,9 @@ def _gap_for_producer(
     journal_lines: list[str],
     committed_entries: set[tuple[str, str]],
     worker_uuid: str,
-) -> tuple[dict[str, Any] | None, list[dict[str, Any]], bool, bool]:
-    """Compute one dead producer's gap ``(block, receipts, conflict, included)``.
+    wal_segs: list[tuple[int, list[str]]] | None = None,
+) -> _ProducerGap:
+    """Compute one dead producer's gap (snapshot + windows + WAL tail).
 
     ``block`` is None when nothing recoverable remains (no partial is
     emitted, only the lost record); ``conflict`` marks evidence that
@@ -8371,18 +8599,22 @@ def _gap_for_producer(
     and excludes the subsumed stale snapshot; newer is a vanished append
     (corruption: conflict, lost record only — deliberately conservative on
     untrustworthy evidence). A missing mark with a non-empty journal folds
-    the snapshot only and conflicts (overlap unknowable).
+    the snapshot only and conflicts (overlap unknowable). The WAL tail
+    replays past the snapshot's ``wal_seq``/``wal_epoch`` marks the same
+    way (missing mark or epoch with segments present folds the snapshot
+    only and conflicts); its counts merge into the block while its
+    metadata channels ride the extras for the caller to merge.
     """
     receipts: list[dict[str, Any]] = []
     if sidecar is None:
         if not journal_lines:
-            return None, [], False, False
-        return None, [], True, False
+            return _empty_gap([], False)
+        return _empty_gap([], True)
     if not isinstance(sidecar, dict):
-        return None, [], True, False
+        return _empty_gap([], True)
     in_progress = sidecar.get("in_progress")
     if not is_module_first_block(in_progress):
-        return None, [], True, False
+        return _empty_gap([], True)
     receipts.extend(_valid_receipts(sidecar.get("receipts")))
     windows, parse_conflict = _valid_journal_windows(journal_lines)
     conflict = parse_conflict
@@ -8393,7 +8625,7 @@ def _gap_for_producer(
     if not journal_lines:
         if _is_nonneg_int(seq) and seq != 0:
             # A mark with no journal means every append vanished.
-            return None, receipts, True, False
+            return _empty_gap(receipts, True)
         merge_module_first(gap, in_progress)
         included = True
     elif not _is_nonneg_int(seq):
@@ -8403,7 +8635,7 @@ def _gap_for_producer(
     else:
         assert isinstance(seq, int)
         if seq > n:
-            return None, receipts, True, False
+            return _empty_gap(receipts, True)
         if seq == n:
             merge_module_first(gap, in_progress)
             included = True
@@ -8416,11 +8648,41 @@ def _gap_for_producer(
                 continue
             receipts.extend(_valid_receipts(window.get("receipts")))
             merge_module_first(gap, window["block"])
+    loss_keys: list[dict[str, str]] = []
+    unkeyed_lost = 0
+    spawned: list[dict[str, Any]] = []
+    consumed: list[dict[str, Any]] = []
+    if wal_segs:
+        wal_mark = sidecar.get("wal_seq")
+        wal_epoch = sidecar.get("wal_epoch")
+        if not _is_nonneg_int(wal_epoch):
+            # Epoch unknowable: the tail cannot place itself.
+            conflict = True
+        else:
+            assert isinstance(wal_epoch, int)
+            tail, wal_conflict = _parse_wal_tail(
+                wal_segs,
+                wal_seq=wal_mark if _is_nonneg_int(wal_mark) else None,
+                journal_n=wal_epoch,
+            )
+            conflict = conflict or wal_conflict
+            acc = _accumulate_wal_lines(tail)
+            conflict = conflict or acc.conflict
+            conflict = _merge_wal_halves(gap, acc.halves) or conflict
+            receipts.extend(acc.receipts)
+            loss_keys = acc.loss_keys
+            unkeyed_lost = acc.unkeyed
+            spawned = acc.spawned
+            consumed = acc.consumed
     if gap["total_calls"] == 0:
-        return None, receipts, conflict, False
+        return _ProducerGap(
+            None, receipts, conflict, False, loss_keys, unkeyed_lost, spawned, consumed
+        )
     if not is_module_first_block(gap):
-        return None, receipts, True, False
-    return gap, receipts, conflict, included
+        return _empty_gap(receipts, True)
+    return _ProducerGap(
+        gap, receipts, conflict, included, loss_keys, unkeyed_lost, spawned, consumed
+    )
 
 
 def _journal_for_sidecar(sidecar_path: Path) -> Path:
@@ -10777,9 +11039,16 @@ def collect_unit(
                         to_consume_all.extend([sidecar_path, journal_path])
                     to_consume_all.extend(consumed)
             continue
-        block, receipts, conflict, _included = _gap_for_producer(
-            sidecar, journal_lines, entries, uuid
-        )
+        (
+            block,
+            receipts,
+            conflict,
+            _included,
+            _wal_loss_keys,
+            _wal_unkeyed_lost,
+            _wal_spawned,
+            _wal_consumed,
+        ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
         conflict = conflict or froze_alias or divergent_tmps
         _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
         scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
@@ -17983,9 +18252,16 @@ def _collect_dead_producer(
             digests.setdefault(str(_journal_for_sidecar(sidecar_path)), journal_digest)
     else:
         journal_lines = []
-    block, receipts, conflict, snapshot_included = _gap_for_producer(
-        sidecar, journal_lines, entries, uuid
-    )
+    (
+        block,
+        receipts,
+        conflict,
+        snapshot_included,
+        _wal_loss_keys,
+        _wal_unkeyed_lost,
+        _wal_spawned,
+        _wal_consumed,
+    ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
     conflict = conflict or divergent_tmps
     _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
     scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
@@ -29253,9 +29529,16 @@ def prepare_resume(
                 if not delta_hold and family_veto is None and not barrier_marker_reasons:
                     to_consume.extend(consumed)
                 continue
-            block, receipts, conflict, snapshot_included = _gap_for_producer(
-                sidecar, journal_lines, entries, uuid
-            )
+            (
+                block,
+                receipts,
+                conflict,
+                snapshot_included,
+                _wal_loss_keys,
+                _wal_unkeyed_lost,
+                _wal_spawned,
+                _wal_consumed,
+            ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
             conflict = conflict or froze_alias or divergent_tmps
             _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
             scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
