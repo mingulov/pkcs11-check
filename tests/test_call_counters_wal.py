@@ -253,7 +253,7 @@ class TestWalReplay:
     def test_empty_wal_is_silent_noop(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
-        lines, conflict = durability._parse_wal_tail([], wal_seq=None, journal_n=0)
+        lines, conflict = durability._parse_wal_tail([], wal_seq=None, journal_seq=0, n=0)
         assert lines == [] and conflict is False
 
     def test_clean_tail_folds_in_order(self) -> None:
@@ -269,7 +269,7 @@ class TestWalReplay:
                 ],
             )
         ]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is False
         assert [ln["seq"] for ln in lines] == [0, 1, 2]
 
@@ -277,7 +277,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), '{"seq": 1, "epoch": 0, "kind": "ent'])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is False
         assert [ln["seq"] for ln in lines] == [0]
 
@@ -285,7 +285,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), "NOT JSON {{{", _entry(2, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0, 2]
 
@@ -293,7 +293,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), _entry(5, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0, 5]
 
@@ -301,23 +301,47 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0)]), (2, [_entry(1, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0, 1]
 
-    def test_epoch_below_journal_skipped_silently(self) -> None:
+    def test_epoch_below_n_skipped_silently(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), _entry(1, 1), _entry(2, 2)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=2)
         assert conflict is False
         assert [ln["seq"] for ln in lines] == [2]
 
-    def test_epoch_above_journal_conflicts_and_skips(self) -> None:
+    def test_epoch_above_n_conflicts_and_skips(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 5)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=2)
+        assert conflict is True
+        assert lines == []
+
+    def test_epoch_below_snapshot_seq_conflicts(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=1, n=2)
+        assert conflict is True
+        assert lines == []
+
+    def test_epoch_at_snapshot_seq_below_n_skips(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 1), _entry(1, 2)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=1, n=2)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [1]
+
+    def test_missing_journal_seq_with_lines_conflicts(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=None, n=0)
         assert conflict is True
         assert lines == []
 
@@ -325,7 +349,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 2), _entry(1, 1)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=2)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0]
 
@@ -333,7 +357,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), _entry(1, 0), _entry(2, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=2, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=2, journal_seq=0, n=0)
         assert conflict is False
         assert [ln["seq"] for ln in lines] == [2]
 
@@ -341,7 +365,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=None, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=None, journal_seq=0, n=0)
         assert conflict is True
         assert lines == []
 
@@ -350,7 +374,7 @@ class TestWalReplay:
 
         bad = _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign")
         segs = [(0, [_entry(0, 0), bad, _entry(2, 0)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0, 2]
 
@@ -358,7 +382,7 @@ class TestWalReplay:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_entry(0, 0), _wline(1, 0, "teleport", module="m")])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert [ln["seq"] for ln in lines] == [0]
 
@@ -501,12 +525,12 @@ class TestWalFold:
         assert folded.receipts == [] and folded.unkeyed == 0
 
 
-def _gap_sidecar(wal_seq: int | None = 0, wal_epoch: int | None = 0, **extra: object) -> dict:
+def _gap_sidecar(wal_seq: int | None = 0, journal_seq: int | None = 0, **extra: object) -> dict:
     sidecar: dict = {"in_progress": {"total_calls": 0, "by_module": {}}}
     if wal_seq is not None:
         sidecar["wal_seq"] = wal_seq
-    if wal_epoch is not None:
-        sidecar["wal_epoch"] = wal_epoch
+    if journal_seq is not None:
+        sidecar["journal_seq"] = journal_seq
     sidecar.update(extra)
     return sidecar
 
@@ -605,10 +629,10 @@ class TestGapWalWiring:
         assert gap.block is None
         assert gap.receipts == [] and gap.unkeyed_lost == 0
 
-    def test_missing_wal_epoch_with_segments_conflicts(self) -> None:
+    def test_missing_journal_seq_with_segments_conflicts(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
-        sidecar = _gap_sidecar(wal_seq=0, wal_epoch=None)
+        sidecar = _gap_sidecar(wal_seq=0, journal_seq=None)
         segs = [(0, [_entry(0, 0)])]
         gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
         assert gap.conflict is True
@@ -627,7 +651,7 @@ class TestGapWalWiring:
     def test_no_wal_segs_legacy_extras_empty(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
-        sidecar = _gap_sidecar(wal_seq=None, wal_epoch=None)
+        sidecar = _gap_sidecar(wal_seq=None, journal_seq=None)
         gap = durability._gap_for_producer(sidecar, [], set(), "u")
         assert gap.conflict is False
         # Zero counts: no partial, only the lost record (legacy contract).
@@ -668,7 +692,7 @@ class TestWalParserMirror:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_wline(0, 0, "entry", module="", bucket="test", fn="C_X")])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is False
         assert [ln["seq"] for ln in lines] == [0]
 
@@ -676,7 +700,7 @@ class TestWalParserMirror:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_wline(0, 0, "entry", module="m", bucket="nope", fn="C_X")])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert lines == []
 
@@ -684,7 +708,7 @@ class TestWalParserMirror:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_wline(0, 0, "entry", module="m", bucket="preflight", fn="C_X")])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert lines == []
 
@@ -692,7 +716,7 @@ class TestWalParserMirror:
         from pkcs11_check.core import _counters_durability as durability
 
         segs = [(0, [_wline(0, 0, "exit", module="m", bucket="test", fn="C_X", rv=-1)])]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert lines == []
 
@@ -715,7 +739,7 @@ class TestWalParserMirror:
                 ],
             )
         ]
-        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
         assert conflict is True
         assert lines == []
 
@@ -804,6 +828,41 @@ class TestWalHalvesMerge:
         fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
         assert fn["by_rv"]["0"]["count"] == 1
         assert fn["by_mechanism"]["0x00001081"]["by_rv"]["0"]["count"] == 1
+
+    def test_boundary_kill_folds_window_once_skips_covered_lines(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        # Death between the journal append and the boundary snapshot:
+        # the journal holds the window while the sidecar still marks
+        # the previous one. The window's WAL lines must skip (covered),
+        # never fold twice. wal_epoch is stale ballast the n-basis
+        # ignores (it is what made the old basis misfire).
+        sidecar = _gap_sidecar(
+            wal_seq=0,
+            journal_seq=0,
+            in_progress={"total_calls": 0, "by_module": {}},
+            wal_epoch=0,
+        )
+        window = {
+            "nodeid": "a.py::t1",
+            "block": _snap_block(entries=1, exits=1),
+            "receipts": [],
+        }
+        segs = [
+            (
+                0,
+                [
+                    _entry(0, 0),
+                    _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [json.dumps(window)], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+        fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["by_rv"]["0"]["count"] == 1
 
     def test_mech_exit_without_mech_room_drops_mech_keeps_fn(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
@@ -1051,8 +1110,8 @@ def _plant_wal_producer(root: Path, uuid: str, lines: list[str]) -> dict[str, Pa
                 "pid": pid,
                 "in_progress": {"total_calls": 0, "by_module": {}},
                 "receipts": [],
+                "journal_seq": 0,
                 "wal_seq": 0,
-                "wal_epoch": 0,
             }
         ),
         encoding="utf-8",
@@ -1121,7 +1180,6 @@ def _plant_wal_producer_with_tmp(
                 "pid": sidecar["pid"],
                 "journal_seq": 0,
                 "wal_seq": tmp_wal_seq,
-                "wal_epoch": 0,
                 "in_progress": tmp_inprog,
                 "receipts": [],
             }
@@ -1518,7 +1576,7 @@ class TestWalLiveLifecycle:
         assert snap["in_progress"] == {"total_calls": 0, "by_module": {}}
         assert snap["journal_seq"] == 0
         assert snap["wal_seq"] == 0
-        assert snap["wal_epoch"] == 0
+        assert "wal_epoch" not in snap
         assert _wal_seg_exists(0)
 
     @pytest.mark.parametrize("role", ["unit", "retry", "confirmation"])

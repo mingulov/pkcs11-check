@@ -673,7 +673,6 @@ def _flush_locked() -> None:
     if sink is not None:
         wal_mark = sink.coverage_seq
         payload["wal_seq"] = wal_mark
-        payload["wal_epoch"] = _journal_len
     write_sidecar_atomic(_registration.sidecar_path, payload)
     if sink is not None:
         assert wal_mark is not None

@@ -4504,7 +4504,9 @@ def _suppression_staged_cover(
 
 
 def _wal_suppression_cover(
-    wal_segs: list[tuple[int, list[str]]] | None, sidecar: Any | None
+    wal_segs: list[tuple[int, list[str]]] | None,
+    sidecar: Any | None,
+    journal_lines: list[str],
 ) -> tuple[set[tuple[str, int]], dict[tuple[str, str, str], int], dict[tuple[str, str], int]]:
     """(keys, returns, entries) the WAL tail proves for suppression (B1).
 
@@ -4521,11 +4523,12 @@ def _wal_suppression_cover(
     if not wal_segs or not isinstance(sidecar, dict):
         return keys, returns, entries
     wal_mark = sidecar.get("wal_seq")
-    wal_epoch = sidecar.get("wal_epoch")
-    if not _is_nonneg_int(wal_mark) or not _is_nonneg_int(wal_epoch):
+    journal_mark = sidecar.get("journal_seq")
+    if not _is_nonneg_int(wal_mark) or not _is_nonneg_int(journal_mark):
         return keys, returns, entries
-    assert isinstance(wal_mark, int) and isinstance(wal_epoch, int)
-    tail, _ = _parse_wal_tail(wal_segs, wal_seq=wal_mark, journal_n=wal_epoch)
+    assert isinstance(wal_mark, int) and isinstance(journal_mark, int)
+    n = len(_valid_journal_windows(journal_lines)[0])
+    tail, _ = _parse_wal_tail(wal_segs, wal_seq=wal_mark, journal_seq=journal_mark, n=n)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         acc = _accumulate_wal_lines(tail)
@@ -5918,7 +5921,9 @@ def _adopt_probe_orphans(
     # this producer's unambiguous attribution.
     prefix_blind = census.prefix_blind(root, prefix)
     unambiguous = not prefix_blind and colliders == [worker_uuid]
-    wal_keys, wal_returns, wal_entries = _wal_suppression_cover(wal_segments, sidecar)
+    wal_keys, wal_returns, wal_entries = _wal_suppression_cover(
+        wal_segments, sidecar, journal_lines
+    )
     durable_cover = _durable_receipts(sidecar, journal_lines) | wal_keys
     claim_cover = claims.get(worker_uuid, set())
     session_claim_cover: Collection[tuple[str, int]] = (
@@ -8249,22 +8254,26 @@ def _parse_wal_tail(
     segments: list[tuple[int, list[str]]],
     *,
     wal_seq: int | None,
-    journal_n: int,
+    journal_seq: int | None,
+    n: int,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Validate WAL segments to (foldable tail lines, conflict) (M1).
 
     One stream, contiguous by seq from ``wal_seq`` across segments
-    in filename-index order; epoch non-decreasing; lines below the mark
-    or below the journal epoch are already covered (snapshot, windows)
-    and skip silently; everything else suspicious conflicts while valid
-    lines still fold (windows philosophy). A torn tail is benign only
-    at a segment's physical end.
+    in filename-index order; epoch non-decreasing. Epoch arms key on
+    the snapshot's ``journal_seq`` mark and ``n``, the valid window
+    count: below the mark skips silently (snapshot-covered);
+    ``journal_seq <= epoch < n`` skips silently (windows-covered);
+    ``epoch == n`` folds; anything below ``journal_seq`` (M1(d):
+    impossible honestly above the mark) or above ``n`` conflicts
+    while valid lines still fold (windows philosophy). A torn tail
+    is benign only at a segment's physical end.
     """
     if not segments:
         return [], False
-    if not _is_nonneg_int(wal_seq):
+    if not _is_nonneg_int(wal_seq) or not _is_nonneg_int(journal_seq):
         return [], True
-    assert isinstance(wal_seq, int)
+    assert isinstance(wal_seq, int) and isinstance(journal_seq, int)
     conflict = False
     indices = sorted(idx for idx, _ in segments)
     if indices != list(range(indices[0], indices[0] + len(indices))):
@@ -8300,10 +8309,10 @@ def _parse_wal_tail(
         if last_epoch is not None and epoch < last_epoch:
             conflict = True
             continue
-        if epoch > journal_n:
+        if epoch > n or epoch < journal_seq:
             conflict = True
             continue
-        if epoch < journal_n:
+        if epoch < n:
             last_epoch = epoch
             expected = seq + 1
             continue
@@ -8649,10 +8658,11 @@ def _gap_for_producer(
     (corruption: conflict, lost record only — deliberately conservative on
     untrustworthy evidence). A missing mark with a non-empty journal folds
     the snapshot only and conflicts (overlap unknowable). The WAL tail
-    replays past the snapshot's ``wal_seq``/``wal_epoch`` marks the same
-    way (missing mark or epoch with segments present folds the snapshot
-    only and conflicts); its counts merge into the block while its
-    metadata channels ride the extras for the caller to merge.
+    replays past the snapshot's ``wal_seq`` mark the same way (a missing
+    ``wal_seq`` or ``journal_seq`` with segments present folds the
+    snapshot and windows only, and conflicts); its counts merge into
+    the block while its metadata channels ride the extras for the
+    caller to merge.
     """
     receipts: list[dict[str, Any]] = []
     if sidecar is None:
@@ -8703,26 +8713,21 @@ def _gap_for_producer(
     consumed: list[dict[str, Any]] = []
     if wal_segs:
         wal_mark = sidecar.get("wal_seq")
-        wal_epoch = sidecar.get("wal_epoch")
-        if not _is_nonneg_int(wal_epoch):
-            # Epoch unknowable: the tail cannot place itself.
-            conflict = True
-        else:
-            assert isinstance(wal_epoch, int)
-            tail, wal_conflict = _parse_wal_tail(
-                wal_segs,
-                wal_seq=wal_mark if _is_nonneg_int(wal_mark) else None,
-                journal_n=wal_epoch,
-            )
-            conflict = conflict or wal_conflict
-            acc = _accumulate_wal_lines(tail)
-            conflict = conflict or acc.conflict
-            conflict = _merge_wal_halves(gap, acc.halves) or conflict
-            receipts.extend(acc.receipts)
-            loss_keys = acc.loss_keys
-            unkeyed_lost = acc.unkeyed
-            spawned = acc.spawned
-            consumed = acc.consumed
+        tail, wal_conflict = _parse_wal_tail(
+            wal_segs,
+            wal_seq=wal_mark if _is_nonneg_int(wal_mark) else None,
+            journal_seq=seq if _is_nonneg_int(seq) else None,
+            n=n,
+        )
+        conflict = conflict or wal_conflict
+        acc = _accumulate_wal_lines(tail)
+        conflict = conflict or acc.conflict
+        conflict = _merge_wal_halves(gap, acc.halves) or conflict
+        receipts.extend(acc.receipts)
+        loss_keys = acc.loss_keys
+        unkeyed_lost = acc.unkeyed
+        spawned = acc.spawned
+        consumed = acc.consumed
     if gap["total_calls"] == 0:
         return _ProducerGap(
             None, receipts, conflict, False, loss_keys, unkeyed_lost, spawned, consumed
@@ -8814,23 +8819,49 @@ def _wal_segments_for_sidecar(sidecar_path: Path, uuid: str) -> list[tuple[int, 
 
 
 def _wal_covered_through(
-    wal_segs: list[tuple[int, list[str]]], wal_seq: int, wal_epoch: int
+    wal_segs: list[tuple[int, list[str]]],
+    wal_seq: int,
+    journal_seq: int,
+    journal_lines: list[str],
 ) -> int:
     """Highest seq continuously covered from the mark (B1 tmp rule).
 
-    Walks the parsed tail while seqs stay contiguous; epoch-skipped
-    lines (windows-covered) conservatively break contiguity -- a tmp
-    spanning them holds for adjudication instead of deleting on a
-    partial proof.
+    Walks the ordered tail from the mark: foldable and windows-covered
+    lines advance contiguity; a seq gap, a corrupt line (M1(d) or future
+    epoch), or a torn middle ends the proved prefix -- a tmp past it
+    holds for adjudication instead of deleting on a partial proof.
     """
-    tail, _ = _parse_wal_tail(wal_segs, wal_seq=wal_seq, journal_n=wal_epoch)
+    n = len(_valid_journal_windows(journal_lines)[0])
+    # The fold drops windows-covered lines, so walk the ordered stream
+    # directly (twin of the parse loop below with break-instead-of-voice
+    # semantics): covered means folded or windows-covered ([journal_seq, n)).
+    ordered: list[dict[str, Any]] = []
+    for _, lines in sorted(wal_segs):
+        for pos, raw in enumerate(lines):
+            try:
+                parsed: Any = _json_loads_evidence(raw)
+            except ValueError:
+                if pos != len(lines) - 1:
+                    break
+                continue
+            if _valid_wal_line(parsed) is None:
+                break
+            ordered.append(parsed)
     end = wal_seq
-    for rec in tail:
+    last_epoch: int | None = None
+    for rec in ordered:
         seq = rec["seq"]
-        if seq == end:
-            end += 1
-        elif seq > end:
+        if seq < wal_seq:
+            continue
+        if seq != end:
             break
+        epoch = rec["epoch"]
+        if last_epoch is not None and epoch < last_epoch:
+            break
+        if epoch > n or epoch < journal_seq:
+            break
+        last_epoch = epoch
+        end = seq + 1
     return end
 
 
@@ -16886,10 +16917,11 @@ def _replay_orphan_tmps(
         # holds the conflict.
         wal_lines = _read_wal_segments_strict(wal_seg_paths, uuid, None)
         wal_mark = committed.get("wal_seq")
-        wal_epoch = committed.get("wal_epoch")
-        if _is_nonneg_int(wal_mark) and _is_nonneg_int(wal_epoch):
-            assert isinstance(wal_mark, int) and isinstance(wal_epoch, int)
-            coverage = _wal_covered_through(wal_lines, wal_mark, wal_epoch)
+        journal_mark = committed.get("journal_seq")
+        if _is_nonneg_int(wal_mark) and _is_nonneg_int(journal_mark):
+            assert isinstance(wal_mark, int) and isinstance(journal_mark, int)
+            journal_lines, _ = _read_journal_lines_strict(_journal_for_sidecar(sidecar_path), uuid)
+            coverage = _wal_covered_through(wal_lines, wal_mark, journal_mark, journal_lines)
         else:
             coverage = -1
         wal_held = False
