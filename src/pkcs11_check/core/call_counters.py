@@ -63,6 +63,8 @@ from pkcs11_check.core._counters_durability import (
     PROBE_SIDECAR_ENV,
     SIDECAR_SUFFIX,
     SPAWN_FILE_PREFIX,
+    WAL_SEGMENT_INFIX,
+    WAL_SEGMENT_SUFFIX,
     CounterPersistenceError,
     Registration,
     append_journal,
@@ -398,13 +400,10 @@ def _own_birth_token_locked() -> int | None:
 WAL_SEGMENT_UNITS_CAP = 4096
 WAL_SEGMENT_BYTES_CAP = 1 << 20
 
-WAL_FILENAME_INFIX = ".wal-"
-WAL_FILENAME_SUFFIX = ".jsonl"
-
 
 def wal_segment_name(stem: str, index: int) -> str:
     """Segment file name for a producer ``stem`` and rotation ``index``."""
-    return f"{stem}{WAL_FILENAME_INFIX}{index}{WAL_FILENAME_SUFFIX}"
+    return f"{stem}{WAL_SEGMENT_INFIX}{index}{WAL_SEGMENT_SUFFIX}"
 
 
 class EvidenceSink(Protocol):
@@ -434,8 +433,8 @@ class WalSink(EvidenceSink):
     One JSON line per admitted unit; snapshots stay pure checkpoints
     written by the caller. Rotation at the unit/byte caps. A failed
     append that wrote partial bytes poisons the tail: further appends
-    raise until :meth:`note_snapshot` records a checkpoint at or past
-    the poisoned seq (zero-byte failures reuse the seq, no poison).
+    raise until :meth:`note_snapshot` records a checkpoint past the
+    poisoned seq (zero-byte failures reuse the seq, no poison).
     """
 
     def __init__(
@@ -502,13 +501,19 @@ class WalSink(EvidenceSink):
         return self._seg_units >= self._units_cap or self._seg_bytes >= self._bytes_cap
 
     def rotate(self) -> None:
-        """Open the next segment. Refuses while poisoned (snapshot first)."""
+        """Open the next segment. Refuses while poisoned (snapshot first).
+
+        Opens the new segment before closing the old one: a failed
+        rotation leaves the sink appending to the current segment
+        instead of stranding it on a closed fd.
+        """
         if self._poison_seq is not None:
             raise CounterPersistenceError("WAL poisoned: snapshot required before rotation")
+        fresh = JsonlAppender(self._segment_path(self._segment_index + 1))
         self._appender.close()
         self._segment_index += 1
         self._seg_starts[self._segment_index] = self._next_seq
-        self._appender = JsonlAppender(self._segment_path(self._segment_index))
+        self._appender = fresh
         self._seg_units = 0
         self._seg_bytes = 0
 
