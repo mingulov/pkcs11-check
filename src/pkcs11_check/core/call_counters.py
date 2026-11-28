@@ -866,13 +866,14 @@ def _persist_unit_locked(kind: str, fields: dict[str, Any], *, covered_proceed: 
 
     WAL roles only; callers route other roles elsewhere. The append is
     the commit point (H2): on failure a best-effort checkpoint lands
-    (clearing any poison past its mark) and the line retries once with
-    a fresh seq. ``covered_proceed`` (post-commit records only: the
-    provider already ran, so the unit must be retained) returns
-    normally when the checkpoint covered the unit even though the
-    retry still failed; entries always raise (D2: a call that never
-    ran must never be admitted). Without a sink (creation failed at
-    registration) the snapshot carries the unit instead.
+    (clearing any poison past its mark). ``covered_proceed`` (post-commit
+    records only: the provider already ran, so the unit must be retained)
+    then returns without retrying when the checkpoint landed -- the
+    snapshot carries the unit, and a retry would count it twice (F2);
+    otherwise the line retries once with a fresh seq. Entries always
+    raise on a failed retry (D2: a call that never ran must never be
+    admitted). Without a sink (creation failed at registration) the
+    snapshot carries the unit instead.
     """
     global _dirty
     _dirty = True
@@ -890,13 +891,10 @@ def _persist_unit_locked(kind: str, fields: dict[str, Any], *, covered_proceed: 
         _flush_locked()
     except CounterPersistenceError:
         checkpoint_ok = False
-    try:
-        sink.persist(kind, fields, _journal_len)
-    except CounterPersistenceError:
-        if covered_proceed and checkpoint_ok:
-            _warn_wal_covered_once("append failed")
-            return
-        raise
+    if covered_proceed and checkpoint_ok:
+        _warn_wal_covered_once("append failed")
+        return
+    sink.persist(kind, fields, _journal_len)
     _warn_wal_covered_once("append failed once, retry landed")
 
 
