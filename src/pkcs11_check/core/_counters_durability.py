@@ -12,6 +12,7 @@ at most one writer ever touches one file, so no locks are needed)::
     registrations/<worker_uuid>.json      O_EXCL self-describing registration
     <uuid>-<nonce>.partial.json           in-progress snapshot (tmp+replace)
     <uuid>-<nonce>.windows.jsonl          published per-test windows (append)
+    <uuid>-<nonce>.wal-<n>.jsonl          per-unit WAL segments (append; checkpoints clear)
     probe-<uuid8>-<seq>-<nonce>.json      retained probe evidence (adopted at collect)
 
 Crash-consistency rule: the journal appends first, the in-progress
@@ -4502,6 +4503,45 @@ def _suppression_staged_cover(
     )
 
 
+def _wal_suppression_cover(
+    wal_segs: list[tuple[int, list[str]]] | None, sidecar: Any | None
+) -> tuple[set[tuple[str, int]], dict[tuple[str, str, str], int], dict[tuple[str, str], int]]:
+    """(keys, returns, entries) the WAL tail proves for suppression (B1).
+
+    A retained orphan carrying a proved key suppresses instead of
+    folding twice, and its volumes must sit in the proved returns and
+    entries like any checkpoint cover. Bucket-agnostic sums over the
+    folded tail (same live-bucket rationale as the checkpoint twins);
+    unmarked sidecars and empty tails prove nothing. Malformed-loss
+    warnings stay silent here: the gap's own fold voices them.
+    """
+    keys: set[tuple[str, int]] = set()
+    returns: dict[tuple[str, str, str], int] = {}
+    entries: dict[tuple[str, str], int] = {}
+    if not wal_segs or not isinstance(sidecar, dict):
+        return keys, returns, entries
+    wal_mark = sidecar.get("wal_seq")
+    wal_epoch = sidecar.get("wal_epoch")
+    if not _is_nonneg_int(wal_mark) or not _is_nonneg_int(wal_epoch):
+        return keys, returns, entries
+    assert isinstance(wal_mark, int) and isinstance(wal_epoch, int)
+    tail, _ = _parse_wal_tail(wal_segs, wal_seq=wal_mark, journal_n=wal_epoch)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        acc = _accumulate_wal_lines(tail)
+    for rec in tail:
+        if rec["kind"] == "ingest":
+            keys |= _receipt_keys(rec.get("receipts"))
+            keys |= _receipt_keys(rec.get("consumed"))
+    for (module, _bucket, fn, rv), count in acc.halves.exits.items():
+        rkey = (module, fn, str(rv))
+        returns[rkey] = returns.get(rkey, 0) + count
+    for (module, _bucket, fn), count in acc.halves.entry.items():
+        ekey = (module, fn)
+        entries[ekey] = entries.get(ekey, 0) + count
+    return keys, returns, entries
+
+
 def _durable_receipts(sidecar: Any | None, journal_lines: list[str]) -> set[tuple[str, int]]:
     """Return every receipt key in a sidecar plus ALL its journal windows.
 
@@ -5661,6 +5701,7 @@ def _adopt_probe_orphans(
     version_paths_out: dict[tuple[str, int], list[str]] | None = None,
     quarantined_out: set[tuple[str, str]] | None = None,
     ambiguity_pinned_out: set[str] | None = None,
+    wal_segments: list[tuple[int, list[str]]] | None = None,
 ) -> tuple[
     dict[str, Any] | None,
     list[dict[str, Any]],
@@ -5877,7 +5918,8 @@ def _adopt_probe_orphans(
     # this producer's unambiguous attribution.
     prefix_blind = census.prefix_blind(root, prefix)
     unambiguous = not prefix_blind and colliders == [worker_uuid]
-    durable_cover = _durable_receipts(sidecar, journal_lines)
+    wal_keys, wal_returns, wal_entries = _wal_suppression_cover(wal_segments, sidecar)
+    durable_cover = _durable_receipts(sidecar, journal_lines) | wal_keys
     claim_cover = claims.get(worker_uuid, set())
     session_claim_cover: Collection[tuple[str, int]] = (
         session_claims.get(worker_uuid, set()) if isinstance(session_claims, Mapping) else set()
@@ -5887,6 +5929,10 @@ def _adopt_probe_orphans(
     # the effective-publication decision below.
     recorded_returns = _checkpoint_recorded_returns(sidecar, journal_lines)
     recorded_entries = _checkpoint_recorded_entries(sidecar, journal_lines)
+    for rkey, count in wal_returns.items():
+        recorded_returns[rkey] = recorded_returns.get(rkey, 0) + count
+    for ekey, count in wal_entries.items():
+        recorded_entries[ekey] = recorded_entries.get(ekey, 0) + count
     # ONE effective-publication decision before volume OR version checks
     # (#88R44-G1G2): every suppression/fold gate below spends this same
     # (kind, returns, entries) -- never a per-leaf maximum across the
@@ -8767,6 +8813,27 @@ def _wal_segments_for_sidecar(sidecar_path: Path, uuid: str) -> list[tuple[int, 
         return found
 
 
+def _wal_covered_through(
+    wal_segs: list[tuple[int, list[str]]], wal_seq: int, wal_epoch: int
+) -> int:
+    """Highest seq continuously covered from the mark (B1 tmp rule).
+
+    Walks the parsed tail while seqs stay contiguous; epoch-skipped
+    lines (windows-covered) conservatively break contiguity -- a tmp
+    spanning them holds for adjudication instead of deleting on a
+    partial proof.
+    """
+    tail, _ = _parse_wal_tail(wal_segs, wal_seq=wal_seq, journal_n=wal_epoch)
+    end = wal_seq
+    for rec in tail:
+        seq = rec["seq"]
+        if seq == end:
+            end += 1
+        elif seq > end:
+            break
+    return end
+
+
 def _wal_seg_paths_quiet(sidecar_path: Path) -> list[Path]:
     """WAL segment paths beside a sidecar; [] on any fault (never raises).
 
@@ -11075,6 +11142,7 @@ def collect_unit(
                 version_paths_out=unit_version_paths,
                 quarantined_out=quarantined_now,
                 ambiguity_pinned_out=ambiguity_pinned_now,
+                wal_segments=None if unit_routed_committed else wal_segs,
             )
             version_held = False
             if unit_routed_committed and (unit_volumes or unit_suppressed_volumes):
@@ -16807,6 +16875,37 @@ def _replay_orphan_tmps(
         return None, True, reports
     if not gated:
         return None, scalar_tainted, reports
+    wal_seg_paths = _wal_segments_for_sidecar(sidecar_path, uuid)
+    if wal_seg_paths:
+        # B1: a WAL lineage never replays tmp returns -- they ride the
+        # WAL tail above the committed mark too, so replaying would
+        # count them twice (or collide spuriously in the merger while
+        # the marks still name the committed baseline). Each gated tmp
+        # is decided by its mark instead: covered through the
+        # contiguous tail reads debris; anything else refuses and
+        # holds the conflict.
+        wal_lines = _read_wal_segments_strict(wal_seg_paths, uuid, None)
+        wal_mark = committed.get("wal_seq")
+        wal_epoch = committed.get("wal_epoch")
+        if _is_nonneg_int(wal_mark) and _is_nonneg_int(wal_epoch):
+            assert isinstance(wal_mark, int) and isinstance(wal_epoch, int)
+            coverage = _wal_covered_through(wal_lines, wal_mark, wal_epoch)
+        else:
+            coverage = -1
+        wal_held = False
+        for tmp, payload, read_digest in gated:
+            tmp_mark = payload.get("wal_seq")
+            if not _is_nonneg_int(tmp_mark):
+                wal_held = True
+                reports.append({"path": str(tmp), "digest": read_digest, "verdict": "refused"})
+                continue
+            assert isinstance(tmp_mark, int)
+            if tmp_mark <= coverage:
+                reports.append({"path": str(tmp), "digest": read_digest, "verdict": "debris"})
+            else:
+                wal_held = True
+                reports.append({"path": str(tmp), "digest": read_digest, "verdict": "refused"})
+        return None, scalar_tainted or wal_held, reports
     committed_prog = committed.get("in_progress")
     vectors: list[dict[tuple[str, ...], int]] = []
     merged_sides: list[dict[str, Any]] = []
@@ -18569,6 +18668,7 @@ def _collect_dead_producer(
         probe_attribution_out=probe_attribution_out,
         quarantined_out=quarantined_out,
         ambiguity_pinned_out=ambiguity_pinned_out,
+        wal_segments=wal_segs,
     )
     conflict = conflict or froze_alias
     # The void check reads the MERGED fresh block (gap + adopted
@@ -19622,12 +19722,16 @@ def _reconcile_child_report(
 
 
 def _uuid_from_evidence_name(name: str) -> str | None:
-    """Return the producer uuid bound by a sidecar/journal filename, else None."""
+    """Return the producer uuid bound by a sidecar/journal/WAL filename, else None."""
     for suffix in (SIDECAR_SUFFIX, JOURNAL_SUFFIX):
         if name.endswith(suffix):
             stem = name[: -len(suffix)]
             candidate = stem.split("-", 1)[0]
             return candidate if is_worker_uuid(candidate) else None
+    if _wal_segment_index(name, None) is not None:
+        stem = name.rpartition(WAL_SEGMENT_INFIX)[0]
+        candidate = stem.split("-", 1)[0]
+        return candidate if is_worker_uuid(candidate) else None
     return None
 
 
@@ -24070,6 +24174,48 @@ def sweep_orphans(
         # is existence-based (no sidecar, no registry), never
         # content-based, so no content verdict exists to re-verify.
         _remove([journal_path], {})
+    sweep_wals = _list_evidence_files(root, "", WAL_SEGMENT_SUFFIX)
+    if sweep_wals is None:
+        warnings.warn(
+            f"sweep WAL listing under {root.name} unlistable (I/O fault); skipped",
+            UserWarning,
+            stacklevel=2,
+        )
+        sweep_wals = []
+    for seg_path in sweep_wals:
+        if _wal_segment_index(seg_path.name, None) is None:
+            continue
+        uuid = _uuid_from_evidence_name(seg_path.name)
+        if uuid is None:
+            continue
+        if uuid in retain_uuids:
+            retained += 1
+            continue
+        stem = seg_path.name.rpartition(WAL_SEGMENT_INFIX)[0]
+        sidecar_state = _path_state(root / f"{stem}{SIDECAR_SUFFIX}")
+        if sidecar_state == "unreadable":
+            warnings.warn(
+                f"sidecar {stem}{SIDECAR_SUFFIX} is unreadable; WAL segment shielded",
+                UserWarning,
+                stacklevel=2,
+            )
+            retained += 1
+            continue
+        if sidecar_state == "present":
+            continue
+        shield_state = _path_state(reg_dir / f"{uuid}.json")
+        if shield_state == "unreadable":
+            warnings.warn(
+                f"registry {uuid}.json is unreadable; WAL segment shielded",
+                UserWarning,
+                stacklevel=2,
+            )
+            retained += 1
+            continue
+        if shield_state == "present":
+            retained += 1
+            continue
+        _remove([seg_path], {})
     sweep_probes = _list_evidence_files(root, PROBE_FILE_PREFIX, PROBE_FILE_SUFFIX)
     if sweep_probes is None:
         warnings.warn(
@@ -29406,6 +29552,7 @@ def prepare_resume(
                     probe_attribution_out=probe_attribution_now,
                     version_paths_out=barrier_version_paths,
                     ambiguity_pinned_out=ambiguity_pinned_now,
+                    wal_segments=None if routed_committed else wal_segs,
                 )
                 version_held = False
                 if routed_committed and (barrier_volumes or barrier_suppressed_volumes):
