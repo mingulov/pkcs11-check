@@ -8828,17 +8828,22 @@ def _wal_covered_through(
     wal_seq: int,
     journal_seq: int,
     journal_lines: list[str],
-) -> tuple[int, set[int]]:
-    """(coverage end, entry seqs) of the proved WAL prefix (B1 tmp rule).
+) -> tuple[int, dict[int, int]]:
+    """(coverage end, calls by seq) of the proved WAL prefix (B1 tmp rule).
 
     Walks the ordered tail from the mark: foldable and windows-covered
     lines advance contiguity; a seq gap, a corrupt line (M1(d) or future
-    epoch), or a torn middle ends the proved prefix -- a tmp past it
-    holds for adjudication instead of deleting on a partial proof. The
-    entry seqs let callers check content, not just position: a tmp may
-    carry snapshot-only counts (direct calls ride no lines) past an
-    otherwise-covered mark.
+    epoch), a malformed ingest row, or a torn middle ends the proved
+    prefix -- a tmp past it holds for adjudication instead of deleting
+    on a partial proof. The per-seq call counts (1 per entry, row sums
+    per ingest, 0 for metadata) let callers check content, not just
+    position: a tmp may carry snapshot-only counts (direct calls ride
+    no lines) past an otherwise-covered mark.
     """
+    from pkcs11_check.core.call_counters import (  # lazy: call_counters imports this module
+        _parse_flat_rows,
+    )
+
     n = len(_valid_journal_windows(journal_lines)[0])
     # The fold drops windows-covered lines, so walk the ordered stream
     # directly (twin of the loop in _parse_wal_tail with
@@ -8857,7 +8862,7 @@ def _wal_covered_through(
                 break
             ordered.append(parsed)
     end = wal_seq
-    entry_seqs: set[int] = set()
+    calls_by_seq: dict[int, int] = {}
     last_epoch: int | None = None
     for rec in ordered:
         seq = rec["seq"]
@@ -8870,11 +8875,17 @@ def _wal_covered_through(
             break
         if epoch > n or epoch < journal_seq:
             break
-        if rec["kind"] == "entry":
-            entry_seqs.add(seq)
+        kind = rec["kind"]
+        if kind == "entry":
+            calls_by_seq[seq] = 1
+        elif kind == "ingest":
+            parsed = _parse_flat_rows(rec["units"])
+            if len(parsed) != len(rec["units"]):
+                break
+            calls_by_seq[seq] = sum(count for _, _, _, count, _ in parsed)
         last_epoch = epoch
         end = seq + 1
-    return end, entry_seqs
+    return end, calls_by_seq
 
 
 def _wal_seg_paths_quiet(sidecar_path: Path) -> list[Path]:
@@ -16941,7 +16952,7 @@ def _replay_orphan_tmps(
             committed_prog.get("total_calls") if isinstance(committed_prog, dict) else None
         )
         coverage = -1
-        entry_seqs: set[int] = set()
+        calls_by_seq: dict[int, int] = {}
         floor = -1
         base_total = 0
         if (
@@ -16952,7 +16963,7 @@ def _replay_orphan_tmps(
             assert isinstance(wal_mark, int) and isinstance(journal_mark, int)
             assert isinstance(committed_total, int)
             journal_lines, _ = _read_journal_lines_strict(_journal_for_sidecar(sidecar_path), uuid)
-            coverage, entry_seqs = _wal_covered_through(
+            coverage, calls_by_seq = _wal_covered_through(
                 wal_lines, wal_mark, journal_mark, journal_lines
             )
             floor = wal_mark
@@ -16972,7 +16983,7 @@ def _replay_orphan_tmps(
             # proved tail entries carries snapshot-only counts (direct
             # calls ride no lines) and must hold, never delete as debris.
             if tmp_mark <= coverage and tmp_total <= base_total + sum(
-                1 for s in entry_seqs if floor <= s < tmp_mark
+                c for s, c in calls_by_seq.items() if floor <= s < tmp_mark
             ):
                 reports.append({"path": str(tmp), "digest": read_digest, "verdict": "debris"})
             else:
