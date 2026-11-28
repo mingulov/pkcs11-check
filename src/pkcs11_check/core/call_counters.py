@@ -567,9 +567,7 @@ class WalSink(EvidenceSink):
                 self.rotate()
             except (CounterPersistenceError, OSError) as exc:
                 self._poison_seq = poisoned_at
-                raise CounterPersistenceError(
-                    f"WAL rotation failed after poison: {exc}"
-                ) from exc
+                raise CounterPersistenceError(f"WAL rotation failed after poison: {exc}") from exc
 
     def close(self) -> None:
         self._appender.close()
