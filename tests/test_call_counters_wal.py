@@ -1,0 +1,241 @@
+"""Unit tests for the counter WAL writer (WalSink + line encoding)."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from pkcs11_check.core._counters_durability import CounterPersistenceError
+from pkcs11_check.core.call_counters import WalSink
+
+HOSTILE_STRINGS = [
+    'C_Sign"; DROP TABLE x; --',
+    "fn\\with\\backslashes",
+    "ünïcödé-µ",
+    'quote"inside',
+    "tab\there",
+    "brace}{colon:",
+    "0x00001081",
+    "",
+    "A" * 300,
+]
+
+
+def _sink(tmp_path: Path, **kwargs) -> WalSink:
+    return WalSink(directory=tmp_path, stem="wkr-nonce", **kwargs)
+
+
+def test_append_entry_exit_lines_with_seq_and_epoch(tmp_path: Path) -> None:
+    sink = _sink(tmp_path)
+    try:
+        sink.persist("entry", {"module": "m", "bucket": "test", "fn": "C_Sign"}, epoch=0)
+        sink.persist("exit", {"module": "m", "bucket": "test", "fn": "C_Sign", "rv": 0}, epoch=0)
+        assert sink.committed_seq == 1
+    finally:
+        sink.close()
+    lines = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    first, second = (json.loads(line) for line in lines)
+    assert (first["seq"], first["epoch"], first["kind"]) == (0, 0, "entry")
+    assert (second["seq"], second["epoch"], second["kind"]) == (1, 0, "exit")
+    assert second["rv"] == 0
+
+
+def test_direct_line_carries_both_halves(tmp_path: Path) -> None:
+    sink = _sink(tmp_path)
+    try:
+        sink.persist(
+            "direct",
+            {"module": "m", "bucket": "test", "fn": "C_Login", "rv": 0},
+            epoch=3,
+        )
+        assert sink.committed_seq == 0
+    finally:
+        sink.close()
+    (line,) = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
+    rec = json.loads(line)
+    assert rec["kind"] == "direct" and rec["rv"] == 0 and rec["fn"] == "C_Login"
+
+
+def test_encoded_lines_roundtrip_hostile_strings(tmp_path: Path) -> None:
+    sink = _sink(tmp_path)
+    expect: list[dict] = []
+    try:
+        for i, fn in enumerate(HOSTILE_STRINGS):
+            fields = {"module": f"mod/{i}", "bucket": "test", "fn": fn}
+            sink.persist("entry", fields, epoch=0)
+            expect.append({"seq": i, "epoch": 0, "kind": "entry", **fields})
+    finally:
+        sink.close()
+    raw = (tmp_path / "wkr-nonce.wal-0.jsonl").read_bytes()
+    assert b"\r" not in raw
+    lines = raw.decode("utf-8").splitlines()
+    assert len(lines) == len(expect)
+    for line, want in zip(lines, expect):
+        assert json.loads(line) == want
+
+
+def test_rotation_opens_new_segment(tmp_path: Path) -> None:
+    sink = _sink(tmp_path, units_cap=3)
+    try:
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_A"}, epoch=0)
+        assert not sink.rotation_due()
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
+        assert not sink.rotation_due()
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_C"}, epoch=0)
+        assert sink.rotation_due()
+        sink.rotate()
+        assert not sink.rotation_due()
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_D"}, epoch=0)
+        assert sink.committed_seq == 3
+    finally:
+        sink.close()
+    seg0 = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
+    seg1 = (tmp_path / "wkr-nonce.wal-1.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(seg0) == 3 and len(seg1) == 1
+    assert json.loads(seg1[0])["seq"] == 3
+
+
+def test_failed_append_poison_blocks_until_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write = os.write
+    calls = 0
+
+    def partial_then_fail(fd: int, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return real_write(fd, data[:10])
+        if calls == 3:
+            raise OSError(errno.EIO, "injected fault")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", partial_then_fail)
+    sink = _sink(tmp_path)
+    try:
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_A"}, epoch=0)
+        assert sink.committed_seq == 0
+        with pytest.raises(CounterPersistenceError):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
+        with pytest.raises(CounterPersistenceError):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_C"}, epoch=0)
+        sink.note_snapshot(0)
+        with pytest.raises(CounterPersistenceError):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
+        sink.note_snapshot(1)
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_D"}, epoch=0)
+        assert sink.committed_seq == 2
+    finally:
+        sink.close()
+
+
+def test_failed_append_zero_bytes_reuses_seq(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write = os.write
+    calls = 0
+
+    def fail_once(fd: int, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError(errno.EIO, "injected fault")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", fail_once)
+    sink = _sink(tmp_path)
+    try:
+        with pytest.raises(CounterPersistenceError):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_A"}, epoch=0)
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_A"}, epoch=0)
+        assert sink.committed_seq == 0
+    finally:
+        sink.close()
+    (line,) = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(line)["fn"] == "C_A"
+
+
+def test_op_count_pin_one_write_no_reopen_no_dumps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_write, real_open, real_dumps = os.write, os.open, json.dumps
+    counts = {"write": 0, "open": 0, "dumps": 0}
+
+    def counting_write(fd: int, data: bytes) -> int:
+        counts["write"] += 1
+        return real_write(fd, data)
+
+    def counting_open(*args, **kwargs):  # type: ignore[no-untyped-def]
+        counts["open"] += 1
+        return real_open(*args, **kwargs)
+
+    def counting_dumps(*args, **kwargs):  # type: ignore[no-untyped-def]
+        counts["dumps"] += 1
+        return real_dumps(*args, **kwargs)
+
+    sink = _sink(tmp_path)
+    try:
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_Sign"}, epoch=0)
+        monkeypatch.setattr(os, "write", counting_write)
+        monkeypatch.setattr(os, "open", counting_open)
+        monkeypatch.setattr(json, "dumps", counting_dumps)
+        for _ in range(50):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_Sign"}, epoch=0)
+        assert counts == {"write": 50, "open": 0, "dumps": 0}
+    finally:
+        sink.close()
+
+
+def test_bulk_kinds_roundtrip_as_full_lines(tmp_path: Path) -> None:
+    sink = _sink(tmp_path)
+    try:
+        sink.persist(
+            "ingest",
+            {"units": [{"fn": "C_Sign", "calls": 4}], "receipts": [], "consumed": []},
+            epoch=1,
+        )
+        sink.persist("lost", {"parent_uuid": "u" * 32, "probe_seq": 7}, epoch=1)
+        sink.persist("spawn", {"worker_uuid": "v" * 32, "probe_seq": 7, "slot": "s"}, epoch=1)
+    finally:
+        sink.close()
+    lines = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3
+    kinds = [json.loads(line) for line in lines]
+    assert [rec["kind"] for rec in kinds] == ["ingest", "lost", "spawn"]
+    assert [rec["seq"] for rec in kinds] == [0, 1, 2]
+    assert kinds[0]["units"] == [{"fn": "C_Sign", "calls": 4}]
+    assert kinds[1]["probe_seq"] == 7
+
+
+def test_rotate_while_poisoned_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pkcs11_check.core._counters_durability import CounterPersistenceError
+
+    real_write = os.write
+    calls = 0
+
+    def partial_then_fail(fd: int, data: bytes) -> int:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            return real_write(fd, data[:10])
+        if calls == 3:
+            raise OSError(errno.EIO, "injected fault")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", partial_then_fail)
+    sink = _sink(tmp_path)
+    try:
+        sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_A"}, epoch=0)
+        with pytest.raises(CounterPersistenceError):
+            sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
+        with pytest.raises(CounterPersistenceError):
+            sink.rotate()
+        sink.note_snapshot(1)
+        sink.rotate()
+    finally:
+        sink.close()

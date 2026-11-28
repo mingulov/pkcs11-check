@@ -42,6 +42,7 @@ trace in the session either.
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import warnings
 from collections import Counter
@@ -49,7 +50,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock, local
-from typing import Any
+from typing import Any, Protocol
 
 from pkcs11_check.core._counters_durability import (
     COUNTERS_ATTEMPT_ENV,
@@ -71,6 +72,7 @@ from pkcs11_check.core._counters_durability import (
     write_probe_sidecar,
     write_sidecar_atomic,
 )
+from pkcs11_check.core._jsonl_append import AppendError, JsonlAppender
 from pkcs11_check.core.counters_schema import (
     MAX_MECH_ID,
     UNKNOWN_MODULE,
@@ -311,6 +313,175 @@ def _own_birth_token_locked() -> int | None:
     if token is not None:
         _birth_token_cache = (pid, token)
     return token
+
+
+WAL_SEGMENT_UNITS_CAP = 4096
+WAL_SEGMENT_BYTES_CAP = 1 << 20
+
+WAL_FILENAME_INFIX = ".wal-"
+WAL_FILENAME_SUFFIX = ".jsonl"
+
+
+def wal_segment_name(stem: str, index: int) -> str:
+    """Segment file name for a producer ``stem`` and rotation ``index``."""
+    return f"{stem}{WAL_FILENAME_INFIX}{index}{WAL_FILENAME_SUFFIX}"
+
+
+class EvidenceSink(Protocol):
+    """Persistence backend for admitted evidence units.
+
+    ``WalSink`` appends per-unit lines; the snapshot backend keeps
+    today's windowed snapshots. Callers hold ``_lock``; implementations
+    must never lock. ``persist`` raising :class:`CounterPersistenceError`
+    drives the existing rollback/pending machinery unchanged.
+    """
+
+    def persist(
+        self, kind: str, fields: Mapping[str, Any], epoch: int, *, calls: int = 1
+    ) -> None: ...
+    def close(self) -> None: ...
+
+
+_WAL_HOT_KINDS = frozenset({"entry", "exit", "direct"})
+_WAL_RESERVED_FIELDS = frozenset({"seq", "epoch", "kind"})
+
+
+class WalSink(EvidenceSink):
+    """Append-only per-unit WAL segments (fast K-1 path).
+
+    One JSON line per admitted unit; snapshots stay pure checkpoints
+    written by the caller. Rotation at the unit/byte caps. A failed
+    append that wrote partial bytes poisons the tail: further appends
+    raise until :meth:`note_snapshot` records a checkpoint at or past
+    the poisoned seq (zero-byte failures reuse the seq, no poison).
+    """
+
+    def __init__(
+        self,
+        *,
+        directory: Path | str,
+        stem: str,
+        units_cap: int = WAL_SEGMENT_UNITS_CAP,
+        bytes_cap: int = WAL_SEGMENT_BYTES_CAP,
+    ) -> None:
+        self._directory = Path(directory)
+        self._stem = stem
+        self._units_cap = units_cap
+        self._bytes_cap = bytes_cap
+        self._segment_index = 0
+        self._appender = JsonlAppender(self._segment_path(0))
+        self._next_seq = 0
+        self._seg_units = 0
+        self._seg_bytes = 0
+        self._poison_seq: int | None = None
+        self._prefix_cache: dict[tuple[Any, ...], str] = {}
+
+    @property
+    def committed_seq(self) -> int:
+        """Highest contiguously durable seq (-1 when nothing landed)."""
+        return self._next_seq - 1
+
+    @property
+    def coverage_seq(self) -> int:
+        """Seq a snapshot taken now would cover (past any poison)."""
+        if self._poison_seq is not None:
+            return self._poison_seq
+        return self._next_seq - 1
+
+    def persist(self, kind: str, fields: Mapping[str, Any], epoch: int, *, calls: int = 1) -> None:
+        """Append one unit line. ``calls`` is accepted for the protocol."""
+        if self._poison_seq is not None:
+            raise CounterPersistenceError(
+                f"WAL tail poisoned at seq {self._poison_seq}: snapshot required"
+            )
+        line = self._encode(kind, fields, self._next_seq, epoch)
+        try:
+            written = self._appender.append_line(line)
+        except AppendError as exc:
+            if exc.bytes_written > 0:
+                self._poison_seq = self._next_seq
+            raise CounterPersistenceError(f"WAL append failed: {exc}") from exc
+        self._next_seq += 1
+        self._seg_units += 1
+        self._seg_bytes += written
+
+    def rotation_due(self) -> bool:
+        """Whether the current segment reached either rotation cap."""
+        return self._seg_units >= self._units_cap or self._seg_bytes >= self._bytes_cap
+
+    def rotate(self) -> None:
+        """Open the next segment. Refuses while poisoned (snapshot first)."""
+        if self._poison_seq is not None:
+            raise CounterPersistenceError("WAL poisoned: snapshot required before rotation")
+        self._appender.close()
+        self._segment_index += 1
+        self._appender = JsonlAppender(self._segment_path(self._segment_index))
+        self._seg_units = 0
+        self._seg_bytes = 0
+
+    def note_snapshot(self, wal_seq: int) -> None:
+        """Record a checkpoint covering through ``wal_seq``.
+
+        Clears poison at or below the mark and resumes the stream past
+        it: a retried line must take a fresh seq, or the mark would
+        swallow it as covered.
+        """
+        if self._poison_seq is not None and wal_seq >= self._poison_seq:
+            self._poison_seq = None
+            self._next_seq = max(self._next_seq, wal_seq + 1)
+
+    def close(self) -> None:
+        self._appender.close()
+
+    def _segment_path(self, index: int) -> Path:
+        return self._directory / wal_segment_name(self._stem, index)
+
+    def _encode(self, kind: str, fields: Mapping[str, Any], seq: int, epoch: int) -> str:
+        if kind in _WAL_HOT_KINDS:
+            return self._encode_hot(kind, fields, seq, epoch)
+        record: dict[str, Any] = {"seq": seq, "epoch": epoch, "kind": kind}
+        for key, value in fields.items():
+            if key in _WAL_RESERVED_FIELDS:
+                raise ValueError(f"WAL field {key!r} collides with a reserved name")
+            record[key] = value
+        return json.dumps(record)
+
+    def _encode_hot(self, kind: str, fields: Mapping[str, Any], seq: int, epoch: int) -> str:
+        try:
+            module = fields["module"]
+            bucket = fields["bucket"]
+            fn = fields["fn"]
+        except KeyError as exc:
+            raise ValueError(f"WAL {kind} line misses required field: {exc}") from exc
+        has_rv = "rv" in fields
+        if kind == "entry" and has_rv:
+            raise ValueError("WAL entry line must not carry rv")
+        if kind in ("exit", "direct") and not has_rv:
+            raise ValueError(f"WAL {kind} line misses required field: 'rv'")
+        extra = set(fields) - {"module", "bucket", "fn", "mech", "rv"}
+        if extra:
+            raise ValueError(f"WAL {kind} line has unexpected fields: {sorted(extra)}")
+        mech = fields.get("mech")
+        key = (kind, module, bucket, fn, mech)
+        prefix = self._prefix_cache.get(key)
+        if prefix is None:
+            static: dict[str, Any] = {
+                "kind": kind,
+                "module": module,
+                "bucket": bucket,
+                "fn": fn,
+            }
+            if mech is not None:
+                static["mech"] = mech
+            prefix = json.dumps(static)[1:-1]
+            self._prefix_cache[key] = prefix
+        line = f'{{"seq":{seq},"epoch":{epoch},{prefix}'
+        if has_rv:
+            rv = fields["rv"]
+            if type(rv) is not int:
+                raise ValueError(f"WAL {kind} line rv must be int, got {type(rv).__name__}")
+            line += f',"rv":{rv}'
+        return line + "}"
 
 
 def _flush_locked() -> None:
