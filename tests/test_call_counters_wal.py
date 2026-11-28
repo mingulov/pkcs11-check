@@ -45,20 +45,13 @@ def test_append_entry_exit_lines_with_seq_and_epoch(tmp_path: Path) -> None:
     assert second["rv"] == 0
 
 
-def test_direct_line_carries_both_halves(tmp_path: Path) -> None:
+def test_unknown_kind_raises(tmp_path: Path) -> None:
     sink = _sink(tmp_path)
     try:
-        sink.persist(
-            "direct",
-            {"module": "m", "bucket": "test", "fn": "C_Login", "rv": 0},
-            epoch=3,
-        )
-        assert sink.committed_seq == 0
+        with pytest.raises(ValueError, match="unknown WAL kind"):
+            sink.persist("direct", {"module": "m", "bucket": "t", "fn": "C_X"}, epoch=0)
     finally:
         sink.close()
-    (line,) = (tmp_path / "wkr-nonce.wal-0.jsonl").read_text(encoding="utf-8").splitlines()
-    rec = json.loads(line)
-    assert rec["kind"] == "direct" and rec["rv"] == 0 and rec["fn"] == "C_Login"
 
 
 def test_encoded_lines_roundtrip_hostile_strings(tmp_path: Path) -> None:
