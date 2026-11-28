@@ -1943,7 +1943,7 @@ def test_probe_child_flushes_sidecar_on_record_path(
     assert call_counters.registration_info() is None
 
 
-def test_probe_child_sidecar_cadence_follows_k(
+def test_probe_child_sidecar_pinned_to_one_ignores_k(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from pkcs11_check.core import _counters_durability as durability
@@ -1952,11 +1952,11 @@ def test_probe_child_sidecar_cadence_follows_k(
     monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "3")
     call_counters.reset_for_tests()
     call_counters.record_call("C_Login", module="m")
-    call_counters.record_call("C_Login", module="m")
-    assert not sidecar.exists()
+    payload = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert payload["counters"] == [["m", "C_Login", None, 1]]
     call_counters.record_call("C_Login", module="m")
     payload = json.loads(sidecar.read_text(encoding="utf-8"))
-    assert payload["counters"] == [["m", "C_Login", None, 3]]
+    assert payload["counters"] == [["m", "C_Login", None, 2]]
 
 
 def test_probe_child_flush_failure_warns_once_and_continues(
@@ -2026,10 +2026,10 @@ def test_sigkill_mid_probe_run_recovers_flushed_prefix(tmp_path: Path) -> None:
     from pkcs11_check.core import _counters_durability as durability
 
     # fw#73 lost-probe recovery end to end: a real child records 5 units
-    # at K=3 (snapshot lands at 3), is SIGKILLed mid-run, and the
-    # parent-side adoption folds the prefix + heals the (parent, seq)
-    # claim. The unflushed 2-unit tail stays the parent's keyed loss
-    # (covered by the runner's note_lost_probe path, pinned in B).
+    # (K=3 set but pinned to 1, so every mark flushes), is SIGKILLed
+    # mid-run, and the parent-side adoption folds the prefix unhealed
+    # (no parent session heals the claim; a mid-mark kill would strand
+    # at most the single in-flight unit).
     root = tmp_path / "counters"
     root.mkdir()
     parent = "c" * 32
@@ -2071,10 +2071,10 @@ def test_sigkill_mid_probe_run_recovers_flushed_prefix(tmp_path: Path) -> None:
                     )
                 except (OSError, ValueError, KeyError):
                     pass
-            if total == 3:
+            if total == 5:
                 break
             time.sleep(0.1)
-        assert total == 3, "child must flush its 3-unit prefix before the kill"
+        assert total == 5, "child must flush all 5 units before the kill"
         proc.kill()
         proc.wait(timeout=30)
         # The launcher may split PIDs (a Windows venv shim runs the
@@ -2134,10 +2134,9 @@ def test_sigkill_mid_probe_run_recovers_flushed_prefix(tmp_path: Path) -> None:
                     pytest.skip(f"writer pid {writer_pid} recycled before adoption")
             raise
         assert merged is not None
-        assert merged["total_calls"] == 3
+        assert merged["total_calls"] == 5
         assert claimed == [{"worker_uuid": payload["worker_uuid"], "probe_seq": 0}]
-        # Prefix evidence folds but never heals: the 2-unit tail stays
-        # the parent's keyed loss (codex RC4-R1-1).
+        # Prefix evidence folds but never heals (codex RC4-R1-1).
         assert payload["finalized"] is False
         assert recovered == []
         assert consumed == [slot]

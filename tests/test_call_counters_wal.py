@@ -1199,3 +1199,312 @@ class TestWalSinkCheckpoint:
             assert sink.committed_seq == 1
         finally:
             sink.close()
+
+
+@pytest.fixture
+def wal_engaged(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    from pkcs11_check.core import _counters_durability as durability
+    from pkcs11_check.core import call_counters
+
+    call_counters.reset_for_tests()
+    root = tmp_path / "counters"
+    monkeypatch.setenv(durability.COUNTERS_DIR_ENV, str(root))
+    monkeypatch.setenv(durability.COUNTERS_UNIT_ENV, "a.py")
+    monkeypatch.setenv(durability.COUNTERS_ATTEMPT_ENV, "0")
+    monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "unit")
+    monkeypatch.setenv(call_counters.RUN_ID_ENV, "R1")
+    yield root
+    call_counters.reset_for_tests()
+    monkeypatch.undo()
+
+
+def _wal_sidecar() -> dict:
+    from pkcs11_check.core import call_counters
+
+    info = call_counters.registration_info()
+    assert info is not None
+    path = Path(info["sidecar_path"])
+    assert path.exists()
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _wal_seg_lines(stem_index: int = 0) -> list[dict]:
+    from pkcs11_check.core import call_counters
+
+    info = call_counters.registration_info()
+    assert info is not None
+    sidecar = Path(info["sidecar_path"])
+    stem = sidecar.name[: -len(".partial.json")]
+    seg = sidecar.parent / f"{stem}.wal-{stem_index}.jsonl"
+    assert seg.exists()
+    return [json.loads(line) for line in seg.read_text(encoding="utf-8").splitlines()]
+
+
+def _wal_seg_exists(stem_index: int) -> bool:
+    from pkcs11_check.core import call_counters
+
+    info = call_counters.registration_info()
+    assert info is not None
+    sidecar = Path(info["sidecar_path"])
+    stem = sidecar.name[: -len(".partial.json")]
+    return (sidecar.parent / f"{stem}.wal-{stem_index}.jsonl").exists()
+
+
+class TestWalLiveLifecycle:
+    """Registration, roles, marks, rotation, and fork (H1/D1/M6)."""
+
+    def test_registration_writes_zero_snapshot_with_marks(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        snap = _wal_sidecar()
+        assert snap["in_progress"] == {"total_calls": 0, "by_module": {}}
+        assert snap["journal_seq"] == 0
+        assert snap["wal_seq"] == 0
+        assert snap["wal_epoch"] == 0
+        assert _wal_seg_exists(0)
+
+    @pytest.mark.parametrize("role", ["unit", "retry", "confirmation"])
+    def test_worker_roles_journal_lines_not_snapshots(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch, role: str
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, role)
+        call_counters.reset_for_tests()
+        call_counters.record_call("C_Login", module="m")
+        call_counters.record_return("C_Login", 0, module="m")
+        lines = _wal_seg_lines(0)
+        assert [(ln["seq"], ln["kind"]) for ln in lines] == [(0, "entry"), (1, "exit")]
+        assert lines[1]["rv"] == 0
+        snap = _wal_sidecar()
+        assert snap["wal_seq"] == 0
+        assert snap["in_progress"]["total_calls"] == 0
+
+    def test_entry_exit_carry_full_fields(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        with call_counters.counted_bucket("test"):
+            call_counters.record_call("C_Encrypt", module="m", mech=0x1081)
+            call_counters.record_return("C_Encrypt", 0, module="m", mech=0x1081)
+        entry, exit = _wal_seg_lines(0)
+        assert (entry["module"], entry["bucket"], entry["fn"], entry["mech"]) == (
+            "m",
+            "test",
+            "C_Encrypt",
+            0x1081,
+        )
+        assert "rv" not in entry
+        assert (exit["rv"], exit["mech"]) == (0, 0x1081)
+
+    def test_worker_ignores_k(self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "20")
+        call_counters.reset_for_tests()
+        for _ in range(3):
+            call_counters.record_call("C_Login", module="m")
+        assert len(_wal_seg_lines(0)) == 3
+        assert _wal_sidecar()["wal_seq"] == 0
+
+    def test_preflight_snapshot_window_no_wal(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
+        call_counters.record_call("C_Login", module="m")
+        snap = _wal_sidecar()
+        assert snap["in_progress"]["total_calls"] == 1
+        assert "wal_seq" not in snap
+        assert not _wal_seg_exists(0)
+
+    def test_preflight_k3_window(self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "3")
+        call_counters.reset_for_tests()
+        call_counters.record_call("C_Login", module="m")
+        call_counters.record_call("C_Login", module="m")
+        assert _wal_sidecar()["in_progress"]["total_calls"] == 0
+        call_counters.record_call("C_Login", module="m")
+        assert _wal_sidecar()["in_progress"]["total_calls"] == 3
+
+    def test_probe_child_pin_one_ignores_k(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core import call_counters
+
+        call_counters.reset_for_tests()
+        slot = tmp_path / "probe-sidecar.json"
+        monkeypatch.delenv(durability.COUNTERS_DIR_ENV, raising=False)
+        monkeypatch.setenv(durability.PROBE_SIDECAR_ENV, str(slot))
+        monkeypatch.setenv(durability.PROBE_SEQ_ENV, "0")
+        monkeypatch.setenv(durability.PROBE_PARENT_ENV, "p" * 32)
+        monkeypatch.setenv(durability.PROBE_RUN_ENV, "R1")
+        monkeypatch.setenv(durability.PROBE_UNIT_ENV, "a.py")
+        monkeypatch.setenv(durability.PROBE_ATTEMPT_ENV, "0")
+        monkeypatch.setenv(durability.PROBE_ROLE_ENV, "unit")
+        monkeypatch.setenv(durability.PROBE_ISOLATION_ENV, "file")
+        monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "100")
+        call_counters.reset_for_tests()
+        try:
+            call_counters.record_call("C_Login", module="m")
+            assert slot.exists()
+            payload = json.loads(slot.read_text(encoding="utf-8"))
+            assert payload["counters"] == [["m", "C_Login", None, 1]]
+            assert call_counters.registration_info() is None
+        finally:
+            call_counters.reset_for_tests()
+            monkeypatch.undo()
+
+    def test_rotation_checkpoints_and_clears(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        monkeypatch.setattr(call_counters, "WAL_SEGMENT_UNITS_CAP", 2)
+        call_counters.reset_for_tests()
+        for _ in range(2):
+            call_counters.record_call("C_Login", module="m")
+        assert not _wal_seg_exists(0)
+        assert len(_wal_seg_lines(1)) == 0
+        snap = _wal_sidecar()
+        assert snap["wal_seq"] == 2
+        assert snap["in_progress"]["total_calls"] == 2
+        call_counters.record_call("C_Login", module="m")
+        assert len(_wal_seg_lines(1)) == 1
+        call_counters.record_call("C_Login", module="m")
+        assert not _wal_seg_exists(1)
+        assert len(_wal_seg_lines(2)) == 0
+        snap = _wal_sidecar()
+        assert snap["wal_seq"] == 4
+        assert snap["in_progress"]["total_calls"] == 4
+
+    def test_fork_reregisters_fresh_lineage(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.publish_test_window("test_a")
+        call_counters.record_call("C_Login", module="m")
+        call_counters.note_probe_spawned(probe_seq=0, slot="s", pid=os.getpid())
+        call_counters.note_lost_probe()
+        old_info = call_counters.registration_info()
+        assert old_info is not None
+        real_getpid = os.getpid
+        monkeypatch.setattr(os, "getpid", lambda: real_getpid() + 100000)
+        try:
+            call_counters.record_call("C_Login", module="m")
+            new_info = call_counters.registration_info()
+            assert new_info is not None
+            assert new_info["sidecar_path"] != old_info["sidecar_path"]
+            assert _wal_seg_exists(0)
+            snap = _wal_sidecar()
+            assert snap["in_progress"]["total_calls"] == 0
+            assert snap["journal_seq"] == 0
+            assert snap["wal_seq"] == 0
+            assert "spawned_children" not in snap
+            assert snap["probes_lost"] == 0
+            assert len(_wal_seg_lines(0)) == 1
+        finally:
+            monkeypatch.undo()
+            call_counters.reset_for_tests()
+
+
+class TestWalRareOps:
+    """Ingest, loss, spawn, and direct admissions on WAL roles."""
+
+    def test_ingest_emits_ingest_then_lost(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        applied = call_counters.ingest_child_evidence(
+            [["m", "C_Sign", 0, 2, None]],
+            1,
+            [{"worker_uuid": "c" * 32, "probe_seq": 4}],
+            bucket="test",
+            lost_keys=[{"parent_uuid": "e" * 32, "probe_seq": 6}],
+            source=("f" * 32, 7),
+            consumed_probe=("d" * 32, 5),
+        )
+        assert applied is True
+        lines = _wal_seg_lines(0)
+        assert [ln["kind"] for ln in lines] == ["ingest", "lost"]
+        ingest, lost = lines
+        assert ingest["units"] == [["m", "C_Sign", 0, 2, None]]
+        assert ingest["receipts"] == [{"worker_uuid": "c" * 32, "probe_seq": 4}]
+        assert ingest["consumed"] == [{"worker_uuid": "d" * 32, "probe_seq": 5}]
+        assert lost["keys"] == [{"parent_uuid": "e" * 32, "probe_seq": 6}]
+        assert lost["unkeyed"] == 0
+
+    def test_ingest_repeat_source_emits_nothing(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        kwargs: dict = {
+            "bucket": "test",
+            "source": ("f" * 32, 7),
+        }
+        assert call_counters.ingest_child_evidence([["m", "C_Sign", 0, 1, None]], **kwargs) is True
+        assert call_counters.ingest_child_evidence([["m", "C_Sign", 0, 1, None]], **kwargs) is False
+        assert len(_wal_seg_lines(0)) == 1
+
+    def test_note_lost_keyed_and_unkeyed(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        call_counters.note_lost_probe(parent_uuid="e" * 32, probe_seq=6)
+        call_counters.note_lost_probe()
+        keyed, unkeyed = _wal_seg_lines(0)
+        assert keyed["keys"] == [{"parent_uuid": "e" * 32, "probe_seq": 6}]
+        assert keyed["unkeyed"] == 0
+        assert unkeyed["keys"] == [] and unkeyed["unkeyed"] == 1
+
+    def test_add_lost_probes_line(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        call_counters.add_lost_probes(3)
+        (line,) = _wal_seg_lines(0)
+        assert line["kind"] == "lost"
+        assert line["keys"] == [] and line["unkeyed"] == 3
+
+    def test_ingest_malformed_floor_lands_as_lost_line(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        call_counters.ingest_child_evidence(
+            [], 0, [], lost_keys=[{"bogus": 1}], source=("b" * 32, 0)
+        )
+        assert call_counters.probes_lost() == 1
+        (line,) = _wal_seg_lines(0)
+        assert line["kind"] == "lost"
+        assert line["keys"] == [] and line["unkeyed"] == 1
+
+    def test_spawn_line_no_forced_snapshot(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        call_counters.note_probe_spawned(probe_seq=4, slot="s", pid=4242)
+        (line,) = _wal_seg_lines(0)
+        assert line["kind"] == "spawn"
+        assert line["probe_seq"] == 4 and line["slot"] == "s" and line["pid"] == 4242
+        assert _wal_sidecar()["wal_seq"] == 0
+
+    def test_direct_forces_snapshot_no_lines(self, wal_engaged: Path) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        call_counters.record_direct_call("C_Login", 0, module="m")
+        assert _wal_seg_lines(0) == []
+        snap = _wal_sidecar()
+        assert snap["in_progress"]["total_calls"] == 1
+        assert snap["wal_seq"] == 0
