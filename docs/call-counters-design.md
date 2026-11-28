@@ -622,7 +622,9 @@ identity and a fresh journal).
 Worker roles (`unit`, `retry`, `confirmation`) journal one line per
 unit -- call entries and returns, child-evidence ingests, loss notes,
 and spawn records -- and treat snapshots as pure checkpoints carrying
-the `wal_seq`/`wal_epoch` marks. Segments rotate at 4096 units or 1
+the `wal_seq` mark. Epoch arms key on the snapshot's `journal_seq`
+mark and the valid window count, so a kill at a test boundary folds
+each side's evidence exactly once. Segments rotate at 4096 units or 1
 MiB; each rotation checkpoints and deletes fully covered segments
 (failed deletes stay non-fatal). Direct calls, counted post-hoc after
 the provider already ran, ride the snapshot only: each one forces a
