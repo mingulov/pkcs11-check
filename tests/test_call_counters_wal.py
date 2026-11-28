@@ -5,6 +5,9 @@ from __future__ import annotations
 import errno
 import json
 import os
+import subprocess
+import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -829,3 +832,270 @@ class TestWalHalvesMerge:
         fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
         assert fn["by_rv"]["0"]["count"] == 1
         assert "by_mechanism" not in fn
+
+
+_WAL_UUID = "d" * 31 + "0"
+
+
+def _wal_sidecar_path(root: Path, uuid: str = _WAL_UUID) -> Path:
+    return root / f"{uuid}-nonce1.partial.json"
+
+
+class TestWalSegmentFiles:
+    """Segment enumeration, strict read, and family membership."""
+
+    def test_enumerator_lists_sorted_segments(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _wal_sidecar_path(tmp_path)
+        (tmp_path / f"{_WAL_UUID}-nonce1.wal-2.jsonl").write_text("a\n", encoding="utf-8")
+        (tmp_path / f"{_WAL_UUID}-nonce1.wal-0.jsonl").write_text("b\n", encoding="utf-8")
+        (tmp_path / f"{_WAL_UUID}-nonce1.wal-abc.jsonl").write_text("x\n", encoding="utf-8")
+        (tmp_path / "foreign.jsonl").write_text("y\n", encoding="utf-8")
+        found = durability._wal_segments_for_sidecar(sidecar, _WAL_UUID)
+        assert [(index, path.name) for index, path in found] == [
+            (0, f"{_WAL_UUID}-nonce1.wal-0.jsonl"),
+            (2, f"{_WAL_UUID}-nonce1.wal-2.jsonl"),
+        ]
+
+    def test_enumerator_missing_dir_empty(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = tmp_path / "gone" / "x.partial.json"
+        assert durability._wal_segments_for_sidecar(sidecar, _WAL_UUID) == []
+
+    def test_enumerator_scan_fault_defers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        def _raise(*args: object, **kwargs: object) -> object:
+            raise OSError("EACCES")
+
+        monkeypatch.setattr(os, "scandir", _raise)
+        with pytest.raises(durability._DeferProducerError):
+            durability._wal_segments_for_sidecar(_wal_sidecar_path(tmp_path), _WAL_UUID)
+
+    def test_strict_read_returns_lines_and_binds_digests(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        seg = tmp_path / "s.wal-0.jsonl"
+        seg.write_text(_entry(0, 0) + "\n\n" + _entry(1, 0) + "\n", encoding="utf-8")
+        digests: dict[str, str] = {}
+        got = durability._read_wal_segments_strict([(0, seg)], _WAL_UUID, digests)
+        assert len(got) == 1 and got[0][0] == 0
+        assert len(got[0][1]) == 2
+        assert str(seg) in digests
+
+    def test_strict_read_vanished_segment_skipped(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        seg = tmp_path / "s.wal-1.jsonl"
+        got = durability._read_wal_segments_strict([(1, seg)], _WAL_UUID, None)
+        assert got == []
+
+    def test_strict_read_persistent_fault_defers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        seg = tmp_path / "s.wal-0.jsonl"
+        seg.write_text("x\n", encoding="utf-8")
+
+        def _raise(self: object) -> object:
+            raise OSError("EIO")
+
+        monkeypatch.setattr(Path, "read_bytes", _raise)
+        with pytest.raises(durability._DeferProducerError):
+            durability._read_wal_segments_strict([(0, seg)], _WAL_UUID, None)
+
+    def test_producer_files_include_segments(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _wal_sidecar_path(tmp_path)
+        seg = tmp_path / f"{_WAL_UUID}-nonce1.wal-0.jsonl"
+        seg.write_text("x\n", encoding="utf-8")
+        content = {"worker_uuid": _WAL_UUID, "sidecar": str(sidecar)}
+        files = durability._producer_files(content, tmp_path / "r.json")
+        assert seg in files
+
+    def test_producer_files_without_segments_legacy(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _wal_sidecar_path(tmp_path)
+        content = {"worker_uuid": _WAL_UUID, "sidecar": str(sidecar)}
+        files = durability._producer_files(content, tmp_path / "r.json")
+        assert len(files) == 3
+
+    def test_gap_none_sidecar_voices_wal(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        gap = durability._gap_for_producer(None, [], set(), "u", wal_segs=[(0, ["x"])])
+        assert gap.conflict is True
+        assert gap.block is None
+
+
+class TestWalGapExtras:
+    """WAL metadata merges into the working sidecar (fail-closed)."""
+
+    def _merge(self, sidecar: dict, **extras: object) -> bool:
+        from pkcs11_check.core import _counters_durability as durability
+
+        params: dict = {"loss_keys": [], "unkeyed_lost": 0, "spawned": [], "consumed": []}
+        params.update(extras)
+        return durability._merge_wal_gap_extras(sidecar, **params)
+
+    def test_clean_merge(self) -> None:
+        sidecar: dict = {}
+        conflict = self._merge(
+            sidecar,
+            loss_keys=[{"parent_uuid": "e" * 32, "probe_seq": 1}],
+            unkeyed_lost=2,
+            spawned=[{"probe_seq": 3, "slot": "s", "pid": 99}],
+            consumed=[{"worker_uuid": "f" * 32, "probe_seq": 4}],
+        )
+        assert conflict is False
+        assert sidecar["lost_keys"] == [{"parent_uuid": "e" * 32, "probe_seq": 1}]
+        assert sidecar["probes_lost"] == 2
+        assert sidecar["spawned_children"] == [{"probe_seq": 3, "slot": "s", "pid": 99}]
+        assert sidecar["consumed_probes"] == [{"worker_uuid": "f" * 32, "probe_seq": 4}]
+
+    def test_adds_to_existing(self) -> None:
+        sidecar: dict = {
+            "lost_keys": [{"parent_uuid": "a" * 32, "probe_seq": 0}],
+            "probes_lost": 5,
+            "spawned_children": [{"probe_seq": 0, "slot": "o", "pid": 1}],
+            "consumed_probes": [{"worker_uuid": "b" * 32, "probe_seq": 0}],
+        }
+        conflict = self._merge(
+            sidecar,
+            loss_keys=[{"parent_uuid": "e" * 32, "probe_seq": 1}],
+            unkeyed_lost=2,
+            spawned=[{"probe_seq": 3, "slot": "s", "pid": 99}],
+            consumed=[{"worker_uuid": "f" * 32, "probe_seq": 4}],
+        )
+        assert conflict is False
+        assert len(sidecar["lost_keys"]) == 2
+        assert sidecar["probes_lost"] == 7
+        assert len(sidecar["spawned_children"]) == 2
+        assert len(sidecar["consumed_probes"]) == 2
+
+    def test_garbage_lost_keys_silently_replaced(self) -> None:
+        sidecar: dict = {"lost_keys": {"bogus": True}}
+        conflict = self._merge(sidecar, loss_keys=[{"parent_uuid": "e" * 32, "probe_seq": 1}])
+        assert conflict is False
+        assert sidecar["lost_keys"] == [{"parent_uuid": "e" * 32, "probe_seq": 1}]
+
+    def test_garbage_scalar_replaced_with_conflict(self) -> None:
+        for garbage in ("x", None, [1]):
+            sidecar: dict = {"probes_lost": garbage}
+            conflict = self._merge(sidecar, unkeyed_lost=3)
+            assert conflict is True
+            assert sidecar["probes_lost"] == 3
+
+    def test_garbage_spawned_skipped_with_conflict(self) -> None:
+        sidecar: dict = {"spawned_children": {"bogus": True}}
+        conflict = self._merge(sidecar, spawned=[{"probe_seq": 3, "slot": "s", "pid": 99}])
+        assert conflict is True
+        assert sidecar["spawned_children"] == {"bogus": True}
+
+    def test_garbage_consumed_replaced_with_conflict(self) -> None:
+        sidecar: dict = {"consumed_probes": 42}
+        conflict = self._merge(sidecar, consumed=[{"worker_uuid": "f" * 32, "probe_seq": 4}])
+        assert conflict is True
+        assert sidecar["consumed_probes"] == [{"worker_uuid": "f" * 32, "probe_seq": 4}]
+
+    def test_empty_extras_touch_nothing(self) -> None:
+        sidecar: dict = {"probes_lost": 5}
+        conflict = self._merge(sidecar)
+        assert conflict is False
+        assert sidecar == {"probes_lost": 5}
+
+
+def _plant_wal_producer(root: Path, uuid: str, lines: list[str]) -> dict[str, Path]:
+    """Plant registry + sidecar + one WAL segment for a dead producer."""
+    from pkcs11_check.core import _counters_durability as durability
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pid = proc.pid
+    birth = durability.birth_token_for_pid(pid)
+    proc.wait(timeout=30)
+    reg_dir = root / "registrations"
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    sidecar = root / f"{uuid}-nonce1.partial.json"
+    content = {
+        "worker_uuid": uuid,
+        "run_id": "R1",
+        "unit": "a.py",
+        "attempt": 0,
+        "pid": pid,
+        "role": "unit",
+        "timestamp": 1234.5,
+        "sidecar": str(sidecar),
+        "birth_token": birth if birth is not None else 0,
+        "isolation": "file",
+    }
+    registry = reg_dir / f"{uuid}.json"
+    registry.write_text(json.dumps(content), encoding="utf-8")
+    sidecar.write_text(
+        json.dumps(
+            {
+                "worker_uuid": uuid,
+                "run_id": "R1",
+                "unit": "a.py",
+                "attempt": 0,
+                "pid": pid,
+                "in_progress": {"total_calls": 0, "by_module": {}},
+                "receipts": [],
+                "wal_seq": 0,
+                "wal_epoch": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    seg = root / f"{uuid}-nonce1.wal-0.jsonl"
+    seg.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    return {"registry": registry, "sidecar": sidecar, "seg": seg}
+
+
+def test_dead_producer_collects_wal_tail(tmp_path: Path) -> None:
+    """End to end: a dead producer's WAL tail lands in its partial."""
+    from pkcs11_check.core import _counters_durability as durability
+
+    root = tmp_path / "counters"
+    root.mkdir()
+    lines = [
+        _entry(0, 0),
+        _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+    ]
+    planted = _plant_wal_producer(root, _WAL_UUID, lines)
+    content = json.loads(Path(planted["registry"]).read_text(encoding="utf-8"))
+    if durability.verify_producer(content) != "dead":
+        pytest.skip(f"planted pid {content.get('pid')} recycled before the pass")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        records, _consumed, _skipped, _tmps, _checkpoint, _block, _held = (
+            durability._collect_dead_producer(
+                content,
+                set(),
+                _WAL_UUID,
+                "ok",
+                root=root,
+                census=durability._OwnerCensus(frozenset({_WAL_UUID}), {}, False),
+                claims={},
+            )
+        )
+    partials = [
+        record
+        for record in records
+        if record.get("$report_type") == "CallCountersPartial"
+        and record.get("worker_uuid") == _WAL_UUID
+    ]
+    assert len(partials) == 1
+    assert partials[0]["total_calls"] == 1
+    fn = partials[0]["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+    assert fn["by_rv"]["0"]["count"] == 1

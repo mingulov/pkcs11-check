@@ -8204,7 +8204,7 @@ def _parse_wal_tail(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Validate WAL segments to (foldable tail lines, conflict) (M1).
 
-    One stream, contiguous by seq from ``wal_seq + 1`` across segments
+    One stream, contiguous by seq from ``wal_seq`` across segments
     in filename-index order; epoch non-decreasing; lines below the mark
     or below the journal epoch are already covered (snapshot, windows)
     and skip silently; everything else suspicious conflicts while valid
@@ -8607,7 +8607,7 @@ def _gap_for_producer(
     """
     receipts: list[dict[str, Any]] = []
     if sidecar is None:
-        if not journal_lines:
+        if not journal_lines and not wal_segs:
             return _empty_gap([], False)
         return _empty_gap([], True)
     if not isinstance(sidecar, dict):
@@ -8692,6 +8692,183 @@ def _journal_for_sidecar(sidecar_path: Path) -> Path:
     else:
         stem = sidecar_path.name
     return sidecar_path.with_name(stem + JOURNAL_SUFFIX)
+
+
+WAL_SEGMENT_INFIX = ".wal-"
+WAL_SEGMENT_SUFFIX = ".jsonl"
+
+_WAL_ABSENT: Any = object()
+
+
+def _wal_segment_index(name: str, stem: str | None) -> int | None:
+    """Segment index for a WAL filename, else None (never raises).
+
+    With ``stem`` the name must be exactly
+    ``{stem}.wal-<digits>.jsonl`` (the enumerator's view); with None
+    any stem matches (the consume classifier's view).
+    """
+    if not name.endswith(WAL_SEGMENT_SUFFIX):
+        return None
+    core = name[: -len(WAL_SEGMENT_SUFFIX)]
+    if stem is not None:
+        prefix = stem + WAL_SEGMENT_INFIX
+        if not core.startswith(prefix):
+            return None
+        digits = core[len(prefix) :]
+    else:
+        head, sep, digits = core.rpartition(WAL_SEGMENT_INFIX)
+        if not sep or not head:
+            return None
+    if not digits or not digits.isascii() or not digits.isdigit():
+        return None
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def _wal_segments_for_sidecar(sidecar_path: Path, uuid: str) -> list[tuple[int, Path]]:
+    """List ``(index, path)`` WAL segments beside a sidecar, index-sorted.
+
+    Literal name matching (never glob: hostile stems must not widen
+    the scan); foreign spellings pass through silently like
+    garbage-named sidecars. A missing directory reads as no segments
+    (most producers never rotate); a proven-persistent listing fault
+    defers the producer (hidden evidence must never publish through).
+    """
+    name = sidecar_path.name
+    stem = name[: -len(SIDECAR_SUFFIX)] if name.endswith(SIDECAR_SUFFIX) else name
+    directory = sidecar_path.parent
+    attempts = 0
+    while True:
+        try:
+            with os.scandir(directory) as entries:
+                found = [
+                    (index, Path(entry.path))
+                    for entry in entries
+                    if (index := _wal_segment_index(entry.name, stem)) is not None
+                ]
+        except FileNotFoundError:
+            return []
+        except NotADirectoryError:
+            return []
+        except OSError:
+            attempts += 1
+            if attempts >= 3:
+                raise _DeferProducerError(uuid, None, source=str(directory)) from None
+            time.sleep(0.001)
+            continue
+        except ValueError:
+            return []
+        found.sort(key=lambda item: item[0])
+        return found
+
+
+def _wal_seg_paths_quiet(sidecar_path: Path) -> list[Path]:
+    """WAL segment paths beside a sidecar; [] on any fault (never raises).
+
+    For consume/retain/veto lists, which must never fail their caller:
+    the read path already deferred before any consume, so a fault here
+    only strands segments for a later sweep (their counts published).
+    """
+    try:
+        return [path for _, path in _wal_segments_for_sidecar(sidecar_path, "")]
+    except (OSError, ValueError, _DeferProducerError):
+        return []
+
+
+def _read_wal_segments_strict(
+    seg_paths: list[tuple[int, Path]], uuid: str, digests: dict[str, str] | None
+) -> list[tuple[int, list[str]]]:
+    """Read WAL segments to ``(index, lines)`` plus digest binds (#88R27-3).
+
+    Same contract as :func:`_read_journal_lines_strict` per segment: a
+    listed-then-vanished segment drops its index (a non-tail hole
+    conflicts at parse; a vanished tail reads as a rotation that never
+    landed, like a deleted journal); only a proven-persistent read
+    fault defers the producer.
+    """
+    out: list[tuple[int, list[str]]] = []
+    for index, seg_path in seg_paths:
+        attempts = 0
+        while True:
+            try:
+                data = seg_path.read_bytes()
+            except FileNotFoundError:
+                break
+            except OSError:
+                attempts += 1
+                if attempts >= 3:
+                    raise _DeferProducerError(uuid, None, source=seg_path.name) from None
+                time.sleep(0.001)
+                continue
+            except ValueError:
+                break
+            text = data.decode("utf-8", errors="replace")
+            out.append((index, [line for line in text.splitlines() if line.strip()]))
+            if digests is not None:
+                digests.setdefault(str(seg_path), hashlib.sha256(data).hexdigest())
+            break
+    return out
+
+
+def _merge_wal_gap_extras(
+    sidecar: dict[str, Any],
+    *,
+    loss_keys: list[dict[str, str]],
+    unkeyed_lost: int,
+    spawned: list[dict[str, Any]],
+    consumed: list[dict[str, Any]],
+) -> bool:
+    """Merge WAL metadata channels into the working sidecar; True when conflicted.
+
+    Downstream readers (loss remainder, spawn deferral, orphan adoption)
+    then see one coherent snapshot covering the mark and the tail. Empty
+    channels touch nothing; garbage fields fail closed per channel: lost
+    keys replace silently (a non-list field already reads absent, #88R42-6);
+    the loss scalar and consumed probes replace and conflict (the conflict
+    is the voice); spawn records skip and conflict (the garbage already
+    defers, so the replacement would lift a fail-closed hold).
+    """
+    conflict = False
+    if loss_keys:
+        existing = sidecar.get("lost_keys", _WAL_ABSENT)
+        if existing is _WAL_ABSENT:
+            sidecar["lost_keys"] = list(loss_keys)
+        elif isinstance(existing, (list, tuple)):
+            sidecar["lost_keys"] = [*existing, *loss_keys]
+        else:
+            # A non-list field reads absent for extraction (#88R42-6),
+            # silently: it granted nothing, so the WAL keys replace it.
+            sidecar["lost_keys"] = list(loss_keys)
+    if unkeyed_lost:
+        existing = sidecar.get("probes_lost", _WAL_ABSENT)
+        if existing is _WAL_ABSENT:
+            sidecar["probes_lost"] = unkeyed_lost
+        elif _is_nonneg_int(existing):
+            assert isinstance(existing, int)
+            sidecar["probes_lost"] = existing + unkeyed_lost
+        else:
+            sidecar["probes_lost"] = unkeyed_lost
+            conflict = True
+    if spawned:
+        existing = sidecar.get("spawned_children", _WAL_ABSENT)
+        if existing is _WAL_ABSENT:
+            sidecar["spawned_children"] = list(spawned)
+        elif isinstance(existing, (list, tuple)):
+            sidecar["spawned_children"] = [*existing, *spawned]
+        else:
+            conflict = True
+    if consumed:
+        existing = sidecar.get("consumed_probes", _WAL_ABSENT)
+        if existing is _WAL_ABSENT:
+            sidecar["consumed_probes"] = list(consumed)
+        elif isinstance(existing, (list, tuple)):
+            sidecar["consumed_probes"] = [*existing, *consumed]
+        else:
+            sidecar["consumed_probes"] = list(consumed)
+            conflict = True
+    return conflict
 
 
 def _usable_sidecar_field(raw: str) -> Path | None:
@@ -9785,13 +9962,13 @@ def _consume_producer_files(
     barrier reports them so application keeps the staging that
     authorizes their retry instead of discarding it (#88R10-4c).
 
-    Family rule (#88R30-3, dynamics #88R32): journals, ghosts, and
-    proved-absent paths consume first; whenever one holds, its whole
-    parent family pins (registry + sidecar + journal) and the
-    remaining members skip. Journals are discovered via their sidecar,
-    so consuming verified parents while holding their journal orphans
-    the hold: the next pass never re-adjudicates it and the sweep
-    deletes it as debris. Ghosts pin for the staging-context route
+    Family rule (#88R30-3, dynamics #88R32): journals, WAL segments,
+    ghosts, and proved-absent paths consume first; whenever one holds,
+    its whole parent family pins (registry + sidecar + journal + WAL
+    segments) and the remaining members skip. Journals and WAL segments
+    are discovered via their sidecar, so consuming verified parents
+    while holding one orphans the hold: the next pass never
+    re-adjudicates it and the sweep deletes it as debris. Ghosts pin for the staging-context route
     instead: a ghost whose verified siblings are removed loses the
     digested staging its hold re-derives from, and the next retry
     consumes it as legacy (#88R31-1). Proved-absent holds pin for the
@@ -9828,7 +10005,12 @@ def _consume_producer_files(
 
     def _first_group(path: Path) -> bool:
         key = str(path)
-        return path.name.endswith(JOURNAL_SUFFIX) or key in ghost_paths or key in proved_paths
+        return (
+            path.name.endswith(JOURNAL_SUFFIX)
+            or _wal_segment_index(path.name, None) is not None
+            or key in ghost_paths
+            or key in proved_paths
+        )
 
     ordered = sorted(paths, key=lambda path: not _first_group(path))
     pinned: dict[str, str] = {}
@@ -9839,16 +10021,17 @@ def _consume_producer_files(
         if veto_only:
             return
         held_key = str(held_path)
-        if (
-            held_path.name.endswith(JOURNAL_SUFFIX)
-            or held_key in ghost_paths
-            or held_key in proved_paths
-        ):
+        held_journal = held_path.name.endswith(JOURNAL_SUFFIX)
+        held_wal = _wal_segment_index(held_path.name, None) is not None
+        if held_journal or held_wal or held_key in ghost_paths or held_key in proved_paths:
             holder = _held_owner_uuid(held_key)
             if holder is not None:
-                reason = (
-                    "held journal" if held_path.name.endswith(JOURNAL_SUFFIX) else "unstaged file"
-                )
+                if held_journal:
+                    reason = "held journal"
+                elif held_wal:
+                    reason = "held wal segment"
+                else:
+                    reason = "unstaged file"
                 pinned.setdefault(holder, reason)
 
     for path in ordered:
@@ -10020,6 +10203,7 @@ def _producer_files(registry: dict[str, Any], registry_path: Path) -> list[Path]
     if sidecar is not None:
         files.append(sidecar)
         files.append(_journal_for_sidecar(sidecar))
+        files.extend(_wal_seg_paths_quiet(sidecar))
     return files
 
 
@@ -10792,6 +10976,9 @@ def collect_unit(
             if journal_digest is not None:
                 # Bind the adjudicated bytes (#88R27-3).
                 read_digests.setdefault(str(journal_path), journal_digest)
+            wal_segs = _read_wal_segments_strict(
+                _wal_segments_for_sidecar(sidecar_path, uuid), uuid, read_digests
+            )
             # Post-replay, before the committed/dead split (#88R39-6c):
             # a counters arm refuses on both branches.
             _raise_for_dual_form_sidecar(
@@ -11036,7 +11223,9 @@ def collect_unit(
                     # (#88R44-F7): the stripped records publish, but the
                     # held sources' retry context must survive.
                     if not skipped_live and not held_tmps and not version_held:
-                        to_consume_all.extend([sidecar_path, journal_path])
+                        to_consume_all.extend(
+                            [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)]
+                        )
                     to_consume_all.extend(consumed)
             continue
         (
@@ -11044,13 +11233,21 @@ def collect_unit(
             receipts,
             conflict,
             _included,
-            _wal_loss_keys,
-            _wal_unkeyed_lost,
-            _wal_spawned,
-            _wal_consumed,
-        ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
+            wal_loss_keys,
+            wal_unkeyed_lost,
+            wal_spawned,
+            wal_consumed,
+        ) = _gap_for_producer(sidecar, journal_lines, entries, uuid, wal_segs=wal_segs)
         conflict = conflict or froze_alias or divergent_tmps
         _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
+        if isinstance(sidecar, dict):
+            conflict = conflict or _merge_wal_gap_extras(
+                sidecar,
+                loss_keys=wal_loss_keys,
+                unkeyed_lost=wal_unkeyed_lost,
+                spawned=wal_spawned,
+                consumed=wal_consumed,
+            )
         scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
         scalar_absent = not isinstance(sidecar, dict) or "probes_lost" not in sidecar
         if scalar_absent:
@@ -11255,7 +11452,13 @@ def collect_unit(
                         stacklevel=2,
                     )
             if not skipped_live and not gap_hold:
-                to_consume_all.extend([sidecar_path, _journal_for_sidecar(sidecar_path)])
+                to_consume_all.extend(
+                    [
+                        sidecar_path,
+                        _journal_for_sidecar(sidecar_path),
+                        *_wal_seg_paths_quiet(sidecar_path),
+                    ]
+                )
             if not gap_hold:
                 to_consume_all.extend(consumed)
             # The twin funnels through the reaper after the consume
@@ -18250,20 +18453,32 @@ def _collect_dead_producer(
             # Bind the adjudicated bytes (#88R27-3): a held journal
             # stages as a retryable cleanup target.
             digests.setdefault(str(_journal_for_sidecar(sidecar_path)), journal_digest)
+        wal_segs = _read_wal_segments_strict(
+            _wal_segments_for_sidecar(sidecar_path, uuid), uuid, digests
+        )
     else:
         journal_lines = []
+        wal_segs = []
     (
         block,
         receipts,
         conflict,
         snapshot_included,
-        _wal_loss_keys,
-        _wal_unkeyed_lost,
-        _wal_spawned,
-        _wal_consumed,
-    ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
+        wal_loss_keys,
+        wal_unkeyed_lost,
+        wal_spawned,
+        wal_consumed,
+    ) = _gap_for_producer(sidecar, journal_lines, entries, uuid, wal_segs=wal_segs)
     conflict = conflict or divergent_tmps
     _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
+    if isinstance(sidecar, dict):
+        conflict = conflict or _merge_wal_gap_extras(
+            sidecar,
+            loss_keys=wal_loss_keys,
+            unkeyed_lost=wal_unkeyed_lost,
+            spawned=wal_spawned,
+            consumed=wal_consumed,
+        )
     scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
     scalar_absent = not isinstance(sidecar, dict) or "probes_lost" not in sidecar
     if scalar_absent:
@@ -23686,7 +23901,7 @@ def sweep_orphans(
                 _count_if_present(journal_path)
                 continue
             _remove_with_tmps(
-                [sidecar_path, journal_path],
+                [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
                 debris,
                 (sidecar_path.parent, f"{sidecar_path.name}.tmp-"),
                 _bound_primary_digest(sidecar_path, sidecar_digest),
@@ -23796,7 +24011,7 @@ def sweep_orphans(
                 _count_if_present(journal_path)
                 continue
             _remove_with_tmps(
-                [sidecar_path, journal_path],
+                [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
                 debris,
                 (sidecar_path.parent, f"{sidecar_path.name}.tmp-"),
                 _bound_primary_digest(sidecar_path, sidecar_digest),
@@ -28928,13 +29143,13 @@ def prepare_resume(
                     orphan_retry_run = sidecar.get("run_id")
                     _consume_verified_retry(
                         uuid,
-                        [sidecar_path, journal_path],
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
                         orphan_retry_run if isinstance(orphan_retry_run, str) else None,
                     )
                     continue
                 proved, seed_digests, seed_absent = _cleanup_retry_proved(
                     uuid,
-                    [sidecar_path, journal_path],
+                    [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
                     staged_digest_by_path,
                     validated_cleanup,
                 )
@@ -28943,7 +29158,11 @@ def prepare_resume(
                         # Vetoed families never consume reunion-free
                         # (see the registry loop: reachable for
                         # recordless owners since #88R42-1).
-                        _hold_vetoed_family(uuid, family_veto, [sidecar_path, journal_path])
+                        _hold_vetoed_family(
+                            uuid,
+                            family_veto,
+                            [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
+                        )
                         continue
                     if _retry_runs_voided(uuid, sidecar.get("run_id")):
                         # Lenient void (#88R41-2): the staged proof the
@@ -28952,7 +29171,9 @@ def prepare_resume(
                         run_name = sidecar.get("run_id")
                         runs = [run_name] if isinstance(run_name, str) else []
                         _hold_vetoed_family(
-                            uuid, _lenient_void_reason(runs), [sidecar_path, journal_path]
+                            uuid,
+                            _lenient_void_reason(runs),
+                            [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
                         )
                         continue
                     # Proven cleanup retry (see the registry loop):
@@ -28976,7 +29197,9 @@ def prepare_resume(
                     for orphan_hit in sorted(orphan_hits):
                         _warn_stale_shortcut_hold(orphan_hit, orphan_hits[orphan_hit])
                         vetoed_now.add(orphan_hit)
-                    to_consume.extend([sidecar_path, journal_path])
+                    to_consume.extend(
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)]
+                    )
                     continue
             committed_waiting = (
                 staged_disposition.get(uuid) == "committed" and uuid not in session_uuids
@@ -29034,7 +29257,9 @@ def prepare_resume(
                         UserWarning,
                         stacklevel=2,
                     )
-                    skip_retained.extend([sidecar_path, journal_path])
+                    skip_retained.extend(
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)]
+                    )
                     plan["retained_uuids"].append(uuid)
                     skip_held_now.add(uuid)
                     continue
@@ -29057,6 +29282,9 @@ def prepare_resume(
                 if journal_digest is not None:
                     # Bind the adjudicated bytes (#88R27-3).
                     read_digests.setdefault(str(journal_path), journal_digest)
+                wal_segs = _read_wal_segments_strict(
+                    _wal_segments_for_sidecar(sidecar_path, uuid), uuid, read_digests
+                )
                 # Post-replay, before the committed/dead split (#88R39-6c):
                 # a counters arm refuses on both branches.
                 _raise_for_dual_form_sidecar(
@@ -29504,7 +29732,11 @@ def prepare_resume(
                     # Family veto (see the registry loop): reunion
                     # adjudicated, but nothing consumes while a
                     # superseding session disagrees with staged evidence.
-                    _hold_vetoed_family(uuid, family_veto, [sidecar_path, journal_path])
+                    _hold_vetoed_family(
+                        uuid,
+                        family_veto,
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)],
+                    )
                 elif (
                     skipped_live
                     or held_tmps
@@ -29520,11 +29752,15 @@ def prepare_resume(
                     # and a version hold (its stripped records publish
                     # but its sources' retry context must survive,
                     # #88R44-F7).
-                    skip_retained.extend([sidecar_path, journal_path])
+                    skip_retained.extend(
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)]
+                    )
                     plan["retained_uuids"].append(uuid)
                     skip_held_now.add(uuid)
                 else:
-                    to_consume.extend([sidecar_path, journal_path])
+                    to_consume.extend(
+                        [sidecar_path, journal_path, *_wal_seg_paths_quiet(sidecar_path)]
+                    )
                 # Adopted orphans hold with a vetoed family (#88R41-1).
                 if not delta_hold and family_veto is None and not barrier_marker_reasons:
                     to_consume.extend(consumed)
@@ -29534,13 +29770,21 @@ def prepare_resume(
                 receipts,
                 conflict,
                 snapshot_included,
-                _wal_loss_keys,
-                _wal_unkeyed_lost,
-                _wal_spawned,
-                _wal_consumed,
-            ) = _gap_for_producer(sidecar, journal_lines, entries, uuid)
+                wal_loss_keys,
+                wal_unkeyed_lost,
+                wal_spawned,
+                wal_consumed,
+            ) = _gap_for_producer(sidecar, journal_lines, entries, uuid, wal_segs=wal_segs)
             conflict = conflict or froze_alias or divergent_tmps
             _mark_reports_discarded_by_journal(sidecar, journal_lines, tmp_reports)
+            if isinstance(sidecar, dict):
+                conflict = conflict or _merge_wal_gap_extras(
+                    sidecar,
+                    loss_keys=wal_loss_keys,
+                    unkeyed_lost=wal_unkeyed_lost,
+                    spawned=wal_spawned,
+                    consumed=wal_consumed,
+                )
             scalar = sidecar.get("probes_lost") if isinstance(sidecar, dict) else None
             scalar_absent = not isinstance(sidecar, dict) or "probes_lost" not in sidecar
             if scalar_absent:
@@ -29958,7 +30202,13 @@ def prepare_resume(
                 # adjudicated, but nothing consumes while a superseding
                 # session disagrees with staged evidence.
                 _hold_vetoed_family(
-                    uuid, family_veto, [sidecar_path, _journal_for_sidecar(sidecar_path)]
+                    uuid,
+                    family_veto,
+                    [
+                        sidecar_path,
+                        _journal_for_sidecar(sidecar_path),
+                        *_wal_seg_paths_quiet(sidecar_path),
+                    ],
                 )
             elif gap_hold:
                 # Lenient void, fresh emission (#88R41-2, #88R42-3): the
@@ -29968,18 +30218,36 @@ def prepare_resume(
                 # operator adjudicates (warned at emission on the fresh
                 # branch, by the delta guards on a retry; adopted orphans
                 # hold with the family on a fresh emission, #88R41-FIX F1).
-                skip_retained.extend([sidecar_path, _journal_for_sidecar(sidecar_path)])
+                skip_retained.extend(
+                    [
+                        sidecar_path,
+                        _journal_for_sidecar(sidecar_path),
+                        *_wal_seg_paths_quiet(sidecar_path),
+                    ]
+                )
                 plan["retained_uuids"].append(uuid)
                 skip_held_now.add(uuid)
             elif skipped_live or delta_hold:
                 # Unresolved probe evidence keeps its retry route on the
                 # orphan-sidecar dead path too (#88R20-5). An
                 # uncovered-returns hold retains the same way.
-                skip_retained.extend([sidecar_path, _journal_for_sidecar(sidecar_path)])
+                skip_retained.extend(
+                    [
+                        sidecar_path,
+                        _journal_for_sidecar(sidecar_path),
+                        *_wal_seg_paths_quiet(sidecar_path),
+                    ]
+                )
                 plan["retained_uuids"].append(uuid)
                 skip_held_now.add(uuid)
             else:
-                to_consume.extend([sidecar_path, _journal_for_sidecar(sidecar_path)])
+                to_consume.extend(
+                    [
+                        sidecar_path,
+                        _journal_for_sidecar(sidecar_path),
+                        *_wal_seg_paths_quiet(sidecar_path),
+                    ]
+                )
             # Adopted orphans hold with a vetoed family (#88R41-1)
             # or a fresh void (#88R41-FIX F1): a delta retry is
             # governed by its staged-cover guards instead.
