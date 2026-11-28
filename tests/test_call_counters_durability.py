@@ -266,6 +266,8 @@ class TestRegistration:
     def test_fork_child_remints_and_never_reuses_parent_sidecar(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         _record_calls(3)
         # K=1: already flushed; the explicit flush is a clean no-op.
         assert call_counters.flush_counters() is False
@@ -293,7 +295,11 @@ class TestRegistration:
 
 
 class TestFlusher:
-    def test_k1_flush_cadence_every_record(self, engaged: Path) -> None:
+    def test_k1_flush_cadence_every_record(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # K=1 (rc3 Area A): every entry AND every return persists; there is
         # no below-K window anymore. Each step reads the disk, not globals.
         call_counters.record_call("C_Login", module="m")
@@ -311,7 +317,11 @@ class TestFlusher:
         third = json.loads(sidecar.read_text(encoding="utf-8"))
         assert third["in_progress"]["total_calls"] == 3
 
-    def test_dirty_flag_skips_clean_flush(self, engaged: Path) -> None:
+    def test_dirty_flag_skips_clean_flush(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # K=1: records auto-flush, so the tree is clean after every record
         # and an explicit flush is a no-op. Dirt only survives a failed
         # flush (see the retain/repair tests); the True arm lives there.
@@ -353,6 +363,8 @@ class TestFlusher:
     def test_exit_flush_writes_pending_tail(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # K=1: the tail is already current, so the exit flush is a clean
         # no-op — but it still recovers dirt retained by a failed flush.
         _record_calls(3)
@@ -377,6 +389,8 @@ class TestFlusher:
     def test_atomic_replace_keeps_old_sidecar_on_failure(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         _record_calls(10)
         info = call_counters.registration_info()
         assert info is not None
@@ -14663,8 +14677,12 @@ class TestSweepAndFence:
                 proc.kill()
                 proc.wait(timeout=30)
 
-    def test_probe_spawn_recorded_and_forgotten(self, engaged: Path) -> None:
+    def test_probe_spawn_recorded_and_forgotten(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """#88R22-4: launches record durable spawn evidence, absorbs prune it."""
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.ensure_registered()
         info = call_counters.registration_info()
         assert info is not None
@@ -22271,7 +22289,10 @@ class TestKBoundaryRollback:
         # first call: the entry raises before the provider runs and rolls
         # back the just-admitted counts (strong exception guarantee). The
         # direct-call arm moved to TestRetainNotRollback: post-hoc counts
-        # retain, they never roll back.
+        # retain, they never roll back. K-window mechanics live on
+        # SnapshotSink roles (preflight) only; workers journal.
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         provider_calls = 0
 
         def provider() -> int:
@@ -22294,9 +22315,14 @@ class TestKBoundaryRollback:
         assert info is not None
         sidecar = Path(info["sidecar_path"])
         assert not sidecar.exists(), "the failed K flush leaves no durable trace"
-        assert call_counters.persistence_pending() is False, "nothing retained, nothing pending"
+        assert call_counters.persistence_pending() is True, (
+            "failed registration pends until a snapshot lands"
+        )
+        assert call_counters.flush_counters() is False, "nothing admitted, nothing to flush"
+        # Still broken: the next entry blocks up front in recovery (the
+        # pending registration retries its snapshot and fails again).
         with pytest.raises(durability.CounterPersistenceError):
-            call_counters.flush_counters()
+            call_counters.record_call("C_Login")
         # Repairing the writer lets the call land, flushed immediately.
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", original)
         call_counters.record_call("C_Login")
@@ -22314,7 +22340,11 @@ class TestKBoundaryRollback:
         # rc3 Area A flips this contract: a return whose flush fails KEEPS
         # its exit (the provider already returned — rolling back would hide
         # real traffic) and marks the undurable evidence pending. There is
-        # no re-record: the exit was never unadmitted.
+        # no re-record: the exit was never unadmitted. K-window mechanics
+        # live on SnapshotSink roles (preflight) only; workers journal.
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
+        call_counters.ensure_registered()
         original = call_counters.write_sidecar_atomic
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
         # Post-hoc child evidence still admits without rollback by design.
@@ -22347,7 +22377,9 @@ class TestKBoundaryRollback:
         # earlier window: the sidecar lacks real admitted traffic,
         # so the status must say so, and the following entries
         # block up front in recovery instead of churning
-        # admit-fail-rollback per boundary.
+        # admit-fail-rollback per boundary. K-window mechanics live on
+        # SnapshotSink roles (preflight) only; workers journal.
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
         monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "3")
         call_counters.reset_for_tests()
         call_counters.record_call("C_Login")
@@ -22447,6 +22479,9 @@ class TestProbeFlushCommit:
     ) -> None:
         from pkcs11_check.testcases._probes.runner import ingest_probe_payload
 
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
+        call_counters.ensure_registered()
         seq = call_counters.assign_probe_seq()
         parent_uuid = call_counters.get_worker_uuid()
         probe_sidecar = _plant_probe_orphan(engaged, parent_uuid=parent_uuid, seq=seq)
@@ -22519,6 +22554,8 @@ class TestProbeOrphanAdoption:
     def test_k100_failed_commit_journal_window_still_suppresses(
         self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         from pkcs11_check.testcases._probes.runner import ingest_probe_payload
 
         # Codex RC4-R2 (live interrupt): K=100 keeps the fallback
@@ -22578,6 +22615,8 @@ class TestProbeOrphanAdoption:
     def test_first_checkpoint_already_carries_consumed_identity(
         self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         from pkcs11_check.testcases._probes.runner import ingest_probe_payload
 
         # Codex RC4-R1-2 (atomicity pin): the consumed identity rides
@@ -22588,6 +22627,7 @@ class TestProbeOrphanAdoption:
         orphan = _plant_probe_orphan(engaged, parent_uuid=_UUID_A, seq=0)
         cov = tmp_path / "cov.json"
         cov.write_bytes(b"{oops")
+        call_counters.ensure_registered()
         snapshots: list[dict[str, Any]] = []
         real_flush = call_counters._flush_locked
 
@@ -22829,7 +22869,11 @@ class TestProbeOrphanAdoption:
         assert sidecar["in_progress"]["total_calls"] == 0
         assert sidecar["consumed_probes"] == [{"worker_uuid": _UUID_B, "probe_seq": 0}]
 
-    def test_garbage_consumed_probe_ignored(self, engaged: Path) -> None:
+    def test_garbage_consumed_probe_ignored(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # Garbage tolerance: a malformed consumed identity never
         # breaks the ingest it rides with, and persists nothing.
         for garbage in (
@@ -24618,13 +24662,21 @@ def _read_sidecar() -> dict[str, Any]:
 class TestK1Cadence:
     """Exact-cadence behavior (the conftest pin holds K=1 here)."""
 
-    def test_every_entry_flushes_immediately(self, engaged: Path) -> None:
+    def test_every_entry_flushes_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         on_disk = _read_sidecar()
         assert on_disk["in_progress"]["total_calls"] == 1
         assert call_counters.flush_counters() is False
 
-    def test_every_return_flushes_immediately(self, engaged: Path) -> None:
+    def test_every_return_flushes_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.record_return("C_Login", 0, module="m")
         # The RV is durable before any next call runs: a kill here keeps
@@ -24640,26 +24692,42 @@ class TestK1Cadence:
         assert on_disk["in_progress"]["total_calls"] == 1
         assert _sidecar_by_fn(on_disk, "m", "C_Login")["by_rv"]["0"]["count"] == 1
 
-    def test_note_lost_probe_flushes_scalar_immediately(self, engaged: Path) -> None:
+    def test_note_lost_probe_flushes_scalar_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.note_lost_probe()
         assert _read_sidecar().get("probes_lost") == 1
         assert call_counters.flush_counters() is False
 
-    def test_add_lost_probes_flushes_scalar_immediately(self, engaged: Path) -> None:
+    def test_add_lost_probes_flushes_scalar_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.add_lost_probes(3)
         assert _read_sidecar().get("probes_lost") == 3
         assert call_counters.flush_counters() is False
 
-    def test_receipt_only_ingest_persists_receipts_immediately(self, engaged: Path) -> None:
+    def test_receipt_only_ingest_persists_receipts_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         receipt = {"worker_uuid": _UUID_B, "probe_seq": 0}
         call_counters.ingest_child_evidence([], 0, [receipt])
         assert receipt in _read_sidecar()["receipts"]
         assert call_counters.flush_counters() is False
 
-    def test_loss_only_ingest_flushes_immediately(self, engaged: Path) -> None:
+    def test_loss_only_ingest_flushes_immediately(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.ingest_child_evidence([], 2, [])
         assert _read_sidecar().get("probes_lost") == 2
@@ -24668,6 +24736,8 @@ class TestK1Cadence:
     def test_zero_call_mutation_flush_failure_is_loud(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
         with pytest.raises(durability.CounterPersistenceError):
@@ -24713,6 +24783,8 @@ class TestRetainNotRollback:
     def test_failed_return_flush_retains_exit_and_sets_pending(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.record_return("C_Login", 0, module="m")
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
@@ -24728,6 +24800,8 @@ class TestRetainNotRollback:
     def test_pending_marker_blocks_next_entry_until_recovered(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         original = call_counters.write_sidecar_atomic
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
@@ -24757,6 +24831,7 @@ class TestRetainNotRollback:
         # Direct calls count post-hoc: the provider RAN before the record,
         # so a failed flush retains (never rolls back) and marks pending.
         provider_calls = 0
+        call_counters.ensure_registered()
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
         with pytest.raises(durability.CounterPersistenceError):
             provider_calls += 1
@@ -24774,6 +24849,9 @@ class TestRetainNotRollback:
         # K=1: every admission is a K boundary. A failed entry flush rolls
         # back (the provider never ran) and sets no marker: nothing is
         # retained, so nothing is pending.
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
+        call_counters.ensure_registered()
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
         provider_calls = 0
         with pytest.raises(durability.CounterPersistenceError):
@@ -24786,6 +24864,8 @@ class TestRetainNotRollback:
     def test_publish_clears_preexisting_marker_via_journal_leg(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         original = call_counters.write_sidecar_atomic
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
@@ -24803,6 +24883,8 @@ class TestRetainNotRollback:
     def test_publish_clears_marker_despite_failing_boundary_flush(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # The journal leg covers retained evidence: the append clears the
         # marker even though this publish's own sidecar flush then fails
         # (fail-visible, no new marker); a later healthy publish converges.
@@ -24831,6 +24913,8 @@ class TestRetainNotRollback:
     def test_repaired_evidence_recovers_exactly(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         original = call_counters.write_sidecar_atomic
         monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
@@ -24930,6 +25014,8 @@ class TestPendingMarkerEmission:
     def test_live_marker_reaches_session_record(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # End to end through the real emission path: a failed return at
         # the tail (no next entry to block) rides to the session record.
         from pkcs11_check._plugin_counters import build_session_record
@@ -25300,6 +25386,8 @@ class TestTransientWriteRetry:
     def test_record_absorbs_transient_os_replace_failure(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         calls = 0
         real_replace = os.replace
 
@@ -25977,7 +26065,11 @@ class TestIngestLedger:
         # Scalar-anchored total conserved: 5 − 2 keyed = 3 unkeyed.
         assert call_counters.probes_lost() == 5
 
-    def test_ingest_malformed_only_marks_dirty(self, engaged: Path) -> None:
+    def test_ingest_malformed_only_marks_dirty(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # First-tier R7: the malformed floor mutates the ledger, so a
         # malformed-only ingest must mark dirty like every sibling
         # bump path -- otherwise a crash before the next dirty event
@@ -26015,7 +26107,9 @@ class TestIngestLedger:
 
 
 class TestLossEmission:
-    def test_sidecar_carries_keys(self, engaged: Path) -> None:
+    def test_sidecar_carries_keys(self, engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.record_call("C_Login", module="m")
         call_counters.note_lost_probe(parent_uuid=_UUID_A, probe_seq=1)
         call_counters.note_lost_probe()
@@ -26990,7 +27084,11 @@ class TestTornSidecarRoleRecovery:
 
 
 class TestLossNoteSelfRegistration:
-    def test_note_lost_probe_registers_first(self, engaged: Path) -> None:
+    def test_note_lost_probe_registers_first(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         # Codex CX5: a loss note is a zero-call mutation, so it
         # self-registers like record_* -- otherwise an engaged but
         # fresh process would lose the evidence on death.
@@ -26998,7 +27096,11 @@ class TestLossNoteSelfRegistration:
         assert list((engaged / "registrations").glob("*.json")) != []
         assert _read_sidecar()["probes_lost"] == 1
 
-    def test_add_lost_probes_registers_first(self, engaged: Path) -> None:
+    def test_add_lost_probes_registers_first(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
         call_counters.add_lost_probes(2)
         assert list((engaged / "registrations").glob("*.json")) != []
         assert _read_sidecar()["probes_lost"] == 2
@@ -31286,7 +31388,7 @@ def test_sigsegv_in_rewrite_replays_return(tmp_path: Path) -> None:
         PKCS11_CHECK_COUNTERS_DIR=str(counters),
         PKCS11_CHECK_COUNTERS_UNIT="a.py",
         PKCS11_CHECK_COUNTERS_ATTEMPT="0",
-        PKCS11_CHECK_COUNTERS_ROLE="unit",
+        PKCS11_CHECK_COUNTERS_ROLE="preflight",
         PKCS11_CHECK_RUN_ID="R1",
         PKCS11_CHECK_COUNTERS_FLUSH_K="1",
     )
@@ -56002,7 +56104,7 @@ def test_sigkill_stale_window_yields_partial_and_incomplete(tmp_path: Path) -> N
         PKCS11_CHECK_COUNTERS_DIR=str(counters),
         PKCS11_CHECK_COUNTERS_UNIT="a.py",
         PKCS11_CHECK_COUNTERS_ATTEMPT="0",
-        PKCS11_CHECK_COUNTERS_ROLE="unit",
+        PKCS11_CHECK_COUNTERS_ROLE="preflight",
         PKCS11_CHECK_RUN_ID="R1",
         PKCS11_CHECK_COUNTERS_FLUSH_K="3",
     )

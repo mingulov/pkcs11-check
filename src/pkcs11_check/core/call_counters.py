@@ -61,6 +61,7 @@ from pkcs11_check.core._counters_durability import (
     PROBE_PARENT_ENV,
     PROBE_SEQ_ENV,
     PROBE_SIDECAR_ENV,
+    SIDECAR_SUFFIX,
     SPAWN_FILE_PREFIX,
     CounterPersistenceError,
     Registration,
@@ -150,16 +151,15 @@ _flush_k_cache: int | None = None
 #: clears it. Only for OUR pid -- liveness checks on OTHER pids must read
 #: fresh (a dead pid's None must never be served after pid reuse).
 _birth_token_cache: tuple[int, int | None] | None = None
-#: Evidence units since the last probe-slot flush (probe children only;
-#: registered processes use ``_pending_calls``). Read fresh from the
-#: environment-gated branch below, never cached across fork.
-_probe_pending_calls = 0
 #: Whether the probe-slot degraded-mode warning already fired this process.
 _probe_flush_warned = False
-#: Live WAL sink for WAL-role registrations (None otherwise); the pid it was
-#: created in (fork children re-register with a fresh sink, never reuse this).
+#: Live WAL sink for WAL-role registrations (None otherwise). Fork
+#: children re-register with a fresh sink, never reusing this fd (the
+#: registration pid guard routes them there).
 _wal_sink: WalSink | None = None
-_wal_sink_pid: int | None = None
+#: Roles that journal every unit (D1); all other registered roles keep
+#: K-window snapshots, and probe children use slots.
+_WAL_ROLES = ("unit", "retry", "confirmation")
 #: Whether the WAL degraded-mode warnings already fired this process.
 _wal_clear_warned = False
 _wal_covered_warned = False
@@ -232,6 +232,30 @@ def current_bucket() -> str:
         return _phase_name
 
 
+def _uses_wal_locked() -> bool:
+    """Whether this process persists per-unit WAL lines. Holds ``_lock``."""
+    return (
+        _registration is not None
+        and _registration_pid == os.getpid()
+        and _registration.role in _WAL_ROLES
+    )
+
+
+def _open_wal_sink_locked(registration: Registration) -> WalSink:
+    """Create the WAL sink for a fresh registration. Holds ``_lock``."""
+    name = registration.sidecar_path.name
+    stem = name[: -len(SIDECAR_SUFFIX)] if name.endswith(SIDECAR_SUFFIX) else name
+    try:
+        return WalSink(
+            directory=registration.sidecar_path.parent,
+            stem=stem,
+            units_cap=WAL_SEGMENT_UNITS_CAP,
+            bytes_cap=WAL_SEGMENT_BYTES_CAP,
+        )
+    except OSError as exc:
+        raise CounterPersistenceError(f"cannot open WAL for {stem}: {exc}") from exc
+
+
 def _ensure_registered_locked() -> Registration | None:
     """Register this process when durability is engaged; caller holds ``_lock``.
 
@@ -240,7 +264,9 @@ def _ensure_registered_locked() -> Registration | None:
     files, never touching the parent's. Raises ``CounterPersistenceError``
     when sealed or on invalid identity inputs / I/O failure.
     """
-    global _registration, _registration_pid, _atexit_installed
+    global _registration, _registration_pid, _atexit_installed, _wal_sink
+    global _journal_len, _pending_calls, _unkeyed_lost, _dirty, _persistence_pending
+    global _wal_covered_warned
     root = durability_dir()
     if root is None:
         return None
@@ -258,6 +284,27 @@ def _ensure_registered_locked() -> Registration | None:
         attempt = int(attempt_raw)
     except ValueError:
         raise CounterPersistenceError(f"invalid {COUNTERS_ATTEMPT_ENV}: {attempt_raw!r}") from None
+    if _registration is not None:
+        # Fork (M6): a fresh lineage. Accumulated evidence state resets
+        # (the parent owns the pre-fork evidence and publishes it); the
+        # parent's sink closes, never reused across the fork. Keyed
+        # losses stay (identities dedup); the unkeyed scalar resets
+        # with the rest (a kept scalar would double-count).
+        _inprog_entry.clear()
+        _inprog_exit.clear()
+        _inprog_entry_mech.clear()
+        _inprog_exit_mech.clear()
+        _journal_len = 0
+        _pending_calls = 0
+        _spawned_children.clear()
+        _receipts.clear()
+        _consumed_probes.clear()
+        _unkeyed_lost = 0
+        _persistence_pending = None
+        _dirty = False
+        if _wal_sink is not None:
+            _wal_sink.close()
+            _wal_sink = None
     registration = register_worker(
         root,
         run_id=os.environ.get(RUN_ID_ENV, ""),
@@ -273,6 +320,28 @@ def _ensure_registered_locked() -> Registration | None:
     if not _atexit_installed:
         _atexit_installed = True
         atexit.register(_exit_flush)
+    if registration.role in _WAL_ROLES:
+        try:
+            _wal_sink = _open_wal_sink_locked(registration)
+        except CounterPersistenceError as exc:
+            # Degrade to snapshot-carried admissions (warn once): the
+            # provider keeps running exactly (K=1 snapshots) while the
+            # WAL is unavailable, instead of blocking on a sick sink.
+            _wal_sink = None
+            if not _wal_covered_warned:
+                _wal_covered_warned = True
+                warnings.warn(
+                    f"WAL unavailable ({exc}); snapshots carry evidence",
+                    UserWarning,
+                    stacklevel=2,
+                )
+    try:
+        _flush_locked()
+    except CounterPersistenceError:
+        # H1: no line lands before a snapshot does. Block entries until
+        # one does: the next entry retries the flush in recovery.
+        _set_pending_locked("entry")
+        raise
     return registration
 
 
@@ -548,13 +617,17 @@ def _flush_locked() -> None:
     No-op unless registered in this pid. Raises ``CounterPersistenceError``
     on I/O failure (the old sidecar stays intact; dirty stays set so the
     evidence is retried by the next flush). A successful write covers every
-    retained kind, so it also clears the pending-persistence marker.
+    retained kind, so it also clears the pending-persistence marker. On WAL
+    roles the snapshot doubles as the WAL checkpoint: it stamps the marks
+    and clears covered segments (preflight snapshots carry no marks).
     """
     global _dirty, _pending_calls, _persistence_pending
     if _registration is None or _registration_pid != os.getpid():
         return
     if durability_dir() is None:
         return
+    sink = _wal_sink if _uses_wal_locked() else None
+    wal_mark: int | None = None
     payload = {
         "worker_uuid": _registration.worker_uuid,
         "run_id": _registration.run_id,
@@ -592,7 +665,15 @@ def _flush_locked() -> None:
         payload["birth_token"] = birth
     if _spawned_children:
         payload["spawned_children"] = [dict(entry) for entry in _spawned_children]
+    if sink is not None:
+        wal_mark = sink.coverage_seq
+        payload["wal_seq"] = wal_mark
+        payload["wal_epoch"] = _journal_len
     write_sidecar_atomic(_registration.sidecar_path, payload)
+    if sink is not None:
+        assert wal_mark is not None
+        sink.note_snapshot(wal_mark)
+        sink.checkpoint_clear(wal_mark)
     _dirty = False
     _pending_calls = 0
     # This flush covered every retained kind (counts, receipts, loss scalar).
@@ -671,12 +752,13 @@ def effective_flush_k() -> int:
     """Return the sidecar flush cadence for this process (cached).
 
     ``PKCS11_CHECK_COUNTERS_FLUSH_K`` sets how many evidence units
-    accumulate before the sidecar snapshot persists; unset means
-    ``FLUSH_WINDOW_K`` (20, batched). Garbage (non-int, < 1) warns loudly
-    once per process and falls back to 1 -- the safe direction is
-    exactness, and a perf-knob typo must not brick runs the way an
-    identity typo must. Read once per process (children inherit via
-    env); ``reset_for_tests`` clears the cache.
+    accumulate before a SnapshotSink (preflight) sidecar snapshot
+    persists; unset means ``FLUSH_WINDOW_K`` (1, exact). WAL roles
+    ignore it (every unit journals); probe children pin to 1. Garbage
+    (non-int, < 1) warns loudly once per process and falls back to 1 --
+    the safe direction is exactness, and a perf-knob typo must not brick
+    runs the way an identity typo must. Read once per process (children
+    inherit via env); ``reset_for_tests`` clears the cache.
     """
     with _lock:
         return _effective_flush_k_locked()
@@ -696,14 +778,13 @@ def _flush_probe_slot_locked() -> None:
 
     Best-effort by design: counter plumbing must never break provider
     stimulus, so a failure warns once per process and keeps counting in
-    memory (the exit coverage write still folds via TMPDIR). The pending
-    window resets either way, bounding retry attempts under a persistently
-    broken slot.
+    memory (the exit coverage write still folds via TMPDIR). Called on
+    every mark (pinned 1), so a persistently broken slot is retried on
+    every change until one lands.
     """
-    global _probe_pending_calls, _probe_flush_warned
+    global _probe_flush_warned
     slot = os.environ.get(PROBE_SIDECAR_ENV, "")
     seq = _probe_slot_seq()
-    _probe_pending_calls = 0
     if not slot or seq is None:
         return
     try:
@@ -739,23 +820,58 @@ def _flush_probe_slot_locked() -> None:
 
 
 def _mark_dirty_locked(calls: int = 0) -> None:
-    """Mark evidence mutated; flush when the K window fills. Holds ``_lock``."""
-    global _dirty, _pending_calls, _probe_pending_calls
+    """Mark evidence mutated. Holds ``_lock``.
+
+    WAL roles persist per admission and only need the dirty flag here
+    (snapshots checkpoint at rotation/exit); other registered roles
+    keep the K window; probe children flush their slot on every mark
+    (pinned 1: probes are where crashes are designed to happen).
+    """
+    global _dirty, _pending_calls
     _dirty = True
     if _registration is not None and _registration_pid == os.getpid():
-        _pending_calls += calls
-        if _pending_calls >= _effective_flush_k_locked():
-            _flush_locked()
+        if _registration.role not in _WAL_ROLES:
+            _pending_calls += calls
+            if _pending_calls >= _effective_flush_k_locked():
+                _flush_locked()
     elif os.environ.get(PROBE_SIDECAR_ENV):
         # Disengaged probe child with an assigned slot: persist the
-        # flattened snapshot at the same K cadence, so a mid-run kill
-        # leaves foldable evidence (fw#73 lost-probe recovery). The slot
+        # flattened snapshot on every mark, so a mid-run kill leaves
+        # foldable evidence (fw#73 lost-probe recovery). The slot
         # is read fresh every mark (never cached): a fork child unsets
         # it and must stop flushing immediately. A leaked slot in a
         # registered process is ignored: the registration wins.
-        _probe_pending_calls += calls
-        if _probe_pending_calls >= _effective_flush_k_locked():
-            _flush_probe_slot_locked()
+        _flush_probe_slot_locked()
+
+
+def _persist_unit_locked(kind: str, fields: dict[str, Any]) -> None:
+    """Persist one WAL line. Holds ``_lock``.
+
+    WAL roles only; callers route other roles elsewhere. The append is
+    the commit point (H2). Without a sink (creation failed at
+    registration) the snapshot carries the unit instead.
+    """
+    global _dirty
+    _dirty = True
+    sink = _wal_sink if _uses_wal_locked() else None
+    if sink is None:
+        _flush_locked()
+        return
+    sink.persist(kind, fields, _journal_len)
+
+
+def _absorb_rotation_locked() -> None:
+    """Rotate and checkpoint when the segment hit its caps. Holds ``_lock``.
+
+    WAL roles only, called after admission: the checkpoint's mark must
+    cover a snapshot that already contains the just-persisted line,
+    never one admitted after it.
+    """
+    sink = _wal_sink if _uses_wal_locked() else None
+    if sink is None or not sink.rotation_due():
+        return
+    sink.rotate()
+    _flush_locked()
 
 
 def _unadmit(counter: Counter[Any], key: Any) -> None:
@@ -950,12 +1066,13 @@ def record_call(
     unattributed in ``by_mechanism`` (a subset of the fn totals). When
     durability is engaged the call self-registers first (raising
     ``CounterPersistenceError`` when sealed or on I/O failure, blocking
-    provider entry), recovers any pending-persistence marker (retrying the
-    covering flush; while the writer is still broken the entry raises
-    without admitting), and K-flushes under the same lock acquisition. A
-    failed K flush rolls back the just-admitted entry (strong exception
-    guarantee): the provider never ran, so the session must not show the
-    call either.
+    provider entry) and recovers any pending-persistence marker (retrying
+    the covering flush; while the writer is still broken the entry raises
+    without admitting). WAL roles journal the entry line before admitting
+    (nothing is admitted until the line lands, so a failed append needs
+    no un-admit); other registered roles K-flush under a rollback guard
+    (strong exception guarantee): the provider never ran, so the session
+    must not show the call either.
     """
     module_id = _resolve_module(module)
     mech_id = _resolve_mech(mech)
@@ -966,16 +1083,25 @@ def record_call(
         _ensure_registered_locked()
         _recover_pending_locked()
         key = (module_id, target, fn)
+        mech_key = (module_id, target, fn, mech_id) if mech_id is not None else None
+        wal = _uses_wal_locked()
+        if wal:
+            fields: dict[str, Any] = {"module": module_id, "bucket": target, "fn": fn}
+            if mech_id is not None:
+                fields["mech"] = mech_id
+            _persist_unit_locked("entry", fields)
         _entry_counts[key] += 1
         if _registration is not None:
             _inprog_entry[key] += 1
-        mech_key = (module_id, target, fn, mech_id) if mech_id is not None else None
         if mech_key is not None:
             _entry_mech_counts[mech_key] += 1
             if _registration is not None:
                 _inprog_entry_mech[mech_key] += 1
-        with _rollback_admission(entry_key=key, exit_key=None, entry_mech_key=mech_key):
-            _mark_dirty_locked(calls=1)
+        if wal:
+            _absorb_rotation_locked()
+        else:
+            with _rollback_admission(entry_key=key, exit_key=None, entry_mech_key=mech_key):
+                _mark_dirty_locked(calls=1)
 
 
 def record_return(
@@ -992,11 +1118,11 @@ def record_return(
     once at entry and pass it to both halves, so a mid-call bucket switch
     cannot land the entry and the RV in different buckets. The module halves
     must likewise match: entry and exit of one call always share a handle,
-    and so must the mechanism halves. The return fills the K window like an
-    entry (with K=1 every return persists immediately). A failed flush
-    RETAINS the just-admitted exit — the provider already returned, so
-    rolling back would hide real traffic — marks the undurable evidence
-    pending, and raises.
+    and so must the mechanism halves. WAL roles journal the exit line on
+    every return; other roles fill the K window like an entry. A failed
+    flush RETAINS the just-admitted exit — the provider already returned,
+    so rolling back would hide real traffic — marks the undurable
+    evidence pending, and raises.
     """
     module_id = _resolve_module(module)
     mech_id = _resolve_mech(mech)
@@ -1015,7 +1141,19 @@ def record_return(
             if _registration is not None:
                 _inprog_exit_mech[mech_key] += 1
         try:
-            _mark_dirty_locked(calls=1)
+            if _uses_wal_locked():
+                fields: dict[str, Any] = {
+                    "module": module_id,
+                    "bucket": target,
+                    "fn": fn,
+                    "rv": rv,
+                }
+                if mech_id is not None:
+                    fields["mech"] = mech_id
+                _persist_unit_locked("exit", fields)
+                _absorb_rotation_locked()
+            else:
+                _mark_dirty_locked(calls=1)
         except CounterPersistenceError:
             _set_pending_locked("return")
             raise
@@ -1033,7 +1171,10 @@ def record_direct_call(
 
     Post-hoc counting: the provider already ran, so unlike :func:`record_call`
     a failed flush RETAINS both halves (rolling back would hide real traffic),
-    marks the undurable evidence pending, and raises.
+    marks the undurable evidence pending, and raises. Direct calls ride the
+    snapshot only (no WAL line, so a crash can never strand half a call
+    the provider already finished): every direct call forces a synchronous
+    snapshot when registered.
     """
     module_id = _resolve_module(module)
     mech_id = _resolve_mech(mech)
@@ -1059,6 +1200,9 @@ def record_direct_call(
                 _inprog_exit_mech[exit_mech_key] += 1
         try:
             _mark_dirty_locked(calls=1)
+            if _registration is not None and _registration_pid == os.getpid():
+                _flush_locked()
+                _absorb_rotation_locked()
         except CounterPersistenceError:
             _set_pending_locked("direct")
             raise
@@ -1473,8 +1617,47 @@ def ingest_child_evidence(
             or consumed_key is not None
         ):
             try:
-                units = sum(count for _, _, _, count, _ in parsed) if parsed else 1
-                _mark_dirty_locked(calls=units)
+                if _uses_wal_locked():
+                    if parsed or receipt_keys or consumed_key is not None:
+                        _persist_unit_locked(
+                            "ingest",
+                            {
+                                "bucket": target,
+                                "units": [list(row) for row in parsed],
+                                "receipts": [
+                                    {"worker_uuid": uuid, "probe_seq": seq}
+                                    for uuid, seq in sorted(receipt_keys)
+                                ],
+                                "consumed": (
+                                    [
+                                        {
+                                            "worker_uuid": consumed_key[0],
+                                            "probe_seq": consumed_key[1],
+                                        }
+                                    ]
+                                    if consumed_key is not None
+                                    else []
+                                ),
+                            },
+                        )
+                    unkeyed_delta = max(0, lost_count - len(key_set)) + (
+                        malformed_keys if lost_count == 0 else 0
+                    )
+                    if key_set or unkeyed_delta:
+                        _persist_unit_locked(
+                            "lost",
+                            {
+                                "keys": [
+                                    {"parent_uuid": parent, "probe_seq": seq}
+                                    for parent, seq in sorted(key_set)
+                                ],
+                                "unkeyed": unkeyed_delta,
+                            },
+                        )
+                    _absorb_rotation_locked()
+                else:
+                    units = sum(count for _, _, _, count, _ in parsed) if parsed else 1
+                    _mark_dirty_locked(calls=units)
             except CounterPersistenceError:
                 _set_pending_locked("ingest")
                 raise
@@ -1527,7 +1710,21 @@ def note_lost_probe(*, parent_uuid: Any = None, probe_seq: Any = None) -> None:
         else:
             _unkeyed_lost += 1
         try:
-            _mark_dirty_locked(calls=1)
+            if _uses_wal_locked():
+                _persist_unit_locked(
+                    "lost",
+                    {
+                        "keys": (
+                            [{"parent_uuid": key[0], "probe_seq": key[1]}]
+                            if key is not None
+                            else []
+                        ),
+                        "unkeyed": 0 if key is not None else 1,
+                    },
+                )
+                _absorb_rotation_locked()
+            else:
+                _mark_dirty_locked(calls=1)
         except CounterPersistenceError:
             _set_pending_locked("note")
             raise
@@ -1567,7 +1764,11 @@ def note_probe_spawned(
         _spawned_children.append(entry)
         _dirty = True
         try:
-            _flush_locked()
+            if _uses_wal_locked():
+                _persist_unit_locked("spawn", dict(entry))
+                _absorb_rotation_locked()
+            else:
+                _flush_locked()
         except CounterPersistenceError:
             _set_pending_locked("note")
             raise
@@ -1683,7 +1884,11 @@ def add_lost_probes(n: Any) -> None:
             _ensure_registered_locked()
             _unkeyed_lost += lost_count
             try:
-                _mark_dirty_locked(calls=1)
+                if _uses_wal_locked():
+                    _persist_unit_locked("lost", {"keys": [], "unkeyed": lost_count})
+                    _absorb_rotation_locked()
+                else:
+                    _mark_dirty_locked(calls=1)
             except CounterPersistenceError:
                 _set_pending_locked("note")
                 raise
@@ -1831,10 +2036,10 @@ def reset_for_tests() -> None:
     """Clear counters, phase, regions, losses, identity, receipts, and durability."""
     global _unkeyed_lost, _phase_name, _worker_uuid, _worker_uuid_pid
     global _registration, _registration_pid, _dirty, _pending_calls, _probe_seq, _journal_len
-    global _persistence_pending, _flush_k_cache, _probe_pending_calls, _probe_flush_warned
+    global _persistence_pending, _flush_k_cache, _probe_flush_warned
     global _birth_token_cache
     global _consumed_probes
-    global _wal_sink, _wal_sink_pid
+    global _wal_sink
     global _wal_clear_warned, _wal_covered_warned, _wal_rotation_warned
     global _journal_heal_newline
     with _lock:
@@ -1857,7 +2062,6 @@ def reset_for_tests() -> None:
         _pending_calls = 0
         _flush_k_cache = None
         _birth_token_cache = None
-        _probe_pending_calls = 0
         _probe_flush_warned = False
         _consumed_probes.clear()
         _receipts.clear()
@@ -1870,7 +2074,6 @@ def reset_for_tests() -> None:
         if _wal_sink is not None:
             _wal_sink.close()
             _wal_sink = None
-        _wal_sink_pid = None
         _wal_clear_warned = False
         _wal_covered_warned = False
         _wal_rotation_warned = False

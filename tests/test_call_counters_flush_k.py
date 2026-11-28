@@ -50,12 +50,12 @@ def _sidecar_or_none() -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def test_default_k_is_twenty(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_k_is_one(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The default resolves with the variable genuinely absent (the
     # conftest pin would otherwise mask it).
     monkeypatch.delenv(durability.COUNTERS_FLUSH_K_ENV, raising=False)
     call_counters.reset_for_tests()
-    assert call_counters.effective_flush_k() == 20
+    assert call_counters.effective_flush_k() == 1
 
 
 def test_explicit_k_parses(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,7 +86,7 @@ def test_blank_k_is_silent_default(
     call_counters.reset_for_tests()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        assert call_counters.effective_flush_k() == 20
+        assert call_counters.effective_flush_k() == 1
 
 
 def test_garbage_k_under_warnings_error_never_phantoms(
@@ -109,32 +109,38 @@ def test_garbage_k_under_warnings_error_never_phantoms(
 
 
 def test_k3_flushes_every_third_unit(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # K governs SnapshotSink roles only (preflight); workers journal.
+    monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
     monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "3")
     call_counters.reset_for_tests()
     call_counters.record_call("C_Login", module="m")
-    assert _sidecar_or_none() is None
+    assert _sidecar_or_none()["in_progress"]["total_calls"] == 0
     call_counters.record_call("C_Login", module="m")
-    assert _sidecar_or_none() is None
+    assert _sidecar_or_none()["in_progress"]["total_calls"] == 0
     call_counters.record_call("C_Login", module="m")
     snap = _sidecar_or_none()
     assert snap is not None
     assert snap["in_progress"]["total_calls"] == 3
 
 
-def test_no_snapshot_before_k_dies_loud(
+def test_zero_snapshot_before_k_dies_loud(
     engaged: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from pkcs11_check.core._jsonl_extract import extract_call_counters_from_jsonl
 
-    # K=100 with 5 recorded units: no sidecar exists (the tail is
-    # memory-only). A dead producer in exactly this state yields a
-    # lost record and incomplete -- never silent exactness, and no
-    # partial is owed (nothing recoverable was ever persisted).
+    # K=100 with 5 recorded units on a SnapshotSink role: only the
+    # zero snapshot exists (the tail is memory-only). A dead producer
+    # in exactly this state yields a lost record and incomplete --
+    # never silent exactness, and no partial is owed (nothing
+    # recoverable was ever persisted).
+    monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
     monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "100")
     call_counters.reset_for_tests()
     for _ in range(5):
         call_counters.record_call("C_Login", module="m")
-    assert _sidecar_or_none() is None
+    snap = _sidecar_or_none()
+    assert snap is not None
+    assert snap["in_progress"]["total_calls"] == 0
     # An impossible pid is verifiably dead on every platform. A real
     # spawn-and-reap pid registered post-mortem (birth 0) is
     # reuse-blind: if Windows recycles it to an unopenable process

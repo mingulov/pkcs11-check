@@ -2,9 +2,10 @@
 
 Shared crash-survivable append transport: one cached fd, ``O_APPEND``
 writes, torn-tail-tolerant readers elsewhere. Used by the counter WAL
-and the RV-trace journal. No pkcs11 imports by design (both ``raw.api``
-and ``core`` import this), so it raises plain :class:`OSError`
-subclasses and callers wrap them.
+and the RV-trace journal. A leaf by layering (``call_counters`` owns
+the counter state; this owns bytes only), so it takes no pkcs11
+imports and raises plain :class:`OSError` subclasses for callers to
+wrap.
 
 Callers must serialize appends themselves (the counter WAL holds its
 module lock; the RV journal keeps its current behavior).
