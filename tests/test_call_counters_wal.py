@@ -1101,6 +1101,235 @@ def test_dead_producer_collects_wal_tail(tmp_path: Path) -> None:
     assert fn["by_rv"]["0"]["count"] == 1
 
 
+def _plant_wal_producer_with_tmp(
+    root: Path, uuid: str, lines: list[str], tmp_inprog: dict, tmp_wal_seq: int
+) -> dict[str, Path]:
+    """Plant registry + sidecar + WAL segment + one rewrite tmp."""
+    planted = _plant_wal_producer(root, uuid, lines)
+    sidecar_path = Path(planted["sidecar"])
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["journal_seq"] = 0
+    sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+    tmp_path = sidecar_path.parent / f"{sidecar_path.name}.tmp-1"
+    tmp_path.write_text(
+        json.dumps(
+            {
+                "worker_uuid": uuid,
+                "run_id": "R1",
+                "unit": "a.py",
+                "attempt": 0,
+                "pid": sidecar["pid"],
+                "journal_seq": 0,
+                "wal_seq": tmp_wal_seq,
+                "wal_epoch": 0,
+                "in_progress": tmp_inprog,
+                "receipts": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    planted["tmp"] = tmp_path
+    return planted
+
+
+def _collect_one_dead_producer(root: Path, planted: dict[str, Path], uuid: str):
+    from pkcs11_check.core import _counters_durability as durability
+
+    content = json.loads(Path(planted["registry"]).read_text(encoding="utf-8"))
+    if durability.verify_producer(content) != "dead":
+        pytest.skip(f"planted pid {content.get('pid')} recycled before the pass")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return durability._collect_dead_producer(
+            content,
+            set(),
+            uuid,
+            "ok",
+            root=root,
+            census=durability._OwnerCensus(frozenset({uuid}), {}, False),
+            claims={},
+        )
+
+
+def _plant_wal_probe_orphan(root: Path, parent_uuid: str, child_uuid: str) -> Path:
+    """Plant a retained probe orphan (4 calls) under a dead writer."""
+    path = root / f"probe-{parent_uuid[:8]}-0-feedface.json"
+    path.write_text(
+        json.dumps(
+            {
+                "worker_uuid": child_uuid,
+                "probe_seq": 0,
+                "counters": [["m", "C_Login", 0, 4]],
+                "pid": 2**31 - 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_wal_receipt_suppresses_retained_orphan(tmp_path: Path) -> None:
+    """B1: a WAL receipt proves durability, so the orphan suppresses (4, never 8)."""
+    from pkcs11_check.core import _counters_durability as durability
+
+    root = tmp_path / "counters"
+    root.mkdir()
+    child = "b" * 32
+    lines = [
+        _wline(
+            0,
+            0,
+            "ingest",
+            bucket="test",
+            units=[["m", "C_Login", 0, 4, None]],
+            receipts=[{"worker_uuid": child, "probe_seq": 0}],
+            consumed=[],
+        )
+    ]
+    _plant_wal_producer(root, _WAL_UUID, lines)
+    _plant_wal_probe_orphan(root, _WAL_UUID, child)
+    child_jsonl = tmp_path / "child.jsonl"
+    child_jsonl.write_text(
+        "".join(
+            json.dumps(rec) + "\n"
+            for rec in [
+                {"$report_type": "SessionStart"},
+                {"$report_type": "IsolatedUnitReport", "target": "a.py", "attempt": 0},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        records = durability.collect_unit(
+            root, unit="a.py", child_jsonl=child_jsonl, status="crashed", returncode=-9
+        )
+    partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+    assert len(partials) == 1
+    assert partials[0]["total_calls"] == 4
+
+
+class TestWalSweepIdentity:
+    """M7: WAL segments attribute to owners and sweep as debris when orphaned."""
+
+    def test_uuid_from_segment_name(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        uuid = "e" * 32
+        assert durability._uuid_from_evidence_name(f"{uuid}-nonce.wal-0.jsonl") == uuid
+        assert durability._uuid_from_evidence_name(f"{uuid}-nonce.wal-12.jsonl") == uuid
+        assert durability._uuid_from_evidence_name("junk.wal-0.jsonl") is None
+        assert durability._uuid_from_evidence_name(f"{uuid}-nonce.wal-x.jsonl") is None
+
+    def test_orphan_segment_sweeps_shielded_retains(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        root = tmp_path / "counters"
+        (root / "registrations").mkdir(parents=True)
+        orphan_uuid = "e" * 32
+        orphan = root / f"{orphan_uuid}-nonce.wal-0.jsonl"
+        orphan.write_text("{}\n", encoding="utf-8")
+        kept_uuid = "f" * 32
+        (root / "registrations" / f"{kept_uuid}.json").write_text(
+            json.dumps(
+                {
+                    "worker_uuid": kept_uuid,
+                    "run_id": "R1",
+                    "unit": "a.py",
+                    "attempt": 0,
+                    "pid": 2**31 - 1,
+                    "role": "unit",
+                    "isolation": "file",
+                    "timestamp": 1.0,
+                    "sidecar": str(root / f"{kept_uuid}-nonce.partial.json"),
+                    "birth_token": 0,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (root / f"{kept_uuid}-nonce.partial.json").write_text("{}", encoding="utf-8")
+        kept = root / f"{kept_uuid}-nonce.wal-0.jsonl"
+        kept.write_text("{}\n", encoding="utf-8")
+        report = durability.sweep_orphans(root, current_run="R1")
+        assert not orphan.exists()
+        assert kept.exists()
+        assert report["removed"] >= 1
+
+    def test_retained_uuid_shields_orphan_segment(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        root = tmp_path / "counters"
+        (root / "registrations").mkdir(parents=True)
+        uuid = "e" * 32
+        seg = root / f"{uuid}-nonce.wal-0.jsonl"
+        seg.write_text("{}\n", encoding="utf-8")
+        durability.sweep_orphans(root, current_run="R1", retain_uuids=frozenset({uuid}))
+        assert seg.exists()
+
+
+class TestWalTmpReplayOff:
+    """B1: WAL lineages never replay tmp returns (mark decides)."""
+
+    def test_covered_tmp_is_debris_no_conflict(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.call_counters import _serialize
+
+        root = tmp_path / "counters"
+        root.mkdir()
+        key = ("m", "test", "C_Sign")
+        committed_inprog = _serialize({key: 2}, {(key[0], key[1], key[2], 0): 1}, {}, {})
+        tmp_inprog = _serialize({key: 2}, {(key[0], key[1], key[2], 0): 2}, {}, {})
+        lines = [
+            _entry(0, 0),
+            _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+            _wline(2, 0, "entry", module="m", bucket="test", fn="C_Sign"),
+            _wline(3, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+        ]
+        planted = _plant_wal_producer_with_tmp(root, _WAL_UUID, lines, tmp_inprog, 4)
+        sidecar_path = Path(planted["sidecar"])
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        sidecar["in_progress"] = committed_inprog
+        sidecar["wal_seq"] = 3
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        records, _consumed, _skipped, tmps, _checkpoint, _block, _held = _collect_one_dead_producer(
+            root, planted, _WAL_UUID
+        )
+        partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+        assert len(partials) == 1
+        assert partials[0]["total_calls"] == 2
+        fn = partials[0]["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["by_rv"]["0"]["count"] == 2
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "ok"
+        assert any(rep.get("verdict") == "debris" for rep in tmps)
+
+    def test_uncovered_tmp_refused_and_conflicts(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.call_counters import _serialize
+
+        root = tmp_path / "counters"
+        root.mkdir()
+        key = ("m", "test", "C_Sign")
+        committed_inprog = _serialize({key: 1}, {(key[0], key[1], key[2], 0): 1}, {}, {})
+        tmp_inprog = _serialize({key: 1}, {(key[0], key[1], key[2], 0): 1}, {}, {})
+        lines = [
+            _entry(0, 0),
+            _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+        ]
+        planted = _plant_wal_producer_with_tmp(root, _WAL_UUID, lines, tmp_inprog, 99)
+        sidecar_path = Path(planted["sidecar"])
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        sidecar["in_progress"] = committed_inprog
+        sidecar["wal_seq"] = 2
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        records, _consumed, _skipped, tmps, _checkpoint, _block, _held = _collect_one_dead_producer(
+            root, planted, _WAL_UUID
+        )
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "conflict"
+        assert any(rep.get("verdict") == "refused" for rep in tmps)
+
+
 class TestWalSinkCheckpoint:
     """Poison visibility, checkpoint clearing, and the O1 phantom."""
 
