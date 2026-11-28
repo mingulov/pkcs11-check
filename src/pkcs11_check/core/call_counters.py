@@ -142,6 +142,12 @@ _pending_calls = 0
 #: Effective sidecar flush cadence (None until first read, then cached for
 #: the process; children inherit via env, so a normal run is consistent).
 _flush_k_cache: int | None = None
+#: Own-pid birth token cache: (pid, token). A birth id never changes for
+#: a live pid, so re-reading /proc per flush is pure waste; the pid key
+#: keeps fork children correct (they recompute), and ``reset_for_tests``
+#: clears it. Only for OUR pid -- liveness checks on OTHER pids must read
+#: fresh (a dead pid's None must never be served after pid reuse).
+_birth_token_cache: tuple[int, int | None] | None = None
 #: Evidence units since the last probe-slot flush (probe children only;
 #: registered processes use ``_pending_calls``). Read fresh from the
 #: environment-gated branch below, never cached across fork.
@@ -291,6 +297,17 @@ def registration_info() -> dict[str, Any] | None:
         return _registration_info_locked()
 
 
+def _own_birth_token_locked() -> int | None:
+    """Own-pid birth token, cached per pid. Caller holds ``_lock``."""
+    global _birth_token_cache
+    pid = os.getpid()
+    if _birth_token_cache is not None and _birth_token_cache[0] == pid:
+        return _birth_token_cache[1]
+    token = birth_token_for_pid(pid)
+    _birth_token_cache = (pid, token)
+    return token
+
+
 def _flush_locked() -> None:
     """Write the in-progress snapshot; caller holds ``_lock`` (whole-transaction).
 
@@ -315,11 +332,12 @@ def _flush_locked() -> None:
         "role": _registration.role,
         "isolation": _registration.isolation,
         "journal_seq": _journal_len,
+        # Live refs are safe: the lock is held and _serialize never mutates.
         "in_progress": _serialize(
-            Counter(_inprog_entry),
-            Counter(_inprog_exit),
-            Counter(_inprog_entry_mech),
-            Counter(_inprog_exit_mech),
+            _inprog_entry,
+            _inprog_exit,
+            _inprog_entry_mech,
+            _inprog_exit_mech,
         ),
         "receipts": [{"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in sorted(_receipts)],
         "consumed_probes": [
@@ -335,7 +353,7 @@ def _flush_locked() -> None:
     # live process. Omitted when unverifiable (macOS), so legacy
     # shapes stay byte-identical there; the fallback then refuses
     # instead of deferring (identity unprovable).
-    birth = birth_token_for_pid(os.getpid())
+    birth = _own_birth_token_locked()
     if birth is not None:
         payload["birth_token"] = birth
     if _spawned_children:
@@ -468,7 +486,7 @@ def _flush_probe_slot_locked() -> None:
             finalized=False,
             probes_lost=probes_lost(),
             pid=os.getpid(),
-            birth=birth_token_for_pid(os.getpid()),
+            birth=_own_birth_token_locked(),
         )
     except (OSError, TypeError, ValueError) as exc:
         if not _probe_flush_warned:
@@ -1531,11 +1549,12 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
         registration = _ensure_registered_locked()
         assert registration is not None
         if block is None:
+            # Live refs are safe: the lock is held and _serialize never mutates.
             window = _serialize(
-                Counter(_inprog_entry),
-                Counter(_inprog_exit),
-                Counter(_inprog_entry_mech),
-                Counter(_inprog_exit_mech),
+                _inprog_entry,
+                _inprog_exit,
+                _inprog_entry_mech,
+                _inprog_exit_mech,
             )
         else:
             if not is_module_first_block(block):
@@ -1579,6 +1598,7 @@ def reset_for_tests() -> None:
     global _unkeyed_lost, _phase_name, _worker_uuid, _worker_uuid_pid
     global _registration, _registration_pid, _dirty, _pending_calls, _probe_seq, _journal_len
     global _persistence_pending, _flush_k_cache, _probe_pending_calls, _probe_flush_warned
+    global _birth_token_cache
     global _consumed_probes
     with _lock:
         _entry_counts.clear()
@@ -1599,6 +1619,7 @@ def reset_for_tests() -> None:
         _dirty = False
         _pending_calls = 0
         _flush_k_cache = None
+        _birth_token_cache = None
         _probe_pending_calls = 0
         _probe_flush_warned = False
         _consumed_probes.clear()

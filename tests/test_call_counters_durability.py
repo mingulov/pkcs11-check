@@ -75986,3 +75986,66 @@ def test_r44_ar69_quarantine_identity_symlink_reads_none(tmp_path: Path) -> None
     link = tmp_path / "link.tmp-1"
     os.symlink(present, link)
     assert durability._quarantine_name_identity(link) is None
+
+
+class TestFlushMicroOpts:
+    """D micro-opts: flush-path savings that must not change behavior."""
+
+    def test_serialize_does_not_mutate_inputs(self) -> None:
+        entry = {("m", "test", "C_Sign"): 3}
+        exits = {("m", "test", "C_Sign", 0): 3}
+        entry_mech: dict = {}
+        exit_mech: dict = {}
+        before = (dict(entry), dict(exits), dict(entry_mech), dict(exit_mech))
+        call_counters._serialize(entry, exits, entry_mech, exit_mech)
+        assert (dict(entry), dict(exits), dict(entry_mech), dict(exit_mech)) == before
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="birth-token /proc counting is linux-only")
+    def test_birth_token_read_once_per_pid(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+        real = durability._linux_starttime
+
+        def counting(pid: int) -> int | None:
+            reads.append(pid)
+            return real(pid)
+
+        monkeypatch.setattr(durability, "_linux_starttime", counting)
+        _record_calls(1)
+        call_counters.flush_counters()
+        first_flush_reads = list(reads)
+        assert first_flush_reads
+        _record_calls(1)
+        call_counters.flush_counters()
+        assert reads == first_flush_reads
+        assert call_counters._birth_token_cache[0] == os.getpid()
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="birth-token /proc counting is linux-only")
+    def test_birth_token_recomputes_after_pid_change(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+        real = durability._linux_starttime
+
+        def counting(pid: int) -> int | None:
+            reads.append(pid)
+            return real(pid)
+
+        monkeypatch.setattr(durability, "_linux_starttime", counting)
+        _record_calls(1)
+        call_counters.flush_counters()
+        first_flush_reads = len(reads)
+        assert first_flush_reads >= 1
+        call_counters._birth_token_cache = (99999999, 12345)
+        _record_calls(1)
+        call_counters.flush_counters()
+        assert len(reads) == first_flush_reads + 1
+        assert call_counters._birth_token_cache[0] == os.getpid()
+
+    def test_birth_token_cache_cleared_on_reset(self, engaged: Path) -> None:
+        _record_calls(1)
+        call_counters.flush_counters()
+        assert call_counters._birth_token_cache is not None
+        call_counters.reset_for_tests()
+        assert call_counters._birth_token_cache is None
