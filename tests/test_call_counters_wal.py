@@ -120,7 +120,7 @@ def test_failed_append_poison_blocks_until_checkpoint(
         sink.note_snapshot(0)
         with pytest.raises(CounterPersistenceError):
             sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
-        sink.note_snapshot(1)
+        sink.note_snapshot(2)
         sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_D"}, epoch=0)
         assert sink.committed_seq == 2
     finally:
@@ -228,7 +228,133 @@ def test_rotate_while_poisoned_raises(tmp_path: Path, monkeypatch: pytest.Monkey
             sink.persist("entry", {"module": "m", "bucket": "t", "fn": "C_B"}, epoch=0)
         with pytest.raises(CounterPersistenceError):
             sink.rotate()
-        sink.note_snapshot(1)
+        sink.note_snapshot(2)
         sink.rotate()
     finally:
         sink.close()
+
+
+def _wline(seq: int, epoch: int, kind: str, **fields) -> str:
+    rec = {"seq": seq, "epoch": epoch, "kind": kind}
+    rec.update(fields)
+    return json.dumps(rec)
+
+
+def _entry(seq: int, epoch: int, fn: str = "C_Sign") -> str:
+    return _wline(seq, epoch, "entry", module="m", bucket="test", fn=fn)
+
+
+class TestWalReplay:
+    """Collector WAL replay: parse, arms, fold (M1)."""
+
+    def test_empty_wal_is_silent_noop(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines, conflict = durability._parse_wal_tail([], wal_seq=None, journal_n=0)
+        assert lines == [] and conflict is False
+
+    def test_clean_tail_folds_in_order(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [
+            (
+                0,
+                [
+                    _entry(0, 0),
+                    _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+                    _entry(2, 0),
+                ],
+            )
+        ]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [0, 1, 2]
+
+    def test_torn_tail_last_segment_is_benign(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), '{"seq": 1, "epoch": 0, "kind": "ent'])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [0]
+
+    def test_torn_middle_conflicts_and_folds_valid(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), "NOT JSON {{{", _entry(2, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0, 2]
+
+    def test_seq_gap_conflicts_and_folds_valid(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), _entry(5, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0, 5]
+
+    def test_missing_segment_file_conflicts(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0)]), (2, [_entry(1, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0, 1]
+
+    def test_epoch_below_journal_skipped_silently(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), _entry(1, 1), _entry(2, 2)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [2]
+
+    def test_epoch_above_journal_conflicts_and_skips(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 5)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        assert conflict is True
+        assert lines == []
+
+    def test_epoch_decrease_conflicts_and_skips(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 2), _entry(1, 1)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=2)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0]
+
+    def test_lines_below_mark_skipped(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), _entry(1, 0), _entry(2, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=2, journal_n=0)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [2]
+
+    def test_missing_mark_with_lines_conflicts_and_folds_nothing(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=None, journal_n=0)
+        assert conflict is True
+        assert lines == []
+
+    def test_malformed_line_conflicts_and_folds_valid(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        bad = _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign")
+        segs = [(0, [_entry(0, 0), bad, _entry(2, 0)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0, 2]
+
+    def test_unknown_kind_conflicts_and_skips(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_entry(0, 0), _wline(1, 0, "teleport", module="m")])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert [ln["seq"] for ln in lines] == [0]
