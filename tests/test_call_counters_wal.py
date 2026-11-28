@@ -389,14 +389,16 @@ class TestWalFold:
         from pkcs11_check.core import _counters_durability as durability
 
         lines = [
-            json.loads(_wline(0, 0, "entry", module="m", bucket="t", fn="C_E", mech=0x1081)),
-            json.loads(_wline(1, 0, "exit", module="m", bucket="t", fn="C_E", rv=0, mech=0x1081)),
+            json.loads(_wline(0, 0, "entry", module="m", bucket="test", fn="C_E", mech=0x1081)),
+            json.loads(
+                _wline(1, 0, "exit", module="m", bucket="test", fn="C_E", rv=0, mech=0x1081)
+            ),
         ]
         folded = durability._fold_wal_lines(lines)
         assert folded.conflict is False
         assert folded.block is not None
         assert folded.block["total_calls"] == 1
-        fn = folded.block["by_module"]["m"]["buckets"]["t"]["by_fn"]["C_E"]
+        fn = folded.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_E"]
         mech = fn["by_mechanism"]["0x00001081"]
         assert mech["calls"] == 1
         assert mech["by_rv"]["0"]["count"] == 1
@@ -410,7 +412,7 @@ class TestWalFold:
         lines = [
             json.loads(
                 _wline(
-                    0, 0, "ingest", bucket="t", units=units, receipts=receipts, consumed=consumed
+                    0, 0, "ingest", bucket="test", units=units, receipts=receipts, consumed=consumed
                 )
             )
         ]
@@ -426,7 +428,7 @@ class TestWalFold:
 
         units = [["m", "C_Sign", 0, 3, None], ["bogus"]]
         lines = [
-            json.loads(_wline(0, 0, "ingest", bucket="t", units=units, receipts=[], consumed=[]))
+            json.loads(_wline(0, 0, "ingest", bucket="test", units=units, receipts=[], consumed=[]))
         ]
         folded = durability._fold_wal_lines(lines)
         assert folded.conflict is True
@@ -494,3 +496,336 @@ class TestWalFold:
         assert folded.conflict is False
         assert folded.block is None
         assert folded.receipts == [] and folded.unkeyed == 0
+
+
+def _gap_sidecar(wal_seq: int | None = 0, wal_epoch: int | None = 0, **extra: object) -> dict:
+    sidecar: dict = {"in_progress": {"total_calls": 0, "by_module": {}}}
+    if wal_seq is not None:
+        sidecar["wal_seq"] = wal_seq
+    if wal_epoch is not None:
+        sidecar["wal_epoch"] = wal_epoch
+    sidecar.update(extra)
+    return sidecar
+
+
+class TestGapWalWiring:
+    """Dead-producer gap folds the WAL tail past the snapshot mark (M1)."""
+
+    def test_wal_tail_counts_add_to_snapshot(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=0)
+        segs = [
+            (
+                0,
+                [
+                    _entry(0, 0),
+                    _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.included is True
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+
+    def test_wal_below_mark_skipped(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=2)
+        segs = [
+            (
+                0,
+                [
+                    _entry(0, 0),
+                    _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+                    _wline(2, 0, "entry", module="m", bucket="test", fn="C_New"),
+                    _wline(3, 0, "exit", module="m", bucket="test", fn="C_New", rv=0),
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+        fns = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]
+        assert set(fns) == {"C_New"}
+
+    def test_wal_receipts_loss_spawn_consumed_returned(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=0)
+        units = [["m", "C_Sign", 0, 3, None]]
+        receipts = [{"worker_uuid": "c" * 32, "probe_seq": 4}]
+        consumed = [{"worker_uuid": "d" * 32, "probe_seq": 5}]
+        segs = [
+            (
+                0,
+                [
+                    _wline(
+                        0,
+                        0,
+                        "ingest",
+                        bucket="test",
+                        units=units,
+                        receipts=receipts,
+                        consumed=consumed,
+                    ),
+                    _wline(
+                        1,
+                        0,
+                        "lost",
+                        keys=[{"parent_uuid": "e" * 32, "probe_seq": 6}],
+                        unkeyed=2,
+                    ),
+                    _wline(2, 0, "spawn", probe_seq=7, slot="s", pid=4242),
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.receipts == receipts
+        assert gap.consumed == consumed
+        assert gap.spawned == [{"probe_seq": 7, "slot": "s", "pid": 4242}]
+        assert gap.loss_keys == [{"parent_uuid": "e" * 32, "probe_seq": 6}]
+        assert gap.unkeyed_lost == 2
+
+    def test_missing_wal_mark_with_segments_conflicts_snapshot_folds(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=None)
+        segs = [(0, [_entry(0, 0)])]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is True
+        # Zero counts: no partial, only the lost record (legacy contract).
+        assert gap.block is None
+        assert gap.receipts == [] and gap.unkeyed_lost == 0
+
+    def test_missing_wal_epoch_with_segments_conflicts(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=0, wal_epoch=None)
+        segs = [(0, [_entry(0, 0)])]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is True
+        assert gap.block is None
+
+    def test_wal_conflict_continues_with_valid_counts(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=0)
+        segs = [(0, [_entry(0, 0), "NOT JSON {{{", _entry(2, 0)])]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is True
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 2
+
+    def test_no_wal_segs_legacy_extras_empty(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=None, wal_epoch=None)
+        gap = durability._gap_for_producer(sidecar, [], set(), "u")
+        assert gap.conflict is False
+        # Zero counts: no partial, only the lost record (legacy contract).
+        assert gap.block is None
+        assert gap.receipts == []
+        assert gap.loss_keys == [] and gap.unkeyed_lost == 0
+        assert gap.spawned == [] and gap.consumed == []
+
+
+def _snap_block(
+    entries: int = 0,
+    exits: int = 0,
+    entry_mech: int = 0,
+    fn: str = "C_Sign",
+    rv: int = 0,
+    mech: int = 0x1081,
+) -> dict:
+    """A snapshot block via the production serializer (valid by build)."""
+    from pkcs11_check.core.call_counters import _serialize
+
+    key = ("m", "test", fn)
+    entry = {key: entries} if entries else {}
+    exit_rows = {(key[0], key[1], key[2], rv): exits} if exits else {}
+    mech_rows = {(key[0], key[1], key[2], mech): entry_mech} if entry_mech else {}
+    return _serialize(entry, exit_rows, mech_rows, {})
+
+
+class TestWalParserMirror:
+    """The WAL parser admits exactly what live admission emits."""
+
+    def test_wal_buckets_match_live_admission(self) -> None:
+        from pkcs11_check.core.call_counters import BUCKETS
+        from pkcs11_check.core.counters_schema import BUCKETS_RC1
+
+        assert frozenset(BUCKETS_RC1) == frozenset(BUCKETS)
+
+    def test_empty_module_accepted(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_wline(0, 0, "entry", module="", bucket="test", fn="C_X")])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is False
+        assert [ln["seq"] for ln in lines] == [0]
+
+    def test_bad_bucket_rejected(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_wline(0, 0, "entry", module="m", bucket="nope", fn="C_X")])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert lines == []
+
+    def test_preflight_bucket_rejected(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_wline(0, 0, "entry", module="m", bucket="preflight", fn="C_X")])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert lines == []
+
+    def test_negative_rv_rejected(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [(0, [_wline(0, 0, "exit", module="m", bucket="test", fn="C_X", rv=-1)])]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert lines == []
+
+    def test_huge_mech_rejected(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = [
+            (
+                0,
+                [
+                    _wline(
+                        0,
+                        0,
+                        "entry",
+                        module="m",
+                        bucket="test",
+                        fn="C_X",
+                        mech=0xFFFFFFFFFFFFFFFF + 1,
+                    )
+                ],
+            )
+        ]
+        lines, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_n=0)
+        assert conflict is True
+        assert lines == []
+
+
+class TestWalHalvesMerge:
+    """Exits join snapshot cells by room; lone halves conflict and drop."""
+
+    def test_lone_exit_conflicts_and_drops(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [json.loads(_wexit(0, 0, 0))]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is True
+        assert folded.block is None
+
+    def test_entry_only_folds_valid_call(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+        from pkcs11_check.core.counters_schema import is_module_first_block
+
+        lines = [json.loads(_entry(0, 0))]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is False
+        assert folded.block is not None
+        assert folded.block["total_calls"] == 1
+        assert is_module_first_block(folded.block)
+        fn = folded.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn == {"calls": 1, "by_rv": {}}
+
+    def test_bad_bucket_halves_conflict_and_drop(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        lines = [json.loads(_wline(0, 0, "entry", module="m", bucket="t", fn="C_X"))]
+        folded = durability._fold_wal_lines(lines)
+        assert folded.conflict is True
+        assert folded.block is None
+
+    def test_exit_joins_snapshot_cell_without_double_count(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=1, in_progress=_snap_block(entries=1))
+        segs = [(0, [_wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0)])]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+        fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["calls"] == 1
+        assert fn["by_rv"]["0"]["count"] == 1
+
+    def test_exit_beyond_room_conflicts_and_keeps_fitting(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=1, in_progress=_snap_block(entries=1, exits=1))
+        segs = [(0, [_wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0)])]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is True
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+        fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["by_rv"]["0"]["count"] == 1
+
+    def test_mech_exit_joins_snapshot_mech_cell(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=1, in_progress=_snap_block(entries=1, entry_mech=1))
+        segs = [
+            (
+                0,
+                [
+                    _wline(
+                        1,
+                        0,
+                        "exit",
+                        module="m",
+                        bucket="test",
+                        fn="C_Sign",
+                        rv=0,
+                        mech=0x1081,
+                    )
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["by_rv"]["0"]["count"] == 1
+        assert fn["by_mechanism"]["0x00001081"]["by_rv"]["0"]["count"] == 1
+
+    def test_mech_exit_without_mech_room_drops_mech_keeps_fn(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sidecar = _gap_sidecar(wal_seq=1, in_progress=_snap_block(entries=1))
+        segs = [
+            (
+                0,
+                [
+                    _wline(
+                        1,
+                        0,
+                        "exit",
+                        module="m",
+                        bucket="test",
+                        fn="C_Sign",
+                        rv=0,
+                        mech=0x1081,
+                    )
+                ],
+            )
+        ]
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is True
+        assert gap.block is not None
+        fn = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
+        assert fn["by_rv"]["0"]["count"] == 1
+        assert "by_mechanism" not in fn
