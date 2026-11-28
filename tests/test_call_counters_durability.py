@@ -76000,52 +76000,58 @@ class TestFlushMicroOpts:
         call_counters._serialize(entry, exits, entry_mech, exit_mech)
         assert (dict(entry), dict(exits), dict(entry_mech), dict(exit_mech)) == before
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="birth-token /proc counting is linux-only")
     def test_birth_token_read_once_per_pid(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         reads: list[int] = []
-        real = durability._linux_starttime
 
         def counting(pid: int) -> int | None:
             reads.append(pid)
-            return real(pid)
+            return 424242
 
-        monkeypatch.setattr(durability, "_linux_starttime", counting)
-        _record_calls(1)
-        call_counters.flush_counters()
-        first_flush_reads = list(reads)
-        assert first_flush_reads
-        _record_calls(1)
-        call_counters.flush_counters()
-        assert reads == first_flush_reads
-        assert call_counters._birth_token_cache[0] == os.getpid()
+        monkeypatch.setattr(call_counters, "birth_token_for_pid", counting)
+        assert call_counters._own_birth_token_locked() == 424242
+        assert call_counters._own_birth_token_locked() == 424242
+        assert reads == [os.getpid()]
+        assert call_counters._birth_token_cache == (os.getpid(), 424242)
 
-    @pytest.mark.skipif(sys.platform != "linux", reason="birth-token /proc counting is linux-only")
     def test_birth_token_recomputes_after_pid_change(
         self, engaged: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         reads: list[int] = []
-        real = durability._linux_starttime
 
         def counting(pid: int) -> int | None:
             reads.append(pid)
-            return real(pid)
+            return 424242
 
-        monkeypatch.setattr(durability, "_linux_starttime", counting)
-        _record_calls(1)
-        call_counters.flush_counters()
-        first_flush_reads = len(reads)
-        assert first_flush_reads >= 1
+        monkeypatch.setattr(call_counters, "birth_token_for_pid", counting)
+        call_counters._own_birth_token_locked()
+        assert len(reads) == 1
         call_counters._birth_token_cache = (99999999, 12345)
-        _record_calls(1)
-        call_counters.flush_counters()
-        assert len(reads) == first_flush_reads + 1
-        assert call_counters._birth_token_cache[0] == os.getpid()
+        assert call_counters._own_birth_token_locked() == 424242
+        assert len(reads) == 2
+        assert call_counters._birth_token_cache == (os.getpid(), 424242)
 
-    def test_birth_token_cache_cleared_on_reset(self, engaged: Path) -> None:
-        _record_calls(1)
-        call_counters.flush_counters()
+    def test_birth_token_cache_cleared_on_reset(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(call_counters, "birth_token_for_pid", lambda pid: 424242)
+        call_counters._own_birth_token_locked()
         assert call_counters._birth_token_cache is not None
         call_counters.reset_for_tests()
+        assert call_counters._birth_token_cache is None
+
+    def test_birth_token_none_is_not_cached(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        reads: list[int] = []
+
+        def none_token(pid: int) -> int | None:
+            reads.append(pid)
+            return None
+
+        monkeypatch.setattr(call_counters, "birth_token_for_pid", none_token)
+        assert call_counters._own_birth_token_locked() is None
+        assert call_counters._own_birth_token_locked() is None
+        assert len(reads) == 2
         assert call_counters._birth_token_cache is None

@@ -298,13 +298,18 @@ def registration_info() -> dict[str, Any] | None:
 
 
 def _own_birth_token_locked() -> int | None:
-    """Own-pid birth token, cached per pid. Caller holds ``_lock``."""
+    """Own-pid birth token, cached per pid. Caller holds ``_lock``.
+
+    Only non-``None`` tokens are cached: a ``None`` (transient fault)
+    must be re-read next flush rather than served stale.
+    """
     global _birth_token_cache
     pid = os.getpid()
     if _birth_token_cache is not None and _birth_token_cache[0] == pid:
         return _birth_token_cache[1]
     token = birth_token_for_pid(pid)
-    _birth_token_cache = (pid, token)
+    if token is not None:
+        _birth_token_cache = (pid, token)
     return token
 
 
