@@ -1395,6 +1395,34 @@ class TestWalSinkCheckpoint:
             sink.close()
             call_counters.reset_for_tests()
 
+    def test_rotate_open_failure_keeps_old_segment(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        real_appender = call_counters.JsonlAppender
+        calls = 0
+
+        def _fail_once(*args: object, **kwargs: object) -> object:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError(errno.EACCES, "injected rotation refusal")
+            return real_appender(*args, **kwargs)
+
+        monkeypatch.setattr(call_counters, "JsonlAppender", _fail_once)
+        sink = _sink(tmp_path)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            with pytest.raises(OSError):
+                sink.rotate()
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
+            assert sink.committed_seq == 1
+            assert (tmp_path / "wkr-nonce.wal-0.jsonl").exists()
+            assert not (tmp_path / "wkr-nonce.wal-1.jsonl").exists()
+        finally:
+            sink.close()
+
     def test_o1_partial_bytes_poison_and_resume_past(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
