@@ -156,6 +156,17 @@ _birth_token_cache: tuple[int, int | None] | None = None
 _probe_pending_calls = 0
 #: Whether the probe-slot degraded-mode warning already fired this process.
 _probe_flush_warned = False
+#: Live WAL sink for WAL-role registrations (None otherwise); the pid it was
+#: created in (fork children re-register with a fresh sink, never reuse this).
+_wal_sink: WalSink | None = None
+_wal_sink_pid: int | None = None
+#: Whether the WAL degraded-mode warnings already fired this process.
+_wal_clear_warned = False
+_wal_covered_warned = False
+_wal_rotation_warned = False
+#: Set after a failed windows-journal append: the next append heals the torn
+#: tail with a newline prefix so the superset window parses (M3).
+_journal_heal_newline = False
 #: (child uuid, seq) pairs absorbed via sidecar fallback, pending delete.
 #: Persisted with the checkpoint (same flush as the absorbed counts), so a
 #: parent death between fallback persistence and sidecar deletion suppresses
@@ -376,7 +387,13 @@ class WalSink(EvidenceSink):
         self._seg_units = 0
         self._seg_bytes = 0
         self._poison_seq: int | None = None
+        self._seg_starts: dict[int, int] = {0: 0}
         self._prefix_cache: dict[tuple[Any, ...], str] = {}
+
+    @property
+    def poisoned(self) -> bool:
+        """Whether the tail is poisoned (a checkpoint must land first)."""
+        return self._poison_seq is not None
 
     @property
     def committed_seq(self) -> int:
@@ -421,9 +438,42 @@ class WalSink(EvidenceSink):
             raise CounterPersistenceError("WAL poisoned: snapshot required before rotation")
         self._appender.close()
         self._segment_index += 1
+        self._seg_starts[self._segment_index] = self._next_seq
         self._appender = JsonlAppender(self._segment_path(self._segment_index))
         self._seg_units = 0
         self._seg_bytes = 0
+
+    def checkpoint_clear(self, mark: int) -> None:
+        """Delete segments fully below ``mark`` (never the current one).
+
+        A segment sitting entirely at or below the mark is debris the
+        mark proves, never a conflict (L1): deletion failures stay
+        non-fatal (warn once; the next checkpoint retries), and the
+        open segment is always kept (deleting it would strand the
+        appender on an unlinked file).
+        """
+        global _wal_clear_warned
+        for index in sorted(self._seg_starts):
+            if index >= self._segment_index:
+                continue
+            next_start = self._seg_starts.get(index + 1, self._next_seq)
+            if next_start > mark:
+                continue
+            try:
+                self._segment_path(index).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                if not _wal_clear_warned:
+                    _wal_clear_warned = True
+                    warnings.warn(
+                        f"WAL checkpoint clear failed for {self._stem}: {exc}; "
+                        "covered segments retained",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                continue
+            self._seg_starts.pop(index, None)
 
     def note_snapshot(self, wal_seq: int) -> None:
         """Record a checkpoint covering ``[0, wal_seq)``.
@@ -1784,6 +1834,9 @@ def reset_for_tests() -> None:
     global _persistence_pending, _flush_k_cache, _probe_pending_calls, _probe_flush_warned
     global _birth_token_cache
     global _consumed_probes
+    global _wal_sink, _wal_sink_pid
+    global _wal_clear_warned, _wal_covered_warned, _wal_rotation_warned
+    global _journal_heal_newline
     with _lock:
         _entry_counts.clear()
         _exit_counts.clear()
@@ -1814,6 +1867,14 @@ def reset_for_tests() -> None:
         _inprog_entry_mech.clear()
         _inprog_exit_mech.clear()
         _journal_len = 0
+        if _wal_sink is not None:
+            _wal_sink.close()
+            _wal_sink = None
+        _wal_sink_pid = None
+        _wal_clear_warned = False
+        _wal_covered_warned = False
+        _wal_rotation_warned = False
+        _journal_heal_newline = False
     _state.regions.clear()
 
 

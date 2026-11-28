@@ -1099,3 +1099,103 @@ def test_dead_producer_collects_wal_tail(tmp_path: Path) -> None:
     assert partials[0]["total_calls"] == 1
     fn = partials[0]["by_module"]["m"]["buckets"]["test"]["by_fn"]["C_Sign"]
     assert fn["by_rv"]["0"]["count"] == 1
+
+
+class TestWalSinkCheckpoint:
+    """Poison visibility, checkpoint clearing, and the O1 phantom."""
+
+    def test_poisoned_property(self, tmp_path: Path) -> None:
+        sink = _sink(tmp_path)
+        try:
+            assert sink.poisoned is False
+            sink._poison_seq = 4
+            assert sink.poisoned is True
+        finally:
+            sink.close()
+
+    def test_checkpoint_clear_deletes_covered_keeps_current(self, tmp_path: Path) -> None:
+        sink = WalSink(directory=tmp_path, stem="w", units_cap=2)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
+            assert sink.rotation_due() is True
+            sink.rotate()
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "C"}, epoch=0)
+            seg0 = tmp_path / "w.wal-0.jsonl"
+            seg1 = tmp_path / "w.wal-1.jsonl"
+            assert seg0.exists() and seg1.exists()
+            sink.checkpoint_clear(2)
+            assert not seg0.exists()
+            assert seg1.exists()
+        finally:
+            sink.close()
+
+    def test_checkpoint_clear_keeps_partially_covered(self, tmp_path: Path) -> None:
+        sink = WalSink(directory=tmp_path, stem="w", units_cap=2)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
+            sink.rotate()
+            sink.checkpoint_clear(1)
+            assert (tmp_path / "w.wal-0.jsonl").exists()
+        finally:
+            sink.close()
+
+    def test_checkpoint_clear_delete_failure_nonfatal(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.reset_for_tests()
+        sink = WalSink(directory=tmp_path, stem="w", units_cap=1)
+        try:
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            sink.rotate()
+
+            def _refuse(self: Path, *args: object, **kwargs: object) -> None:
+                raise OSError(errno.EACCES, "injected AV hold")
+
+            monkeypatch.setattr(Path, "unlink", _refuse)
+            with pytest.warns(UserWarning, match="checkpoint clear"):
+                sink.checkpoint_clear(1)
+            assert (tmp_path / "w.wal-0.jsonl").exists()
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                sink.checkpoint_clear(1)
+        finally:
+            sink.close()
+            call_counters.reset_for_tests()
+
+    def test_o1_partial_bytes_poison_and_resume_past(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core._counters_durability import CounterPersistenceError
+
+        real_write = os.write
+        calls = 0
+
+        def n_minus_1_then_enospc(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(fd, data[:-1])
+            if calls == 2:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", n_minus_1_then_enospc)
+        sink = _sink(tmp_path)
+        try:
+            with pytest.raises(CounterPersistenceError):
+                sink.persist("entry", {"module": "m", "bucket": "test", "fn": "A"}, epoch=0)
+            assert sink.poisoned is True
+            with pytest.raises(CounterPersistenceError, match="poisoned"):
+                sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
+            # A checkpoint at least at the attempted index discards the
+            # phantom whether or not it parses; the stream resumes past it.
+            sink.note_snapshot(1)
+            assert sink.poisoned is False
+            sink.persist("entry", {"module": "m", "bucket": "test", "fn": "C"}, epoch=0)
+            assert sink.committed_seq == 1
+        finally:
+            sink.close()
