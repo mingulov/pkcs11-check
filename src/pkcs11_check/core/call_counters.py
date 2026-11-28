@@ -385,10 +385,14 @@ class WalSink(EvidenceSink):
 
     @property
     def coverage_seq(self) -> int:
-        """Seq a snapshot taken now would cover (past any poison)."""
+        """Count covered for a snapshot taken now (past any poison).
+
+        Marks count covered seqs ``[0, mark)`` (zero snapshot: 0);
+        replay starts at the mark.
+        """
         if self._poison_seq is not None:
-            return self._poison_seq
-        return self._next_seq - 1
+            return self._poison_seq + 1
+        return self._next_seq
 
     def persist(self, kind: str, fields: Mapping[str, Any], epoch: int, *, calls: int = 1) -> None:
         """Append one unit line. ``calls`` is accepted for the protocol."""
@@ -422,15 +426,15 @@ class WalSink(EvidenceSink):
         self._seg_bytes = 0
 
     def note_snapshot(self, wal_seq: int) -> None:
-        """Record a checkpoint covering through ``wal_seq``.
+        """Record a checkpoint covering ``[0, wal_seq)``.
 
-        Clears poison at or below the mark and resumes the stream past
-        it: a retried line must take a fresh seq, or the mark would
-        swallow it as covered.
+        Clears poison strictly below the mark and resumes the stream
+        past it: a retried line must take a fresh seq, or the mark
+        would swallow it as covered.
         """
-        if self._poison_seq is not None and wal_seq >= self._poison_seq:
+        if self._poison_seq is not None and wal_seq > self._poison_seq:
             self._poison_seq = None
-            self._next_seq = max(self._next_seq, wal_seq + 1)
+            self._next_seq = max(self._next_seq, wal_seq)
 
     def close(self) -> None:
         self._appender.close()

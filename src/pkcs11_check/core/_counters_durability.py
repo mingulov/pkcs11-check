@@ -53,6 +53,7 @@ import sys
 import threading
 import time
 import warnings
+from collections import Counter
 from collections.abc import Callable, Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -8149,13 +8150,15 @@ def _valid_wal_line(rec: Any) -> dict[str, Any] | None:
         if set(rec) - {"seq", "epoch", "kind", "module", "bucket", "fn", "mech", "rv"}:
             return None
     elif kind == "ingest":
+        if not isinstance(rec.get("bucket"), str) or not rec["bucket"]:
+            return None
         if not isinstance(rec.get("units"), list):
             return None
         if not isinstance(rec.get("receipts"), list):
             return None
         if not isinstance(rec.get("consumed"), list):
             return None
-        if set(rec) - {"seq", "epoch", "kind", "units", "receipts", "consumed"}:
+        if set(rec) - {"seq", "epoch", "kind", "bucket", "units", "receipts", "consumed"}:
             return None
     elif kind == "lost":
         if not isinstance(rec.get("keys"), list):
@@ -8244,6 +8247,104 @@ def _parse_wal_tail(
         last_epoch = epoch
         expected = seq + 1
     return fold, conflict
+
+
+class _WalFold(NamedTuple):
+    """One WAL tail folded: counts block plus metadata channels."""
+
+    block: dict[str, Any] | None
+    receipts: list[dict[str, Any]]
+    loss_keys: list[dict[str, str]]
+    unkeyed: int
+    spawned: list[dict[str, Any]]
+    consumed: list[dict[str, Any]]
+    conflict: bool
+
+
+def _fold_wal_lines(lines: list[dict[str, Any]]) -> _WalFold:
+    """Fold validated WAL lines to counts + metadata (B1/M1).
+
+    Entry/exit lines accumulate count halves; ingest rows reuse the
+    canonical flat-row rules; receipts/consumed reuse the receipt
+    validator (length mismatch conflicts); malformed loss keys floor
+    to unkeyed per R7-F3 (warned once); spawn records pass through.
+    Counts render through the shared serializer so WAL folds match
+    snapshot blocks exactly.
+    """
+    from pkcs11_check.core.call_counters import (  # lazy: call_counters imports this module
+        _parse_flat_rows,
+        _serialize,
+    )
+
+    entry: Counter[tuple[str, str, str]] = Counter()
+    exits: Counter[tuple[str, str, str, int]] = Counter()
+    entry_mech: Counter[tuple[str, str, str, int]] = Counter()
+    exit_mech: Counter[tuple[str, str, str, int, int]] = Counter()
+    receipts_out: list[dict[str, Any]] = []
+    loss_keys_out: list[dict[str, str]] = []
+    unkeyed = 0
+    spawned_out: list[dict[str, Any]] = []
+    consumed_out: list[dict[str, Any]] = []
+    malformed_keys: list[Any] = []
+    conflict = False
+    for rec in lines:
+        kind = rec["kind"]
+        if kind == "entry":
+            m, b, f = rec["module"], rec["bucket"], rec["fn"]
+            entry[(m, b, f)] += 1
+            if rec.get("mech") is not None:
+                entry_mech[(m, b, f, rec["mech"])] += 1
+        elif kind == "exit":
+            m, b, f, rv = rec["module"], rec["bucket"], rec["fn"], rec["rv"]
+            exits[(m, b, f, rv)] += 1
+            if rec.get("mech") is not None:
+                exit_mech[(m, b, f, rv, rec["mech"])] += 1
+        elif kind == "ingest":
+            bucket = rec["bucket"]
+            units = rec["units"]
+            struct_ok = all(isinstance(row, (list, tuple)) and len(row) == 5 for row in units)
+            parsed = _parse_flat_rows(units)
+            if not struct_ok or len(parsed) != len(units):
+                conflict = True
+            for module, fn, rv, count, mech in parsed:
+                entry[(module, bucket, fn)] += count
+                if rv is not None:
+                    exits[(module, bucket, fn, rv)] += count
+                if mech is not None:
+                    entry_mech[(module, bucket, fn, mech)] += count
+                    if rv is not None:
+                        exit_mech[(module, bucket, fn, rv, mech)] += count
+            valid_receipts = _valid_receipts(rec["receipts"])
+            if len(valid_receipts) != len(rec["receipts"]):
+                conflict = True
+            receipts_out.extend(valid_receipts)
+            valid_consumed = _valid_receipts(rec["consumed"])
+            if len(valid_consumed) != len(rec["consumed"]):
+                conflict = True
+            consumed_out.extend(valid_consumed)
+        elif kind == "lost":
+            for key in rec["keys"]:
+                if is_lost_key(key):
+                    loss_keys_out.append(
+                        {"parent_uuid": key["parent_uuid"], "probe_seq": key["probe_seq"]}
+                    )
+                else:
+                    malformed_keys.append(key)
+            unkeyed += rec["unkeyed"]
+        elif kind == "spawn":
+            spawned_out.append(
+                {k: rec[k] for k in ("probe_seq", "slot", "pid", "birth_token") if k in rec}
+            )
+        else:
+            conflict = True
+    if malformed_keys:
+        unkeyed += _warn_malformed_loss_keys(malformed_keys, context="wal tail")
+    block = None
+    if entry or exits or entry_mech or exit_mech:
+        block = _serialize(entry, exits, entry_mech, exit_mech)
+    return _WalFold(
+        block, receipts_out, loss_keys_out, unkeyed, spawned_out, consumed_out, conflict
+    )
 
 
 def _gap_for_producer(
