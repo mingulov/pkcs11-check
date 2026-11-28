@@ -8906,7 +8906,13 @@ def _read_wal_segments_strict(
             except ValueError:
                 break
             text = data.decode("utf-8", errors="replace")
-            out.append((index, [line for line in text.splitlines() if line.strip()]))
+            lines = text.splitlines()
+            if data and not data.endswith(b"\n") and lines:
+                # The writer's final newline is the commit byte (F4): an
+                # unterminated last line is torn even when it parses
+                # (a complete-JSON-minus-newline phantom must not fold).
+                lines.pop()
+            out.append((index, [line for line in lines if line.strip()]))
             if digests is not None:
                 digests.setdefault(str(seg_path), hashlib.sha256(data).hexdigest())
             break

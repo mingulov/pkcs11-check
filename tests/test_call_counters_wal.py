@@ -346,6 +346,23 @@ class TestWalReplay:
         assert conflict is True
         assert lines == []
 
+    def test_unterminated_parseable_tail_drops(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        seg = tmp_path / "s.wal-0.jsonl"
+        seg.write_bytes((_entry(0, 0) + "\n" + _entry(1, 0)).encode("utf-8"))
+        got = durability._read_wal_segments_strict([(0, seg)], "u", None)
+        assert len(got) == 1 and got[0][0] == 0
+        assert got[0][1] == [_entry(0, 0)]
+
+    def test_terminated_tail_keeps_all(self, tmp_path: Path) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        seg = tmp_path / "s.wal-0.jsonl"
+        seg.write_text(_entry(0, 0) + "\n" + _entry(1, 0) + "\n", encoding="utf-8")
+        got = durability._read_wal_segments_strict([(0, seg)], "u", None)
+        assert len(got[0][1]) == 2
+
     def test_epoch_decrease_conflicts_and_skips(self) -> None:
         from pkcs11_check.core import _counters_durability as durability
 
@@ -1503,9 +1520,7 @@ class TestWalSinkCheckpoint:
 
             with mock.patch.object(os, "write", _partial_then_fail):
                 with pytest.raises(Exception):
-                    sink.persist(
-                        "entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0
-                    )
+                    sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
             assert sink.poisoned is True
             sink.note_snapshot(2)
             assert sink.poisoned is False
@@ -1550,9 +1565,7 @@ class TestWalSinkCheckpoint:
 
             with mock.patch.object(os, "write", _partial_then_fail):
                 with pytest.raises(Exception):
-                    sink.persist(
-                        "entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0
-                    )
+                    sink.persist("entry", {"module": "m", "bucket": "test", "fn": "B"}, epoch=0)
             assert sink.poisoned is True
 
             def _refuse(*args: object, **kwargs: object) -> object:
