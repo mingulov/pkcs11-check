@@ -1011,6 +1011,13 @@ class TestWalSegmentFiles:
         assert gap.conflict is True
         assert gap.block is None
 
+    def test_gap_none_sidecar_empty_segments_silent(self) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        gap = durability._gap_for_producer(None, [], set(), "u", wal_segs=[(0, [])])
+        assert gap.conflict is False
+        assert gap.block is None
+
 
 class TestWalGapExtras:
     """WAL metadata merges into the working sidecar (fail-closed)."""
@@ -1379,6 +1386,38 @@ class TestWalTmpReplayOff:
         assert lost[0]["end_state"] == "ok"
         assert any(rep.get("verdict") == "debris" for rep in tmps)
 
+    def test_snapshot_only_counts_hold_tmp(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.call_counters import _serialize
+
+        root = tmp_path / "counters"
+        root.mkdir()
+        key = ("m", "test", "C_Sign")
+        committed_inprog = _serialize({key: 1}, {(key[0], key[1], key[2], 0): 1}, {}, {})
+        direct = ("m", "test", "C_Login")
+        tmp_inprog = _serialize(
+            {key: 1, direct: 1},
+            {(key[0], key[1], key[2], 0): 1, (direct[0], direct[1], direct[2], 0): 1},
+            {},
+            {},
+        )
+        lines = [
+            _entry(0, 0),
+            _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+        ]
+        planted = _plant_wal_producer_with_tmp(root, _WAL_UUID, lines, tmp_inprog, 2)
+        sidecar_path = Path(planted["sidecar"])
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        sidecar["in_progress"] = committed_inprog
+        sidecar["wal_seq"] = 2
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        records, _consumed, _skipped, tmps, _checkpoint, _block, _held = _collect_one_dead_producer(
+            root, planted, _WAL_UUID
+        )
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "conflict"
+        assert any(rep.get("verdict") == "refused" for rep in tmps)
+
     def test_uncovered_tmp_refused_and_conflicts(self, tmp_path: Path) -> None:
         from pkcs11_check.core.call_counters import _serialize
 
@@ -1413,8 +1452,24 @@ class TestWalSinkCheckpoint:
         sink = _sink(tmp_path)
         try:
             assert sink.poisoned is False
-            sink._poison_seq = 4
+            real_write = os.write
+            calls = 0
+
+            def _fail_after_partial(fd: int, data: bytes) -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return real_write(fd, data[:-1])
+                if calls == 2:
+                    raise OSError(errno.ENOSPC, "injected full disk")
+                return real_write(fd, data)
+
+            with mock.patch.object(os, "write", _fail_after_partial):
+                with pytest.raises(Exception):
+                    sink.persist("entry", {"module": "m", "bucket": "test", "fn": "P"}, epoch=0)
             assert sink.poisoned is True
+            sink.note_snapshot(1)
+            assert sink.poisoned is False
         finally:
             sink.close()
 
@@ -1470,6 +1525,38 @@ class TestWalSinkCheckpoint:
         finally:
             sink.close()
             call_counters.reset_for_tests()
+
+    def test_checkpoint_clear_stops_at_first_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import _counters_durability as durability
+
+        sink = WalSink(directory=tmp_path, stem="w", units_cap=1)
+        try:
+            for fn in ("A", "B", "C", "D"):
+                sink.persist("entry", {"module": "m", "bucket": "test", "fn": fn}, epoch=0)
+                sink.rotate()
+            real_unlink = Path.unlink
+
+            def _fail_first(self: Path, *args: object, **kwargs: object) -> None:
+                if self.name == "w.wal-0.jsonl":
+                    raise OSError(errno.EACCES, "injected AV hold")
+                real_unlink(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "unlink", _fail_first)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                sink.checkpoint_clear(4)
+            for index in range(4):
+                assert (tmp_path / f"w.wal-{index}.jsonl").exists()
+            segs = []
+            for index in range(4):
+                path = tmp_path / f"w.wal-{index}.jsonl"
+                segs.append((index, path.read_text(encoding="utf-8").splitlines()))
+            _, conflict = durability._parse_wal_tail(segs, wal_seq=0, journal_seq=0, n=0)
+            assert conflict is False
+        finally:
+            sink.close()
 
     def test_rotate_open_failure_keeps_old_segment(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1614,6 +1701,20 @@ class TestWalSinkCheckpoint:
             assert sink.committed_seq == 1
         finally:
             sink.close()
+        from pkcs11_check.core import _counters_durability as durability
+
+        segs = []
+        for index in (0, 1):
+            path = tmp_path / f"wkr-nonce.wal-{index}.jsonl"
+            strict = durability._read_wal_segments_strict([(index, path)], "u", None)
+            segs.extend(strict)
+        sidecar = _gap_sidecar(wal_seq=1, journal_seq=0)
+        gap = durability._gap_for_producer(sidecar, [], set(), "u", wal_segs=segs)
+        assert gap.conflict is False
+        assert gap.block is not None
+        assert gap.block["total_calls"] == 1
+        fns = gap.block["by_module"]["m"]["buckets"]["test"]["by_fn"]
+        assert set(fns) == {"C"}
 
 
 @pytest.fixture
@@ -2218,6 +2319,11 @@ class TestWalFaultPaths:
         with pytest.raises(Exception):
             json.loads(first)
         assert json.loads(second)["nodeid"] == "a.py::t2"
+        from pkcs11_check.core import _counters_durability as durability
+
+        windows, torn_conflict = durability._valid_journal_windows(raw.decode("utf-8").splitlines())
+        assert [w["nodeid"] for w in windows] == ["a.py::t2"]
+        assert torn_conflict is True
 
     def test_spawn_line_no_forced_snapshot(self, wal_engaged: Path) -> None:
         from pkcs11_check.core import call_counters

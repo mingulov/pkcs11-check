@@ -521,10 +521,12 @@ class WalSink(EvidenceSink):
         """Delete segments fully below ``mark`` (never the current one).
 
         A segment sitting entirely at or below the mark is debris the
-        mark proves, never a conflict (L1): deletion failures stay
-        non-fatal (warn once; the next checkpoint retries), and the
-        open segment is always kept (deleting it would strand the
-        appender on an unlinked file).
+        mark proves, never a conflict (L1): the first failed delete
+        stops the sweep (warn once; the next checkpoint retries), so
+        the survivors stay a contiguous run instead of a gappy index
+        set that would read as a conflict. The open segment is always
+        kept (deleting it would strand the appender on an unlinked
+        file).
         """
         global _wal_clear_warned
         for index in sorted(self._seg_starts):
@@ -546,7 +548,7 @@ class WalSink(EvidenceSink):
                         UserWarning,
                         stacklevel=2,
                     )
-                continue
+                break
             self._seg_starts.pop(index, None)
 
     def note_snapshot(self, wal_seq: int) -> None:

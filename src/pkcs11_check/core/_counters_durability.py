@@ -1097,7 +1097,11 @@ def append_journal(path: Path | str, record: dict[str, Any], *, heal_prefix: boo
     remaining = line
     for attempt in range(_WRITE_RETRY_ATTEMPTS):
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o666)
+            fd = os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0),
+                0o666,
+            )
         except OSError as exc:
             if attempt + 1 >= _WRITE_RETRY_ATTEMPTS or not _is_transient_write_error(exc):
                 raise CounterPersistenceError(f"cannot append journal {path}: {exc}") from exc
@@ -8666,7 +8670,8 @@ def _gap_for_producer(
     """
     receipts: list[dict[str, Any]] = []
     if sidecar is None:
-        if not journal_lines and not wal_segs:
+        wal_has_lines = any(lines for _, lines in wal_segs or [])
+        if not journal_lines and not wal_has_lines:
             return _empty_gap([], False)
         return _empty_gap([], True)
     if not isinstance(sidecar, dict):
@@ -8823,18 +8828,22 @@ def _wal_covered_through(
     wal_seq: int,
     journal_seq: int,
     journal_lines: list[str],
-) -> int:
-    """Highest seq continuously covered from the mark (B1 tmp rule).
+) -> tuple[int, set[int]]:
+    """(coverage end, entry seqs) of the proved WAL prefix (B1 tmp rule).
 
     Walks the ordered tail from the mark: foldable and windows-covered
     lines advance contiguity; a seq gap, a corrupt line (M1(d) or future
     epoch), or a torn middle ends the proved prefix -- a tmp past it
-    holds for adjudication instead of deleting on a partial proof.
+    holds for adjudication instead of deleting on a partial proof. The
+    entry seqs let callers check content, not just position: a tmp may
+    carry snapshot-only counts (direct calls ride no lines) past an
+    otherwise-covered mark.
     """
     n = len(_valid_journal_windows(journal_lines)[0])
     # The fold drops windows-covered lines, so walk the ordered stream
-    # directly (twin of the parse loop below with break-instead-of-voice
-    # semantics): covered means folded or windows-covered ([journal_seq, n)).
+    # directly (twin of the loop in _parse_wal_tail with
+    # break-instead-of-voice semantics): covered means folded or
+    # windows-covered ([journal_seq, n)).
     ordered: list[dict[str, Any]] = []
     for _, lines in sorted(wal_segs):
         for pos, raw in enumerate(lines):
@@ -8848,6 +8857,7 @@ def _wal_covered_through(
                 break
             ordered.append(parsed)
     end = wal_seq
+    entry_seqs: set[int] = set()
     last_epoch: int | None = None
     for rec in ordered:
         seq = rec["seq"]
@@ -8860,9 +8870,11 @@ def _wal_covered_through(
             break
         if epoch > n or epoch < journal_seq:
             break
+        if rec["kind"] == "entry":
+            entry_seqs.add(seq)
         last_epoch = epoch
         end = seq + 1
-    return end
+    return end, entry_seqs
 
 
 def _wal_seg_paths_quiet(sidecar_path: Path) -> list[Path]:
@@ -16924,21 +16936,44 @@ def _replay_orphan_tmps(
         wal_lines = _read_wal_segments_strict(wal_seg_paths, uuid, None)
         wal_mark = committed.get("wal_seq")
         journal_mark = committed.get("journal_seq")
-        if _is_nonneg_int(wal_mark) and _is_nonneg_int(journal_mark):
+        committed_prog = committed.get("in_progress")
+        committed_total = (
+            committed_prog.get("total_calls") if isinstance(committed_prog, dict) else None
+        )
+        coverage = -1
+        entry_seqs: set[int] = set()
+        floor = -1
+        base_total = 0
+        if (
+            _is_nonneg_int(wal_mark)
+            and _is_nonneg_int(journal_mark)
+            and _is_nonneg_int(committed_total)
+        ):
             assert isinstance(wal_mark, int) and isinstance(journal_mark, int)
+            assert isinstance(committed_total, int)
             journal_lines, _ = _read_journal_lines_strict(_journal_for_sidecar(sidecar_path), uuid)
-            coverage = _wal_covered_through(wal_lines, wal_mark, journal_mark, journal_lines)
-        else:
-            coverage = -1
+            coverage, entry_seqs = _wal_covered_through(
+                wal_lines, wal_mark, journal_mark, journal_lines
+            )
+            floor = wal_mark
+            base_total = committed_total
         wal_held = False
         for tmp, payload, read_digest in gated:
             tmp_mark = payload.get("wal_seq")
-            if not _is_nonneg_int(tmp_mark):
+            tmp_prog = payload.get("in_progress")
+            tmp_total = tmp_prog.get("total_calls") if isinstance(tmp_prog, dict) else None
+            if not _is_nonneg_int(tmp_mark) or not _is_nonneg_int(tmp_total):
                 wal_held = True
                 reports.append({"path": str(tmp), "digest": read_digest, "verdict": "refused"})
                 continue
-            assert isinstance(tmp_mark, int)
-            if tmp_mark <= coverage:
+            assert isinstance(tmp_mark, int) and isinstance(tmp_total, int)
+            # Content as well as position (F8): same-window snapshots
+            # are monotonic, so a tmp past the committed total plus the
+            # proved tail entries carries snapshot-only counts (direct
+            # calls ride no lines) and must hold, never delete as debris.
+            if tmp_mark <= coverage and tmp_total <= base_total + sum(
+                1 for s in entry_seqs if floor <= s < tmp_mark
+            ):
                 reports.append({"path": str(tmp), "digest": read_digest, "verdict": "debris"})
             else:
                 wal_held = True
