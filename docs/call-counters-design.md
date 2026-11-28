@@ -608,27 +608,45 @@ the first admitted call, so a torn registry proves zero-loss. A sealed
 directory or an I/O failure raises `CounterPersistenceError` out of the
 recording call, blocking provider entry rather than undercounting.
 
-Evidence persists as two files per producer (identity + nonce names, one
-writer each, no locks): `<uuid>-<nonce>.partial.json` holds the
-in-progress snapshot (tmp + replace), and `<uuid>-<nonce>.windows.jsonl`
-appends one record per published test window. Flushes happen every K
-evidence units (default 20, per producer: entries, returns, and
-zero-call mutations each add one; ingests add their row counts),
-at test-window boundaries, and at exit, under the
-counters lock with a dirty flag covering every evidence mutation; a pid
-guard keeps a forked child from touching its parent's files (it
-re-registers with a fresh identity).
+Evidence persists as up to three file kinds per producer (identity +
+nonce names, one writer each, no locks): `<uuid>-<nonce>.partial.json`
+holds the in-progress snapshot (tmp + replace),
+`<uuid>-<nonce>.windows.jsonl` appends one record per published test
+window, and `<uuid>-<nonce>.wal-<n>.jsonl` segments journal every
+admitted unit on worker roles. Registration writes a zero snapshot
+before the first unit lands, so a producer killed before its first
+checkpoint still leaves marked evidence. A pid guard keeps a forked
+child from touching its parent's files (it re-registers with a fresh
+identity and a fresh journal).
 
-Crash forensics may lower the sidecar cadence with
-`PKCS11_CHECK_COUNTERS_FLUSH_K=1` (persist every unit: K=1
-from the rc3 line, kept for runs where the last calls before
-death are themselves evidence). Unset means the default (20);
-garbage, with a loud one-per-process warning, falls back to 1
-(exact -- a knob typo must never silently reduce evidence).
-K counts evidence units, not completed calls: a crash can lose
-up to the last K-1 unflushed units of sidecar tail (counts and
-key detail alike), always flagged incomplete by the producer's
-death. Boundary, exit, probe flush-before-delete, and
+Worker roles (`unit`, `retry`, `confirmation`) journal one line per
+unit -- call entries and returns, child-evidence ingests, loss notes,
+and spawn records -- and treat snapshots as pure checkpoints carrying
+the `wal_seq`/`wal_epoch` marks. Segments rotate at 4096 units or 1
+MiB; each rotation checkpoints and deletes fully covered segments
+(failed deletes stay non-fatal). Direct calls, counted post-hoc after
+the provider already ran, ride the snapshot only: each one forces a
+synchronous snapshot (no journal line), keeping the same
+after-the-call loss window K=1 snapshots always had. A failed append
+that wrote bytes poisons the tail until a checkpoint covers past it;
+a failed append that wrote nothing reuses its seq. The collector
+replays the tail past the mark, joining returns to snapshot cells by
+room (an exit whose entry sits below the mark lands with no double
+count); lone exits conflict and drop, and rewrite-tmp return replay
+stays off for journaled lineages (the mark decides each tmp: covered
+reads debris, anything else refuses and holds).
+
+SnapshotSink roles (preflight) keep K-window snapshots with no
+journal: flushes happen every K evidence units (default 1, per
+producer: entries, returns, and zero-call mutations each add one;
+ingests add their row counts), at test-window boundaries, and at
+exit, under the counters lock. `PKCS11_CHECK_COUNTERS_FLUSH_K`
+raises the preflight cadence per run; garbage, with a loud
+one-per-process warning, falls back to 1 (exact -- a knob typo
+must never silently reduce evidence). K counts evidence units, not
+completed calls: a crash can lose up to the last K-1 unflushed
+units of sidecar tail (counts and key detail alike), always
+flagged incomplete by the producer's death. Boundary, exit, and
 persistence-recovery flushes stay unconditional at any K, and
 the journal still bounds recovery at test windows. The cadence
 is read once per process (children inherit via env). Reports
