@@ -554,11 +554,22 @@ class WalSink(EvidenceSink):
 
         Clears poison strictly below the mark and resumes the stream
         past it: a retried line must take a fresh seq, or the mark
-        would swallow it as covered.
+        would swallow it as covered. Clearing rotates to a fresh
+        segment (M1(e)): the torn tail stays the physical end of its
+        segment, never glued onto a retried line. If the rotation
+        fails the sink stays poisoned and the caller retries later.
         """
         if self._poison_seq is not None and wal_seq > self._poison_seq:
+            poisoned_at = self._poison_seq
             self._poison_seq = None
             self._next_seq = max(self._next_seq, wal_seq)
+            try:
+                self.rotate()
+            except (CounterPersistenceError, OSError) as exc:
+                self._poison_seq = poisoned_at
+                raise CounterPersistenceError(
+                    f"WAL rotation failed after poison: {exc}"
+                ) from exc
 
     def close(self) -> None:
         self._appender.close()
