@@ -1067,7 +1067,7 @@ def _replace_with_fallback(tmp: Path | str, resolved: Path | str, text: str) -> 
     return True
 
 
-def append_journal(path: Path | str, record: dict[str, Any]) -> None:
+def append_journal(path: Path | str, record: dict[str, Any], *, heal_prefix: bool = False) -> None:
     """Append one window record to a journal (no fsync by design).
 
     Unbuffered ``os.open`` (``O_APPEND``) plus an ``os.write`` loop that
@@ -1075,19 +1075,22 @@ def append_journal(path: Path | str, record: dict[str, Any]) -> None:
     attempt retries only the unwritten remainder, never the whole line
     (a buffered retry could double-append when ``close`` completes a
     failed ``flush`` behind it). Transient open/write errors retry
-    boundedly; anything else raises, leaving at most a torn partial prefix
-    (benign: unparseable, and the next publish's superset window recovers
-    it, flagged as a torn middle). Errors from ``os.close`` after a
-    complete write are swallowed, not retried: the bytes already left the
-    process (page-cache durable, which is this module's whole scope), so
-    retrying would duplicate the window, while raising would make the next
-    publish double-count via its superset window.
+    boundedly; anything else raises, leaving at most a torn partial prefix.
+    The next append after a failure heals it with a newline prefix
+    (``heal_prefix``): the torn bytes stay one unparseable middle line
+    (conflict, skipped) instead of concatenating onto the new record
+    and failing the superset window's parse too. Errors from ``os.close``
+    after a complete write are swallowed, not retried: the bytes already
+    left the process (page-cache durable, which is this module's whole
+    scope), so retrying would duplicate the window, while raising would
+    make the next publish double-count via its superset window.
 
     Raises:
         CounterPersistenceError: When the record cannot be appended.
     """
     try:
-        line = (json.dumps(record) + "\n").encode("utf-8")
+        text = json.dumps(record)
+        line = (("\n" if heal_prefix else "") + text + "\n").encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise CounterPersistenceError(f"cannot encode journal record: {exc}") from exc
     remaining = line
