@@ -8117,6 +8117,135 @@ def _valid_journal_windows(journal_lines: list[str]) -> tuple[list[dict[str, Any
     return windows, conflict
 
 
+_WAL_LINE_KINDS = frozenset({"entry", "exit", "ingest", "lost", "spawn"})
+
+
+def _valid_wal_line(rec: Any) -> dict[str, Any] | None:
+    """Validate one parsed WAL record; None when malformed (fail closed).
+
+    Envelope shape only (kind, seq/epoch, required keys, JSON types);
+    semantic checks (uuid shapes, row contents) happen at fold time.
+    Strict on purpose: writer and reader ship together and sidecars are
+    ephemeral, so an unknown shape is corruption, never the future.
+    """
+    if not isinstance(rec, dict):
+        return None
+    kind = rec.get("kind")
+    if kind not in _WAL_LINE_KINDS:
+        return None
+    if not _is_nonneg_int(rec.get("seq")) or not _is_nonneg_int(rec.get("epoch")):
+        return None
+    if kind in ("entry", "exit"):
+        for key in ("module", "bucket", "fn"):
+            if not isinstance(rec.get(key), str) or not rec[key]:
+                return None
+        if "mech" in rec and not _is_nonneg_int(rec["mech"]):
+            return None
+        if kind == "exit":
+            if type(rec.get("rv")) is not int:
+                return None
+        elif "rv" in rec:
+            return None
+        if set(rec) - {"seq", "epoch", "kind", "module", "bucket", "fn", "mech", "rv"}:
+            return None
+    elif kind == "ingest":
+        if not isinstance(rec.get("units"), list):
+            return None
+        if not isinstance(rec.get("receipts"), list):
+            return None
+        if not isinstance(rec.get("consumed"), list):
+            return None
+        if set(rec) - {"seq", "epoch", "kind", "units", "receipts", "consumed"}:
+            return None
+    elif kind == "lost":
+        if not isinstance(rec.get("keys"), list):
+            return None
+        if not _is_nonneg_int(rec.get("unkeyed")):
+            return None
+        if set(rec) - {"seq", "epoch", "kind", "keys", "unkeyed"}:
+            return None
+    elif kind == "spawn":
+        if not _is_nonneg_int(rec.get("probe_seq")):
+            return None
+        if not isinstance(rec.get("slot"), str) or not rec["slot"]:
+            return None
+        if type(rec.get("pid")) is not int or rec["pid"] <= 0:
+            return None
+        if "birth_token" in rec and not is_birth_token(rec["birth_token"]):
+            return None
+        if set(rec) - {"seq", "epoch", "kind", "probe_seq", "slot", "pid", "birth_token"}:
+            return None
+    return rec
+
+
+def _parse_wal_tail(
+    segments: list[tuple[int, list[str]]],
+    *,
+    wal_seq: int | None,
+    journal_n: int,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Validate WAL segments to (foldable tail lines, conflict) (M1).
+
+    One stream, contiguous by seq from ``wal_seq + 1`` across segments
+    in filename-index order; epoch non-decreasing; lines below the mark
+    or below the journal epoch are already covered (snapshot, windows)
+    and skip silently; everything else suspicious conflicts while valid
+    lines still fold (windows philosophy). A torn tail is benign only
+    at a segment's physical end.
+    """
+    if not segments:
+        return [], False
+    if not _is_nonneg_int(wal_seq):
+        return [], True
+    assert isinstance(wal_seq, int)
+    conflict = False
+    indices = sorted(idx for idx, _ in segments)
+    if indices != list(range(indices[0], indices[0] + len(indices))):
+        conflict = True
+    ordered: list[dict[str, Any]] = []
+    for _, lines in sorted(segments):
+        for pos, raw in enumerate(lines):
+            try:
+                parsed: Any = _json_loads_evidence(raw)
+            except ValueError:
+                if pos != len(lines) - 1:
+                    conflict = True
+                continue
+            if _valid_wal_line(parsed) is None:
+                conflict = True
+                continue
+            ordered.append(parsed)
+    fold: list[dict[str, Any]] = []
+    expected = wal_seq
+    last_epoch: int | None = None
+    for rec in ordered:
+        seq = rec["seq"]
+        assert isinstance(seq, int)
+        if seq < wal_seq:
+            continue
+        if seq < expected:
+            conflict = True
+            continue
+        if seq > expected:
+            conflict = True
+        epoch = rec["epoch"]
+        assert isinstance(epoch, int)
+        if last_epoch is not None and epoch < last_epoch:
+            conflict = True
+            continue
+        if epoch > journal_n:
+            conflict = True
+            continue
+        if epoch < journal_n:
+            last_epoch = epoch
+            expected = seq + 1
+            continue
+        fold.append(rec)
+        last_epoch = epoch
+        expected = seq + 1
+    return fold, conflict
+
+
 def _gap_for_producer(
     sidecar: Any | None,
     journal_lines: list[str],
