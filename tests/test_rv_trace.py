@@ -916,3 +916,26 @@ def test_crash_journal_survives_real_process_death(tmp_path: Path) -> None:
     assert [d["fn"] for d in done] == ["C_GetInfo"]  # the call that returned
     assert incomplete is not None
     assert incomplete["fn"] == "C_Sign"  # the crashing call, recovered after real death
+
+
+def test_crash_journal_write_failure_is_plain_oserror(tmp_path: Path) -> None:
+    from pkcs11_check.core._counters_durability import CounterPersistenceError
+    from pkcs11_check.raw import api as rawapi
+
+    jpath = tmp_path / "no-such-dir" / "j.jsonl"
+    with pytest.raises(OSError) as excinfo:
+        rawapi._RvTraceJournal(str(jpath))
+    assert not isinstance(excinfo.value, CounterPersistenceError)
+
+
+def test_crash_journal_fork_inherits_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from pkcs11_check.raw import api as rawapi
+
+    jpath = tmp_path / "j.jsonl"
+    journal = rawapi._RvTraceJournal(str(jpath))
+    journal.before("C_Sign", None, None, None)
+    monkeypatch.setattr(os, "getpid", lambda: 99999999)
+    journal.before("C_Encrypt", None, None, None)
+    assert jpath.read_text(encoding="utf-8").count("\n") == 2
