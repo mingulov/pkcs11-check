@@ -1822,6 +1822,39 @@ def _break_snapshots(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken)
 
 
+def _collect_live_producer(root: Path) -> tuple[dict, dict]:
+    """Kill the live registration on paper (dead pid) and collect it."""
+    from pkcs11_check.core import _counters_durability as durability
+    from pkcs11_check.core import call_counters
+
+    info = call_counters.registration_info()
+    assert info is not None
+    regs = list(root.joinpath("registrations").glob("*.json"))
+    assert len(regs) == 1
+    for path in (regs[0], Path(info["sidecar_path"])):
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body["pid"] = 2**31 - 1
+        path.write_text(json.dumps(body), encoding="utf-8")
+    content = json.loads(regs[0].read_text(encoding="utf-8"))
+    uuid = content["worker_uuid"]
+    assert durability.verify_producer(content) == "dead"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        records, *_ = durability._collect_dead_producer(
+            content,
+            set(),
+            uuid,
+            "killed",
+            root=root,
+            census=durability._OwnerCensus(frozenset({uuid}), {}, False),
+            claims={},
+        )
+    partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+    lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+    assert len(partials) == 1 and len(lost) == 1
+    return partials[0], lost[0]
+
+
 class TestWalFaultPaths:
     """H2: commit ordering, covered faults, deferred rotation."""
 
@@ -1877,6 +1910,113 @@ class TestWalFaultPaths:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             call_counters.record_return("C_Login", 0, module="m")
+
+    def test_covered_postcommit_does_not_retry(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.record_call("C_Login", module="m")
+        assert len(_wal_seg_lines(0)) == 1
+        real_write = os.write
+        calls = 0
+
+        def _fail_once(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _fail_once)
+        # The checkpoint covers the return, so no retry line may land:
+        # a retry would double-count against the snapshot (F2).
+        with pytest.warns(UserWarning, match="WAL"):
+            call_counters.record_return("C_Login", 0, module="m")
+        assert len(_wal_seg_lines(0)) == 1
+        snap = _wal_sidecar()["in_progress"]
+        assert snap["total_calls"] == 1
+        cells = [
+            fn
+            for bucket in snap["by_module"]["m"]["buckets"].values()
+            for fn in bucket["by_fn"].values()
+        ]
+        assert len(cells) == 1
+        assert cells[0]["by_rv"]["0"]["count"] == 1
+
+    def test_transient_exit_collects_once(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.record_call("C_Login", module="m")
+        real_write = os.write
+        calls = 0
+
+        def _fail_once(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _fail_once)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            call_counters.record_return("C_Login", 0, module="m")
+        partial, lost = _collect_live_producer(wal_engaged)
+        assert partial["total_calls"] == 1
+        assert lost["end_state"] == "killed"
+
+    def test_transient_ingest_collects_once(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.ensure_registered()
+        real_write = os.write
+        calls = 0
+
+        def _fail_once(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _fail_once)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            applied = call_counters.ingest_child_evidence(
+                [["m", "C_Sign", 0, 5, None]], bucket="test", source=("b" * 32, 0)
+            )
+        assert applied is True
+        partial, lost = _collect_live_producer(wal_engaged)
+        assert partial["total_calls"] == 5
+        assert lost["end_state"] == "killed"
+
+    def test_retry_after_failed_checkpoint_lands(
+        self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core import call_counters
+
+        call_counters.record_call("C_Login", module="m")
+        real_write = os.write
+        calls = 0
+
+        def _fail_once(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _fail_once)
+        _break_snapshots(monkeypatch)
+        with pytest.warns(UserWarning, match="WAL"):
+            call_counters.record_return("C_Login", 0, module="m")
+        assert len(_wal_seg_lines(0)) == 2
+        assert call_counters.persistence_pending() is False
 
     def test_both_broken_return_retains_pends_and_raises(
         self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
