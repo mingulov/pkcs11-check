@@ -1418,6 +1418,44 @@ class TestWalTmpReplayOff:
         assert lost[0]["end_state"] == "conflict"
         assert any(rep.get("verdict") == "refused" for rep in tmps)
 
+    def test_ingest_covered_tmp_is_debris(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.call_counters import _serialize
+
+        root = tmp_path / "counters"
+        root.mkdir()
+        key = ("m", "test", "C_Sign")
+        committed_inprog = _serialize({key: 1}, {(key[0], key[1], key[2], 0): 1}, {}, {})
+        tmp_inprog = _serialize({key: 4}, {(key[0], key[1], key[2], 0): 4}, {}, {})
+        lines = [
+            _entry(0, 0),
+            _wline(1, 0, "exit", module="m", bucket="test", fn="C_Sign", rv=0),
+            _wline(
+                2,
+                0,
+                "ingest",
+                bucket="test",
+                units=[["m", "C_Sign", 0, 3, None]],
+                receipts=[],
+                consumed=[],
+            ),
+        ]
+        planted = _plant_wal_producer_with_tmp(root, _WAL_UUID, lines, tmp_inprog, 3)
+        sidecar_path = Path(planted["sidecar"])
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        sidecar["in_progress"] = committed_inprog
+        sidecar["wal_seq"] = 2
+        sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+        records, _consumed, _skipped, tmps, _checkpoint, _block, _held = _collect_one_dead_producer(
+            root, planted, _WAL_UUID
+        )
+        partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+        assert len(partials) == 1
+        assert partials[0]["total_calls"] == 4
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "ok"
+        assert any(rep.get("verdict") == "debris" for rep in tmps)
+
     def test_uncovered_tmp_refused_and_conflicts(self, tmp_path: Path) -> None:
         from pkcs11_check.core.call_counters import _serialize
 
