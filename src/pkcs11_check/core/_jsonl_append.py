@@ -63,6 +63,7 @@ class JsonlAppender:
         self._fd: int | None = None
         self._fd_pid: int | None = None
         self._closed = False
+        self._ensure_open()
 
     def fileno(self) -> int:
         """Return the cached fd (primarily for tests)."""

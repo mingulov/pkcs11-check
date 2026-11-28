@@ -135,6 +135,11 @@ def test_close_ignores_errors(tmp_path: Path) -> None:
     app.close()  # double close must not raise
 
 
+def test_constructor_opens_eagerly(tmp_path: Path) -> None:
+    with pytest.raises(AppendError):
+        JsonlAppender(tmp_path / "no-such-dir" / "j.jsonl")
+
+
 def test_no_crlf_translation(tmp_path: Path) -> None:
     app = _appender(tmp_path)
     try:

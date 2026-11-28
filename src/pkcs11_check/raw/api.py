@@ -10,6 +10,7 @@ from collections import Counter, defaultdict, deque
 from ctypes import byref, c_void_p, cast
 from typing import Any
 
+from pkcs11_check.core._jsonl_append import JsonlAppender
 from pkcs11_check.core.call_counters import current_bucket, record_call, record_return
 from pkcs11_check.core.counters_schema import MAX_MECH_ID
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
@@ -291,7 +292,7 @@ class _RvTraceJournal:
     """Append-only WAL of C_* calls (one 'call' + one 'ret' line each, flushed)."""
 
     def __init__(self, path: str) -> None:
-        self._fh = open(path, "a", encoding="utf-8")  # noqa: SIM115 — lifetime = process
+        self._appender = JsonlAppender(path, binary=False, on_fork="inherit", max_attempts=1)
         self._n = 0
 
     def before(
@@ -314,8 +315,8 @@ class _RvTraceJournal:
         self._write(rec)
 
     def _write(self, rec: dict[str, Any]) -> None:
-        self._fh.write(json.dumps(rec) + "\n")
-        self._fh.flush()  # push to the kernel so a later segfault can't lose it
+        # Unbuffered kernel write per record, so a later segfault can't lose it.
+        self._appender.append_line(json.dumps(rec))
 
 
 def read_crash_journal(
