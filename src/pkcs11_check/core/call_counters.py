@@ -844,11 +844,30 @@ def _mark_dirty_locked(calls: int = 0) -> None:
         _flush_probe_slot_locked()
 
 
-def _persist_unit_locked(kind: str, fields: dict[str, Any]) -> None:
-    """Persist one WAL line. Holds ``_lock``.
+def _warn_wal_covered_once(detail: str) -> None:
+    """Voice a WAL fault the snapshots absorbed (once per process)."""
+    global _wal_covered_warned
+    if _wal_covered_warned:
+        return
+    _wal_covered_warned = True
+    warnings.warn(
+        f"WAL {detail}; snapshots cover the evidence",
+        UserWarning,
+        stacklevel=2,
+    )
+
+
+def _persist_unit_locked(kind: str, fields: dict[str, Any], *, covered_proceed: bool) -> None:
+    """Persist one WAL line, checkpointing and retrying once. Holds ``_lock``.
 
     WAL roles only; callers route other roles elsewhere. The append is
-    the commit point (H2). Without a sink (creation failed at
+    the commit point (H2): on failure a best-effort checkpoint lands
+    (clearing any poison past its mark) and the line retries once with
+    a fresh seq. ``covered_proceed`` (post-commit records only: the
+    provider already ran, so the unit must be retained) returns
+    normally when the checkpoint covered the unit even though the
+    retry still failed; entries always raise (D2: a call that never
+    ran must never be admitted). Without a sink (creation failed at
     registration) the snapshot carries the unit instead.
     """
     global _dirty
@@ -857,7 +876,24 @@ def _persist_unit_locked(kind: str, fields: dict[str, Any]) -> None:
     if sink is None:
         _flush_locked()
         return
-    sink.persist(kind, fields, _journal_len)
+    try:
+        sink.persist(kind, fields, _journal_len)
+        return
+    except CounterPersistenceError:
+        pass
+    checkpoint_ok = True
+    try:
+        _flush_locked()
+    except CounterPersistenceError:
+        checkpoint_ok = False
+    try:
+        sink.persist(kind, fields, _journal_len)
+    except CounterPersistenceError:
+        if covered_proceed and checkpoint_ok:
+            _warn_wal_covered_once("append failed")
+            return
+        raise
+    _warn_wal_covered_once("append failed once, retry landed")
 
 
 def _absorb_rotation_locked() -> None:
@@ -865,13 +901,28 @@ def _absorb_rotation_locked() -> None:
 
     WAL roles only, called after admission: the checkpoint's mark must
     cover a snapshot that already contains the just-persisted line,
-    never one admitted after it.
+    never one admitted after it. Failures after the append never raise
+    (H2): they warn once and the rotation defers to a later admission,
+    because no evidence is lost.
     """
+    global _wal_rotation_warned
     sink = _wal_sink if _uses_wal_locked() else None
     if sink is None or not sink.rotation_due():
         return
-    sink.rotate()
-    _flush_locked()
+    try:
+        if sink.poisoned:
+            _flush_locked()
+        sink.rotate()
+        _flush_locked()
+    except (CounterPersistenceError, OSError) as exc:
+        if not _wal_rotation_warned:
+            _wal_rotation_warned = True
+            warnings.warn(
+                f"WAL rotation deferred ({exc}); retrying on a later admission",
+                UserWarning,
+                stacklevel=2,
+            )
+        return
 
 
 def _unadmit(counter: Counter[Any], key: Any) -> None:
@@ -1085,11 +1136,12 @@ def record_call(
         key = (module_id, target, fn)
         mech_key = (module_id, target, fn, mech_id) if mech_id is not None else None
         wal = _uses_wal_locked()
-        if wal:
+        lined = wal and _wal_sink is not None
+        if lined:
             fields: dict[str, Any] = {"module": module_id, "bucket": target, "fn": fn}
             if mech_id is not None:
                 fields["mech"] = mech_id
-            _persist_unit_locked("entry", fields)
+            _persist_unit_locked("entry", fields, covered_proceed=False)
         _entry_counts[key] += 1
         if _registration is not None:
             _inprog_entry[key] += 1
@@ -1097,11 +1149,16 @@ def record_call(
             _entry_mech_counts[mech_key] += 1
             if _registration is not None:
                 _inprog_entry_mech[mech_key] += 1
-        if wal:
+        if lined:
             _absorb_rotation_locked()
         else:
             with _rollback_admission(entry_key=key, exit_key=None, entry_mech_key=mech_key):
-                _mark_dirty_locked(calls=1)
+                if wal:
+                    # Sinkless fallback: snapshot-carried (K=1-forced);
+                    # a failed flush rolls the entry back.
+                    _flush_locked()
+                else:
+                    _mark_dirty_locked(calls=1)
 
 
 def record_return(
@@ -1150,7 +1207,7 @@ def record_return(
                 }
                 if mech_id is not None:
                     fields["mech"] = mech_id
-                _persist_unit_locked("exit", fields)
+                _persist_unit_locked("exit", fields, covered_proceed=True)
                 _absorb_rotation_locked()
             else:
                 _mark_dirty_locked(calls=1)
@@ -1639,6 +1696,7 @@ def ingest_child_evidence(
                                     else []
                                 ),
                             },
+                            covered_proceed=True,
                         )
                     unkeyed_delta = max(0, lost_count - len(key_set)) + (
                         malformed_keys if lost_count == 0 else 0
@@ -1653,6 +1711,7 @@ def ingest_child_evidence(
                                 ],
                                 "unkeyed": unkeyed_delta,
                             },
+                            covered_proceed=True,
                         )
                     _absorb_rotation_locked()
                 else:
@@ -1721,6 +1780,7 @@ def note_lost_probe(*, parent_uuid: Any = None, probe_seq: Any = None) -> None:
                         ),
                         "unkeyed": 0 if key is not None else 1,
                     },
+                    covered_proceed=True,
                 )
                 _absorb_rotation_locked()
             else:
@@ -1765,7 +1825,7 @@ def note_probe_spawned(
         _dirty = True
         try:
             if _uses_wal_locked():
-                _persist_unit_locked("spawn", dict(entry))
+                _persist_unit_locked("spawn", dict(entry), covered_proceed=True)
                 _absorb_rotation_locked()
             else:
                 _flush_locked()
@@ -1885,7 +1945,9 @@ def add_lost_probes(n: Any) -> None:
             _unkeyed_lost += lost_count
             try:
                 if _uses_wal_locked():
-                    _persist_unit_locked("lost", {"keys": [], "unkeyed": lost_count})
+                    _persist_unit_locked(
+                        "lost", {"keys": [], "unkeyed": lost_count}, covered_proceed=True
+                    )
                     _absorb_rotation_locked()
                 else:
                     _mark_dirty_locked(calls=1)
@@ -1979,7 +2041,7 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
     ``CounterPersistenceError`` when sealed or on I/O failure, ValueError on
     a caller-bug block/nodeid.
     """
-    global _journal_len, _dirty, _persistence_pending
+    global _journal_len, _dirty, _persistence_pending, _journal_heal_newline
     if durability_dir() is None:
         return
     if not isinstance(nodeid, str) or not nodeid:
@@ -2017,9 +2079,15 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
                         for uuid, seq in sorted(_consumed_probes)
                     ],
                 },
+                heal_prefix=_journal_heal_newline,
             )
+        except CounterPersistenceError:
+            _journal_heal_newline = True
+            raise
         except OSError as exc:
+            _journal_heal_newline = True
             raise CounterPersistenceError(f"cannot publish test window {nodeid}: {exc}") from exc
+        _journal_heal_newline = False
         _journal_len += 1
         # The append covered every retained kind: clear any marker even
         # though the boundary flush below may still fail (journal leg).
