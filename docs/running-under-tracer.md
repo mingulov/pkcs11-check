@@ -41,13 +41,14 @@ hides provider defects instead of measuring them.
 
 ## Reconciling counts against the tracer on crashing runs
 
-Counter sidecars persist every K evidence units (default 20),
-so a crashed producer can lose its unflushed tail (always
-flagged incomplete). When the last calls before death are
-themselves evidence -- exact count reconciliation against an
-external tracer on runs that crash -- set
-`PKCS11_CHECK_COUNTERS_FLUSH_K=1` so every unit persists.
-Clean runs reconcile exactly at any K.
+Worker roles journal every admitted unit as it happens, so a
+crashed producer loses at most the single line being written
+when death landed (always flagged incomplete). Exact count
+reconciliation against an external tracer on runs that crash
+needs no extra setting. Clean runs reconcile exactly.
+(SnapshotSink roles such as preflight still batch sidecar
+snapshots every K evidence units, default 1; see
+`configuration.md`.)
 
 `disabled-tests` files exist for known hangs/crashes you deliberately
 exclude up front (documented, reviewable), not as a crash workaround
