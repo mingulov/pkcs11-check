@@ -76267,26 +76267,7 @@ class TestJournalSeqCollapse:
         call_counters.publish_test_window("a.py::t2")
         info = call_counters.registration_info()
         assert info is not None
-        # Kill the live registration on paper, then collect it.
-        dead = 2**31 - 1
-        regs = list(engaged.joinpath("registrations").glob("*.json"))
-        assert len(regs) == 1
-        for path in (regs[0], Path(info["sidecar_path"])):
-            body = json.loads(path.read_text(encoding="utf-8"))
-            body["pid"] = dead
-            path.write_text(json.dumps(body), encoding="utf-8")
-        content = json.loads(regs[0].read_text(encoding="utf-8"))
-        uuid = content["worker_uuid"]
-        assert durability.verify_producer(content) == "dead"
-        records, *_ = durability._collect_dead_producer(
-            content,
-            set(),
-            uuid,
-            "killed",
-            root=engaged,
-            census=durability._OwnerCensus(frozenset({uuid}), {}, False),
-            claims={},
-        )
+        records = _collect_dead_records(engaged, info)
         partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
         assert len(partials) == 1
         assert partials[0]["total_calls"] == 1
@@ -76372,3 +76353,47 @@ class TestJournalSeqCollapse:
         partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
         assert len(partials) == 1
         assert partials[0]["total_calls"] == 1
+
+    def test_collapse_keeps_mark_aligned_tail_folds(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Collapse keeps the window count at the sidecar mark, so the tail folds.
+
+        Without collapse the healed phantom inflates the window count
+        past the mark, and the older-mark arm drops the post-retry
+        in-progress tail; with collapse the count matches the mark and
+        the tail folds beside the retry window (tier-2 N1).
+        """
+        baseline = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        block1 = _delta_block(baseline)
+        real_write = os.write
+        calls = 0
+
+        def _partial_then_fail(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(fd, data[:-1])
+            if calls == 2:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _partial_then_fail)
+        with pytest.raises(durability.CounterPersistenceError):
+            call_counters.publish_test_window("a.py::t1", block1)
+        monkeypatch.setattr(os, "write", real_write)
+        baseline2 = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        call_counters.publish_test_window("a.py::t2", _delta_block(baseline2))
+        call_counters.record_call("C_Logout", module="m")
+        assert call_counters.flush_counters() is True
+        info = call_counters.registration_info()
+        assert info is not None
+        records = _collect_dead_records(engaged, info, frozenset({"a.py::t1"}))
+        partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+        assert len(partials) == 1
+        assert partials[0]["total_calls"] == 2
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "conflict"
