@@ -2,7 +2,7 @@
 
 ## [0.3.2] - 2026-11-29
 
-Crash-recovery release: every call is recorded durably as it
+Crash-recovery release: every call is recorded as it
 happens, counter recovery covers more crash shapes, resumed runs
 keep prior results when startup checks fail, call statistics break
 down by mechanism, and call-dense runs finish much faster. Not yet
@@ -20,24 +20,25 @@ validated by a full provider round (see Known limitations).
 
 ### Changed
 
-- Counter persistence is now per call by default — and fast: each
-  call's record is appended to a write-ahead log, and the record
-  path costs about a third less per call than before, so
-  call-dense runs stay fast without batching. Totals stay exact
-  for runs that finish; a run that crashes can lose at most its
-  in-flight call, always flagged incomplete. The
-  `PKCS11_CHECK_COUNTERS_FLUSH_K` knob remains for the startup-check
-  phase, where higher values batch snapshots at the cost of a
-  larger crash tail (up to K-1 unflushed updates).
+- Counter persistence stays per call, but each call is now appended
+  to a write-ahead log instead of rewriting a full snapshot, so
+  call-dense runs finish much faster without batching (a measured
+  leg runs about twice as fast with identical totals). Totals stay
+  exact for runs that finish; a run that crashes can lose at most
+  the results of the calls still in progress (one per calling
+  thread), always flagged incomplete. The
+  `PKCS11_CHECK_COUNTERS_FLUSH_K` knob now affects only the
+  startup checks, where higher values batch snapshots at the cost
+  of a larger crash tail (up to K-1 unflushed updates).
 
 ### Fixed
 
 - Crash recovery for counters is more robust: orphaned counter files
   are adopted and replayed across more crash shapes, and return codes
   now survive crashes in the middle of a counter write. Recovered
-  counts no longer double-count a test window whose save was
-  interrupted and retried: repeated journal entries collapse to
-  the latest copy, reported as a conflict.
+  counts no longer count a test twice when saving its counts was
+  interrupted and retried; the duplicate is dropped and the counts
+  are flagged.
 - Resumed runs that fail their startup checks now preserve prior results
   and append the failure to them instead of overwriting; a resume
   pointed at a different module's state reports the failure separately
@@ -61,9 +62,10 @@ validated by a full provider round (see Known limitations).
   exact totals; in rare multiple-fault situations (for example a crash
   while results are being collected, or during a resumed run) the
   report may say the counts are incomplete instead of recovering them
-  exactly. Apart from the in-flight call under Changed above
-  (at most one call per crashed process, always flagged incomplete),
-  recovery is more robust than in 0.3.1 but still has
+  exactly. Apart from the in-progress calls under Changed above
+  (at most one result per calling thread, plus up to K-1
+  startup-check updates when the knob is raised, always flagged
+  incomplete), recovery is more robust than in 0.3.1 but still has
   narrow silent-drop cases: a resumed run whose prior report is
   present but unreadable; counter files unreadable through a disk or
   permission fault; counter files deleted as leftovers of an
