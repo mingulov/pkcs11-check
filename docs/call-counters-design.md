@@ -664,7 +664,11 @@ folds every valid window and excludes the subsumed stale snapshot, a
 newer mark is a corruption conflict, and a missing mark folds the
 snapshot only and conflicts. Each window carries its index (`seq`):
 repeated seqs collapse to the last window with a conflict voice, so a
-torn-then-healed phantom never folds beside its superset. No fsync
+torn-then-healed phantom never folds beside its retry. The
+dropped copy loses nothing on the production path: the collector
+skips windows whose nodeid has a committed report entry, and the
+failed test's entry is line-buffered to the report log before the
+next publish can run, so its counts are already carried. No fsync
 is used: scope is process death
 (page cache survives it); machine crash can lose the unflushed tail.
 

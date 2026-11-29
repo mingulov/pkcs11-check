@@ -2049,8 +2049,14 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
     all retained evidence, so it clears a pre-existing marker even when the
     boundary sidecar flush then fails (that failure still raises,
     fail-visible, but sets no marker: the journal leg already covers the
-    evidence). Callers passing an explicit block promise it covers the
-    accumulator, as snapshot-derived windows do. Raises
+    evidence). An explicit block carries the caller's scope (the plugin
+    passes per-test deltas); the writer never widens it, because a retry
+    window must not carry another test's counts (the collector skips
+    windows by committed report entry, so a widened window would
+    double-count). Duplicate-seq collapse needs no containment for the
+    same reason: a failed test's entry commits to the line-buffered
+    report log before the next publish can run, so the dropped
+    phantom's counts are already carried. Raises
     ``CounterPersistenceError`` when sealed or on I/O failure, ValueError on
     a caller-bug block/nodeid.
     """

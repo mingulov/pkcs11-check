@@ -76166,6 +76166,43 @@ def _window(nodeid: str, n: int, seq: int | None) -> str:
     return json.dumps(rec)
 
 
+def _delta_block(before: call_counters.Snapshot) -> dict[str, Any]:
+    """Per-test delta block in the shape the pytest plugin publishes."""
+    delta = call_counters.diff_snapshots(before, call_counters.take_snapshot())
+    return {"total_calls": delta["total_calls"], "by_module": delta["by_module"]}
+
+
+def _collect_dead_records(
+    engaged: Path, info: dict[str, Any], committed_nodeids: frozenset[str] = frozenset()
+) -> list[dict[str, Any]]:
+    """Kill the live registration on paper, then collect it.
+
+    ``committed_nodeids`` are the tests whose report entries landed: the
+    collector skips their windows (production always commits the failed
+    test's entry before the next publish can run).
+    """
+    dead = 2**31 - 1
+    regs = list(engaged.joinpath("registrations").glob("*.json"))
+    assert len(regs) == 1
+    for path in (regs[0], Path(info["sidecar_path"])):
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body["pid"] = dead
+        path.write_text(json.dumps(body), encoding="utf-8")
+    content = json.loads(regs[0].read_text(encoding="utf-8"))
+    uuid = content["worker_uuid"]
+    assert durability.verify_producer(content) == "dead"
+    records, *_ = durability._collect_dead_producer(
+        content,
+        {(uuid, nodeid) for nodeid in committed_nodeids},
+        uuid,
+        "killed",
+        root=engaged,
+        census=durability._OwnerCensus(frozenset({uuid}), {}, False),
+        claims={},
+    )
+    return records
+
+
 class TestJournalSeqCollapse:
     """Duplicate window seqs (failed append + heal) keep the last only."""
 
@@ -76256,3 +76293,82 @@ class TestJournalSeqCollapse:
         lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
         assert len(lost) == 1
         assert lost[0]["end_state"] == "conflict"
+
+    def test_explicit_block_retry_folds_with_committed_entry(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Twin of the phantom e2e on the production explicit-block path.
+
+        The plugin passes per-test deltas and commits t1's report entry
+        even when its publish fails: the collector then skips t1's
+        nodeid, so the gap holds exactly t2's window -- keep-last
+        collapse drops the phantom without losing anything (tier-2 R1:
+        widening the retry window instead would double-count t1 here).
+        """
+        baseline = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        block1 = _delta_block(baseline)
+        real_write = os.write
+        calls = 0
+
+        def _partial_then_fail(fd: int, data: bytes) -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(fd, data[:-1])
+            if calls == 2:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", _partial_then_fail)
+        with pytest.raises(durability.CounterPersistenceError):
+            call_counters.publish_test_window("a.py::t1", block1)
+        monkeypatch.setattr(os, "write", real_write)
+        baseline2 = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        call_counters.publish_test_window("a.py::t2", _delta_block(baseline2))
+        info = call_counters.registration_info()
+        assert info is not None
+        records = _collect_dead_records(engaged, info, frozenset({"a.py::t1"}))
+        partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+        assert len(partials) == 1
+        assert partials[0]["total_calls"] == 1
+        lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
+        assert len(lost) == 1
+        assert lost[0]["end_state"] == "conflict"
+
+    def test_explicit_block_zero_byte_failure_folds_with_committed_entry(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A publish that writes nothing still folds exactly (tier-2 R1 twin).
+
+        With t1's entry committed (the production shape: the report log
+        flushes every line, and a failed report write aborts the session
+        before any later publish can run), the gap holds exactly t2's
+        delta-only window -- no loss, no double count, no conflict.
+        """
+        baseline = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        block1 = _delta_block(baseline)
+        real_append = call_counters.append_journal
+        calls = 0
+
+        def _fail_first(*args: Any, **kwargs: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OSError(errno.ENOSPC, "injected full disk")
+            real_append(*args, **kwargs)
+
+        monkeypatch.setattr(call_counters, "append_journal", _fail_first)
+        with pytest.raises(durability.CounterPersistenceError):
+            call_counters.publish_test_window("a.py::t1", block1)
+        baseline2 = call_counters.take_snapshot()
+        call_counters.record_call("C_Login", module="m")
+        call_counters.publish_test_window("a.py::t2", _delta_block(baseline2))
+        info = call_counters.registration_info()
+        assert info is not None
+        records = _collect_dead_records(engaged, info, frozenset({"a.py::t1"}))
+        partials = [r for r in records if r.get("$report_type") == "CallCountersPartial"]
+        assert len(partials) == 1
+        assert partials[0]["total_calls"] == 1

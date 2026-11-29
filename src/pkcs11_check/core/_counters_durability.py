@@ -8158,8 +8158,15 @@ def _valid_journal_windows(journal_lines: list[str]) -> tuple[list[dict[str, Any
     window content, flags conflict while valid lines still fold).
     Windows sharing an int ``seq`` collapse to the last one with a
     conflict voice: a failed append never advances the length, so a
-    repeated seq is a torn-then-healed phantom followed by its
-    superset. Lines without an int seq never collapse (legacy).
+    repeated seq is a torn-then-healed phantom plus its retry. The
+    retry contains the phantom on accumulator windows; on explicit
+    per-test deltas it does not, and needs nothing: the phantom's
+    nodeid has a committed report entry carrying its counts. The
+    writer only produces back-to-back repeats with rising
+    seqs, so a non-adjacent repeat (3, 4, 3) is corruption, not a heal;
+    it still collapses keep-last with a conflict voice (deliberate: the
+    voice names it, and folding both copies would double-count either
+    way). Lines without an int seq never collapse (legacy).
     """
     windows: list[dict[str, Any]] = []
     conflict = False
