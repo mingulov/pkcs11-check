@@ -75,7 +75,7 @@ from pkcs11_check.core._counters_durability import (
     write_probe_sidecar,
     write_sidecar_atomic,
 )
-from pkcs11_check.core._jsonl_append import AppendError, JsonlAppender
+from pkcs11_check.core._jsonl_append import AppendError, JsonlAppender, cached_pid
 from pkcs11_check.core.counters_schema import (
     MAX_MECH_ID,
     UNKNOWN_MODULE,
@@ -200,7 +200,7 @@ _atexit_installed = False
 def _get_worker_uuid_locked() -> str:
     """Mint-or-return the producer identity; caller must hold ``_lock``."""
     global _worker_uuid, _worker_uuid_pid
-    pid = os.getpid()
+    pid = cached_pid()
     if _worker_uuid is None or _worker_uuid_pid != pid:
         _worker_uuid = mint_worker_uuid()
         _worker_uuid_pid = pid
@@ -238,7 +238,7 @@ def _uses_wal_locked() -> bool:
     """Whether this process persists per-unit WAL lines. Holds ``_lock``."""
     return (
         _registration is not None
-        and _registration_pid == os.getpid()
+        and _registration_pid == cached_pid()
         and _registration.role in _WAL_ROLES
     )
 
@@ -278,7 +278,7 @@ def _ensure_registered_locked() -> Registration | None:
     # phantom counts for a provider call that never ran (codex R1). Cached,
     # so the steady state costs one global read.
     _effective_flush_k_locked()
-    pid = os.getpid()
+    pid = cached_pid()
     if _registration is not None and _registration_pid == pid:
         return _registration
     attempt_raw = os.environ.get(COUNTERS_ATTEMPT_ENV, "0")
@@ -360,7 +360,7 @@ def ensure_registered() -> dict[str, Any] | None:
 
 def _registration_info_locked() -> dict[str, Any] | None:
     """Return the current registration identity; caller must hold ``_lock``."""
-    if _registration is None or _registration_pid != os.getpid():
+    if _registration is None or _registration_pid != cached_pid():
         return None
     return {
         "worker_uuid": _registration.worker_uuid,
@@ -388,7 +388,7 @@ def _own_birth_token_locked() -> int | None:
     must be re-read next flush rather than served stale.
     """
     global _birth_token_cache
-    pid = os.getpid()
+    pid = cached_pid()
     if _birth_token_cache is not None and _birth_token_cache[0] == pid:
         return _birth_token_cache[1]
     token = birth_token_for_pid(pid)
@@ -638,7 +638,7 @@ def _flush_locked() -> None:
     and clears covered segments (preflight snapshots carry no marks).
     """
     global _dirty, _pending_calls, _persistence_pending
-    if _registration is None or _registration_pid != os.getpid():
+    if _registration is None or _registration_pid != cached_pid():
         return
     if durability_dir() is None:
         return
@@ -705,7 +705,7 @@ def flush_counters() -> bool:
     with _lock:
         if durability_dir() is None:
             return False
-        if _registration is None or _registration_pid != os.getpid():
+        if _registration is None or _registration_pid != cached_pid():
             return False
         if not _dirty:
             return False
@@ -719,7 +719,7 @@ def _exit_flush() -> None:
         with _lock:
             if durability_dir() is None:
                 return
-            if _registration is None or _registration_pid != os.getpid():
+            if _registration is None or _registration_pid != cached_pid():
                 return
             if not _dirty:
                 return
@@ -815,7 +815,7 @@ def _flush_probe_slot_locked() -> None:
             identity=probe_sidecar_identity_from_env(os.environ),
             finalized=False,
             probes_lost=probes_lost(),
-            pid=os.getpid(),
+            pid=cached_pid(),
             birth=_own_birth_token_locked(),
         )
     except (OSError, TypeError, ValueError) as exc:
@@ -844,7 +844,7 @@ def _mark_dirty_locked(calls: int = 0) -> None:
     """
     global _dirty, _pending_calls
     _dirty = True
-    if _registration is not None and _registration_pid == os.getpid():
+    if _registration is not None and _registration_pid == cached_pid():
         if _registration.role not in _WAL_ROLES:
             _pending_calls += calls
             if _pending_calls >= _effective_flush_k_locked():
@@ -1270,7 +1270,7 @@ def record_direct_call(
                 _inprog_exit_mech[exit_mech_key] += 1
         try:
             _mark_dirty_locked(calls=1)
-            if _registration is not None and _registration_pid == os.getpid():
+            if _registration is not None and _registration_pid == cached_pid():
                 _flush_locked()
                 _absorb_rotation_locked()
         except CounterPersistenceError:
@@ -1877,7 +1877,7 @@ def note_own_probe_spawn() -> str | None:
     if not is_worker_uuid(parent):
         raise ValueError(f"bad parent_uuid for own spawn record: {parent!r}")
     assert isinstance(parent, str)
-    pid = os.getpid()
+    pid = cached_pid()
     birth = birth_token_for_pid(pid)
     payload: dict[str, Any] = {
         "parent_uuid": parent,
