@@ -18,12 +18,13 @@ Two complementary scans, merged into one ranking by total duplicated lines
    pylint spans.
 2. Within-file scan (supplement; pylint reports cross-file pairs only):
    per-file normalized sliding windows. Significant lines are found with the
-   stdlib tokenizer (comments, blank lines, and docstrings dropped); string
-   literals become STR, integer literals NUM, whitespace collapsed; windows
-   of 20 lines are hashed and groups occurring at least twice are extended
-   greedily to maximal runs. Groups whose occurrences form one contiguous
-   run (median gap at most the group length) are data tables, not logic,
-   and are excluded (see below). Line counts marked W are significant lines.
+   stdlib tokenizer (comment-only and blank lines dropped; docstrings are
+   kept and normalized like other code); string literals become STR, integer
+   literals NUM, whitespace collapsed; windows of 20 lines are hashed and
+   groups occurring at least twice are extended greedily to maximal runs.
+   Groups whose occurrences form one contiguous run (median gap at most the
+   group length) are data tables, not logic, and are excluded (see below).
+   Line counts marked W are significant lines.
 
 Ranking rule: total lines descending, then span descending, then method
 (CF before W), then path ascending. Rank 21 (first reserve) is recorded
@@ -59,8 +60,8 @@ method tie-break): 148 (W), 74 x2, `tests/test_file_runner.py` at 3293, 4179.
 
 ## Cluster notes and owners
 
-1. AES-GCM boundary test preambles (fixture unpack, mechanism skip, key
-   setup). Owner: FFI-length security tests.
+1. Boundary test preambles (fixture unpack, mechanism skip, key setup).
+   Owner: FFI-length security tests.
 2, 4. RESULT/SETUP_XFAIL/SKIP protocol parser (`_check_protocol`) shared
    between the v3.0 and v3.2 raw CKR tables. Owner: CKR raw-table tests.
 3, 11. X9.42 DH derive test bodies. Owner: X9.42 product tests.

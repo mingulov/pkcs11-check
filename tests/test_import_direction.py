@@ -40,11 +40,27 @@ _ALLOWLIST = {
 }
 
 
+def _resolve_relative(package: str, level: int, module: str | None) -> str:
+    """Resolve a relative import to a dotted module path ("" when intra-raw)."""
+    # package is e.g. "pkcs11_check.raw" for raw/api.py; level 1 stays,
+    # level 2 climbs to "pkcs11_check", deeper levels climb further.
+    parts = package.split(".")
+    keep = len(parts) - level + 1
+    base = parts[:keep] if keep > 0 else []
+    if module:
+        base = [*base, *module.split(".")]
+    dotted = ".".join(base)
+    if dotted == "pkcs11_check.raw" or dotted.startswith("pkcs11_check.raw."):
+        return ""
+    return dotted
+
+
 def _raw_to_core_edges() -> dict[str, set[str]]:
     """Map each raw/ file to the core modules it imports (static + dynamic)."""
     edges: dict[str, set[str]] = {}
     for path in sorted(RAW_DIR.rglob("*.py")):
         found: set[str] = set()
+        package = "pkcs11_check.raw"
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -52,20 +68,31 @@ def _raw_to_core_edges() -> dict[str, set[str]]:
                     if alias.name.startswith("pkcs11_check.core"):
                         found.add(alias.name)
             elif isinstance(node, ast.ImportFrom):
-                if node.module == "pkcs11_check.core":
+                if node.level:
+                    dotted = _resolve_relative(package, node.level, node.module)
+                    if dotted == "pkcs11_check.core":
+                        found.update(f"pkcs11_check.core.{a.name}" for a in node.names)
+                    elif dotted.startswith("pkcs11_check.core"):
+                        found.add(dotted)
+                elif node.module == "pkcs11_check.core":
                     # `from pkcs11_check.core import x` spells the same edge
                     # as `from pkcs11_check.core.x import ...`; normalize.
                     found.update(f"pkcs11_check.core.{a.name}" for a in node.names)
                 elif node.module and node.module.startswith("pkcs11_check.core"):
                     found.add(node.module)
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr == "import_module" and node.args:
+            elif isinstance(node, ast.Call):
+                dynamic = (
+                    node.func.attr == "import_module"
+                    if isinstance(node.func, ast.Attribute)
+                    else (isinstance(node.func, ast.Name) and node.func.id == "__import__")
+                )
+                if dynamic and node.args:
                     arg = node.args[0]
                     if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
                         if arg.value.startswith("pkcs11_check.core"):
                             found.add(arg.value)
         if found:
-            edges[path.name] = found
+            edges[path.relative_to(RAW_DIR).as_posix()] = found
     return edges
 
 

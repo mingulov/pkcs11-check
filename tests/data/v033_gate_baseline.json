@@ -2,7 +2,8 @@
   "commit": "3d75c264569f195e2b90417dd8b792ffdac012a3",
   "commit_subject": "docs(changelog): tier-2 fixes for 0.3.2 entry (baseline, threads, plain words)",
   "date_utc": "2026-11-29",
-  "tree": "clean checkout of 3d75c264 (no M0 files present during the pytest run)",
+  "pytest_tree": "clean checkout of 3d75c264 (no M0 files present during the pytest run)",
+  "lint_tree": "3d75c264 + untracked tests/test_import_direction.py (verified lint-clean standalone; identical results on the committed M0 tree)",
   "python": "3.13.15",
   "pytest": {
     "command": "UV_CACHE_DIR=/tmp/pkcs11-check-uv-cache uv run --frozen --no-sync pytest -p no:cacheprovider",
