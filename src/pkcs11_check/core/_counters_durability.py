@@ -8156,6 +8156,10 @@ def _valid_journal_windows(journal_lines: list[str]) -> tuple[list[dict[str, Any
     Tears only flag (an unparseable tail is the benign crash-mid-append
     shape; anything else unparseable, or a parseable line with invalid
     window content, flags conflict while valid lines still fold).
+    Windows sharing an int ``seq`` collapse to the last one with a
+    conflict voice: a failed append never advances the length, so a
+    repeated seq is a torn-then-healed phantom followed by its
+    superset. Lines without an int seq never collapse (legacy).
     """
     windows: list[dict[str, Any]] = []
     conflict = False
@@ -8175,7 +8179,19 @@ def _valid_journal_windows(journal_lines: list[str]) -> tuple[list[dict[str, Any
             conflict = True
             continue
         windows.append(parsed)
-    return windows, conflict
+    collapsed: list[dict[str, Any]] = []
+    seen_seqs: set[int] = set()
+    for window in reversed(windows):
+        seq = window.get("seq")
+        if _is_nonneg_int(seq):
+            assert isinstance(seq, int)
+            if seq in seen_seqs:
+                conflict = True
+                continue
+            seen_seqs.add(seq)
+        collapsed.append(window)
+    collapsed.reverse()
+    return collapsed, conflict
 
 
 _WAL_LINE_KINDS = frozenset({"entry", "exit", "ingest", "lost", "spawn"})
