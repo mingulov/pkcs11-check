@@ -11,7 +11,10 @@ during the M1/M2 splits must be a deliberate, reviewed allowlist update.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = REPO_ROOT / "src" / "pkcs11_check" / "raw"
@@ -60,7 +63,10 @@ def _raw_to_core_edges() -> dict[str, set[str]]:
     edges: dict[str, set[str]] = {}
     for path in sorted(RAW_DIR.rglob("*.py")):
         found: set[str] = set()
-        package = "pkcs11_check.raw"
+        rel = path.relative_to(RAW_DIR)
+        # Per-file package: RAW_DIR is always the raw package, so its stem
+        # plus the file's parent parts give e.g. "pkcs11_check.raw.subpkg".
+        package = ".".join(["pkcs11_check", RAW_DIR.name, *rel.parent.parts])
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -70,10 +76,20 @@ def _raw_to_core_edges() -> dict[str, set[str]]:
             elif isinstance(node, ast.ImportFrom):
                 if node.level:
                     dotted = _resolve_relative(package, node.level, node.module)
-                    if dotted == "pkcs11_check.core":
+                    if dotted == "pkcs11_check" and any(a.name == "core" for a in node.names):
+                        # `from .. import core` (level 2 from raw/): binds the
+                        # core subpackage, the same edge as importing it by
+                        # full path. Aliasing (`core as c`) still matches:
+                        # ast keeps the real name in alias.name.
+                        found.add("pkcs11_check.core")
+                    elif dotted == "pkcs11_check.core":
                         found.update(f"pkcs11_check.core.{a.name}" for a in node.names)
                     elif dotted.startswith("pkcs11_check.core"):
                         found.add(dotted)
+                elif node.module == "pkcs11_check" and any(a.name == "core" for a in node.names):
+                    # `from pkcs11_check import core` (possibly aliased):
+                    # binds the core subpackage; record it as a core edge.
+                    found.add("pkcs11_check.core")
                 elif node.module == "pkcs11_check.core":
                     # `from pkcs11_check.core import x` spells the same edge
                     # as `from pkcs11_check.core.x import ...`; normalize.
@@ -116,3 +132,65 @@ def test_raw_to_core_edges_match_allowlist() -> None:
         "Allowlisted raw -> core edge(s) no longer present; update _ALLOWLIST "
         f"in {Path(__file__).name}: {missing}"
     )
+
+
+def _edges_for(
+    sources: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, set[str]]:
+    """Run the gate scan over an in-memory fake RAW_DIR (same technique as the
+    F1 repro: files on disk under a temp dir, RAW_DIR monkeypatched)."""
+    fake = tmp_path / "raw"
+    for name, src in sources.items():
+        target = fake / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "RAW_DIR", fake)
+    return _raw_to_core_edges()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from pkcs11_check import core\n",
+        "from pkcs11_check import core as c\n",
+        "from .. import core\n",
+    ],
+)
+def test_top_level_package_core_imports_flagged(
+    source: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: top-level-package spellings that bind `core` must be core edges."""
+    edges = _edges_for({"bypass.py": source}, tmp_path, monkeypatch)
+    assert edges == {"bypass.py": {"pkcs11_check.core"}}
+
+
+def test_absolute_core_from_import_still_flagged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: `from pkcs11_check.core import x` normalizes to the submodule."""
+    edges = _edges_for(
+        {"caught.py": "from pkcs11_check.core import loader\n"}, tmp_path, monkeypatch
+    )
+    assert edges == {"caught.py": {"pkcs11_check.core.loader"}}
+
+
+def test_clean_file_not_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file with no core imports produces no edges."""
+    edges = _edges_for({"clean.py": "import os\n"}, tmp_path, monkeypatch)
+    assert edges == {}
+
+
+def test_subpackage_relative_import_resolves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-file package: level 3 from raw/sub/ reaches pkcs11_check, so
+    `from ... import core` there binds core; intra-raw level-1 stays silent."""
+    edges = _edges_for(
+        {
+            "sub/pkg.py": "from ... import core\n",
+            "sub/clean.py": "from . import sibling\n",
+        },
+        tmp_path,
+        monkeypatch,
+    )
+    assert edges == {"sub/pkg.py": {"pkcs11_check.core"}}

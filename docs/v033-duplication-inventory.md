@@ -100,7 +100,7 @@ method tie-break): 148 (W), 74 x2, `tests/test_file_runner.py` at 3293, 4179.
 ## Intentional exclusions (verified, not M4 candidates)
 
 - Parity snapshots: `tests/data/types_std_reference.py` against
-  `src/pkcs11_check/raw/types_std.py` (6 pylint blocks, largest 278 lines)
+  `src/pkcs11_check/raw/types_std.py` (7 pylint blocks, largest 278 lines)
   exist so header-parity tests can diff generated output; dedup would
   defeat their purpose.
 - Generated code: `src/pkcs11_check/raw/types_std.py`
