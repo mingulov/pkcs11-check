@@ -523,8 +523,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           # Transient Ubuntu-mirror 503s fail bare apt runs (gate run
-          # 46240482843); retry update+install bounded before giving up.
-          # `until`-form: exempt from the runner's errexit, unlike `&&`-chains.
+          # 46240482843); errexit-safe bounded retry of update+install.
+          # (`until` condition + `if` test: exempt from errexit.)
           attempt=0
           until sudo apt-get update && sudo apt-get install -y softhsm2; do
             attempt=$((attempt + 1))

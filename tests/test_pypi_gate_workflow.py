@@ -227,9 +227,24 @@ def test_gate_linux_softhsm_install_retries_transient_mirror_failures() -> None:
     steps = _steps(job)
     body = _run_of(steps, "Install SoftHSM2 (Linux)")
     assert "until sudo apt-get update && sudo apt-get install -y softhsm2" in body
-    assert body.count("attempt") >= 2
-    assert "-ge 5" in body
+    assert "attempt=0" in body
+    assert 'if [ "$attempt" -ge 5 ]; then exit 1; fi' in body
     assert "sleep 30" in body
+
+
+def test_ci_smoke_softhsm_install_has_same_retry_guard() -> None:
+    """Main CI shares the gate's apt retry (same flake, run 46240482843)."""
+    ci = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = _steps(ci["jobs"]["smoke-softhsm2"])
+    bodies = [
+        str(step.get("run", ""))
+        for step in steps
+        if "apt-get install -y softhsm2" in str(step.get("run", ""))
+    ]
+    assert len(bodies) == 1, f"expected one CI apt install step, found {len(bodies)}"
+    (body,) = bodies
+    assert "until sudo apt-get update && sudo apt-get install -y softhsm2" in body
+    assert 'if [ "$attempt" -ge 5 ]; then exit 1; fi' in body
 
 
 def test_gate_pins_one_settled_version_for_every_leg() -> None:
