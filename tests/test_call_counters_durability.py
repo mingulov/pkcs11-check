@@ -76397,3 +76397,21 @@ class TestJournalSeqCollapse:
         lost = [r for r in records if r.get("$report_type") == "CallCountersLost"]
         assert len(lost) == 1
         assert lost[0]["end_state"] == "conflict"
+
+
+class TestDurabilityDirCache:
+    """The parsed counters dir tracks the env value, never stale."""
+
+    def test_cache_tracks_env_flips(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(durability.COUNTERS_DIR_ENV, "/tmp/dir-a")
+        assert durability.durability_dir() == Path("/tmp/dir-a")
+        monkeypatch.setenv(durability.COUNTERS_DIR_ENV, "/tmp/dir-b")
+        assert durability.durability_dir() == Path("/tmp/dir-b")
+        monkeypatch.delenv(durability.COUNTERS_DIR_ENV)
+        assert durability.durability_dir() is None
+        monkeypatch.setenv(durability.COUNTERS_DIR_ENV, "/tmp/dir-a")
+        assert durability.durability_dir() == Path("/tmp/dir-a")
+
+    def test_whitespace_only_is_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(durability.COUNTERS_DIR_ENV, "   ")
+        assert durability.durability_dir() is None

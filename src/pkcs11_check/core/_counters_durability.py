@@ -314,10 +314,26 @@ class Registration:
     journal_path: Path
 
 
+_dir_cache_env: str | None = None
+_dir_cache: Path | None = None
+
+
 def durability_dir() -> Path | None:
-    """Return the engaged counters dir, or None when durability is off."""
-    raw = os.environ.get(COUNTERS_DIR_ENV, "").strip()
-    return Path(raw) if raw else None
+    """Return the engaged counters dir, or None when durability is off.
+
+    The parse (strip + ``Path``) is cached keyed on the exact env value,
+    so the per-record callers pay one dict read plus a string compare;
+    any env flip recomputes, so the cache can never go stale (and the
+    returned ``Path`` is immutable, safe to share).
+    """
+    global _dir_cache_env, _dir_cache
+    raw = os.environ.get(COUNTERS_DIR_ENV, "")
+    if raw == _dir_cache_env:
+        return _dir_cache
+    stripped = raw.strip()
+    _dir_cache_env = raw
+    _dir_cache = Path(stripped) if stripped else None
+    return _dir_cache
 
 
 def counters_dir_for_state(state_file: Path | str) -> Path:
