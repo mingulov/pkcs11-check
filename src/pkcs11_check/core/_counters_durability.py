@@ -314,8 +314,7 @@ class Registration:
     journal_path: Path
 
 
-_dir_cache_env: str | None = None
-_dir_cache: Path | None = None
+_dir_cache: tuple[str | None, Path | None] = (None, None)
 
 
 def durability_dir() -> Path | None:
@@ -324,16 +323,18 @@ def durability_dir() -> Path | None:
     The parse (strip + ``Path``) is cached keyed on the exact env value,
     so the per-record callers pay one dict read plus a string compare;
     any env flip recomputes, so the cache can never go stale (and the
-    returned ``Path`` is immutable, safe to share).
+    returned ``Path`` is immutable, safe to share). The single-tuple
+    store keeps concurrent readers tear-free.
     """
-    global _dir_cache_env, _dir_cache
+    global _dir_cache
     raw = os.environ.get(COUNTERS_DIR_ENV, "")
-    if raw == _dir_cache_env:
-        return _dir_cache
+    cached_env, cached_dir = _dir_cache
+    if raw == cached_env:
+        return cached_dir
     stripped = raw.strip()
-    _dir_cache_env = raw
-    _dir_cache = Path(stripped) if stripped else None
-    return _dir_cache
+    fresh = Path(stripped) if stripped else None
+    _dir_cache = (raw, fresh)
+    return fresh
 
 
 def counters_dir_for_state(state_file: Path | str) -> Path:
