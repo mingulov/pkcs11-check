@@ -24,8 +24,7 @@ _TRANSIENT_ERRNOS = frozenset(
 
 _DEFAULT_MAX_ATTEMPTS = 3
 
-_pid_cache: int | None = None
-_pid_cache_func: Any = None
+_pid_cache: tuple[Any, int | None] = (None, None)
 
 
 def cached_pid() -> int:
@@ -34,25 +33,27 @@ def cached_pid() -> int:
     Fork-safe two ways: an ``os.register_at_fork`` hook clears the cache
     in the child, and the cache keys on the identity of ``os.getpid``
     itself, so a replaced implementation (tests patch it to fake forks)
-    can never read stale. Costs one attribute read plus an identity
-    compare instead of a ~280ns syscall; every hot-path pid check
-    (registration match, WAL role, appender fd ownership) rides this.
+    can never read stale. The hook covers ``os.fork``/``forkpty``/
+    ``preexec_fn`` only: a fork done in C (ctypes, extension module)
+    bypasses it and would read stale -- no such fork exists on today's
+    code paths, but the boundary is real. Costs one attribute read plus
+    an identity compare instead of a ~280ns syscall; every hot-path pid
+    check (registration match, WAL role, appender fd ownership) rides
+    this. The single-tuple store keeps concurrent readers tear-free.
     """
-    global _pid_cache, _pid_cache_func
+    global _pid_cache
     func = os.getpid
-    pid = _pid_cache
-    if pid is None or _pid_cache_func is not func:
+    cached_func, pid = _pid_cache
+    if pid is None or cached_func is not func:
         pid = func()
-        _pid_cache = pid
-        _pid_cache_func = func
+        _pid_cache = (func, pid)
     return pid
 
 
 def _reset_pid_cache() -> None:
     """Drop the cached pid (the fork hook; tests may call it directly)."""
-    global _pid_cache, _pid_cache_func
-    _pid_cache = None
-    _pid_cache_func = None
+    global _pid_cache
+    _pid_cache = (None, None)
 
 
 _register_at_fork = getattr(os, "register_at_fork", None)
