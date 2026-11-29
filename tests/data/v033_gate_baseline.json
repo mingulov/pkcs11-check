@@ -1,0 +1,48 @@
+{
+  "commit": "3d75c264569f195e2b90417dd8b792ffdac012a3",
+  "commit_subject": "docs(changelog): tier-2 fixes for 0.3.2 entry (baseline, threads, plain words)",
+  "date_utc": "2026-11-29",
+  "tree": "clean checkout of 3d75c264 (no M0 files present during the pytest run)",
+  "python": "3.13.15",
+  "pytest": {
+    "command": "UV_CACHE_DIR=/tmp/pkcs11-check-uv-cache uv run --frozen --no-sync pytest -p no:cacheprovider",
+    "start_utc": "2026-11-29T22:00:38Z",
+    "end_utc": "2026-11-29T22:13:12Z",
+    "wall_s": 754,
+    "pytest_s": 740.62,
+    "exit": 0,
+    "passed": 16015,
+    "skipped": 43,
+    "xfailed": 6,
+    "xpassed": 0,
+    "failed": 0,
+    "errors": 0,
+    "warnings": 355,
+    "collected": 16064
+  },
+  "ruff_check": {
+    "command": "UV_CACHE_DIR=/tmp/pkcs11-check-uv-cache uv run --frozen --no-sync ruff check",
+    "wall_s": 0.3,
+    "exit": 0,
+    "result": "All checks passed!"
+  },
+  "ruff_format_check": {
+    "command": "UV_CACHE_DIR=/tmp/pkcs11-check-uv-cache uv run --frozen --no-sync ruff format --check",
+    "wall_s": 0.29,
+    "exit": 0,
+    "result": "1225 files already formatted"
+  },
+  "mypy": {
+    "command": "UV_CACHE_DIR=/tmp/pkcs11-check-uv-cache uv run --frozen --no-sync mypy src/",
+    "config": "strict = true, python_version = 3.12",
+    "wall_s": 11.46,
+    "exit": 0,
+    "result": "Success: no issues found in 541 source files"
+  },
+  "count_reconciliation": {
+    "documented_13218": "2026-11-18 PR81 review note (13218 passed / 42 skipped / 6 xfailed / 4 xpassed on the PR81 head) -- predates later landings, stale, not reproducible on this commit",
+    "claimed_16k": "CONFIRMED by the commands above: 16064 collected, 16015 passed on 3d75c264",
+    "delta_note": "suite grew by ~2800 tests between the PR81 review and 3d75c264"
+  },
+  "m0_delta_note": "M0 adds tests/test_import_direction.py (1 test); expect 16065 collected / 16016 passed on the M0 tree"
+}
