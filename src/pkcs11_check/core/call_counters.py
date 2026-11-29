@@ -2079,6 +2079,7 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
                 registration.journal_path,
                 {
                     "nodeid": nodeid,
+                    "seq": _journal_len,
                     "block": window,
                     "receipts": [
                         {"worker_uuid": uuid, "probe_seq": seq} for uuid, seq in sorted(_receipts)

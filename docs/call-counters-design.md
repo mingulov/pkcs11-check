@@ -662,7 +662,10 @@ The collector compares the mark against the count of content-valid
 journal windows: equal folds the windows plus the tail, an older mark
 folds every valid window and excludes the subsumed stale snapshot, a
 newer mark is a corruption conflict, and a missing mark folds the
-snapshot only and conflicts. No fsync is used: scope is process death
+snapshot only and conflicts. Each window carries its index (`seq`):
+repeated seqs collapse to the last window with a conflict voice, so a
+torn-then-healed phantom never folds beside its superset. No fsync
+is used: scope is process death
 (page cache survives it); machine crash can lose the unflushed tail.
 
 Per-test entries carry the window's folded-probe receipts (since the
