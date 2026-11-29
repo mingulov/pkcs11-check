@@ -239,6 +239,8 @@ _INPUT_LEN_ARG = {
 
 # out_len is meaningful only when the module actually set the length pointer.
 _OUT_LEN_OK_RVS = (int(CKR_OK), int(CKR_BUFFER_TOO_SMALL))
+# int() of the OK constant, hoisted out of the per-call path.
+_CKR_OK_INT = int(CKR_OK)
 
 
 def _coerce_len(value: Any) -> int | None:
@@ -541,7 +543,7 @@ class RawPKCS11:
         rv = int(get_interface(None, version_ptr, byref(interface_ptr), 0))
         record_return("C_GetInterface", rv, bucket=bucket, module=self._module_id)
         requested_interface = self._version_string(version) if version is not None else "auto"
-        if rv != int(CKR_OK):
+        if rv != _CKR_OK_INT:
             if strict:
                 raise InterfaceLookupError(requested_interface, reason="rv", rv=rv)
             return None
@@ -788,7 +790,7 @@ class RawPKCS11:
         record_call(name, bucket=bucket, module=self._module_id, mech=counter_mech_id)
         result = int(func(*args))
         record_return(name, result, bucket=bucket, module=self._module_id, mech=counter_mech_id)
-        if result == int(CKR_OK):
+        if result == _CKR_OK_INT:
             self._call_log_ok[name] += 1
         if mech_id is not None:
             self._mechanism_rv_counter()[mech_id][result] += 1
