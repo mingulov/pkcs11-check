@@ -667,8 +667,10 @@ repeated seqs collapse to the last window with a conflict voice, so a
 torn-then-healed phantom never folds beside its retry. The
 dropped copy loses nothing on the production path: the collector
 skips windows whose nodeid has a committed report entry, and the
-failed test's entry is line-buffered to the report log before the
-next publish can run, so its counts are already carried. No fsync
+failed test's entry is line-buffered to the report log (the CLI
+always sets --report-log) before the next publish can run, so its
+counts are already carried; without a report log the collapse still
+voices conflict. No fsync
 is used: scope is process death
 (page cache survives it); machine crash can lose the unflushed tail.
 

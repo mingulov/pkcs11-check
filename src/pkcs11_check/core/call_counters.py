@@ -2055,8 +2055,9 @@ def publish_test_window(nodeid: str, block: Mapping[str, Any] | None = None) -> 
     windows by committed report entry, so a widened window would
     double-count). Duplicate-seq collapse needs no containment for the
     same reason: a failed test's entry commits to the line-buffered
-    report log before the next publish can run, so the dropped
-    phantom's counts are already carried. Raises
+    report log before the next publish can run (the CLI always sets
+    --report-log), so the dropped phantom's counts are already carried;
+    without a report log the collapse still voices conflict. Raises
     ``CounterPersistenceError`` when sealed or on I/O failure, ValueError on
     a caller-bug block/nodeid.
     """
