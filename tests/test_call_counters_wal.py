@@ -58,6 +58,19 @@ def test_unknown_kind_raises(tmp_path: Path) -> None:
         sink.close()
 
 
+def test_hot_line_unexpected_field_raises(tmp_path: Path) -> None:
+    sink = _sink(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="unexpected fields"):
+            sink.persist(
+                "entry",
+                {"module": "m", "bucket": "t", "fn": "C_X", "bogus": 1},
+                epoch=0,
+            )
+    finally:
+        sink.close()
+
+
 def test_encoded_lines_roundtrip_hostile_strings(tmp_path: Path) -> None:
     sink = _sink(tmp_path)
     expect: list[dict] = []

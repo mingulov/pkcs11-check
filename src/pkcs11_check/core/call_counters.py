@@ -425,6 +425,7 @@ _WAL_HOT_KINDS = frozenset({"entry", "exit"})
 _WAL_BULK_KINDS = frozenset({"ingest", "lost", "spawn"})
 _WAL_KINDS = _WAL_HOT_KINDS | _WAL_BULK_KINDS
 _WAL_RESERVED_FIELDS = frozenset({"seq", "epoch", "kind"})
+_WAL_HOT_FIELDS = frozenset({"module", "bucket", "fn", "mech", "rv"})
 
 
 class WalSink(EvidenceSink):
@@ -601,9 +602,10 @@ class WalSink(EvidenceSink):
             raise ValueError("WAL entry line must not carry rv")
         if kind == "exit" and not has_rv:
             raise ValueError("WAL exit line misses required field: 'rv'")
-        extra = set(fields) - {"module", "bucket", "fn", "mech", "rv"}
-        if extra:
-            raise ValueError(f"WAL {kind} line has unexpected fields: {sorted(extra)}")
+        for field in fields:
+            if field not in _WAL_HOT_FIELDS:
+                extra = sorted(set(fields) - _WAL_HOT_FIELDS)
+                raise ValueError(f"WAL {kind} line has unexpected fields: {extra}")
         mech = fields.get("mech")
         key = (kind, module, bucket, fn, mech)
         prefix = self._prefix_cache.get(key)
