@@ -522,7 +522,15 @@ jobs:
       - name: Install SoftHSM2 (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y softhsm2
+          # Transient Ubuntu-mirror 503s fail bare apt runs (gate run
+          # 46240482843); retry update+install bounded before giving up.
+          # `until`-form: exempt from the runner's errexit, unlike `&&`-chains.
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y softhsm2; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
           CONF="$GITHUB_WORKSPACE/gate-softhsm.conf"
           mkdir -p "$GITHUB_WORKSPACE/gate-tokens"
           printf 'directories.tokendir = %s/gate-tokens\nobjectstore.backend = file\n' "$GITHUB_WORKSPACE" > "$CONF"
