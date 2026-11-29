@@ -16,13 +16,48 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 _TRANSIENT_ERRNOS = frozenset(
     {errno.EAGAIN, errno.EINTR, getattr(errno, "EWOULDBLOCK", errno.EAGAIN)}
 )
 
 _DEFAULT_MAX_ATTEMPTS = 3
+
+_pid_cache: int | None = None
+_pid_cache_func: Any = None
+
+
+def cached_pid() -> int:
+    """Return ``os.getpid()`` without a syscall in the steady state.
+
+    Fork-safe two ways: an ``os.register_at_fork`` hook clears the cache
+    in the child, and the cache keys on the identity of ``os.getpid``
+    itself, so a replaced implementation (tests patch it to fake forks)
+    can never read stale. Costs one attribute read plus an identity
+    compare instead of a ~280ns syscall; every hot-path pid check
+    (registration match, WAL role, appender fd ownership) rides this.
+    """
+    global _pid_cache, _pid_cache_func
+    func = os.getpid
+    pid = _pid_cache
+    if pid is None or _pid_cache_func is not func:
+        pid = func()
+        _pid_cache = pid
+        _pid_cache_func = func
+    return pid
+
+
+def _reset_pid_cache() -> None:
+    """Drop the cached pid (the fork hook; tests may call it directly)."""
+    global _pid_cache, _pid_cache_func
+    _pid_cache = None
+    _pid_cache_func = None
+
+
+_register_at_fork = getattr(os, "register_at_fork", None)
+if _register_at_fork is not None:
+    _register_at_fork(after_in_child=_reset_pid_cache)
 
 
 class AppendError(OSError):
@@ -117,7 +152,7 @@ class JsonlAppender:
                 pass
 
     def _ensure_open(self) -> None:
-        pid = os.getpid()
+        pid = cached_pid()
         if self._fd is not None and (self._on_fork == "inherit" or self._fd_pid == pid):
             return
         if self._fd is not None:
