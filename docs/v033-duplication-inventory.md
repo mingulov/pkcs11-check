@@ -13,22 +13,33 @@ Two complementary scans, merged into one ranking by total duplicated lines
 1. Cross-file scan (primary): pinned pylint duplicate-code check over both
    trees in one run, minimum 10 similar lines:
    `uvx pylint==4.1.5 --disable=all --enable=duplicate-code
-   --min-similarity-lines=10 src/ tests/`
-   (230 blocks at the baseline commit). Line counts below marked CF are raw
-   pylint spans.
+   --min-similarity-lines=10 src/ tests/ > /tmp/dup.txt`
+   (230 blocks at the baseline commit; pylint exits 8 when blocks are
+   found). Rank the blocks with the committed parser:
+   `python3 scripts/v033_parse_dup.py /tmp/dup.txt`
+   (total = span times file count, descending). Line counts below marked
+   CF are raw pylint spans.
 2. Within-file scan (supplement; pylint reports cross-file pairs only):
-   per-file normalized sliding windows. Significant lines are found with the
-   stdlib tokenizer (comment-only and blank lines dropped; docstrings are
-   kept and normalized like other code); string literals become STR, integer
-   literals NUM, whitespace collapsed; windows of 20 lines are hashed and
-   groups occurring at least twice are extended greedily to maximal runs.
-   Groups whose occurrences form one contiguous run (median gap at most the
-   group length) are data tables, not logic, and are excluded (see below).
-   Line counts marked W are significant lines.
+   the committed `scripts/v033_within_dup.py` (stdlib only), run per file
+   with a 20-line window over every `*.py` under `src/` and `tests/`
+   except the parity fixtures:
+   `for f in $(find src tests -name '*.py' | grep -v
+   'tests/data/.*_reference\.py' | sort); do python3
+   scripts/v033_within_dup.py "$f" 20; done`
+   (1,219 files at the baseline commit). Significant lines are found with
+   the stdlib tokenizer (comment-only and blank lines dropped; docstrings
+   are kept and normalized like other code); string literals become STR,
+   integer literals NUM, whitespace collapsed; windows of 20 lines are
+   hashed and groups occurring at least twice are extended greedily to
+   maximal runs. Groups whose occurrences form one contiguous run (median
+   gap at most the group length) are data tables, not logic, and are
+   excluded (see below). Line counts marked W are significant lines.
 
-Ranking rule: total lines descending, then span descending, then method
-(CF before W), then path ascending. Rank 21 (first reserve) is recorded
-because it ties rank 20 on total and span.
+Merge: drop the intentional exclusions and the contiguous-run groups,
+then rank. Ranking rule: total lines descending, then span descending,
+then method (CF before W), then path ascending, then occurrence order
+within one file. Rank 21 (first reserve) is recorded because it ties
+rank 20 on total and span.
 
 ## Top 20
 
