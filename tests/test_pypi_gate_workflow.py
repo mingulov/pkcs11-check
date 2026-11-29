@@ -221,6 +221,17 @@ def test_gate_runs_install_version_doctor_fetch_smoke_report_in_order() -> None:
         assert 'summary["failed"] == 0' in run_body, needle
 
 
+def test_gate_linux_softhsm_install_retries_transient_mirror_failures() -> None:
+    """Run 46240482843: bare apt died on mirror 503s; the step retries bounded."""
+    job = _workflow()["jobs"]["validate"]
+    steps = _steps(job)
+    body = _run_of(steps, "Install SoftHSM2 (Linux)")
+    assert "until sudo apt-get update && sudo apt-get install -y softhsm2" in body
+    assert body.count("attempt") >= 2
+    assert "-ge 5" in body
+    assert "sleep 30" in body
+
+
 def test_gate_pins_one_settled_version_for_every_leg() -> None:
     """The prepare job must settle "latest", await the release files, and pin
     one version for the whole matrix. Per-leg resolution diverged within one

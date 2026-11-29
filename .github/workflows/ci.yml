@@ -85,7 +85,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
-      - run: sudo apt-get update && sudo apt-get install -y softhsm2
+      - run: |
+          # Same transient-mirror guard as the pypi gate (run 46240482843).
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y softhsm2; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
       - run: uv sync --frozen --extra dev
       - name: Setup SoftHSM2 token
         run: |
