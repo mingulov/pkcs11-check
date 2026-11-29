@@ -82,18 +82,21 @@ Measured structure:
 
 - Three orchestrator roots dominate: 199 privates are reached only via
   `collect_unit` + `prepare_resume`, 71 only via `prepare_resume`, 61 via
-  `collect_unit` + `prepare_resume` + `sweep_orphans`. The remaining 56
-  exports are leaves or thin wrappers.
+  `collect_unit` + `prepare_resume` + `sweep_orphans`. The rest of the 56
+  exports are leaves, thin wrappers, or narrow consumers (each anchoring
+  groups of 9 or fewer privates).
 - 19 privates have no in-module root caller; every one is anchored outside:
   called from `call_counters.py` / `_probes/_emit.py` / `preflight.py`, or
   directly by the child/WAL/durability suites. No dead code found.
 - Domain cohesion (private-to-private edges, inside/outside): io-primitives
   39/35, pid/birth 24/38, WAL 13/18, staging/barrier 18/45,
-  registry/sidecar 8/50, probe-orphan 30/121, journal/heal 104/168. The
-  heaviest cross pairs are journal/heal into collection-core 73,
+  registry/sidecar 8/50, probe-orphan 30/121, journal/heal 104/168,
+  collection-core ("other": gap/receipt/rows/partial/lost/collect helpers)
+  26/56. The heaviest cross pairs are journal/heal into collection-core 73,
   probe-orphan into io-primitives 34 and into journal/heal 34,
   registry/sidecar into io-primitives 34, journal/heal into staging/barrier
-  33. io-primitives is called by every domain and calls back into the core
+  33. io-primitives is the most-called domain (152 incoming edges across
+  the top pairs, from six other domains) and calls back into the core
   exactly once (`_bind_accounted_tmp_digests` to `_receipt_keys`); seven
   apparent back-edges are replay/receipt/refusal core functions the
   keyword heuristic misfiled (they move with the core, not with IO).
@@ -111,10 +114,12 @@ explicit):
 - (f) WAL replay: 19 defs in lines 4283-9041, the most localized unit.
 - (core) collection core: journal/heal + collection/gap + probe-orphan +
   extract helpers (the plan's (d), (e), (g) combined). The graph does NOT
-  support splitting this core: 100+ measured cross-edges bind it
-  (73/34/34/33/22/17/13/10 on the top pairs), and `collect_unit` /
-  `prepare_resume` each span all three sub-themes. M2 extracts it as ONE
-  unit; a later theme split would have to carry documented cross-imports.
+  support splitting this core: 147 measured internal cross-edges bind it
+  (73/34/17/13/10 on the top internal pairs), plus 90 more to the IO
+  leaves, 57 across the barrier boundary, and 37 to the pid/birth unit;
+  `collect_unit` / `prepare_resume`
+  each span all three sub-themes. M2 extracts it as ONE unit; a later
+  theme split would have to carry documented cross-imports.
 
 Budget note: this map yields 5 extraction units, not the guessed 7; if the
 core stays whole, M2 needs fewer than the budgeted cluster PRs.
