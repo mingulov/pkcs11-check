@@ -2654,7 +2654,7 @@ class TestTransientWriteRetry:
             real_replace(src, dst)
 
         monkeypatch.setattr(os, "replace", _vboxsf)
-        monkeypatch.setattr(durability, "_replace_fallback_warned", False)
+        patch_durability(monkeypatch, "_replace_fallback_warned", False)
         with pytest.warns(UserWarning, match="fallback"):
             durability.write_sidecar_atomic(target, {"a": 1})
         assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
@@ -2671,7 +2671,7 @@ class TestTransientWriteRetry:
             raise OSError(errno.EPERM, "Operation not permitted")
 
         monkeypatch.setattr(os, "replace", _always_eperm)
-        monkeypatch.setattr(durability, "_replace_fallback_warned", False)
+        patch_durability(monkeypatch, "_replace_fallback_warned", False)
         with pytest.warns(UserWarning, match="fallback"):
             durability.write_sidecar_atomic(target, {"a": 1})
         assert json.loads(target.read_text(encoding="utf-8")) == {"a": 1}
@@ -2781,7 +2781,7 @@ class TestTransientWriteRetry:
     def test_replace_fallback_warns_once_per_process(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(durability, "_replace_fallback_warned", False)
+        patch_durability(monkeypatch, "_replace_fallback_warned", False)
 
         def _always_eperm(src: Any, dst: Any) -> None:
             raise OSError(errno.EPERM, "Operation not permitted")
@@ -2803,7 +2803,7 @@ class TestTransientWriteRetry:
             raise OSError(errno.EPERM, "Operation not permitted")
 
         monkeypatch.setattr(os, "replace", _always_eperm)
-        monkeypatch.setattr(durability, "_replace_fallback_warned", False)
+        patch_durability(monkeypatch, "_replace_fallback_warned", False)
         with pytest.warns(UserWarning, match="fallback"):
             durability.write_probe_sidecar(
                 target,
@@ -2830,7 +2830,7 @@ class TestTransientWriteRetry:
             real_replace(src, dst)
 
         monkeypatch.setattr(os, "replace", _vboxsf)
-        monkeypatch.setattr(durability, "_replace_fallback_warned", False)
+        patch_durability(monkeypatch, "_replace_fallback_warned", False)
         with pytest.warns(UserWarning, match="fallback"):
             marked = durability.mark_probe_consumed(sidecar)
         assert marked == stale
@@ -4048,7 +4048,7 @@ class TestContentExactReunion:
                 _plant_probe_orphan(engaged, parent_uuid=parent, seq=1)
             return real_parse(data)
 
-        monkeypatch.setattr(durability, "_parse_probe_orphan_payload", _planting_parse)
+        patch_durability(monkeypatch, "_parse_probe_orphan_payload", _planting_parse)
         child = _write_jsonl(
             tmp_path / "child.jsonl",
             [{"$report_type": "SessionStart"}, _marker("a.py", 0)],

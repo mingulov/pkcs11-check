@@ -33,6 +33,7 @@ from tests._durability_fakes import (
     _plant_producer,
     _probe_tmp_payload,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import engaged as engaged
 from tests.test_call_counters_durability import (
@@ -578,7 +579,7 @@ class TestSweepAndFence:
         )
         slot = _plant_probe_orphan(engaged, parent_uuid=_UUID_A, seq=0, pid=dead, birth=None)
         real_hash = durability._sha256_regular_file_hex
-        monkeypatch.setattr(durability, "_sha256_regular_file_hex", lambda path: "0" * 64)
+        patch_durability(monkeypatch, "_sha256_regular_file_hex", lambda path: "0" * 64)
         child = _committed_child(tmp_path, dead, _counts_block(10))
         with pytest.warns(UserWarning, match="deferred"):
             records = durability.collect_unit(
@@ -1151,7 +1152,7 @@ class TestSweepAndFence:
                     second.write_text(live_text, encoding="utf-8")
                 return real_read(path)
 
-            monkeypatch.setattr(durability, "_read_json_evidence_digested", _flipping_read)
+            patch_durability(monkeypatch, "_read_json_evidence_digested", _flipping_read)
             child = _committed_child(tmp_path, pid, _counts_block(10))
             with pytest.warns(UserWarning, match="recovery withheld"):
                 records = durability.collect_unit(
@@ -1689,7 +1690,7 @@ class TestSweepAndFence:
                     return []
             return real_list_tmps(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _hiding_list_tmps)
+        patch_durability(monkeypatch, "_list_tmp_paths", _hiding_list_tmps)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with pytest.warns(UserWarning, match="unresolved rewrite"):
             records = durability.collect_unit(
@@ -1739,7 +1740,7 @@ class TestSweepAndFence:
                     return []
             return real_list_tmps(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _hiding_list_tmps)
+        patch_durability(monkeypatch, "_list_tmp_paths", _hiding_list_tmps)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with pytest.warns(UserWarning, match="keeps an unresolved rewrite"):
             records = durability.collect_unit(
@@ -1919,7 +1920,7 @@ class TestSweepAndFence:
                     return []
             return real_list_tmps(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _hiding_list_tmps)
+        patch_durability(monkeypatch, "_list_tmp_paths", _hiding_list_tmps)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         # R44-G1G2 (b): the replay is the last tmp read, so no
         # post-replay surfacing exists to finalize against -- the
@@ -1995,7 +1996,7 @@ class TestSweepAndFence:
                     return []
             return real_list_tmps(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _vanishing_list_tmps)
+        patch_durability(monkeypatch, "_list_tmp_paths", _vanishing_list_tmps)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with pytest.warns(UserWarning, match="recovery withheld"):
             records = durability.collect_unit(
@@ -2048,7 +2049,7 @@ class TestSweepAndFence:
                     return []
             return real_list_tmps(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _vanishing_list_tmps)
+        patch_durability(monkeypatch, "_list_tmp_paths", _vanishing_list_tmps)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with pytest.warns(UserWarning, match="keeps an unresolved rewrite"):
             records = durability.collect_unit(
@@ -2478,7 +2479,7 @@ class TestSweepAndFence:
                     )
             return real_digested(path)
 
-        monkeypatch.setattr(durability, "_read_json_evidence_digested", _ghosting_read)
+        patch_durability(monkeypatch, "_read_json_evidence_digested", _ghosting_read)
         with pytest.warns(UserWarning, match="changed since adjudication"):
             second = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert second["barrier_ok"] is True

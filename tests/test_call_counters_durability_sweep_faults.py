@@ -31,6 +31,8 @@ from tests._durability_fakes import (
     _plant_producer,
     _probe_tmp_payload,
     _write_jsonl,
+    patch_durability,
+    patch_durability_object,
 )
 from tests._durability_fakes import engaged as engaged
 from tests.test_call_counters_durability import (
@@ -90,7 +92,7 @@ class TestSweepAndFence:
                 body_reads.append("read")
             return real_read_bytes(self, *args, **kwargs)
 
-        monkeypatch.setattr(durability, "_path_state", _flaky_state)
+        patch_durability(monkeypatch, "_path_state", _flaky_state)
         monkeypatch.setattr(Path, "read_text", _fault_registry)
         monkeypatch.setattr(Path, "read_bytes", _fault_registry_bytes)
         with pytest.warns(UserWarning, match="shielded"):
@@ -880,8 +882,8 @@ class TestSweepAndFence:
             return real_unlink2(self, *args, **kwargs)
 
         monkeypatch.setattr(durability, "_consume_producer_files", _consume_then_delegate)
-        monkeypatch.setattr(durability, "_path_state", _ghost_after_check)
-        monkeypatch.setattr(durability, "_prune_sidecar_tmps", _record_prune)
+        patch_durability(monkeypatch, "_path_state", _ghost_after_check)
+        patch_durability(monkeypatch, "_prune_sidecar_tmps", _record_prune)
         monkeypatch.setattr(Path, "unlink", _record_unlink)
         plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert ghosted == ["journal"]
@@ -2136,7 +2138,9 @@ class TestSweepAndFence:
             return result
 
         staging_path = engaged / durability.BARRIER_STAGING_FILENAME
-        with mock.patch.object(durability, "_verify_strict_retry_files", _plant_after_absence):
+        with patch_durability_object(
+            durability, "_verify_strict_retry_files", _plant_after_absence
+        ):
             with pytest.warns(UserWarning, match="appeared after being proved absent"):
                 plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=prior)
         assert planted_late == ["ghost"], "the ghost must land after the proof"

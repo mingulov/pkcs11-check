@@ -40,6 +40,7 @@ from tests._durability_fakes import (
     _plant_producer,
     _probe_tmp_payload,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import engaged as engaged
 from tests.test_call_counters_durability import (
@@ -796,7 +797,7 @@ class TestSweepAndFence:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R31-WIN1: without pidfd, a dead pid proves death (birth unreadable)."""
-        monkeypatch.setattr(durability, "_pinning_backend", lambda: None)
+        patch_durability(monkeypatch, "_pinning_backend", lambda: None)
         monkeypatch.setattr(durability, "birth_token_for_pid", lambda pid: None)
         pid, _ = _dead_pid_with_birth()
         assert durability._incarnation_alive(pid, 424243) is False
@@ -806,7 +807,7 @@ class TestSweepAndFence:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R31-WIN1: existence short-circuits before the birth compare."""
-        monkeypatch.setattr(durability, "_pinning_backend", lambda: None)
+        patch_durability(monkeypatch, "_pinning_backend", lambda: None)
         monkeypatch.setattr(durability, "birth_token_for_pid", lambda pid: 424243)
         pid, _ = _dead_pid_with_birth()
         assert durability._incarnation_alive(pid, 424243) is False
@@ -815,7 +816,7 @@ class TestSweepAndFence:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R31-MAC1: a dead pid needs no signal on any platform."""
-        monkeypatch.setattr(durability, "_pinning_backend", lambda: None)
+        patch_durability(monkeypatch, "_pinning_backend", lambda: None)
         pid, _ = _dead_pid_with_birth()
         assert durability._terminate_verified(pid, 424243, 0.1) is True
         assert durability._terminate_verified(os.getpid(), 424243, 0.1) is False
@@ -852,7 +853,7 @@ class TestSweepAndFence:
         """#88R31-5: EIO on kill() reads alive, never dead."""
         if sys.platform == "win32":
             pytest.skip("POSIX kill-errno semantics")
-        monkeypatch.setattr(durability, "_pinning_backend", lambda: None)
+        patch_durability(monkeypatch, "_pinning_backend", lambda: None)
         proc = _live_sleeper()
         try:
             birth = durability.birth_token_for_pid(proc.pid)
@@ -2514,7 +2515,7 @@ class TestSweepAndFence:
                 text_reads["count"] += 1
             return real_read_text(path)
 
-        monkeypatch.setattr(durability, "_read_text_with_retry", _counting_read_text)
+        patch_durability(monkeypatch, "_read_text_with_retry", _counting_read_text)
         second = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert second["barrier_ok"] is True
         assert text_reads["count"] == 0, "listed prune never re-reads as text"

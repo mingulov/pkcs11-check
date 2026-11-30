@@ -46,6 +46,7 @@ from tests._durability_fakes import (
     _test_report,
     _write_jsonl,
     patch_durability,
+    patch_durability_object,
 )
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
@@ -1307,7 +1308,7 @@ class TestSweepAndFence:
                 return "f" * 64
             return real_hash(path)
 
-        monkeypatch.setattr(durability, "_sha256_file_hex", _spy_hash)
+        patch_durability(monkeypatch, "_sha256_file_hex", _spy_hash)
         plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert plan["barrier_ok"] is True
         assert opened == [], "carry-forward must not open a FIFO"
@@ -2279,7 +2280,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _drop_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _drop_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         with pytest.warns(UserWarning, match="deferred"):
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
@@ -2333,7 +2334,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _swap_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _swap_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         with pytest.warns(UserWarning, match="deferred"):
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
@@ -2386,7 +2387,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _drop_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _drop_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with warnings.catch_warnings(record=True) as seen:
@@ -2470,7 +2471,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _drop_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _drop_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         child = _write_jsonl(
             tmp_path / "child.jsonl",
@@ -2545,7 +2546,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _swap_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _swap_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         child = _committed_child(tmp_path, pid, _counts_block(10))
         with warnings.catch_warnings(record=True) as seen:
@@ -2630,7 +2631,7 @@ class TestSweepAndFence:
             finally:
                 armed.pop()
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _swap_on_final_listing)
+        patch_durability(monkeypatch, "_list_tmp_paths", _swap_on_final_listing)
         monkeypatch.setattr(durability, "_revalidate_adopted_evidence", _arm_then_delegate)
         child = _write_jsonl(
             tmp_path / "child.jsonl",
@@ -4824,7 +4825,9 @@ class TestSweepAndFence:
         assert Path(planted["registry"]).exists()
         assert slot.exists()
 
-    def test_staged_target_carry_branches(self, engaged: Path) -> None:
+    def test_staged_target_carry_branches(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """#88R25-4: carry-forward verdicts per target state."""
         import hashlib
 
@@ -4836,19 +4839,19 @@ class TestSweepAndFence:
         assert durability._staged_target_carries(target, "0" * 64) is False
         assert durability._staged_target_carries(engaged / "gone.json", digest) is False
         real_state = durability._path_state
-        durability._path_state = lambda p: (  # type: ignore[method-assign]
-            "unreadable" if p == target else real_state(p)
+        patch_durability(
+            monkeypatch, "_path_state", lambda p: "unreadable" if p == target else real_state(p)
         )
         try:
             assert durability._staged_target_carries(target, digest) is True
         finally:
-            durability._path_state = real_state
+            patch_durability(monkeypatch, "_path_state", real_state)
         real_sha = durability._sha256_file_hex
-        durability._sha256_file_hex = lambda p: None  # type: ignore[method-assign]
+        patch_durability(monkeypatch, "_sha256_file_hex", lambda p: None)
         try:
             assert durability._staged_target_carries(target, digest) is True
         finally:
-            durability._sha256_file_hex = real_sha
+            patch_durability(monkeypatch, "_sha256_file_hex", real_sha)
 
     @pytest.mark.parametrize("kind", ["probe", "spawn"])
     def test_staged_retry_survives_unreadable_pass(self, engaged: Path, kind: str) -> None:
@@ -8104,8 +8107,8 @@ def test_healed_registry_skips_orphan_adoption(
             return None, None
         return real_digested(path)
 
-    monkeypatch.setattr(durability, "read_registry_file", _flaky)
-    monkeypatch.setattr(durability, "_read_registry_file_digested", _flaky_digested)
+    patch_durability(monkeypatch, "read_registry_file", _flaky)
+    patch_durability(monkeypatch, "_read_registry_file_digested", _flaky_digested)
     records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
     assert records == []
     assert Path(planted["registry"]).exists()
@@ -8188,7 +8191,7 @@ def test_tmp_enumeration_fault_defers_producer(
             return None
         return real_list(directory, prefix)
 
-    monkeypatch.setattr(durability, "_list_tmp_paths", _flaky_list)
+    patch_durability(monkeypatch, "_list_tmp_paths", _flaky_list)
     with pytest.warns(UserWarning, match="deferred"):
         first = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
     assert first == []
@@ -12528,7 +12531,7 @@ class TestStatFaultTolerance:
                 return None
             return real_read(path)
 
-        monkeypatch.setattr(durability, "_read_jsonl_lines", _flaky_read)
+        patch_durability(monkeypatch, "_read_jsonl_lines", _flaky_read)
         with pytest.warns(UserWarning, match="cannot read prior"):
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=prior)
         assert calls == [str(prior)], "the prior reads once, from one snapshot"
@@ -12619,7 +12622,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_once)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_once)
         with pytest.warns(UserWarning, match="listing failed"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-11
@@ -12672,7 +12675,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_once)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_once)
         with pytest.warns(UserWarning, match="listing failed"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-11
@@ -12712,7 +12715,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_listings)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_listings)
         with pytest.warns(UserWarning, match="listing failed|unlistable|refus"):
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert faulted
@@ -12739,7 +12742,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_listings)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_listings)
         with pytest.warns(UserWarning, match="listing failed|unlistable|deferred"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-11
@@ -12777,7 +12780,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_listings)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_listings)
         with pytest.warns(UserWarning, match="unlistable"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-11
@@ -12804,7 +12807,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_listings)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_listings)
         with pytest.warns(UserWarning, match="unlistable|cannot list"):
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert faulted
@@ -12824,7 +12827,7 @@ class TestStatFaultTolerance:
         def _fault_all(directory: Path, prefix: str, suffix: str) -> Any:
             return None
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_all)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_all)
         with pytest.warns(UserWarning):
             swept = durability.sweep_orphans(
                 engaged, current_run="R1", committed_uuids=frozenset({_UUID_A})
@@ -12857,7 +12860,7 @@ class TestStatFaultTolerance:
                 return None
             return real_list(directory, prefix, suffix)
 
-        monkeypatch.setattr(durability, "_list_evidence_files", _fault_once)
+        patch_durability(monkeypatch, "_list_evidence_files", _fault_once)
         with pytest.warns(UserWarning, match="listing failed"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-11
@@ -12926,7 +12929,7 @@ class TestFinalAccountingAuthorization:
                     json.dumps(dict(raw, in_progress=_counts_block(2, fn="C_Digest"))),
                     encoding="utf-8",
                 )
-                with mock.patch.object(durability, "_path_state", _appearing):
+                with patch_durability_object(durability, "_path_state", _appearing):
                     return consume(paths, *args, **kwargs)
             return consume(paths, *args, **kwargs)
 
@@ -13274,12 +13277,12 @@ class TestFinalAccountingAuthorization:
                 return False
             return real_unlink_counted(path, *args, **kwargs)
 
-        monkeypatch.setattr(durability, "_unlink_counted", _fault_tmp)
+        patch_durability(monkeypatch, "_unlink_counted", _fault_tmp)
         with pytest.warns(UserWarning, match="recovery withheld"):
             first = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert _UUID_A in first["retained_uuids"]
         assert tmp.exists() and sidecar.exists()
-        monkeypatch.setattr(durability, "_unlink_counted", real_unlink_counted)
+        patch_durability(monkeypatch, "_unlink_counted", real_unlink_counted)
         # Vacuous orphan (#88R44-F2r2): slot scaffolding only (the
         # marker owns this receipt); version-silent so the delta
         # authorization under test speaks alone.
@@ -13907,12 +13910,12 @@ class TestFinalAccountingAuthorization:
                 return False
             return real_unlink_counted(path, *args, **kwargs)
 
-        monkeypatch.setattr(durability, "_unlink_counted", _fault_tmp)
+        patch_durability(monkeypatch, "_unlink_counted", _fault_tmp)
         with pytest.warns(UserWarning, match="unadjudicated tmp"):
             plan1 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert plan1["barrier_ok"] is True
         assert tmp.exists() and sidecar.exists()
-        monkeypatch.setattr(durability, "_unlink_counted", real_unlink_counted)
+        patch_durability(monkeypatch, "_unlink_counted", real_unlink_counted)
         plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert plan2["barrier_ok"] is True
         assert not tmp.exists(), "the published tmp converges once prune heals"
@@ -14363,7 +14366,7 @@ def test_r39_f1_sidecar_appears_mid_sweep_holds_family(
             sidecar.write_text(json.dumps(foreign), encoding="utf-8")
         return out
 
-    monkeypatch.setattr(durability, "_list_tmp_paths", _hooked)
+    patch_durability(monkeypatch, "_list_tmp_paths", _hooked)
     with pytest.warns(UserWarning, match="appeared during sweep"):
         swept = durability.sweep_orphans(
             engaged, current_run=_RUN, committed_uuids=frozenset({_UUID_A})
@@ -14396,7 +14399,7 @@ def test_r39_f1_journal_appears_mid_sweep_holds_family(
             journal.write_text('{"window": 0, "counts": {}}\n', encoding="utf-8")
         return out
 
-    monkeypatch.setattr(durability, "_list_tmp_paths", _hooked)
+    patch_durability(monkeypatch, "_list_tmp_paths", _hooked)
     with pytest.warns(UserWarning, match="appeared during sweep"):
         swept = durability.sweep_orphans(
             engaged, current_run=_RUN, committed_uuids=frozenset({_UUID_A})
@@ -14907,7 +14910,7 @@ def test_r40_sweep_unreadable_primary_stops_family(
             return "unreadable"
         return real_state(path)
 
-    monkeypatch.setattr(durability, "_path_state", _fault)
+    patch_durability(monkeypatch, "_path_state", _fault)
     if route == "run":
         swept_kwargs: dict[str, Any] = {"collected_runs": frozenset({"OLD"})}
     else:
@@ -24486,7 +24489,7 @@ def test_r44_f4b_alongside_loaders_share_staging_snapshot(
             return ("unreadable", None)
         return real_read(path, *args, **kwargs)
 
-    monkeypatch.setattr(durability, "_read_json_evidence", _fault_after_first)
+    patch_durability(monkeypatch, "_read_json_evidence", _fault_after_first)
     loaders = {
         "witnesses": "_load_barrier_witnesses",
         "recordless": "_load_barrier_recordless_cleanup",
@@ -25222,7 +25225,7 @@ def test_r44_f8r3_collect_vacuous_marker_holds_unreadable_ledger(
             return ("unreadable", None)
         return real_read(path)
 
-    monkeypatch.setattr(durability, "_read_json_evidence", _unreadable_staging)
+    patch_durability(monkeypatch, "_read_json_evidence", _unreadable_staging)
     child = _r42_7_prior(
         tmp_path,
         pid,
@@ -30391,7 +30394,7 @@ def test_r43_f5_records_and_proofs_share_one_staging_read(
         calls.append(str(path))
         return real_read(path)
 
-    monkeypatch.setattr(durability, "_read_json_evidence", _counting)
+    patch_durability(monkeypatch, "_read_json_evidence", _counting)
     records, _, _, _, _, _, _, _ = durability._load_barrier_staging(engaged)
     witnesses = durability._load_barrier_witnesses(engaged)
     assert records, "the test needs staged records to load"
@@ -37983,7 +37986,7 @@ def test_r44_ar7_sweep_defers_when_probes_unlistable(
             return None
         return real_list(directory, prefix, suffix)
 
-    monkeypatch.setattr(durability, "_list_evidence_files", _unlistable_probes)
+    patch_durability(monkeypatch, "_list_evidence_files", _unlistable_probes)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.sweep_orphans(root, current_run=_RUN, committed_uuids=frozenset({first}))
@@ -38275,7 +38278,6 @@ def test_r44_ar16_torn_hold_survives_probe_fault(tmp_path: Path) -> None:
     depend on listing what the fault hides.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -38298,7 +38300,7 @@ def test_r44_ar16_torn_hold_survives_probe_fault(tmp_path: Path) -> None:
             return None
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _faulting_list):
+    with patch_durability_object(durability, "_list_evidence_files", _faulting_list):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             durability.sweep_orphans(root, current_run=_RUN)
@@ -39626,7 +39628,7 @@ def test_r44_ar19_failed_memo_never_rescans_bodies(
         return real_list(directory, prefix, suffix)
 
     monkeypatch.setattr(durability, "_ambiguity_snapshot", _counting_snapshot)
-    monkeypatch.setattr(durability, "_list_evidence_files", _faulting_list)
+    patch_durability(monkeypatch, "_list_evidence_files", _faulting_list)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -39784,7 +39786,7 @@ def test_r44_ar20_raced_scan_retries_once_then_holds(
         root, uuid=live, pid=pid, birth=birth, in_progress=_counts_block(5, fn="C_Sign")
     )
     mtimes = iter([100, 200, 200, 300, 300, 300, 300, 300])
-    monkeypatch.setattr(durability, "_dir_mtime_ns", lambda _path: next(mtimes))
+    patch_durability(monkeypatch, "_dir_mtime_ns", lambda _path: next(mtimes))
     real_scan = durability._probe_ambiguity_prefixes
     scans = {"n": 0}
 
@@ -39884,7 +39886,6 @@ def test_r44_ar20_healed_registry_counts_and_trusts(tmp_path: Path) -> None:
     sets together.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -39923,7 +39924,7 @@ def test_r44_ar20_healed_registry_counts_and_trusts(tmp_path: Path) -> None:
             return None
         return real_read(path)
 
-    with mock.patch.object(durability, "read_registry_file", _fail_once):
+    with patch_durability_object(durability, "read_registry_file", _fail_once):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             census = durability._owner_census(root)
@@ -40156,7 +40157,6 @@ def test_r44_ar20_sweep_departures_never_rescan_bodies(tmp_path: Path) -> None:
     body read per probe, removals unaffected.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40190,7 +40190,7 @@ def test_r44_ar20_sweep_departures_never_rescan_bodies(tmp_path: Path) -> None:
             bodies["n"] += 1
         return real_read(path)
 
-    with mock.patch.object(durability, "_read_json_evidence", _counting_read):
+    with patch_durability_object(durability, "_read_json_evidence", _counting_read):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             swept = durability.sweep_orphans(
@@ -40412,7 +40412,6 @@ def test_r44_ar21_generation_gate_uses_prefix_index(tmp_path: Path) -> None:
     gate looks up. Pins parse counts (not just bodies).
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40440,7 +40439,7 @@ def test_r44_ar21_generation_gate_uses_prefix_index(tmp_path: Path) -> None:
         parses["n"] += 1
         return real_parse(name)
 
-    with mock.patch.object(durability, "_prefix_of_evidence_name", _counting_parse):
+    with patch_durability_object(durability, "_prefix_of_evidence_name", _counting_parse):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -40681,7 +40680,7 @@ def test_r44_ar22_faulted_basis_reread_holds_stale_target(tmp_path: Path) -> Non
 
     with (
         mock.patch.object(durability, "_ambiguity_snapshot", _snapshot_then_arm),
-        mock.patch.object(durability, "_read_json_evidence", _flaky_evidence),
+        patch_durability_object(durability, "_read_json_evidence", _flaky_evidence),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -40708,7 +40707,6 @@ def test_r44_ar22_target_rereads_stay_linear(tmp_path: Path) -> None:
     count on the reviewer's benchmark shape.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40731,7 +40729,7 @@ def test_r44_ar22_target_rereads_stay_linear(tmp_path: Path) -> None:
         calls.append(str(path))
         return real_read(path)
 
-    with mock.patch.object(durability, "read_registry_file", _counting_read):
+    with patch_durability_object(durability, "read_registry_file", _counting_read):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -40752,7 +40750,6 @@ def test_r44_ar22_gate_holds_before_tmp_loop(tmp_path: Path) -> None:
     probe can land mid-loop): a held family keeps its tmps too.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40769,7 +40766,7 @@ def test_r44_ar22_gate_holds_before_tmp_loop(tmp_path: Path) -> None:
         gated.append(True)
         return False
 
-    with mock.patch.object(durability, "_prefix_generations_fresh", _failing_gate):
+    with patch_durability_object(durability, "_prefix_generations_fresh", _failing_gate):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -40804,7 +40801,6 @@ def test_r44_ar22_refresh_brackets_relistings(
     scan instead of trusting the mixed view.
     """
     import os
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40845,7 +40841,7 @@ def test_r44_ar22_refresh_brackets_relistings(
             return tick_bumped
         return tick_before
 
-    monkeypatch.setattr(durability, "_dir_mtime_ns", _mtime_then_stage)
+    patch_durability(monkeypatch, "_dir_mtime_ns", _mtime_then_stage)
     holder: list[Any] = [None]
     memo = durability._refresh_memo(root, holder, lambda: durability._ambiguity_snapshot(root))
     assert memo.probe_names is not None and first_probe.name in memo.probe_names
@@ -40863,7 +40859,7 @@ def test_r44_ar22_refresh_brackets_relistings(
             (root / second_name).write_bytes(body)
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_between):
+    with patch_durability_object(durability, "_list_evidence_files", _list_between):
         memo2 = durability._refresh_memo(root, holder, lambda: durability._ambiguity_snapshot(root))
     assert fired, "the swap landed between the listings (premise)"
     names = memo2.probe_names or frozenset()
@@ -40882,7 +40878,6 @@ def test_r44_ar22_gate_readjudicates_after_arrival(tmp_path: Path) -> None:
     refreshed snapshot: a rebuild re-adjudicates or holds.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -40916,7 +40911,7 @@ def test_r44_ar22_gate_readjudicates_after_arrival(tmp_path: Path) -> None:
             )
         return debris
 
-    with mock.patch.object(durability, "_sweep_verified_debris", _debris_then_arrive):
+    with patch_durability_object(durability, "_sweep_verified_debris", _debris_then_arrive):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -41106,7 +41101,6 @@ def test_r44_ar23_uncounted_target_reads_no_bases(tmp_path: Path) -> None:
     control proving the counter observes.
     """
     from collections.abc import Iterator
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41142,8 +41136,8 @@ def test_r44_ar23_uncounted_target_reads_no_bases(tmp_path: Path) -> None:
         raise AssertionError("basis read on an uncounted owner")
 
     with (
-        mock.patch.object(durability, "read_registry_file", _boom),
-        mock.patch.object(durability, "_read_json_evidence", _boom),
+        patch_durability_object(durability, "read_registry_file", _boom),
+        patch_durability_object(durability, "_read_json_evidence", _boom),
     ):
         assert durability._owner_evidence_survives(root, counted, ghost) is False
     assert walks["n"] == 0, "no basis entries walked for the ghost"
@@ -41359,7 +41353,6 @@ def test_r44_ar23_uncommitted_torn_arrival_reholds(tmp_path: Path) -> None:
     the torn verdict, authority routes the authority verdict.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41394,7 +41387,7 @@ def test_r44_ar23_uncommitted_torn_arrival_reholds(tmp_path: Path) -> None:
             )
         return result
 
-    with mock.patch.object(durability, "_prune_sidecar_tmps", _prune_then_arrive):
+    with patch_durability_object(durability, "_prune_sidecar_tmps", _prune_then_arrive):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41485,8 +41478,8 @@ def test_r44_ar23_torn_gate_case_forces_new_tick_under_coarse_dir_clock(
     body, passes with it.
     """
     real_mtime = durability._dir_mtime_ns
-    monkeypatch.setattr(
-        durability,
+    patch_durability(
+        monkeypatch,
         "_dir_mtime_ns",
         lambda path: (
             None
@@ -41511,7 +41504,6 @@ def test_r44_ar24_prune_binds_unlink_to_classified_bytes(tmp_path: Path) -> None
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41537,7 +41529,7 @@ def test_r44_ar24_prune_binds_unlink_to_classified_bytes(tmp_path: Path) -> None
             os.replace(staged, tmp)
         return data
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _flaky_regular):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _flaky_regular):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41563,7 +41555,6 @@ def test_r44_ar25_prune_swap_during_path_check_holds(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41589,7 +41580,7 @@ def test_r44_ar25_prune_swap_during_path_check_holds(tmp_path: Path) -> None:
             os.replace(staged, tmp)
         return result
 
-    with mock.patch.object(durability, "_deletion_refused", _refused_then_swap):
+    with patch_durability_object(durability, "_deletion_refused", _refused_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41612,7 +41603,6 @@ def test_r44_ar25_prune_absence_at_recheck_skips_silently(tmp_path: Path) -> Non
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41637,7 +41627,7 @@ def test_r44_ar25_prune_absence_at_recheck_skips_silently(tmp_path: Path) -> Non
         result = real_digest(path)
         return result
 
-    with mock.patch.object(durability, "_sha256_regular_file_hex", _digest_then_vanish):
+    with patch_durability_object(durability, "_sha256_regular_file_hex", _digest_then_vanish):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41663,7 +41653,6 @@ def test_r44_ar26_prune_recreated_tmp_reholds_baseline(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41699,8 +41688,8 @@ def test_r44_ar26_prune_recreated_tmp_reholds_baseline(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_deletion_refused", _refused_then_vanish),
-        mock.patch.object(durability, "_path_state", _state_then_recreate),
+        patch_durability_object(durability, "_deletion_refused", _refused_then_vanish),
+        patch_durability_object(durability, "_path_state", _state_then_recreate),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -41734,7 +41723,6 @@ def test_r44_ar27_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41769,8 +41757,8 @@ def test_r44_ar27_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
         return real_list(directory, prefix)
 
     with (
-        mock.patch.object(durability, "_read_regular_file_bytes", _vanish_without_read),
-        mock.patch.object(durability, "_list_tmp_paths", _list_then_recreate),
+        patch_durability_object(durability, "_read_regular_file_bytes", _vanish_without_read),
+        patch_durability_object(durability, "_list_tmp_paths", _list_then_recreate),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -41797,7 +41785,6 @@ def test_r44_ar27_prune_repruned_tmp_reholds_baseline(tmp_path: Path) -> None:
     """
     import json
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41823,7 +41810,7 @@ def test_r44_ar27_prune_repruned_tmp_reholds_baseline(tmp_path: Path) -> None:
             tmp.write_bytes(want)
         return result
 
-    with mock.patch.object(durability, "_unlink_counted", _unlink_then_recreate):
+    with patch_durability_object(durability, "_unlink_counted", _unlink_then_recreate):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41846,7 +41833,6 @@ def test_r44_ar27_prune_new_name_arrival_holds_baseline(tmp_path: Path) -> None:
     retained -- arrival, recreation, and reprune converge here.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41877,7 +41863,7 @@ def test_r44_ar27_prune_new_name_arrival_holds_baseline(tmp_path: Path) -> None:
             )
         return result
 
-    with mock.patch.object(durability, "_unlink_counted", _unlink_then_arrive):
+    with patch_durability_object(durability, "_unlink_counted", _unlink_then_arrive):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -41907,7 +41893,6 @@ def test_r44_ar25_prune_fifo_replacement_holds_without_hang(tmp_path: Path) -> N
     import os
     import stat
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41931,7 +41916,7 @@ def test_r44_ar25_prune_fifo_replacement_holds_without_hang(tmp_path: Path) -> N
             os.mkfifo(tmp)
         return data
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _classify_then_fifo):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _classify_then_fifo):
         for round_no in (1, 2):
             with warnings.catch_warnings(record=True) as seen:
                 warnings.simplefilter("always")
@@ -42010,7 +41995,6 @@ def test_r44_ar28_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
     the bracketed retry observes the arrival and holds.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -42036,8 +42020,8 @@ def test_r44_ar28_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
     mtimes = iter([100, 200, 300, 300, 300, 300])
 
     with (
-        mock.patch.object(durability, "_list_tmp_paths", _list_then_plant),
-        mock.patch.object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
+        patch_durability_object(durability, "_list_tmp_paths", _list_then_plant),
+        patch_durability_object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -42061,7 +42045,6 @@ def test_r44_ar28_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     once, observes the arrival, and holds.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -42090,8 +42073,8 @@ def test_r44_ar28_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     mtimes = iter([100, 200, 300, 300, 300, 300])
 
     with (
-        mock.patch.object(durability, "_list_tmp_paths", _list_with_stale),
-        mock.patch.object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
+        patch_durability_object(durability, "_list_tmp_paths", _list_with_stale),
+        patch_durability_object(durability, "_dir_mtime_ns", lambda _path: next(mtimes)),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -42114,7 +42097,6 @@ def test_r44_ar28_prune_relist_fault_names_failure(tmp_path: Path) -> None:
     unreadable inventory, not from evidence.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -42129,7 +42111,7 @@ def test_r44_ar28_prune_relist_fault_names_failure(tmp_path: Path) -> None:
             return None
         return real_list(directory, prefix)
 
-    with mock.patch.object(durability, "_list_tmp_paths", _list_then_fault):
+    with patch_durability_object(durability, "_list_tmp_paths", _list_then_fault):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             removed, kept, hold = durability._prune_sidecar_tmps(marker, {}, root=root)
@@ -42152,7 +42134,6 @@ def test_r44_ar28_prune_forensics_swap_holds_baseline(tmp_path: Path) -> None:
     """
     import json
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -42178,7 +42159,7 @@ def test_r44_ar28_prune_forensics_swap_holds_baseline(tmp_path: Path) -> None:
             )
         return data
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _classify_then_swap):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _classify_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -42368,7 +42349,6 @@ def test_r44_ar23_committed_torn_arrival_reholds(tmp_path: Path) -> None:
     misattribute, so the debris reaps (pinned by the sole test).
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -42403,7 +42383,7 @@ def test_r44_ar23_committed_torn_arrival_reholds(tmp_path: Path) -> None:
             )
         return debris
 
-    with mock.patch.object(durability, "_sweep_verified_debris", _debris_then_arrive):
+    with patch_durability_object(durability, "_sweep_verified_debris", _debris_then_arrive):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -44092,7 +44072,6 @@ def test_r44_ar29_prune_arrival_during_forensics_hashing_holds(tmp_path: Path) -
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44132,8 +44111,8 @@ def test_r44_ar29_prune_arrival_during_forensics_hashing_holds(tmp_path: Path) -
         return tick_arrived if planted else tick_before
 
     with (
-        mock.patch.object(durability, "_sha256_regular_file_hex", _digest_then_plant),
-        mock.patch.object(durability, "_dir_mtime_ns", _mtime_then_stage),
+        patch_durability_object(durability, "_sha256_regular_file_hex", _digest_then_plant),
+        patch_durability_object(durability, "_dir_mtime_ns", _mtime_then_stage),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -44191,7 +44170,6 @@ def test_r44_ar30_usability_fifo_swap_after_first_read_returns(tmp_path: Path) -
     returns promptly instead of blocking on the FIFO.
     """
     import os
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44217,7 +44195,7 @@ def test_r44_ar30_usability_fifo_swap_after_first_read_returns(tmp_path: Path) -
             os.mkfifo(probe)
         return data
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _read_then_swap):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _read_then_swap):
         assert durability._replay_baseline_usable(probe) is True, "first-generation bytes decide"
     assert swapped, "the swap landed after the first read (premise)"
 
@@ -44616,7 +44594,6 @@ def test_r44_ar33_sole_hold_unverifiable_rewrites_keep_in_place(tmp_path: Path) 
     decision never depended on the listing).
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44643,7 +44620,7 @@ def test_r44_ar33_sole_hold_unverifiable_rewrites_keep_in_place(tmp_path: Path) 
             return None
         return real_list(directory, prefix)
 
-    with mock.patch.object(durability, "_list_tmp_paths", _fault_probe_rewrites):
+    with patch_durability_object(durability, "_list_tmp_paths", _fault_probe_rewrites):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -44673,7 +44650,6 @@ def test_r44_ar34_sole_hold_brackets_rewrite_enumeration(tmp_path: Path) -> None
     unstable stream positions (unlike direct-prune tests).
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44718,7 +44694,7 @@ def test_r44_ar34_sole_hold_brackets_rewrite_enumeration(tmp_path: Path) -> None
             )
         return result
 
-    with mock.patch.object(durability, "_list_tmp_paths", _list_then_plant):
+    with patch_durability_object(durability, "_list_tmp_paths", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -44794,7 +44770,6 @@ def test_r44_ar34_sole_hold_quarantine_fault_keeps_in_place(tmp_path: Path) -> N
     flag is exactly what a typo would break).
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44821,7 +44796,7 @@ def test_r44_ar34_sole_hold_quarantine_fault_keeps_in_place(tmp_path: Path) -> N
             return None
         return real_list(directory, prefix)
 
-    with mock.patch.object(durability, "_list_tmp_paths", _fault_quarantine_glob):
+    with patch_durability_object(durability, "_list_tmp_paths", _fault_quarantine_glob):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -45249,7 +45224,6 @@ def test_r44_ar39_own_torn_member_fault_keeps_in_place(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -45283,7 +45257,7 @@ def test_r44_ar39_own_torn_member_fault_keeps_in_place(tmp_path: Path) -> None:
             return None
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _fault_member_rewrites):
+    with patch_durability_object(durability, "_list_evidence_files", _fault_member_rewrites):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -45580,7 +45554,7 @@ def test_r44_ar40_rescan_churn_preserves_listing_fault(tmp_path: Path) -> None:
         return inventory._replace(readable=False, marker_names=None), True
 
     with (
-        mock.patch.object(durability, "_list_tmp_paths", _fault_legacy_rewrites),
+        patch_durability_object(durability, "_list_tmp_paths", _fault_legacy_rewrites),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_race),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -45605,7 +45579,6 @@ def test_r44_ar40_journal_glob_fault_keeps_in_place(tmp_path: Path) -> None:
     partial one. The hold itself is unaffected.
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -45632,7 +45605,7 @@ def test_r44_ar40_journal_glob_fault_keeps_in_place(tmp_path: Path) -> None:
             return None
         return real_evidence(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _fault_journal_glob):
+    with patch_durability_object(durability, "_list_evidence_files", _fault_journal_glob):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -45859,7 +45832,6 @@ def test_r44_ar42_contradictory_registry_links_nothing(tmp_path: Path) -> None:
     """
     import json
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -45895,7 +45867,7 @@ def test_r44_ar42_contradictory_registry_links_nothing(tmp_path: Path) -> None:
             ).encode()
         return data
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _read_then_contradict):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _read_then_contradict):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -46994,7 +46966,6 @@ def test_r44_ar44_nested_parent_swap_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47049,7 +47020,7 @@ def test_r44_ar44_nested_parent_swap_reruns(tmp_path: Path) -> None:
             os.symlink(real2, link)
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47077,7 +47048,6 @@ def test_r44_ar44_registry_unlinked_midpass_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47116,7 +47086,7 @@ def test_r44_ar44_registry_unlinked_midpass_reruns(tmp_path: Path) -> None:
             registry.unlink()
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_unlink):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_unlink):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47689,7 +47659,6 @@ def test_r44_ar45_pre_bracket_link_swap_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47734,7 +47703,7 @@ def test_r44_ar45_pre_bracket_link_swap_reruns(tmp_path: Path) -> None:
             os.symlink(rival_journal, journal)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47761,7 +47730,6 @@ def test_r44_ar45_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
     """
     import json
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47799,7 +47767,7 @@ def test_r44_ar45_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
             late.write_text("{torn", encoding="utf-8")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_plant):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47830,7 +47798,6 @@ def test_r44_ar45_rewrite_beside_resolved_target_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47881,7 +47848,7 @@ def test_r44_ar45_rewrite_beside_resolved_target_reruns(tmp_path: Path) -> None:
             late.write_text("{torn", encoding="utf-8")
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_plant):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47956,7 +47923,6 @@ def test_r44_ar46_persistent_sample_fault_keeps_fault_exit(tmp_path: Path) -> No
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48008,8 +47974,8 @@ def test_r44_ar46_persistent_sample_fault_keeps_fault_exit(tmp_path: Path) -> No
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_dir_change_ns", _clock_or_none),
-        mock.patch.object(durability, "_list_evidence_files", _list_or_none),
+        patch_durability_object(durability, "_dir_change_ns", _clock_or_none),
+        patch_durability_object(durability, "_list_evidence_files", _list_or_none),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -48035,7 +48001,6 @@ def test_r44_ar46_own_torn_sample_fault_keeps_fault_exit(tmp_path: Path) -> None
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48072,8 +48037,8 @@ def test_r44_ar46_own_torn_sample_fault_keeps_fault_exit(tmp_path: Path) -> None
         return real_regular(path)
 
     with (
-        mock.patch.object(durability, "_dir_change_ns", _clock_or_none),
-        mock.patch.object(durability, "_read_regular_file_bytes", _read_or_none),
+        patch_durability_object(durability, "_dir_change_ns", _clock_or_none),
+        patch_durability_object(durability, "_read_regular_file_bytes", _read_or_none),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -48209,7 +48174,6 @@ def test_r44_ar46_subdir_link_swap_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48260,7 +48224,7 @@ def test_r44_ar46_subdir_link_swap_reruns(tmp_path: Path) -> None:
             os.symlink(rival_journal, journal)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48355,7 +48319,6 @@ def test_r44_ar46_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48393,7 +48356,7 @@ def test_r44_ar46_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
             os.symlink(root / "gone.windows.jsonl", journal)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_dangle):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_dangle):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48420,7 +48383,6 @@ def test_r44_ar46_adopted_leg_multilinked_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48457,7 +48419,7 @@ def test_r44_ar46_adopted_leg_multilinked_reruns(tmp_path: Path) -> None:
             os.link(journal, root / f"{solo}-n.windows.jsonl.link2")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_link):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_link):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48486,7 +48448,6 @@ def test_r44_ar46_direct_alias_intermediate_swap_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48539,7 +48500,7 @@ def test_r44_ar46_direct_alias_intermediate_swap_reruns(tmp_path: Path) -> None:
             os.symlink(real2, mid)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48567,7 +48528,6 @@ def test_r44_ar46_subdir_prefix_staleness_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48616,7 +48576,7 @@ def test_r44_ar46_subdir_prefix_staleness_reruns(tmp_path: Path) -> None:
             late.write_text("{torn", encoding="utf-8")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_plant):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48643,7 +48603,6 @@ def test_r44_ar46_derived_subdir_journal_retarget_reruns(tmp_path: Path) -> None
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48693,7 +48652,7 @@ def test_r44_ar46_derived_subdir_journal_retarget_reruns(tmp_path: Path) -> None
             os.symlink(rival_journal, target_journal)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48720,7 +48679,6 @@ def test_r44_ar46_subdir_leg_multilinked_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48764,7 +48722,7 @@ def test_r44_ar46_subdir_leg_multilinked_reruns(tmp_path: Path) -> None:
             os.link(journal, real1 / "zzz.second-link")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_link):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_link):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48869,7 +48827,6 @@ def test_r44_ar47_derived_absence_appearance_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48915,7 +48872,7 @@ def test_r44_ar47_derived_absence_appearance_reruns(tmp_path: Path) -> None:
             late.write_text("{}\n", encoding="utf-8")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_plant):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -49023,7 +48980,6 @@ def test_r44_ar47_registry_retarget_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -49070,7 +49026,7 @@ def test_r44_ar47_registry_retarget_reruns(tmp_path: Path) -> None:
             os.symlink(rival_reg, link)
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -49172,7 +49128,7 @@ def test_r44_ar47_registry_render_swap_renders_verified(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -49276,7 +49232,7 @@ def test_r44_ar47_direct_render_swap_renders_verified(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -49384,7 +49340,7 @@ def test_r44_ar47_derivation_uses_adopted_sidecar(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_journal_for_sidecar", _derive_then_swap),
+        patch_durability_object(durability, "_journal_for_sidecar", _derive_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -49513,7 +49469,6 @@ def test_r44_ar48_derived_appearance_overwrite_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -49561,7 +49516,7 @@ def test_r44_ar48_derived_appearance_overwrite_reruns(tmp_path: Path) -> None:
                 journal.write_text("{}\n", encoding="utf-8")
         return result
 
-    with mock.patch.object(durability, "_path_state", _state_then_plant):
+    with patch_durability_object(durability, "_path_state", _state_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -49594,7 +49549,6 @@ def test_r44_ar48_link_target_appearance_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -49639,7 +49593,7 @@ def test_r44_ar48_link_target_appearance_reruns(tmp_path: Path) -> None:
             journal.write_text("{}\n", encoding="utf-8")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_plant):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -49749,7 +49703,7 @@ def test_r44_ar48_registry_replacement_reads_recorded(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -49785,7 +49739,6 @@ def test_r44_ar48_appearing_registry_skips_links(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -49829,7 +49782,7 @@ def test_r44_ar48_appearing_registry_skips_links(tmp_path: Path) -> None:
             registry.write_text(json.dumps(saved_body), encoding="utf-8")
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_appear):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_appear):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -50010,7 +49963,7 @@ def test_r44_ar49_absent_leg_redirect_withholds(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_swap),
+        patch_durability_object(durability, "_path_state", _state_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -50211,7 +50164,6 @@ def test_r44_ar49_registry_bytes_bound_at_assembly(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -50280,7 +50232,7 @@ def test_r44_ar49_registry_bytes_bound_at_assembly(tmp_path: Path) -> None:
             own_reg.write_text(own_body, encoding="utf-8")
         return found
 
-    with mock.patch.object(
+    with patch_durability_object(
         durability,
         "_list_evidence_files",
         lambda directory, prefix, suffix: (
@@ -50513,7 +50465,6 @@ def test_r44_ar49_link_target_vanish_recreate_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -50575,8 +50526,8 @@ def test_r44_ar49_link_target_vanish_recreate_reruns(tmp_path: Path) -> None:
         return found
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_vanish),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_recreate),
+        patch_durability_object(durability, "_path_state", _state_then_vanish),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_recreate),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -50604,7 +50555,6 @@ def test_r44_ar49_derived_vanish_recreate_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -50662,8 +50612,8 @@ def test_r44_ar49_derived_vanish_recreate_reruns(tmp_path: Path) -> None:
         return found
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_vanish),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_recreate),
+        patch_durability_object(durability, "_path_state", _state_then_vanish),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_recreate),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -50938,7 +50888,7 @@ def test_r44_ar50_registry_read_window_content_reruns(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_read_regular_file_bytes", _read_then_flip),
+        patch_durability_object(durability, "_read_regular_file_bytes", _read_then_flip),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -50971,7 +50921,6 @@ def test_r44_ar50_basis_hidden_by_redirect_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     base = tmp_path / "base"
     base.mkdir()
@@ -51026,7 +50975,7 @@ def test_r44_ar50_basis_hidden_by_redirect_reruns(tmp_path: Path) -> None:
                     os.symlink(real, link)
         return real_state(path)
 
-    with mock.patch.object(durability, "_path_state", _state_then_blink):
+    with patch_durability_object(durability, "_path_state", _state_then_blink):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -51053,7 +51002,6 @@ def test_r44_ar50_direct_hidden_by_redirect_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     base = tmp_path / "base"
     base.mkdir()
@@ -51106,7 +51054,7 @@ def test_r44_ar50_direct_hidden_by_redirect_reruns(tmp_path: Path) -> None:
                     os.symlink(real, link)
         return real_state(path)
 
-    with mock.patch.object(durability, "_path_state", _state_then_blink):
+    with patch_durability_object(durability, "_path_state", _state_then_blink):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -51203,7 +51151,7 @@ def test_r44_ar50_member_fallback_inspects_recorded(tmp_path: Path) -> None:
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_read_regular_file_bytes", _read_then_swap),
+        patch_durability_object(durability, "_read_regular_file_bytes", _read_then_swap),
         mock.patch.object(os.path, "realpath", _resolve_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -51493,7 +51441,6 @@ def test_r44_ar51_read_window_vanish_drifts(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -51543,7 +51490,7 @@ def test_r44_ar51_read_window_vanish_drifts(tmp_path: Path) -> None:
                 own_reg.unlink()
         return real_read(path, *args, **kwargs)
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _read_then_vanish):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _read_then_vanish):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -51575,7 +51522,6 @@ def test_r44_ar51_read_window_second_eio_faults(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -51624,7 +51570,7 @@ def test_r44_ar51_read_window_second_eio_faults(tmp_path: Path) -> None:
                 return None
         return real_read(path, *args, **kwargs)
 
-    with mock.patch.object(durability, "_read_regular_file_bytes", _read_then_fail):
+    with patch_durability_object(durability, "_read_regular_file_bytes", _read_then_fail):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -51723,7 +51669,7 @@ def test_r44_ar51_read_window_diff_beats_eio(tmp_path: Path) -> None:
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_read_regular_file_bytes", _read_then_flip),
+        patch_durability_object(durability, "_read_regular_file_bytes", _read_then_flip),
         mock.patch.object(os.path, "realpath", _resolve_then_eio),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -51915,7 +51861,7 @@ def test_r44_ar51_render_matches_exact_spelling(tmp_path: Path) -> None:
         return result
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_swap),
+        patch_durability_object(durability, "_path_state", _state_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -52107,9 +52053,9 @@ def test_r44_ar52_agreeing_journal_leg_redirect_withholds_unadopted(tmp_path: Pa
         return matched, previous
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_swap),
+        patch_durability_object(durability, "_path_state", _state_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
-        mock.patch.object(durability, "_match_identity", _match_then_record),
+        patch_durability_object(durability, "_match_identity", _match_then_record),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -52348,10 +52294,10 @@ def test_r44_ar52_absent_leg_transient_parent_proves_map(tmp_path: Path) -> None
         return real_list_tmp(directory, prefix, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_swap),
+        patch_durability_object(durability, "_path_state", _state_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_record),
-        mock.patch.object(durability, "_list_tmp_paths", _tmp_then_record),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_record),
+        patch_durability_object(durability, "_list_tmp_paths", _tmp_then_record),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -52475,7 +52421,7 @@ def test_r44_ar53_agreeing_leg_missing_base_renders_adopted(tmp_path: Path) -> N
         return result
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_swap),
+        patch_durability_object(durability, "_path_state", _state_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _scan_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -52615,7 +52561,7 @@ def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> 
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _classify_then_restore),
         mock.patch.object(os.path, "realpath", _resolve_then_record),
     ):
@@ -52655,7 +52601,6 @@ def test_r44_ar54_mapped_member_missing_adopted_skips(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -52709,8 +52654,8 @@ def test_r44_ar54_mapped_member_missing_adopted_skips(tmp_path: Path) -> None:
         return real_list_tmp(directory, prefix, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_lie),
-        mock.patch.object(durability, "_list_tmp_paths", _tmp_then_lie),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_lie),
+        patch_durability_object(durability, "_list_tmp_paths", _tmp_then_lie),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -52752,7 +52697,6 @@ def test_r44_ar54_prefix_hit_records_skip_identity_scan(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -52794,7 +52738,7 @@ def test_r44_ar54_prefix_hit_records_skip_identity_scan(tmp_path: Path) -> None:
         scanned.append(os.fspath(lexical))
         return real_match(records, lexical)
 
-    with mock.patch.object(durability, "_match_identity", _match_then_record):
+    with patch_durability_object(durability, "_match_identity", _match_then_record):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -52931,7 +52875,7 @@ def test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute(
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _classify_then_restore),
         mock.patch.object(os.path, "realpath", _resolve_then_record),
     ):
@@ -52974,7 +52918,6 @@ def test_r44_ar59_rewound_member_clock_still_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -53033,7 +52976,7 @@ def test_r44_ar59_rewound_member_clock_still_reruns(tmp_path: Path) -> None:
             return found
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap_rewind):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap_rewind):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -53238,7 +53181,6 @@ def test_r44_ar56_shared_component_redirect_withholds(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -53294,7 +53236,7 @@ def test_r44_ar56_shared_component_redirect_withholds(tmp_path: Path) -> None:
                 stash.rename(adir)
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -53419,7 +53361,7 @@ def test_r44_ar56_shared_component_same_name_withholds(tmp_path: Path) -> None:
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(durability, "_probe_ambiguity_prefixes", _classify_then_restore),
         mock.patch.object(os.path, "realpath", _resolve_then_record),
     ):
@@ -53602,7 +53544,6 @@ def test_r44_ar57_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -53660,7 +53601,7 @@ def test_r44_ar57_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
                     stash.rename(adir)
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_swap):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -53764,7 +53705,7 @@ def test_r44_ar57_absent_nested_redirect_reruns(tmp_path: Path) -> None:
         return real_resolve(path, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_swap),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
         mock.patch.object(os.path, "realpath", _resolve_then_restore),
     ):
         with warnings.catch_warnings(record=True) as seen:
@@ -53791,7 +53732,6 @@ def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -53844,8 +53784,8 @@ def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_arm),
+        patch_durability_object(durability, "_path_state", _state_then_lie),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_arm),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -53873,7 +53813,6 @@ def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -53933,8 +53872,8 @@ def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_fault),
+        patch_durability_object(durability, "_path_state", _state_then_lie),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_fault),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -54032,7 +53971,6 @@ def test_r44_ar57_folded_presence_renders_aliased_file(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -54088,7 +54026,7 @@ def test_r44_ar57_folded_presence_renders_aliased_file(tmp_path: Path) -> None:
             return [entry for entry in found if entry.name != disk_name]
         return found
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_filter):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_filter):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -54247,9 +54185,9 @@ def test_r44_ar56_mapped_dependent_missing_adopted_reruns(tmp_path: Path) -> Non
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie),
+        patch_durability_object(durability, "_path_state", _state_then_lie),
         mock.patch.object(os, "lstat", _lstat_then_lie),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_arm),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_arm),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -54282,7 +54220,6 @@ def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -54327,7 +54264,7 @@ def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
                 return []
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_vanish):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_vanish):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -54365,7 +54302,6 @@ def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: s
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -54420,8 +54356,8 @@ def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: s
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_hold),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_fault),
+        patch_durability_object(durability, "_path_state", _state_then_hold),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_fault),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -54964,7 +54900,6 @@ def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55028,8 +54963,8 @@ def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_fault_relist),
+        patch_durability_object(durability, "_path_state", _state_then_lie),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_fault_relist),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55080,7 +55015,6 @@ def test_r44_ar60_absent_vanish_marks_over_presence(
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55155,8 +55089,8 @@ def test_r44_ar60_absent_vanish_marks_over_presence(
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_branch),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_break),
+        patch_durability_object(durability, "_path_state", _state_then_branch),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_break),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55201,7 +55135,6 @@ def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55260,8 +55193,8 @@ def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_haze),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_empty),
+        patch_durability_object(durability, "_path_state", _state_then_haze),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_empty),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55294,7 +55227,6 @@ def test_r44_ar61_absent_relist_agree_vanish_reruns(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55355,8 +55287,8 @@ def test_r44_ar61_absent_relist_agree_vanish_reruns(tmp_path: Path) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie3),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_count),
+        patch_durability_object(durability, "_path_state", _state_then_lie3),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_count),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55391,7 +55323,6 @@ def test_r44_ar61_absent_relist_agree_haze_faults(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55444,8 +55375,8 @@ def test_r44_ar61_absent_relist_agree_haze_faults(tmp_path: Path) -> None:
         return real_list(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_path_state", _state_then_lie3),
-        mock.patch.object(durability, "_list_evidence_files", _list_then_count),
+        patch_durability_object(durability, "_path_state", _state_then_lie3),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_count),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55482,7 +55413,6 @@ def test_r44_ar59_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55534,7 +55464,7 @@ def test_r44_ar59_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
                 return []
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_vanish):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_vanish):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -55563,7 +55493,6 @@ def test_r44_ar56_snapshot_listing_cached_per_directory(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55601,7 +55530,7 @@ def test_r44_ar56_snapshot_listing_cached_per_directory(tmp_path: Path) -> None:
             full_lists.append(True)
         return real_list(directory, prefix, suffix)
 
-    with mock.patch.object(durability, "_list_evidence_files", _list_then_count):
+    with patch_durability_object(durability, "_list_evidence_files", _list_then_count):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -55630,7 +55559,6 @@ def test_r44_ar55_mapped_member_missing_adopted_no_partial_offer(tmp_path: Path)
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55684,8 +55612,8 @@ def test_r44_ar55_mapped_member_missing_adopted_no_partial_offer(tmp_path: Path)
         return real_list_tmp(directory, prefix, *args, **kwargs)
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_lie),
-        mock.patch.object(durability, "_list_tmp_paths", _tmp_then_lie),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_lie),
+        patch_durability_object(durability, "_list_tmp_paths", _tmp_then_lie),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55711,7 +55639,6 @@ def test_r44_ar55_mapped_base_single_directory_listing(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55758,8 +55685,8 @@ def test_r44_ar55_mapped_base_single_directory_listing(tmp_path: Path) -> None:
         return real_list_all(directory, prefix, suffix)
 
     with (
-        mock.patch.object(durability, "_list_tmp_paths", _tmp_then_count),
-        mock.patch.object(durability, "_list_evidence_files", _all_then_count),
+        patch_durability_object(durability, "_list_tmp_paths", _tmp_then_count),
+        patch_durability_object(durability, "_list_evidence_files", _all_then_count),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -55790,7 +55717,6 @@ def test_r44_ar55_journal_hit_overlap_conflicts(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -55860,8 +55786,8 @@ def test_r44_ar55_journal_hit_overlap_conflicts(tmp_path: Path) -> None:
         return matched, previous
 
     with (
-        mock.patch.object(durability, "_list_evidence_files", _list_then_plant),
-        mock.patch.object(durability, "_match_identity", _match_then_record),
+        patch_durability_object(durability, "_list_evidence_files", _list_then_plant),
+        patch_durability_object(durability, "_match_identity", _match_then_record),
     ):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
@@ -56150,7 +56076,6 @@ def test_r44_ar66_conflicted_nested_journal_withholds_from_render(tmp_path: Path
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -56196,7 +56121,7 @@ def test_r44_ar66_conflicted_nested_journal_withholds_from_render(tmp_path: Path
             return "missing"
         return real_state(path)
 
-    with mock.patch.object(durability, "_path_state", _state_then_plant):
+    with patch_durability_object(durability, "_path_state", _state_then_plant):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(

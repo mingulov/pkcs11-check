@@ -33,6 +33,7 @@ from tests._durability_fakes import (
     _plant_producer,
     _probe_tmp_payload,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import engaged as engaged
 from tests.test_call_counters_durability import (
@@ -751,7 +752,7 @@ class TestSweepAndFence:
                 return None
             return real_regular(path)
 
-        monkeypatch.setattr(durability, "_read_regular_file_bytes", _flaky_tmp)
+        patch_durability(monkeypatch, "_read_regular_file_bytes", _flaky_tmp)
         with pytest.warns(UserWarning, match="unadjudicated tmp"):
             first = durability.sweep_orphans(engaged, current_run=_RUN)
         assert first["removed"] == 0
@@ -779,7 +780,7 @@ class TestSweepAndFence:
                 return None
             return real_list(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _flaky_list)
+        patch_durability(monkeypatch, "_list_tmp_paths", _flaky_list)
         first = durability.sweep_orphans(engaged, current_run=_RUN)
         assert first["removed"] == 0
         assert orphan.exists()
@@ -942,7 +943,7 @@ class TestSweepAndFence:
             return real_state(path)
 
         monkeypatch.setattr(Path, "glob", _flaky_glob)
-        monkeypatch.setattr(durability, "_path_state", _flaky_state)
+        patch_durability(monkeypatch, "_path_state", _flaky_state)
         with pytest.warns(UserWarning, match="shielded"):
             swept = durability.sweep_orphans(engaged, current_run="run-now")
         assert fired, "the fault must hit the shield lookup"
@@ -1172,8 +1173,8 @@ class TestSweepAndFence:
                 planted.append("ghost")
             return result
 
-        monkeypatch.setattr(durability, "_prune_sidecar_tmps", _delete_then_delegate)
-        monkeypatch.setattr(durability, "_path_state", _plant_on_missing)
+        patch_durability(monkeypatch, "_prune_sidecar_tmps", _delete_then_delegate)
+        patch_durability(monkeypatch, "_path_state", _plant_on_missing)
         held = durability._consume_producer_files([target], {str(target): digest}, root=engaged)
         assert planted == ["ghost"], "the ghost must land in the re-verify window"
         assert target.exists(), "the ghost is never deleted unadjudicated"
@@ -1216,7 +1217,7 @@ class TestSweepAndFence:
                 reappeared.append("ghost")
             return status
 
-        monkeypatch.setattr(durability, "_path_state", _reappear_on_missing)
+        patch_durability(monkeypatch, "_path_state", _reappear_on_missing)
         held = durability._consume_producer_files([sidecar], {str(sidecar): digest}, root=engaged)
         assert reappeared == ["ghost"], "the baseline must blink mid-cleanup"
         assert sidecar.exists(), "the reappeared baseline is held, never consumed"
@@ -1265,7 +1266,7 @@ class TestSweepAndFence:
                     fh.write('{"nodeid": "a.py::t2", "block": {}, "receipts": []}\n')
             return real_prune(path, *args, **kwargs)
 
-        monkeypatch.setattr(durability, "_prune_sidecar_tmps", _append_then_delegate)
+        patch_durability(monkeypatch, "_prune_sidecar_tmps", _append_then_delegate)
         with pytest.warns(UserWarning, match="changed since adjudication"):
             plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert appended == ["window"]
@@ -1332,7 +1333,7 @@ class TestSweepAndFence:
                     )
             return real_once(path)
 
-        monkeypatch.setattr(durability, "_read_regular_file_once", _evolving_once)
+        patch_durability(monkeypatch, "_read_regular_file_once", _evolving_once)
         with pytest.warns(UserWarning, match="unadjudicated tmp"):
             second = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert reads["count"] >= 2, "the evolution landed mid-prune (premise)"
@@ -1692,7 +1693,7 @@ class TestSweepAndFence:
                 )
             return real_list(directory, prefix)
 
-        monkeypatch.setattr(durability, "_list_tmp_paths", _plant_on_relist)
+        patch_durability(monkeypatch, "_list_tmp_paths", _plant_on_relist)
         with pytest.warns(UserWarning, match="retained"):
             swept = durability.sweep_orphans(
                 engaged, current_run=_RUN, collected_runs=frozenset({"OLD"})
@@ -1729,7 +1730,7 @@ class TestSweepAndFence:
                 return "0" * 64
             return result
 
-        monkeypatch.setattr(durability, "_sha256_regular_file_hex", _evolve_once)
+        patch_durability(monkeypatch, "_sha256_regular_file_hex", _evolve_once)
         with pytest.warns(UserWarning, match="retained"):
             swept = durability.sweep_orphans(
                 engaged, current_run=_RUN, collected_runs=frozenset({"OLD"})
