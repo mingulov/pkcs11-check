@@ -41397,7 +41397,6 @@ def test_r44_ar23_uncommitted_torn_arrival_reholds(tmp_path: Path) -> None:
 
 def _run_torn_gate_hold_case(tmp_path: Path) -> None:
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -41437,7 +41436,7 @@ def _run_torn_gate_hold_case(tmp_path: Path) -> None:
             )
         return result
 
-    with mock.patch.object(durability, "_owner_evidence_survives", _verdict_then_arrive):
+    with patch_durability_object(durability, "_owner_evidence_survives", _verdict_then_arrive):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(root, current_run=_RUN)
@@ -44211,7 +44210,6 @@ def test_r44_ar30_uncounted_target_with_counted_sharer_holds(tmp_path: Path) -> 
     but not U, while U's files stay present and readable.)
     """
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -44249,7 +44247,7 @@ def test_r44_ar30_uncounted_target_with_counted_sharer_holds(tmp_path: Path) -> 
             trusted_by={(u, b) for u, b in census.trusted_by if u != user},
         )
 
-    with mock.patch.object(durability, "_owner_census", _census_without_user):
+    with patch_durability_object(durability, "_owner_census", _census_without_user):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -45377,7 +45375,6 @@ def test_r44_ar40_member_reread_never_blocks_on_fifo(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -45410,7 +45407,7 @@ def test_r44_ar40_member_reread_never_blocks_on_fifo(tmp_path: Path) -> None:
             os.mkfifo(sidecar)
         return census
 
-    with mock.patch.object(durability, "_owner_census", _census_then_fifo):
+    with patch_durability_object(durability, "_owner_census", _census_then_fifo):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47110,7 +47107,6 @@ def test_r44_ar44_healed_member_reruns_without_archive(tmp_path: Path) -> None:
     """
     import json
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47142,7 +47138,7 @@ def test_r44_ar44_healed_member_reruns_without_archive(tmp_path: Path) -> None:
             sidecar.write_text(json.dumps({"worker_uuid": solo}), encoding="utf-8")
         return census
 
-    with mock.patch.object(durability, "_owner_census", _census_then_heal):
+    with patch_durability_object(durability, "_owner_census", _census_then_heal):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -47172,7 +47168,6 @@ def test_r44_ar44_fault_voice_names_unreadable_members(tmp_path: Path) -> None:
     """
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -47205,7 +47200,7 @@ def test_r44_ar44_fault_voice_names_unreadable_members(tmp_path: Path) -> None:
             os.mkfifo(sidecar)
         return census
 
-    with mock.patch.object(durability, "_owner_census", _census_then_fifo):
+    with patch_durability_object(durability, "_owner_census", _census_then_fifo):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
@@ -48248,7 +48243,6 @@ def test_r44_ar46_attestation_transfer_withholds(tmp_path: Path) -> None:
     import json
     import os
     import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -48288,7 +48282,7 @@ def test_r44_ar46_attestation_transfer_withholds(tmp_path: Path) -> None:
             os.symlink(evil, alias)
         return census
 
-    with mock.patch.object(durability, "_owner_census", _census_then_swap):
+    with patch_durability_object(durability, "_owner_census", _census_then_swap):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             swept = durability.sweep_orphans(
