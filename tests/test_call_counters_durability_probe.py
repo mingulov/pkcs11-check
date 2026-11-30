@@ -1,4 +1,5 @@
-"""Durability probe theme (v0.3.3 M1a): orphan adoption, channel, collection.
+"""Durability probe theme (v0.3.3 M1a/M1c): orphan adoption, channel,
+collection, consumed-marker, flush-commit, eager registration + tops.
 
 Split verbatim from ``test_call_counters_durability.py``: probe lifecycle
 tests plus shared-fakes imports only (no probe-exclusive helpers exist —
@@ -3795,6 +3796,11 @@ class TestProbeOrphanAdoption:
         assert orphan.exists(), "a colliding prefix must not misattribute evidence"
 
 
+# --------------------------------------------------------------------------
+# N-I1: failed probe-sidecar delete leaves a suppression marker
+# --------------------------------------------------------------------------
+
+
 class TestProbeConsumedMarker:
     """N-I1: a failed probe-sidecar delete leaves a suppression marker."""
 
@@ -4141,6 +4147,11 @@ class TestEagerProbeRegistration:
         assert seen[durability.PROBE_ATTEMPT_ENV] == "0"
         assert seen[durability.PROBE_ROLE_ENV] == "unit"
         assert seen[durability.PROBE_ISOLATION_ENV] == "file"
+
+
+# --------------------------------------------------------------------------
+# Probe tops: consumed-marker routing + writer-incarnation stamping
+# --------------------------------------------------------------------------
 
 
 def test_mark_probe_consumed_uses_full_uuid(tmp_path: Path) -> None:
