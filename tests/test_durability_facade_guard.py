@@ -9,14 +9,23 @@ Fails on:
   (i)   setattr/monkeypatch.setattr/delattr/patch.object/direct-assign/del/
         patch.multiple/patch.dict on a durability-family module targeting a
         moved name outside the helper (unresolvable targets fail closed);
+        stores into and calls on a family __dict__ (other than patch.dict);
+        attribute targets nested in tuple/list/starred assignment, del,
+        for, and with targets;
   (ii)  any raising=False setattr on a family module (the F-E closer);
   (iii) string-target patches where X moved (facade or leaf path);
-  (iv)  a family-module alias passed as a call argument to a
-        non-allowlisted callee (patch forms, builtins, and the twin are
-        allowlisted; module-threading helpers flag).
+  (iv)  a family-module handle used outside the measured positions
+        (attribute base, setattr/delattr first arg, patch.object/multiple
+        target, twin first arg, getattr/hasattr argument): rebinding,
+        fixture-returns, walrus, Starred, containers, patch values, and
+        import/def shadowing all flag. Handles are plain aliases,
+        dotted chains spelling a family module (or core.<name>),
+        sys.modules["<member>"] (+ .get), and inline
+        import_module("<member>") calls.
 
 alias.sub forms (durability.sys, ...) never flag: they patch a SHARED
-submodule object, split-safe by construction.
+submodule object, split-safe by construction — except alias.__dict__,
+which IS the module namespace.
 
 This file MUST NOT import ``_counters_durability`` (it would become a
 17th alias file and break the R6 inventory pin); plants are source
@@ -26,13 +35,13 @@ strings parsed from memory, plus temp files for facade tests.
 from __future__ import annotations
 
 import ast
-import builtins
 import io
 import os
 import re
 import tokenize
+from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -45,7 +54,6 @@ _TWIN_NAME = "patch_durability_object"
 _SYNTH_LEAF_LINE = "from ._durability_zz import _zz_planted\n"
 _SYNTH_NAME = "_zz_planted"
 _SYNTH_FACADE = f'"""Synthetic minimal facade for plants."""\n\n_VALUE = 1\n{_SYNTH_LEAF_LINE}'
-_BUILTINS = set(vars(builtins))
 
 
 class Violation(NamedTuple):
@@ -68,8 +76,24 @@ def _family_shorts(family: fakes.DurabilityFamily) -> set[str]:
     return {member.split(".")[-1] for member in _family_members(family)}
 
 
+def _import_module_member(value: ast.AST | None) -> Any:
+    """Dotted target of an ``import_module('<...>')`` call (None when not one)."""
+    if (
+        isinstance(value, ast.Call)
+        and "import_module" in ast.unparse(value.func)
+        and value.args
+        and isinstance(value.args[0], ast.Constant)
+    ):
+        return value.args[0].value
+    return None
+
+
 def _collect_aliases(tree: ast.Module, family: fakes.DurabilityFamily) -> dict[str, str]:
-    """Alias -> dotted family module (R6 rules, generalized to leaves)."""
+    """Alias -> dotted family module (R6 rules, generalized to leaves).
+
+    Binds plain and annotated ``import_module`` assigns plus walrus
+    targets; the textual collector matches all three spellings.
+    """
     members = _family_members(family)
     shorts = _family_shorts(family)
     aliases: dict[str, str] = {}
@@ -85,17 +109,17 @@ def _collect_aliases(tree: ast.Module, family: fakes.DurabilityFamily) -> dict[s
                     if a.name in shorts:
                         dotted = next(m for m in members if m.split(".")[-1] == a.name)
                         aliases[a.asname or a.name] = dotted
-        elif (
-            isinstance(node, ast.Assign)
-            and isinstance(node.value, ast.Call)
-            and "import_module" in ast.unparse(node.value.func)
-            and node.value.args
-            and isinstance(node.value.args[0], ast.Constant)
-            and node.value.args[0].value in members
-        ):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    aliases[target.id] = node.value.args[0].value
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            member = _import_module_member(node.value)
+            if member in members:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        aliases[target.id] = member
+        elif isinstance(node, ast.NamedExpr):
+            member = _import_module_member(node.value)
+            if member in members and isinstance(node.target, ast.Name):
+                aliases[node.target.id] = member
     return aliases
 
 
@@ -117,14 +141,265 @@ def _callee_last(func: str) -> str:
     return func.split(".")[-1]
 
 
-def _is_patch_callee(func: str) -> bool:
-    last = _callee_last(func)
-    if last in ("setattr", "delattr"):
+def _dotted_chain(node: ast.AST | None) -> str | None:
+    """Dotted path of a Name/Attribute chain (None when not a plain chain)."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _is_family_chain(node: ast.AST | None, family: fakes.DurabilityFamily) -> bool:
+    """An attribute chain spelling a family module's dotted path (or core.<short>)."""
+    dotted = _dotted_chain(node)
+    if dotted is None:
+        return False
+    if dotted in _family_members(family):
         return True
-    return "patch" in func and last in ("patch", "object", "multiple", "dict")
+    return any(dotted == f"core.{short}" for short in _family_shorts(family))
+
+
+def _is_modules_subscript(node: ast.AST | None, family: fakes.DurabilityFamily) -> bool:
+    """``sys.modules["<member>"]`` for a family member."""
+    return (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "modules"
+        and isinstance(node.value.value, ast.Name)
+        and node.value.value.id == "sys"
+        and isinstance(node.slice, ast.Constant)
+        and node.slice.value in _family_members(family)
+    )
+
+
+def _is_modules_get(node: ast.AST | None, family: fakes.DurabilityFamily) -> bool:
+    """``sys.modules.get("<member>")`` for a family member."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "modules"
+        and isinstance(node.func.value.value, ast.Name)
+        and node.func.value.value.id == "sys"
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value in _family_members(family)
+    )
+
+
+def _is_inline_import(node: ast.AST | None, family: fakes.DurabilityFamily) -> bool:
+    """An ``import_module("<member>")`` call for a family member."""
+    return _import_module_member(node) in _family_members(family)
+
+
+def _alias_kind(
+    node: ast.AST | None, aliases: dict[str, str], family: fakes.DurabilityFamily
+) -> str | None:
+    """Module-handle spelling: plain alias, dotted chain, sys.modules, or import call."""
+    if isinstance(node, ast.Name) and node.id in aliases:
+        return "alias"
+    if _is_family_chain(node, family):
+        return "chain"
+    if _is_modules_subscript(node, family) or _is_modules_get(node, family):
+        return "modules"
+    if _is_inline_import(node, family):
+        return "import"
+    return None
+
+
+def _is_alias_dict(
+    node: ast.AST | None, aliases: dict[str, str], family: fakes.DurabilityFamily
+) -> bool:
+    """``<handle>.__dict__`` for any module-handle spelling (the module namespace)."""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "__dict__"
+        and _alias_kind(node.value, aliases, family) is not None
+    )
+
+
+def _is_handle(node: ast.AST, aliases: dict[str, str], family: fakes.DurabilityFamily) -> bool:
+    """A module-handle occurrence for the (iv) escape rule."""
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    if isinstance(node, ast.Attribute):
+        return _is_family_chain(node, family) or _is_alias_dict(node, aliases, family)
+    if isinstance(node, ast.Subscript):
+        return _is_modules_subscript(node, family)
+    if isinstance(node, ast.Call):
+        return _is_modules_get(node, family) or _is_inline_import(node, family)
+    return False
+
+
+def _is_import_binding_target(node: ast.Name, par: ast.AST, family: fakes.DurabilityFamily) -> bool:
+    """A Store target that IS the blessed import_module binding (allowed)."""
+    if isinstance(par, ast.Assign):
+        return any(t is node for t in par.targets) and _is_inline_import(par.value, family)
+    if isinstance(par, ast.AnnAssign):
+        return par.target is node and _is_inline_import(par.value, family)
+    if isinstance(par, ast.NamedExpr):
+        return par.target is node and _is_inline_import(par.value, family)
+    return False
+
+
+def _call_pos_measured(
+    call: ast.Call, node: ast.AST, aliases: dict[str, str], family: fakes.DurabilityFamily
+) -> bool:
+    """Whether the handle is the measured operand of this call (target/arg0/in_dict)."""
+    func = ast.unparse(call.func)
+    last = _callee_last(func)
+    kwargs = {k.arg: k.value for k in call.keywords if k.arg}
+    if last in ("setattr", "delattr") or ("patch" in func and last in ("object", "multiple")):
+        target = call.args[0] if call.args else kwargs.get("target")
+        return target is node
+    if last == "dict" and "patch" in func:
+        in_dict = call.args[0] if call.args else kwargs.get("in_dict")
+        return in_dict is node and _is_alias_dict(node, aliases, family)
+    if last == _TWIN_NAME:
+        target = call.args[0] if call.args else kwargs.get("mod")
+        return target is node
+    if "." not in func and last in ("getattr", "hasattr"):
+        return bool(call.args) and call.args[0] is node
+    return False
+
+
+def _escape_allowed(
+    node: ast.AST,
+    par: ast.AST,
+    parent: dict[ast.AST, ast.AST],
+    aliases: dict[str, str],
+    family: fakes.DurabilityFamily,
+) -> bool:
+    """Whether a handle occurrence sits in a measured (blessed) position."""
+    if isinstance(par, ast.Attribute) and par.value is node:
+        return True
+    if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return _is_import_binding_target(node, par, family)
+    if isinstance(par, ast.Subscript):
+        # Only __dict__ may sit under a subscript (the store logic decides
+        # stores; Load reads pass); any other handle there flags.
+        return par.value is node and _is_alias_dict(node, aliases, family)
+    if isinstance(par, ast.keyword):
+        grand = parent.get(par)
+        return isinstance(grand, ast.Call) and _call_pos_measured(grand, node, aliases, family)
+    if isinstance(par, ast.Call):
+        return _call_pos_measured(par, node, aliases, family)
+    if _is_inline_import(node, family) and isinstance(
+        par, (ast.Assign, ast.AnnAssign, ast.NamedExpr)
+    ):
+        return par.value is node
+    return False
+
+
+def _describe_use(node: ast.AST, par: ast.AST) -> str:
+    if isinstance(par, ast.Call):
+        return f"call to {ast.unparse(par.func)}"
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        return "rebinding store"
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Del):
+        return "del"
+    return type(par).__name__
+
+
+def _iter_store_nodes(target: ast.AST) -> Iterator[ast.AST]:
+    """Attribute/Subscript store leaves under Tuple/List/Starred targets."""
+    stack = [target]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, (ast.Tuple, ast.List)):
+            stack.extend(current.elts)
+        elif isinstance(current, ast.Starred):
+            stack.append(current.value)
+        elif isinstance(current, (ast.Attribute, ast.Subscript)):
+            yield current
+
+
+def _import_bound_names(
+    node: ast.Import | ast.ImportFrom, family: fakes.DurabilityFamily
+) -> Iterator[tuple[str, bool]]:
+    """(bound name, is-family-binding) pairs for an import statement."""
+    members = _family_members(family)
+    shorts = _family_shorts(family)
+    if isinstance(node, ast.Import):
+        for a in node.names:
+            bound = a.asname or a.name.split(".")[0]
+            yield bound, (a.name in members and bound == a.asname)
+    else:
+        mod = node.module or ""
+        pkg = mod == "pkcs11_check.core" or (node.level and mod in ("", "core"))
+        for a in node.names:
+            if a.name == "*":
+                continue  # binds statically-unknown names (documented residual)
+            yield a.asname or a.name, (bool(pkg) and a.name in shorts)
 
 
 _MULTIPLE_OPTIONS = frozenset({"target", "spec", "create", "spec_set", "autospec", "new_callable"})
+
+_DICT_MUTATING = frozenset(
+    {"update", "pop", "popitem", "clear", "setdefault", "__setitem__", "__delitem__"}
+)
+_DICT_PURE = frozenset(
+    {
+        "get",
+        "keys",
+        "values",
+        "items",
+        "copy",
+        "__len__",
+        "__contains__",
+        "__getitem__",
+        "__iter__",
+        "__reversed__",
+        "__sizeof__",
+        "fromkeys",
+    }
+)
+
+
+def _check_dict_call(node: ast.Call, rel: str, out: list[Violation], moved: frozenset[str]) -> None:
+    """Part (i): calls on a family ``__dict__`` (pure reads pass, writes moved-gated)."""
+    assert isinstance(node.func, ast.Attribute)
+    method = node.func.attr
+    if method in _DICT_PURE:
+        return
+    if method not in _DICT_MUTATING:
+        out.append(Violation(rel, node.lineno, "i", f"call to unknown __dict__ method {method!r}"))
+        return
+    keys: list[str] | None
+    if method in ("popitem", "clear"):
+        keys = None
+    elif method == "update":
+        keys = []
+        if node.args:
+            first = node.args[0]
+            if not (
+                isinstance(first, ast.Dict)
+                and all(
+                    isinstance(k, ast.Constant) and isinstance(k.value, str) for k in first.keys
+                )
+            ):
+                keys = None
+            else:
+                keys.extend(k.value for k in first.keys if isinstance(k, ast.Constant))
+        if keys is not None:
+            keys.extend(k.arg for k in node.keywords if k.arg)
+    elif (
+        node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+    ):
+        keys = [node.args[0].value]
+    else:
+        keys = None
+    if keys is None:
+        out.append(Violation(rel, node.lineno, "i", f"__dict__.{method} with unresolvable keys"))
+        return
+    for key in keys:
+        if key in moved:
+            out.append(Violation(rel, node.lineno, "i", f"__dict__.{method} hits moved {key!r}"))
 
 
 def _string_violation(
@@ -163,13 +438,11 @@ def _mentions_family(target: str, family: fakes.DurabilityFamily) -> bool:
 def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> list[Violation]:
     moved = family.moved
     aliases = _collect_aliases(tree, family)
+    parent: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parent[child] = node
     out: list[Violation] = []
-
-    def is_alias(x: ast.AST) -> bool:
-        return isinstance(x, ast.Name) and x.id in aliases
-
-    def is_alias_sub(x: ast.AST) -> bool:
-        return isinstance(x, ast.Attribute) and is_alias(x.value)
 
     def flag_i(lineno: int, detail: str) -> None:
         out.append(Violation(rel, lineno, "i", detail))
@@ -180,28 +453,45 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
         elif name.value in moved:
             flag_i(lineno, f"{where} targets moved name {name.value!r}")
 
+    def check_setattr(node: ast.Call, func: str) -> None:
+        args = node.args
+        kwargs = {k.arg: k.value for k in node.keywords if k.arg}
+        raising_kw = kwargs.get("raising")
+        raising_false = (isinstance(raising_kw, ast.Constant) and raising_kw.value is False) or (
+            len(args) > 3 and isinstance(args[3], ast.Constant) and args[3].value is False
+        )
+        if raising_false:
+            out.append(Violation(rel, node.lineno, "ii", f"{func} with raising=False"))
+        else:
+            check_name(node.lineno, func, args[1] if len(args) > 1 else kwargs.get("name"))
+
+    def check_store_leaf(lineno: int, leaf: ast.AST, kind: str) -> None:
+        if isinstance(leaf, ast.Attribute):
+            if _alias_kind(leaf.value, aliases, family) is not None and leaf.attr in moved:
+                flag_i(lineno, f"{kind} to moved name {leaf.attr!r}")
+        elif isinstance(leaf, ast.Subscript) and _is_alias_dict(leaf.value, aliases, family):
+            if isinstance(leaf.slice, ast.Constant) and isinstance(leaf.slice.value, str):
+                if leaf.slice.value in moved:
+                    flag_i(lineno, f"__dict__ store to moved name {leaf.slice.value!r}")
+            else:
+                flag_i(lineno, "__dict__ store with unresolvable key (fail closed)")
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             func = ast.unparse(node.func)
             last = _callee_last(func)
             args = node.args
             kwargs = {k.arg: k.value for k in node.keywords if k.arg}
-            if last in ("setattr", "delattr") and args:
-                target = args[0]
-                if is_alias(target):
-                    raising_kw = kwargs.get("raising")
-                    raising_false = (
-                        isinstance(raising_kw, ast.Constant) and raising_kw.value is False
-                    ) or (
-                        len(args) > 3
-                        and isinstance(args[3], ast.Constant)
-                        and args[3].value is False
-                    )
-                    if raising_false:
-                        out.append(Violation(rel, node.lineno, "ii", f"{func} with raising=False"))
-                    else:
-                        check_name(node.lineno, func, args[1] if len(args) > 1 else None)
-                elif is_alias_sub(target):
+            if last in ("setattr", "delattr") and (args or "target" in kwargs):
+                target = args[0] if args else kwargs.get("target")
+                if _alias_kind(target, aliases, family) is not None:
+                    check_setattr(node, func)
+                elif _is_alias_dict(target, aliases, family):
+                    check_setattr(node, func)
+                elif (
+                    isinstance(target, ast.Attribute)
+                    and _alias_kind(target.value, aliases, family) is not None
+                ):
                     pass  # shared submodule object: split-safe by construction
                 elif isinstance(target, ast.Constant) and isinstance(target.value, str):
                     hit = _string_violation(rel, node.lineno, target.value, None, family)
@@ -209,13 +499,19 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
                         out.append(hit)
             elif last == "object" and "patch" in func:
                 target = args[0] if args else kwargs.get("target")
-                if target is not None and is_alias(target):
+                if target is not None and (
+                    _alias_kind(target, aliases, family) is not None
+                    or _is_alias_dict(target, aliases, family)
+                ):
                     name = args[1] if len(args) > 1 else kwargs.get("attribute")
                     check_name(node.lineno, func, name)
             elif last == "multiple" and "patch" in func:
                 target = args[0] if args else kwargs.get("target")
                 patchings = sorted(k for k in kwargs if k not in _MULTIPLE_OPTIONS)
-                if target is not None and is_alias(target):
+                if target is not None and (
+                    _alias_kind(target, aliases, family) is not None
+                    or _is_alias_dict(target, aliases, family)
+                ):
                     for name in patchings:
                         if name in moved:
                             flag_i(node.lineno, f"{func} targets moved name {name!r}")
@@ -231,11 +527,7 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
                     isinstance(k, ast.Constant) and isinstance(k.value, str) for k in values.keys
                 ):
                     keys = [k.value for k in values.keys if isinstance(k, ast.Constant)]
-                if (
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "__dict__"
-                    and is_alias(target.value)
-                ):
+                if _is_alias_dict(target, aliases, family):
                     if keys is None:
                         flag_i(node.lineno, f"{func} on family __dict__ with unresolvable keys")
                     else:
@@ -257,26 +549,49 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
                     hit = _string_violation(rel, node.lineno, target.value, None, family)
                     if hit is not None:
                         out.append(hit)
-            builtin_read = "." not in func and last in _BUILTINS
-            if not _is_patch_callee(func) and not builtin_read and last != _TWIN_NAME:
-                call_args = list(args) + [k.value for k in node.keywords]
-                if any(isinstance(a, ast.Name) and a.id in aliases for a in call_args):
-                    out.append(
-                        Violation(
-                            rel, node.lineno, "iv", f"alias passed to {func} (not allowlisted)"
-                        )
-                    )
+            elif isinstance(node.func, ast.Attribute) and _is_alias_dict(
+                node.func.value, aliases, family
+            ):
+                _check_dict_call(node, rel, out, moved)
         elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
-                if isinstance(target, ast.Attribute) and is_alias(target.value):
-                    if target.attr in moved:
-                        flag_i(node.lineno, f"direct assign to moved name {target.attr!r}")
+                for leaf in _iter_store_nodes(target):
+                    check_store_leaf(node.lineno, leaf, "direct assign")
         elif isinstance(node, ast.Delete):
             for target in node.targets:
-                if isinstance(target, ast.Attribute) and is_alias(target.value):
-                    if target.attr in moved:
-                        flag_i(node.lineno, f"del of moved name {target.attr!r}")
+                for leaf in _iter_store_nodes(target):
+                    check_store_leaf(node.lineno, leaf, "del")
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            for leaf in _iter_store_nodes(node.target):
+                check_store_leaf(node.lineno, leaf, "for target")
+        elif isinstance(node, ast.With):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for leaf in _iter_store_nodes(item.optional_vars):
+                        check_store_leaf(node.lineno, leaf, "with target")
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for bound, is_family in _import_bound_names(node, family):
+                if bound in aliases and not is_family:
+                    out.append(
+                        Violation(rel, node.lineno, "iv", f"import rebinds family alias {bound!r}")
+                    )
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name in aliases:
+                out.append(
+                    Violation(
+                        rel, node.lineno, "iv", f"definition shadows family alias {node.name!r}"
+                    )
+                )
+
+    for node in ast.walk(tree):
+        if not _is_handle(node, aliases, family):
+            continue
+        par = parent.get(node)
+        if par is not None and not _escape_allowed(node, par, parent, aliases, family):
+            out.append(
+                Violation(rel, node.lineno, "iv", f"handle escapes to {_describe_use(node, par)}")
+            )
     return out
 
 
@@ -801,6 +1116,14 @@ def test_alias_files_ast_equals_textual(
         "from .core import _counters_durability\n",
         "import importlib\n"
         "durability = importlib.import_module('pkcs11_check.core._counters_durability')\n",
+        "import importlib\n"
+        "import types\n"
+        "durability: types.ModuleType = "
+        "importlib.import_module('pkcs11_check.core._counters_durability')\n",
+        "import importlib\n"
+        "if (durability := importlib.import_module("
+        "'pkcs11_check.core._counters_durability')):\n"
+        "    pass\n",
     ],
 )
 def test_alias_form_collectors_agree(
@@ -884,4 +1207,241 @@ def test_delenv_sites_pass(
 
 def test_raising_false_on_nonfamily_passes(tmp_path: Path) -> None:
     source = 'import os as os_mod\nmonkeypatch.setattr(os_mod, "anything", 1, raising=False)\n'
+    assert _scan_snippet(tmp_path, source) == []
+
+
+# ---------------------------------------------------------------------------
+# Alias-escape rule (iv): any handle use outside the measured positions
+# ---------------------------------------------------------------------------
+
+
+_ESCAPE_STMTS = {
+    "rhs-flow": "other = {mod}",
+    "rebind-store": "{mod} = other",
+    "walrus-value": "y = (x := {mod})",
+    "walrus-target": "y = ({mod} := other)",
+    "starred-arg": "some_helper(*{mod})",
+    "starred-list": "some_helper(*[{mod}])",
+    "bare-del": "del {mod}",
+    "container-flow": "handlers = [{mod}]",
+    "patch-value": 'monkeypatch.setattr(os, "x", {mod})',
+    "import-shadow": "import os as {mod}",
+    "def-shadow": "def {mod}(): pass",
+    "async-def-shadow": "async def {mod}(): pass",
+    "class-shadow": "class {mod}: pass",
+    "dict-rhs": "d = {mod}.__dict__",
+    "dict-arg": "some_helper({mod}.__dict__)",
+    "vars": "vars({mod})",
+    "exec": 'exec("pass", {mod})',
+    "subscript-slice": "x = handlers[{mod}]",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_ESCAPE_STMTS))
+@pytest.mark.parametrize("alias_style", _ALIAS_STYLES)
+def test_escape_flags_handle_outside_measured_positions(
+    tmp_path: Path, form: str, alias_style: str
+) -> None:
+    found = _scan_snippet(tmp_path, _plant(alias_style, _ESCAPE_STMTS[form]))
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
+def test_escape_flags_fixture_return(tmp_path: Path) -> None:
+    source = (
+        "from pkcs11_check.core import _counters_durability as durability\n"
+        "def _fixture():\n"
+        "    return durability\n"
+    )
+    found = _scan_snippet(tmp_path, source)
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
+_CHAIN_MOD = "pkcs11_check.core._counters_durability"
+
+_ESCAPE_HANDLE_SOURCES = {
+    "chain": f"import {_CHAIN_MOD}\nx = {_CHAIN_MOD}\n",
+    "modules-subscript": f"import sys\nm = sys.modules['{_CHAIN_MOD}']\n",
+    "modules-get": f"import sys\nm = sys.modules.get('{_CHAIN_MOD}')\n",
+    "inline-import-arg": (
+        f"import importlib\nsome_helper(importlib.import_module('{_CHAIN_MOD}'))\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_ESCAPE_HANDLE_SOURCES))
+def test_escape_flags_module_handle_bare_use(tmp_path: Path, form: str) -> None:
+    found = _scan_snippet(tmp_path, _ESCAPE_HANDLE_SOURCES[form])
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
+# ---------------------------------------------------------------------------
+# Part (i): __dict__ spellings + nested store targets + handle targets + kwargs
+# ---------------------------------------------------------------------------
+
+
+_DICT_I_STMTS = {
+    "subscript-store": "{mod}.__dict__['" + _SYNTH_NAME + "'] = 1",
+    "subscript-del": "del {mod}.__dict__['" + _SYNTH_NAME + "']",
+    "update": "{mod}.__dict__.update({{'" + _SYNTH_NAME + "': 1}})",
+    "update-kwargs": "{mod}.__dict__.update(" + _SYNTH_NAME + "=1)",
+    "pop": "{mod}.__dict__.pop('" + _SYNTH_NAME + "')",
+    "setdefault": "{mod}.__dict__.setdefault('" + _SYNTH_NAME + "', 1)",
+    "popitem": "{mod}.__dict__.popitem()",
+    "clear": "{mod}.__dict__.clear()",
+    "unknown-method": "{mod}.__dict__.frobnicate()",
+    "setattr-target": "setattr({mod}.__dict__, '" + _SYNTH_NAME + "', 1)",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DICT_I_STMTS))
+@pytest.mark.parametrize("alias_style", _ALIAS_STYLES)
+def test_part_i_flags_dict_spellings(tmp_path: Path, form: str, alias_style: str) -> None:
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _DICT_I_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("i", "tests/plant_test.py")]
+
+
+def test_dict_subscript_unresolved_key_fails_closed(tmp_path: Path) -> None:
+    found = _scan_snippet(
+        tmp_path, _plant("top", "{mod}.__dict__[KEY] = 1"), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("i", "tests/plant_test.py")]
+
+
+_NESTED_I_STMTS = {
+    "tuple-assign": "({mod}." + _SYNTH_NAME + ", y) = (1, 2)",
+    "list-assign": "[{mod}." + _SYNTH_NAME + ", y] = [1, 2]",
+    "starred-assign": "*{mod}." + _SYNTH_NAME + ", y = vals",
+    "tuple-del": "del ({mod}." + _SYNTH_NAME + ", y)",
+    "for-target": "for {mod}." + _SYNTH_NAME + " in [1]: pass",
+    "with-target": "with ctx() as {mod}." + _SYNTH_NAME + ": pass",
+    "dict-tuple": "({mod}.__dict__['" + _SYNTH_NAME + "'], y) = (1, 2)",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_NESTED_I_STMTS))
+@pytest.mark.parametrize("alias_style", _ALIAS_STYLES)
+def test_part_i_flags_nested_store_targets(tmp_path: Path, form: str, alias_style: str) -> None:
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _NESTED_I_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("i", "tests/plant_test.py")]
+
+
+_HANDLE_I_SOURCES = {
+    "chain-setattr": f"import {_CHAIN_MOD}\nsetattr({_CHAIN_MOD}, '{_SYNTH_NAME}', 1)\n",
+    "chain-assign": f"import {_CHAIN_MOD}\n{_CHAIN_MOD}.{_SYNTH_NAME} = 1\n",
+    "core-assign": f"from pkcs11_check import core\ncore._counters_durability.{_SYNTH_NAME} = 1\n",
+    "modules-setattr": f"import sys\nsetattr(sys.modules['{_CHAIN_MOD}'], '{_SYNTH_NAME}', 1)\n",
+    "modules-assign": f"import sys\nsys.modules['{_CHAIN_MOD}'].{_SYNTH_NAME} = 1\n",
+    "modules-dict-subscript": (
+        f"import sys\nsys.modules['{_CHAIN_MOD}'].__dict__['{_SYNTH_NAME}'] = 1\n"
+    ),
+    "inline-import-setattr": (
+        f"import importlib\nsetattr(importlib.import_module('{_CHAIN_MOD}'), '{_SYNTH_NAME}', 1)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_HANDLE_I_SOURCES))
+def test_part_i_flags_module_handle_targets(tmp_path: Path, form: str) -> None:
+    found = _scan_snippet(tmp_path, _HANDLE_I_SOURCES[form], facade_source=_SYNTH_FACADE)
+    assert [(v.part, v.file) for v in found] == [("i", "tests/plant_test.py")]
+
+
+def test_part_ii_flags_chain_raising_false(tmp_path: Path) -> None:
+    source = f"import {_CHAIN_MOD}\nsetattr({_CHAIN_MOD}, 'whatever', 1, raising=False)\n"
+    found = _scan_snippet(tmp_path, source)
+    assert [(v.part, v.file) for v in found] == [("ii", "tests/plant_test.py")]
+
+
+_KW_I_STMTS = {
+    "kw-setattr": "monkeypatch.setattr(target={mod}, name='" + _SYNTH_NAME + "', value=1)",
+    "kw-delattr": "monkeypatch.delattr(target={mod}, name='" + _SYNTH_NAME + "')",
+    "kw-mixed": "setattr({mod}, name='" + _SYNTH_NAME + "', value=1)",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_KW_I_STMTS))
+@pytest.mark.parametrize("alias_style", ("top", "top_mod"))
+def test_part_i_flags_keyword_form_targets(tmp_path: Path, form: str, alias_style: str) -> None:
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _KW_I_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("i", "tests/plant_test.py")]
+
+
+@pytest.mark.parametrize("alias_style", ("top", "top_mod"))
+def test_part_ii_flags_keyword_form_raising_false(tmp_path: Path, alias_style: str) -> None:
+    found = _scan_snippet(
+        tmp_path,
+        _plant(
+            alias_style,
+            "monkeypatch.setattr(target={mod}, name='whatever', value=1, raising=False)",
+        ),
+    )
+    assert [(v.part, v.file) for v in found] == [("ii", "tests/plant_test.py")]
+
+
+def test_annassign_import_binding_flags_use(tmp_path: Path) -> None:
+    source = (
+        "import importlib\n"
+        "import types\n"
+        f"d: types.ModuleType = importlib.import_module('{_CHAIN_MOD}')\n"
+        "monkeypatch.setattr(d, 'whatever', 1, raising=False)\n"
+    )
+    found = _scan_snippet(tmp_path, source)
+    assert [(v.part, v.file) for v in found] == [("ii", "tests/plant_test.py")]
+
+
+def test_walrus_import_binding_flags_use(tmp_path: Path) -> None:
+    source = (
+        "import importlib\n"
+        f"if (d := importlib.import_module('{_CHAIN_MOD}')):\n"
+        "    monkeypatch.setattr(d, 'whatever', 1, raising=False)\n"
+    )
+    found = _scan_snippet(tmp_path, source)
+    assert [(v.part, v.file) for v in found] == [("ii", "tests/plant_test.py")]
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_inline_import_binding_statement_passes(tmp_path: Path, annotated: bool) -> None:
+    """The blessed binding form itself is a measured position (no self-flag)."""
+    assign = (
+        f"d: object = importlib.import_module('{_CHAIN_MOD}')"
+        if annotated
+        else f"d = importlib.import_module('{_CHAIN_MOD}')"
+    )
+    assert _scan_snippet(tmp_path, f"import importlib\n{assign}\n") == []
+
+
+_PASS_SOURCES = {
+    "hasattr": ("hasattr({mod}, 'x')", False),
+    "delattr-unmoved": ("delattr({mod}, 'unmoved')", True),
+    "multiple-unmoved": ("mock.patch.multiple({mod}, unmoved=1)", True),
+    "dict-read": ("x = {mod}.__dict__['whatever']", True),
+    "dict-get": ("x = {mod}.__dict__.get('whatever')", True),
+    "dict-store-unmoved": ("{mod}.__dict__['unmoved'] = 1", True),
+    "update-noop": ("{mod}.__dict__.update()", True),
+    "patch-dict-unmoved": ("mock.patch.dict({mod}.__dict__, {{'unmoved': 1}})", True),
+}
+
+
+@pytest.mark.parametrize("form", sorted(_PASS_SOURCES))
+def test_handle_reads_and_unmoved_pass(tmp_path: Path, form: str) -> None:
+    stmt, synth = _PASS_SOURCES[form]
+    source = _plant("top", "import mock\n" + stmt if stmt.startswith("mock") else stmt)
+    found = _scan_snippet(tmp_path, source, facade_source=_SYNTH_FACADE if synth else None)
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sys\nm = sys.modules['os']\n",
+        "from pkcs11_check import core\nx = core.call_counters\n",
+    ],
+)
+def test_nonfamily_handles_pass(tmp_path: Path, source: str) -> None:
     assert _scan_snippet(tmp_path, source) == []
