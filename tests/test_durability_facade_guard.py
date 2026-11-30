@@ -820,13 +820,38 @@ def _bare_from_import_delenv_sites(
 def test_real_facade_vacuous() -> None:
     """Real-facade tree-state pin (name frozen: renames break collect-identity).
 
-    M2-0: no leaves existed (parts i/iii vacuous). M2a: exactly the unit-c
-    leaf exists; M2b-d extend the leaves tuple again the same way.
+    Both pins are DERIVED from tree state, not literals: leaves from the
+    ``_durability_*.py`` files on disk beside the facade, moved from the
+    leaf top-level definitions minus the state globals. Move-invariant
+    per O7: M2b-d must not need guard edits.
     """
     family = fakes.discover_durability_family(FACADE_PATH)
     assert family.facade == "pkcs11_check.core._counters_durability"
-    assert family.leaves == ("pkcs11_check.core._durability_io",)
-    assert len(family.moved) == 140
+    facade_dir = FACADE_PATH.parent
+    expected_leaves = tuple(
+        sorted(f"pkcs11_check.core.{path.stem}" for path in facade_dir.glob("_durability_*.py"))
+    )
+    assert family.leaves == expected_leaves
+    defined: set[str] = set()
+    for leaf in family.leaves:
+        leaf_path = facade_dir / f"{leaf.split('.')[-1]}.py"
+        tree = ast.parse(leaf_path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined.add(node.name)
+            elif isinstance(node, ast.Assign):
+                targets: list[ast.AST] = list(node.targets)
+                while targets:
+                    target = targets.pop()
+                    if isinstance(target, ast.Name):
+                        defined.add(target.id)
+                    elif isinstance(target, (ast.Tuple, ast.List)):
+                        targets.extend(target.elts)
+                    elif isinstance(target, ast.Starred):
+                        targets.append(target.value)
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                defined.add(node.target.id)
+    assert set(family.moved) == defined - set(fakes._DURABILITY_STATE_GLOBALS)
     assert "durability_dir" in family.moved
     assert "_dir_cache" not in family.moved
     assert "_replace_fallback_warned" not in family.moved
