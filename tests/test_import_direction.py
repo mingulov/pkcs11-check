@@ -1,11 +1,11 @@
-"""Static gate (v0.3.3 M0): pin the raw -> core import edges as an allowlist.
+"""Static gate: pin the raw -> core import edges as an allowlist.
 
 ``pkcs11_check.raw`` is the low-level ctypes layer; ``pkcs11_check.core`` is
 the orchestration layer. Imports from raw back into core exist today BY
 DESIGN (the api.py counters hook, bootstrap/recipes crash-code helpers) and
 are pinned here exactly as they are -- this test encodes TODAY's edges, not
 an invented clean rule. Any NEW raw -> core edge fails, so layering drift
-during the M1/M2 splits must be a deliberate, reviewed allowlist update.
+during future file splits must be a deliberate, reviewed allowlist update.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = REPO_ROOT / "src" / "pkcs11_check" / "raw"
 
-# Allowlist of TODAY's raw -> core edges (measured at v0.3.3 M0 baseline;
+# Allowlist of TODAY's raw -> core edges (measured when the gate was introduced;
 # line numbers below are documentary -- the gate compares (file, module) only).
 _ALLOWLIST = {
     # api.py: the counters hook (every raw call records) + crash-code helper.

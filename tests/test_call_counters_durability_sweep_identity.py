@@ -1,7 +1,8 @@
-"""Durability sweep theme, SF-C spawn-identity-registry (v0.3.3 M1d).
+"""Durability spawn-identity-registry theme: spawn records, identity, incarnation.
 
-Split verbatim from ``test_call_counters_durability.py``: the SF-C
-methods of ``TestSweepAndFence`` in source order. Sweep-only helpers
+Split verbatim from ``test_call_counters_durability.py``: the
+spawn-identity-registry methods of ``TestSweepAndFence`` in source order.
+Sweep-only helpers
 stay in the big file (imported); shared planters are duplicated
 byte-identical per needing file (see NOTE).
 """
@@ -48,16 +49,16 @@ from tests.test_call_counters_durability import (
     _require_dead_producer,
 )
 
-# NOTE (M1d split): the `X as X` fixture import above is a deliberate
+# NOTE: the `X as X` fixture import above is a deliberate
 # re-export - `engaged` must be a module-level name so pytest injects it
 # into the test params below. (isort keeps as-imports split.)
-# NOTE (M1d sweep split): sweep-only helpers live in the big file (they
+# NOTE: sweep-only helpers live in the big file (they
 # serve staying sweep tops/classes too), hence the import above; fakes
 # holds cross-theme names only.
 
 
 # --------------------------------------------------------------------------
-# SF-C spawn-identity-registry: spawn records, identity, incarnation
+# Spawn-identity-registry: spawn records, identity, incarnation
 # --------------------------------------------------------------------------
 
 
@@ -119,7 +120,7 @@ class TestSweepAndFence:
         assert complete is False
         assert _UUID_A in uuids
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_identity; edit all copies together.
     def _plant_held_cleanup_pass(self, engaged: Path, tmp_path: Path) -> tuple[Any, Any, Any]:
         """Pass 1 of the R28-3 dances: committed silence + held parents."""
@@ -1761,7 +1762,7 @@ class TestSweepAndFence:
         assert tmp.exists()
         assert Path(planted["sidecar"]).exists(), "the skip holds its sidecar"
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_identity; edit all copies together.
     def _plant_unflushed_spawn(self, engaged: Path, planted: dict[str, Any], proc: Any) -> None:
         """Add a live unflushed spawn record to a planted sidecar (#88R22-4)."""
@@ -2067,7 +2068,7 @@ class TestSweepAndFence:
         finally:
             proc.wait(timeout=30)
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_verdicts + sweep_identity + sweep_holds; edit all copies together.
     def _plant_spawn_file(
         self,
