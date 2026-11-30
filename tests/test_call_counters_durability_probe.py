@@ -44,11 +44,17 @@ from tests._durability_fakes import (
     _test_report,
     _write_jsonl,
 )
+from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
 
-# NOTE (M1a split): the `engaged as engaged` import above is a deliberate
-# re-export — `engaged` must be a module-level name so pytest injects it
+# NOTE (M1a split): the `X as X` fixture imports above are deliberate
+# re-exports — they must be module-level names so pytest injects them
 # into the test params below. (isort keeps as-imports split.)
+
+
+# --------------------------------------------------------------------------
+# Probe channel: seqno receipts, sidecar fallback, flush-then-delete
+# --------------------------------------------------------------------------
 
 
 class TestProbeChannel:
@@ -1452,6 +1458,11 @@ class TestProbeChannel:
             {"worker_uuid": _UUID_A, "probe_seq": seq},
             {"worker_uuid": _UUID_B, "probe_seq": 9},
         ]
+
+
+# --------------------------------------------------------------------------
+# Parent-side collection: gap computation, delete-after-commit, adoption
+# --------------------------------------------------------------------------
 
 
 class TestCollection:
@@ -3782,3 +3793,435 @@ class TestProbeOrphanAdoption:
         )
         assert sorted(rec["total_calls"] for rec in records if "total_calls" in rec) == [5, 7]
         assert orphan.exists(), "a colliding prefix must not misattribute evidence"
+
+
+class TestProbeConsumedMarker:
+    """N-I1: a failed probe-sidecar delete leaves a suppression marker."""
+
+    def test_failed_delete_marks_consumed_and_suppresses_double_fold(
+        self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        call_counters.record_direct_call("C_Parent", 0)
+        probe_sidecar = _plant_probe_orphan(engaged, parent_uuid=parent_uuid, seq=seq)
+        real_unlink = os.unlink
+
+        def _fail_probe_delete(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if str(path) == str(probe_sidecar):
+                raise OSError("EACCES")
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", _fail_probe_delete)
+        assert (
+            ingest_probe_payload(tmp_path / "missing-cov.json", seq=seq, sidecar_path=probe_sidecar)
+            == "partial"
+        )
+        markers = list(engaged.glob("probe-consumed-*.json"))
+        assert len(markers) == 1
+        assert not probe_sidecar.exists()
+        info = call_counters.registration_info()
+        assert info is not None
+        parent_sidecar = json.loads(Path(info["sidecar_path"]).read_text(encoding="utf-8"))
+        assert parent_sidecar["in_progress"]["total_calls"] == 5, "1 parent + 4 probe"
+        merged, claimed, consumed, recovered, orphan_keys, adopted, _skipped, _froze = (
+            durability._adopt_probe_orphans(
+                engaged,
+                worker_uuid=parent_uuid,
+                sidecar=parent_sidecar,
+                journal_lines=[],
+                claims={},
+                census=durability._OwnerCensus(frozenset({parent_uuid}), {}, False),
+                fence_live=True,
+            )
+        )
+        assert merged is None, "parent checkpoint already holds the probe counts"
+        assert claimed == []
+        assert markers[0] in consumed
+        assert recovered == [(parent_uuid, seq)], "marker evidence heals the live claim"
+        assert orphan_keys == set()
+
+    def test_failed_rename_is_loud(
+        self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        call_counters.record_direct_call("C_Parent", 0)
+        probe_sidecar = _plant_probe_orphan(engaged, parent_uuid=parent_uuid, seq=seq)
+        real_replace = os.replace
+
+        def _fail_probe_replace(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            if str(src) == str(probe_sidecar):
+                raise OSError("EROFS")
+            return real_replace(src, dst, *args, **kwargs)
+
+        def _fail_unlink(path: Any, *args: Any, **kwargs: Any) -> Any:
+            raise OSError("EACCES")
+
+        monkeypatch.setattr(os, "unlink", _fail_unlink)
+        monkeypatch.setattr(os, "replace", _fail_probe_replace)
+        with pytest.raises(durability.CounterPersistenceError, match="consumed"):
+            ingest_probe_payload(tmp_path / "missing-cov.json", seq=seq, sidecar_path=probe_sidecar)
+        assert probe_sidecar.exists(), "unprotected evidence is retained, not dropped"
+
+    def test_torn_consumed_marker_is_debris(self, engaged: Path) -> None:
+        engaged.mkdir(parents=True, exist_ok=True)
+        marker = engaged / f"probe-consumed-{_UUID_A[:8]}-3-feedface.json"
+        marker.write_text("{torn", encoding="utf-8")
+        merged, claimed, consumed, recovered, orphan_keys, adopted, _skipped, _froze = (
+            durability._adopt_probe_orphans(
+                engaged,
+                worker_uuid=_UUID_A,
+                sidecar=None,
+                journal_lines=[],
+                claims={},
+                census=durability._OwnerCensus(frozenset({_UUID_A}), {}, False),
+                fence_live=True,
+            )
+        )
+        assert merged is None
+        assert claimed == []
+        assert marker in consumed
+        assert recovered == []
+        assert orphan_keys == set()
+
+    def test_missing_sidecar_counts_as_deleted(self, engaged: Path, tmp_path: Path) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        call_counters.record_direct_call("C_Parent", 0)
+        cov = tmp_path / "cov.json"
+        cov.write_text(
+            json.dumps(
+                _coverage_payload(
+                    [["m", "C_Login", 0, 3]],
+                    receipt={"worker_uuid": _UUID_B, "probe_seq": seq},
+                )
+            ),
+            encoding="utf-8",
+        )
+        # The writer suppresses I/O failures: valid coverage may arrive
+        # with no sidecar at all. That is success, not a rename target.
+        missing = engaged / f"probe-{parent_uuid[:8]}-{seq}-feedface.json"
+        assert ingest_probe_payload(cov, seq=seq, sidecar_path=missing) == "folded"
+        assert list(engaged.glob("probe-consumed-*.json")) == []
+
+    def test_foreign_sidecar_name_is_loud_on_delete_failure(
+        self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        call_counters.get_worker_uuid()
+        call_counters.record_direct_call("C_Parent", 0)
+        weird = engaged / "weird-sidecar.json"
+        weird.write_text(
+            json.dumps(
+                {
+                    "worker_uuid": _UUID_B,
+                    "probe_seq": seq,
+                    "counters": [["m", "C_Login", 0, 4]],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        def _fail_unlink(path: Any, *args: Any, **kwargs: Any) -> Any:
+            raise OSError("EACCES")
+
+        monkeypatch.setattr(os, "unlink", _fail_unlink)
+        with pytest.raises(durability.CounterPersistenceError, match="consumed"):
+            ingest_probe_payload(tmp_path / "missing-cov.json", seq=seq, sidecar_path=weird)
+        assert weird.exists()
+
+
+# --------------------------------------------------------------------------
+# I1 (live half): probe ingest flushes the parent before deleting the sidecar
+# --------------------------------------------------------------------------
+
+
+class TestProbeFlushCommit:
+    def test_probe_fold_commits_parent_checkpoint(self, engaged: Path, tmp_path: Path) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        call_counters.record_direct_call("C_Parent", 0)
+        info = call_counters.registration_info()
+        assert info is not None
+        sidecar = Path(info["sidecar_path"])
+        # K=1: the parent call already flushed; the probe fold still commits
+        # (flush-then-delete) with the folded counts.
+        assert json.loads(sidecar.read_text(encoding="utf-8"))["in_progress"]["total_calls"] == 1
+        probe_sidecar = _plant_probe_orphan(engaged, parent_uuid=parent_uuid, seq=seq)
+        cov = tmp_path / "cov.json"
+        cov.write_text(
+            json.dumps(
+                _coverage_payload(
+                    [["m", "C_Login", 0, 3]],
+                    receipt={"worker_uuid": _UUID_B, "probe_seq": seq},
+                )
+            ),
+            encoding="utf-8",
+        )
+        assert ingest_probe_payload(cov, seq=seq, sidecar_path=probe_sidecar) == "folded"
+        assert not probe_sidecar.exists(), "flush-then-delete: sidecar goes after commit"
+        assert sidecar.exists(), "below-K fold must flush the parent checkpoint"
+        on_disk = json.loads(sidecar.read_text(encoding="utf-8"))
+        assert on_disk["in_progress"]["total_calls"] == 4, "1 parent + 3 probe"
+        assert {"worker_uuid": _UUID_B, "probe_seq": seq} in on_disk["receipts"]
+
+    def test_partial_path_flushes_before_delete(self, engaged: Path, tmp_path: Path) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        info_before = call_counters.registration_info()
+        assert info_before is None, "no provider call yet: unregistered"
+        cov = tmp_path / "cov.json"
+        cov.write_text('{"call_log": ', encoding="utf-8")
+        probe_sidecar = _plant_probe_orphan(
+            engaged,
+            parent_uuid=parent_uuid,
+            seq=seq,
+            counters=[["m", "C_Login", 0, 6]],
+        )
+        assert ingest_probe_payload(cov, seq=seq, sidecar_path=probe_sidecar) == "partial"
+        assert not probe_sidecar.exists()
+        info = call_counters.registration_info()
+        assert info is not None
+        on_disk = json.loads(Path(info["sidecar_path"]).read_text(encoding="utf-8"))
+        assert on_disk["in_progress"]["total_calls"] == 6
+        assert on_disk["receipts"] == [], "partial evidence never earns a receipt"
+
+    def test_probe_sidecar_retained_when_parent_flush_fails(
+        self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.testcases._probes.runner import ingest_probe_payload
+
+        monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "preflight")
+        call_counters.reset_for_tests()
+        call_counters.ensure_registered()
+        seq = call_counters.assign_probe_seq()
+        parent_uuid = call_counters.get_worker_uuid()
+        probe_sidecar = _plant_probe_orphan(engaged, parent_uuid=parent_uuid, seq=seq)
+        cov = tmp_path / "cov.json"
+        cov.write_text(
+            json.dumps(
+                _coverage_payload(
+                    [["m", "C_Login", 0, 4]],
+                    receipt={"worker_uuid": _UUID_B, "probe_seq": seq},
+                )
+            ),
+            encoding="utf-8",
+        )
+        original = call_counters.write_sidecar_atomic
+        monkeypatch.setattr(call_counters, "write_sidecar_atomic", _broken_writer)
+        with pytest.raises(durability.CounterPersistenceError):
+            ingest_probe_payload(cov, seq=seq, sidecar_path=probe_sidecar)
+        assert probe_sidecar.exists(), "retain the probe sidecar on flush failure"
+        assert call_counters.serialize_current()["total_calls"] == 4
+        # The retained evidence flushes on demand once the writer recovers.
+        monkeypatch.setattr(call_counters, "write_sidecar_atomic", original)
+        assert call_counters.flush_counters() is True
+        info = call_counters.registration_info()
+        assert info is not None
+        on_disk = json.loads(Path(info["sidecar_path"]).read_text(encoding="utf-8"))
+        assert on_disk["in_progress"]["total_calls"] == 4
+        assert {"worker_uuid": _UUID_B, "probe_seq": seq} in on_disk["receipts"]
+
+
+# --------------------------------------------------------------------------
+# Area B (rc3): eager registration at probe-sidecar assignment
+# --------------------------------------------------------------------------
+
+
+class TestEagerProbeRegistration:
+    def test_run_probe_registers_before_spawn(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.testcases._probes.runner import run_probe
+
+        def _boom(*args: Any, **kwargs: Any) -> None:
+            raise OSError("no spawn")
+
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen_factory(on_spawn=_boom))
+        with pytest.raises(OSError, match="no spawn"):
+            run_probe("_echo", {"module_path": "/x.so"})
+        # The parent registered before the (failed) spawn: a child that
+        # dies instantly still leaves attributable evidence.
+        assert list((engaged / "registrations").glob("*.json")) != []
+
+    def test_run_probe_sealed_fails_before_spawn(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+
+        from pkcs11_check.testcases._probes.runner import run_probe
+
+        durability.seal(engaged, reason="test")
+        calls: list[Any] = []
+
+        def _spy(*args: Any, **kwargs: Any) -> None:
+            calls.append(1)
+
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen_factory(on_spawn=_spy))
+        with pytest.raises(durability.CounterPersistenceError):
+            run_probe("_echo", {"module_path": "/x.so"})
+        assert calls == [], "sealed probes never spawn (fail fast, no phantom traffic)"
+
+    def test_run_probe_strips_ambient_probe_context_when_disengaged(
+        self, disengaged: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+
+        from pkcs11_check.testcases._probes.runner import run_probe
+
+        f2_keys = (
+            durability.PROBE_PARENT_ENV,
+            durability.PROBE_RUN_ENV,
+            durability.PROBE_UNIT_ENV,
+            durability.PROBE_ATTEMPT_ENV,
+            durability.PROBE_ROLE_ENV,
+            durability.PROBE_ISOLATION_ENV,
+        )
+        for key in f2_keys:
+            monkeypatch.setenv(key, "ambient-leak")
+        seen: dict[str, str] = {}
+
+        def _capture(*args: Any, **kwargs: Any) -> None:
+            seen.update(kwargs.get("env", {}))
+
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen_factory(on_spawn=_capture))
+        result = run_probe("_echo", {"module_path": "/x.so"})
+        assert result.returncode == 0
+        for key in f2_keys:
+            assert key not in seen, "ambient probe context never leaks (H gap pin)"
+
+    def test_run_probe_child_inherits_flush_k(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+
+        from pkcs11_check.testcases._probes.runner import run_probe
+
+        # Cadence policy inherits: the child batches (or not) exactly
+        # like its parent run (default 1 when unset anywhere).
+        monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "9")
+        seen: dict[str, str] = {}
+
+        def _capture(*args: Any, **kwargs: Any) -> None:
+            seen.update(kwargs.get("env", {}))
+
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen_factory(on_spawn=_capture))
+        run_probe("_echo", {"module_path": "/x.so"})
+        assert seen[durability.COUNTERS_FLUSH_K_ENV] == "9"
+
+    def test_run_probe_exports_parent_context(
+        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+
+        from pkcs11_check.testcases._probes.runner import run_probe
+
+        monkeypatch.setenv(call_counters.ISOLATION_ENV, "file")
+        seen: dict[str, str] = {}
+
+        def _capture(*args: Any, **kwargs: Any) -> None:
+            seen.update(kwargs.get("env", {}))
+
+        monkeypatch.setattr(subprocess, "Popen", _fake_popen_factory(on_spawn=_capture))
+        result = run_probe("_echo", {"module_path": "/x.so"})
+        assert result.returncode == 0
+        parent = call_counters.get_worker_uuid()
+        assert seen[durability.PROBE_PARENT_ENV] == parent
+        assert seen[durability.PROBE_RUN_ENV] == _RUN
+        assert seen[durability.PROBE_UNIT_ENV] == "a.py"
+        assert seen[durability.PROBE_ATTEMPT_ENV] == "0"
+        assert seen[durability.PROBE_ROLE_ENV] == "unit"
+        assert seen[durability.PROBE_ISOLATION_ENV] == "file"
+
+
+def test_mark_probe_consumed_uses_full_uuid(tmp_path: Path) -> None:
+    """#88R5-4: new markers carry the full parent uuid for routing."""
+    pid, birth = _dead_pid_with_birth()
+    stamped = _plant_probe_orphan(
+        tmp_path,
+        parent_uuid=_UUID_A,
+        seq=3,
+        identity=_f2_identity(_UUID_A),
+        pid=pid,
+        birth=None,
+    )
+    marked = durability.mark_probe_consumed(stamped)
+    assert marked.name == f"probe-consumed-{_UUID_A}-3-feedface.json"
+    assert durability._parse_consumed_probe_filename(marked.name) == (_UUID_A, 3)
+    legacy = _plant_probe_orphan(tmp_path, parent_uuid=_UUID_A, seq=4, nonce="bead1234")
+    marked_legacy = durability.mark_probe_consumed(legacy)
+    assert marked_legacy.name == f"probe-consumed-{_UUID_A[:8]}-4-bead1234.json"
+    assert durability._parse_consumed_probe_filename(marked_legacy.name) == (
+        _UUID_A[:8],
+        4,
+    )
+
+
+def test_mark_probe_consumed_prefers_parent_param(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#88R6-2c: the caller's uuid survives a stamp-read fault."""
+    pid, birth = _dead_pid_with_birth()
+    sidecar = _plant_probe_orphan(
+        tmp_path,
+        parent_uuid=_UUID_A,
+        seq=3,
+        identity=_f2_identity(_UUID_A),
+        pid=pid,
+        birth=None,
+    )
+    real_read_text = Path.read_text
+
+    def _eperm_sidecar(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == sidecar.name:
+            raise PermissionError("injected sidecar EPERM")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _eperm_sidecar)
+    marked = durability.mark_probe_consumed(sidecar, parent_uuid=_UUID_A)
+    assert marked.name == f"probe-consumed-{_UUID_A}-3-feedface.json"
+
+
+def test_mark_probe_consumed_legacy_without_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#88R6-2c: no param and no readable stamp keeps the legacy name."""
+    sidecar = _plant_probe_orphan(tmp_path, parent_uuid=_UUID_A, seq=4, nonce="bead1234")
+    real_read_text = Path.read_text
+
+    def _eperm_sidecar(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == sidecar.name:
+            raise PermissionError("injected sidecar EPERM")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _eperm_sidecar)
+    marked = durability.mark_probe_consumed(sidecar)
+    assert marked.name == f"probe-consumed-{_UUID_A[:8]}-4-bead1234.json"
+
+
+def test_probe_sidecar_stamps_writer_incarnation(tmp_path: Path) -> None:
+    """#88R3F4: probe writes bind the slot to the writer's incarnation."""
+    path = tmp_path / "probe-abcdef12-0-feedface.json"
+    durability.write_probe_sidecar(
+        path,
+        worker_uuid=_UUID_B,
+        probe_seq=0,
+        counters=[["m", "C_Login", 0, 1]],
+        pid=4242,
+        birth=9876543210,
+    )
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["pid"] == 4242
+    assert payload["birth_token"] == 9876543210
+    legacy = tmp_path / "probe-abcdef12-1-feedface.json"
+    durability.write_probe_sidecar(legacy, worker_uuid=_UUID_B, probe_seq=1, counters=[])
+    assert "pid" not in json.loads(legacy.read_text(encoding="utf-8"))
