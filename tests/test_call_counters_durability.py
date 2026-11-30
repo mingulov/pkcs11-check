@@ -319,30 +319,22 @@ def _plant_probe_orphan_on_new_tick(root: Path, **kwargs: Any) -> Path:
     return planted
 
 
-def test_mid_route_probe_plants_force_new_tick() -> None:
-    """Meta-pin: every mid-route probe plant forces a new mtime tick.
+_GUARD_SCAN_FILES = (
+    Path(__file__),
+    Path(__file__).parent / "test_call_counters_durability_probe.py",
+    Path(__file__).parent / "test_call_counters_durability_core.py",
+    Path(__file__).parent / "test_call_counters_durability_sweep_verdicts.py",
+    Path(__file__).parent / "test_call_counters_durability_sweep_identity.py",
+    Path(__file__).parent / "test_call_counters_durability_sweep_faults.py",
+    Path(__file__).parent / "test_call_counters_durability_sweep_holds.py",
+    Path(__file__).parent / "_durability_fakes.py",
+)
 
-    A nested mock planting a raw orphan reintroduces the main-CI
-    Windows flake (same-tick arrival invisible to the memo). Setup-time
-    plants need no forcing (the snapshot postdates setup). Allowlisted,
-    verified by review: sole-hold reverification re-reads the clock
-    itself; the membership-flip overwrite keeps the same path (no dir
-    entry changes, and its verdict holds whether the flip is seen);
-    the mid-pass exclusion test asserts the planted file stays out
-    until the next pass, which forcing would break. Limit: only
-    direct calls are detected; a nested mock planting through a
-    module-level wrapper would not be flagged. Since the M1a split the
-    suite spans four files, so the guard scans all of them (later M1
-    PRs extend the list as they split off more theme files).
-    """
+
+def _assert_no_nested_probe_plants(scan_files: tuple[Path, ...]) -> None:
+    """Scan the given roots for nested mid-route probe plants (guard core)."""
     import ast
 
-    scan_files = (
-        Path(__file__),
-        Path(__file__).parent / "test_call_counters_durability_probe.py",
-        Path(__file__).parent / "test_call_counters_durability_core.py",
-        Path(__file__).parent / "_durability_fakes.py",
-    )
     offenders: list[tuple[str, str, int]] = []
 
     class Visitor(ast.NodeVisitor):
@@ -387,33 +379,65 @@ def test_mid_route_probe_plants_force_new_tick() -> None:
     assert unexpected == [], [f"{file}:{line}: {key}" for file, key, line in unexpected]
 
 
-def test_self_scan_guard_covers_split_files() -> None:
-    """Meta-pin (M1a): the nested-plant guard scans every split file.
+def test_mid_route_probe_plants_force_new_tick() -> None:
+    """Meta-pin: every mid-route probe plant forces a new mtime tick.
 
-    Plants a fake nested-plant violation at the end of the probe file,
-    runs the guard, and requires it to catch the plant. The probe file
-    is restored afterwards (a kill between plant and restore fails the
-    guard loudly on the next run instead of hiding the plant).
+    A nested mock planting a raw orphan reintroduces the main-CI
+    Windows flake (same-tick arrival invisible to the memo). Setup-time
+    plants need no forcing (the snapshot postdates setup). Allowlisted,
+    verified by review: sole-hold reverification re-reads the clock
+    itself; the membership-flip overwrite keeps the same path (no dir
+    entry changes, and its verdict holds whether the flip is seen);
+    the mid-pass exclusion test asserts the planted file stays out
+    until the next pass, which forcing would break. Limit: only
+    direct calls are detected; a nested mock planting through a
+    module-level wrapper would not be flagged. Since the M1a-M1d splits
+    the suite spans eight files, so the guard scans all of them
+    (``_GUARD_SCAN_FILES``: this file, probe, core, four sweep
+    sub-files, fakes).
     """
-    # NOTE (M1c): the plant/restore pair below assumes serial execution —
-    # under xdist a worker running the guard concurrently could observe
-    # the plant (all configured runs are serial; a full temp-copy rework
-    # is M1d's). Bytes I/O keeps the round-trip CRLF-exact on Windows.
-    probe_file = Path(__file__).parent / "test_call_counters_durability_probe.py"
-    original = probe_file.read_bytes()
+    _assert_no_nested_probe_plants(_GUARD_SCAN_FILES)
+
+
+def test_self_scan_guard_covers_split_files(tmp_path: Path) -> None:
+    """Meta-pin (M1a, generalized M1d): the guard scans every split file.
+
+    For each guard scan root, plants a fake nested-plant violation at
+    the end of a temp shadow copy and requires the guard core to catch
+    the plant there. Real split files are never mutated, so the pin is
+    safe under parallel/xdist execution. A coverage assert requires
+    the guard's scan roots to cover every durability split file on disk.
+    """
+    # NOTE (M1d): shadow-tree mechanism - each plant lands in a tmp copy
+    # of its target (same basename) while the other roots scan at their
+    # real paths (read-only). Nothing under tests/ is mutated, so a
+    # concurrent guard run or xdist worker cannot observe a plant. Bytes
+    # I/O keeps the shadow exact on Windows (CRLF round-trip).
+    family = {
+        path.name for path in Path(__file__).parent.glob("test_call_counters_durability*.py")
+    } | {"_durability_fakes.py"}
+    scanned = {path.name for path in _GUARD_SCAN_FILES}
+    assert scanned == family, (
+        f"guard scan roots drifted: missing={sorted(family - scanned)} "
+        f"extra={sorted(scanned - family)}"
+    )
     plant = (
         b"\n\ndef _planted_guard_probe_outer() -> None:\n"
         b"    def _planted_guard_probe_inner() -> None:\n"
         b"        _plant_probe_orphan(None)  # planted guard-test violation\n"
     )
-    probe_file.write_bytes(original + plant)
-    try:
-        with pytest.raises(
-            AssertionError, match="_planted_guard_probe_outer::_planted_guard_probe_inner"
-        ):
-            test_mid_route_probe_plants_force_new_tick()
-    finally:
-        probe_file.write_bytes(original)
+    for target in _GUARD_SCAN_FILES:
+        shadow = tmp_path / target.name
+        shadow.write_bytes(target.read_bytes() + plant)
+        scan = (shadow, *(root for root in _GUARD_SCAN_FILES if root != target))
+        try:
+            _assert_no_nested_probe_plants(scan)
+        except AssertionError as error:
+            assert "_planted_guard_probe_outer::_planted_guard_probe_inner" in str(error), (
+                f"{target.name}: guard failed without naming the plant: {error}"
+            )
+        else:
+            pytest.fail(f"{target.name}: guard missed the planted nested-plant violation")
 
 
 def _require_dead_producer(planted: dict[str, Any]) -> None:
