@@ -1084,7 +1084,7 @@ def _race_seal_between_check_and_create(
         snapshots.append(sorted(p.name for p in (Path(root) / "registrations").iterdir()))
         return out
 
-    monkeypatch.setattr(durability, "ensure_layout", _racing_ensure_layout)
+    patch_durability(monkeypatch, "ensure_layout", _racing_ensure_layout)
     return snapshots
 
 
