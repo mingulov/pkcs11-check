@@ -1,7 +1,7 @@
 # v0.3.3 M1 theme map (working doc)
 
 M1a deliverable (item 7): the authoritative theme assignment for the
-`test_call_counters_durability.py` split. M1b–M1d consume this map.
+`test_call_counters_durability.py` split. M1b-M1d consume this map.
 Branch: `feat/v033-m1a-probe`, base `3adfb73d` (M0 head).
 Line numbers below are BASE (`3adfb73d`) lines of
 `tests/test_call_counters_durability.py` (76,417 lines).
@@ -18,17 +18,17 @@ Counts: **58 classes** (52 `Test*` + 6 helpers), **909** top-level
 
 Three themes, four M1 PRs (this one + three proposed):
 
-- **probe** — probe lifecycle mechanics: orphan adoption, channel
+- **probe** - probe lifecycle mechanics: orphan adoption, channel
   (seqno receipts, sidecar fallback, flush-then-delete), collection
   (gap computation, delete-after-commit, adoption), consumed markers,
   flush-commit, eager probe registration. End state:
   `tests/test_call_counters_durability_probe.py`.
-- **sweep** — sweep/fence/barrier/collect/commit convergence:
+- **sweep** - sweep/fence/barrier/collect/commit convergence:
   `TestSweepAndFence` + barrier/staging/committed classes + fault
-  scans of sweep paths + ALL round-review (`r39`–`r44`) and
+  scans of sweep paths + ALL round-review (`r39`-`r44`) and
   scenario top-level tests. End state: the current big file keeps
   its name and hosts the sweep theme (guard included).
-- **core** — unit-level durability mechanics: registration, flush,
+- **core** - unit-level durability mechanics: registration, flush,
   journal, loss ledgers, mark rule, extraction, K-cadence,
   retain/rollback, transient retry, isolation stamps, platform and
   process helpers. End state:
@@ -36,15 +36,15 @@ Three themes, four M1 PRs (this one + three proposed):
 
 ## PR plan (proposed)
 
-- **M1a (this PR)** — probe split + shared fakes: 3 probe classes
+- **M1a (this PR)** - probe split + shared fakes: 3 probe classes
   move to the probe file; 22 shared defs + 6 consts move to
   `tests/_durability_fakes.py`; guard scans all 3 files.
-- **M1b (core extract)** — move the 37 core classes + 10
+- **M1b (core extract)** - move the 37 core classes + 10
   core-homed helpers (+ `_CountingLock`, `_FakeKernel32`) to the
   core file; big file keeps sweep. Guard roots += core file.
-- **M1c (probe complete)** — move the 3 remaining probe classes +
+- **M1c (probe complete)** - move the 3 remaining probe classes +
   4 probe tops into the probe file. No guard change (same files).
-- **M1d (sweep sub-split)** — split `TestSweepAndFence` into 5
+- **M1d (sweep sub-split)** - split `TestSweepAndFence` into 5
   same-named classes across 5 files (§Sweep sub-split). Guard
   roots += 4 files. Identity holds because it strips the module
   path but keeps `Class::name`: the class name MUST NOT change.
@@ -52,7 +52,9 @@ Three themes, four M1 PRs (this one + three proposed):
 Mechanics each PR repeats: move-only (bodies byte-identical),
 `from tests._durability_fakes import …` updates, fixture
 re-export aliases (`X as X`, isort keeps as-imports split),
-collect-only stripped-multiset identity proof vs the M0 oracle.
+collect-only stripped-multiset identity proof vs the M0 oracle,
+retag matrix cites for moved tests
+(`docs/call-counters-coverage-matrix.md` legend).
 
 ## Class assignment (58/58)
 
@@ -148,7 +150,7 @@ Rationale notes:
 
 `_durability_fakes.py` (22 defs + 6 consts) holds every def whose
 consumers span more than one theme: multi-class helpers (30 names
-with >1 class user, minus the 8 that are single-theme — see below)
+with >1 class user, minus the 8 that are single-theme - see below)
 plus the fixture pair. The 8 multi-class but single-theme helpers
 STAY with their theme: `_collect_dead`, `_extract_report`,
 `_sidecar_by_fn`, `_rv_total` (core-only classes);
@@ -1276,8 +1278,8 @@ fakes-homed names only; M1c moves them to the probe file.
 
 ## Sweep sub-split (TestSweepAndFence, 376/376 methods)
 
-`TestSweepAndFence` (base L3040–19715, 371 tests + 5 planters)
-splits into 5 same-named classes (class name UNCHANGED — identity
+`TestSweepAndFence` (base L3040-19715, 371 tests + 5 planters)
+splits into 5 same-named classes (class name UNCHANGED - identity
 keeps `Class::name`). Families by subject; methods are
 chronological in file order, so each family is a method-by-method
 move list, not contiguous ranges. Spans are base lines.
