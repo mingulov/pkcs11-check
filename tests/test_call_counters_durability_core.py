@@ -46,6 +46,7 @@ from tests._durability_fakes import (
     _test_entry,
     _test_report,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
@@ -2687,7 +2688,7 @@ class TestTransientWriteRetry:
             raise OSError(errno.EPERM, "Operation not permitted")
 
         monkeypatch.setattr(os, "replace", _always_eperm)
-        monkeypatch.setattr(durability, "_replace_with_fallback", lambda *a: False, raising=False)
+        patch_durability(monkeypatch, "_replace_with_fallback", lambda *a: False)
         with pytest.raises(durability.CounterPersistenceError):
             durability.write_sidecar_atomic(tmp_path / "s.json", {"a": 1})
 

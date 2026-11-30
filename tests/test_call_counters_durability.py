@@ -45,6 +45,7 @@ from tests._durability_fakes import (
     _test_entry,
     _test_report,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
@@ -24004,8 +24005,8 @@ class _R44FlakyCloseFile:
         return getattr(self._fh, name)
 
 
-def _r44_flaky_close_open(monkeypatch: pytest.MonkeyPatch, child: Path, module: Any) -> None:
-    """Fail ``open(child, "a")`` closes in ``module``; every other open passes through."""
+def _r44_flaky_close_open(monkeypatch: pytest.MonkeyPatch, child: Path) -> None:
+    """Fail ``open(child, "a")`` closes family-wide; every other open passes through."""
     real_open = open
 
     def flaky_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
@@ -24014,7 +24015,7 @@ def _r44_flaky_close_open(monkeypatch: pytest.MonkeyPatch, child: Path, module: 
             return _R44FlakyCloseFile(fh)
         return fh
 
-    monkeypatch.setattr(module, "open", flaky_open, raising=False)
+    patch_durability(monkeypatch, "open", flaky_open)
 
 
 def test_r44_g6b_append_close_after_flush_reconciles(
@@ -24025,7 +24026,7 @@ def test_r44_g6b_append_close_after_flush_reconciles(
 
     child = tmp_path / "child.jsonl"
     records = [{"n": 1, "run_id": "R1"}, {"n": 2, "run_id": "R1"}]
-    _r44_flaky_close_open(monkeypatch, child, durability)
+    _r44_flaky_close_open(monkeypatch, child)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, records)
@@ -24050,7 +24051,7 @@ def test_r44_g6b_append_partial_holds_loudly(
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [first, second])
@@ -24084,7 +24085,7 @@ def test_r44_f3_torn_tail_holds_loudly(tmp_path: Path, monkeypatch: pytest.Monke
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [{"n": 2, "run_id": "R1"}])
@@ -24105,7 +24106,7 @@ def test_r44_f3_buried_torn_line_reads_clean(
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [{"n": 2, "run_id": "R1"}])
@@ -24191,7 +24192,7 @@ def test_r44_f3_partial_append_holds_other_producers(
             return fh
         return _FailMidWrite(fh)
 
-    monkeypatch.setattr(durability, "open", _fail_mid_append, raising=False)
+    patch_durability(monkeypatch, "open", _fail_mid_append)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=prior, status="passed", returncode=0)
@@ -24753,7 +24754,7 @@ def test_r44_g6b_collect_close_after_flush_consumes_once(
         in_progress=_counts_block(2, fn="C_Digest"),
     )
     prior = _r40_7_prior_empty(base, "prior.jsonl")
-    _r44_flaky_close_open(monkeypatch, prior, durability)
+    _r44_flaky_close_open(monkeypatch, prior)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         recs = durability.collect_unit(
@@ -25902,7 +25903,7 @@ def test_r44_f3r4_evolved_batch_holds_on_published_version(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -25911,7 +25912,7 @@ def test_r44_f3r4_evolved_batch_holds_on_published_version(
     sidecar = json.loads(Path(fix_a["sidecar"]).read_text(encoding="utf-8"))
     sidecar["in_progress"] = _counts_block(7, fn="C_Digest")
     Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
-    monkeypatch.setattr(durability, "open", real_open, raising=False)
+    patch_durability(monkeypatch, "open", real_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         records = durability.collect_unit(
@@ -25982,7 +25983,7 @@ def test_r44_f3r5_shadowed_exact_retry_holds(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -25992,7 +25993,7 @@ def test_r44_f3r5_shadowed_exact_retry_holds(
     Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
     sidecar_seven = Path(fix_a["sidecar"]).read_bytes()
     registry_seven = Path(fix_a["registry"]).read_bytes()
-    monkeypatch.setattr(durability, "open", real_open, raising=False)
+    patch_durability(monkeypatch, "open", real_open)
     # Collect the seven-call batch against a scratch child, then carry
     # its lines beside the stale one (and restore the consumed
     # evidence, simulating the merged/legacy co-occurrence).
@@ -26414,7 +26415,7 @@ def test_r44_f3r3_hold_all_retry_never_duplicates(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -26424,7 +26425,7 @@ def test_r44_f3r3_hold_all_retry_never_duplicates(
     lines_after_fail = child.read_bytes().splitlines()
     # Retry untouched: the partial landing holds again -- it neither
     # completes (order risk) nor duplicates.
-    monkeypatch.setattr(durability, "open", real_open, raising=False)
+    patch_durability(monkeypatch, "open", real_open)
     with warnings.catch_warnings(record=True) as seen2:
         warnings.simplefilter("always")
         retry_records = durability.collect_unit(
@@ -26537,7 +26538,7 @@ def test_r44_f3r3_voice_hold_all_names_quarantined_originals(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -26645,7 +26646,7 @@ def test_r44_f3r4_voice_hold_all_names_fallback_pair(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -26735,7 +26736,7 @@ def test_r44_f3r4_voice_hold_all_names_sidecar_tmp_pairs(
             return _FailSecondWrite(fh)
         return fh
 
-    monkeypatch.setattr(durability, "open", _fail_always, raising=False)
+    patch_durability(monkeypatch, "open", _fail_always)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -36581,7 +36582,7 @@ def _f3r2_fail_once_append_open(monkeypatch: pytest.MonkeyPatch, child: Path) ->
             raise OSError("simulated first-append failure")
         return real_open(file, mode, *args, **kwargs)
 
-    monkeypatch.setattr(durability, "open", _fail_once, raising=False)
+    patch_durability(monkeypatch, "open", _fail_once)
     return fired
 
 
@@ -36642,7 +36643,7 @@ def test_r44_f3r2_terminated_malformed_tail_reads_clean(
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [{"n": 2, "run_id": "R1"}])
@@ -36663,7 +36664,7 @@ def test_r44_f3r2_unterminated_complete_tail_holds(
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [{"n": 3, "run_id": "R1"}])
@@ -36696,7 +36697,7 @@ def test_r44_f3r2_undecodable_line_does_not_blind_reconcile(
     def _fail_open(*args: Any, **kwargs: Any) -> Any:
         raise OSError("simulated append failure")
 
-    monkeypatch.setattr(durability, "open", _fail_open, raising=False)
+    patch_durability(monkeypatch, "open", _fail_open)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         done = durability._append_collected(child, [first, second])
