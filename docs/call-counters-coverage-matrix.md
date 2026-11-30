@@ -9,7 +9,8 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 `structure` = `tests/test_call_counters_structure.py`, `contracts` =
 `tests/test_call_counters_contracts.py`, `results` =
 `tests/test_call_counters_results.py`, `durability` =
-`tests/test_call_counters_durability.py`, `child` =
+`tests/test_call_counters_durability.py`, `probe` =
+`tests/test_call_counters_durability_probe.py`, `child` =
 `tests/test_call_counters_child.py`, `unit` =
 `tests/test_call_counters.py`, `module` =
 `tests/test_call_counters_module.py`, `plugin` =
@@ -32,7 +33,7 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 | Provision traffic moves buckets with conserved totals | `provisioning::test_provision_secret_key_create_path_moves_to_provisioning` |
 | Nested `module_init` wins inside provisioning | `provisioning::test_open_or_reinit_retry_keeps_module_init_nested` |
 | Gates outside provision bodies stay window-attributed | `provisioning::test_capability_gate_outside_provision_stays_window_attributed` |
-| Orphan recovery folds under `test` (live bucket unknowable post-hoc) | `durability::TestProbeOrphanAdoption` family |
+| Orphan recovery folds under `test` (live bucket unknowable post-hoc) | `probe::TestProbeOrphanAdoption` family |
 | `preflight` bucket for census/recovery children only | `preflight` census/recovery tests |
 
 ## Record types
@@ -70,7 +71,7 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 | Zero-call session record is data | `extract::test_extract_zero_call_session_record_is_data` |
 | Loss-anchored decoys own-group; C2b retained as segments | `structure::TestC2bAssociationInterplay` family |
 | End-state conflicts surface `conflict`, never a silent pick | `durability::test_conflicting_terminals_become_conflict` |
-| Mark rule (newer/older/missing seq) with conflict + loss-only arms | `durability::test_newer_mark_is_conflict_without_partial`, `...::test_older_mark_folds_all_valid_and_excludes_stale`, `...::test_missing_seq_folds_snapshot_only_plus_conflict` |
+| Mark rule (newer/older/missing seq) with conflict + loss-only arms | `durability::test_newer_mark_is_conflict_without_partial`, `...::test_older_mark_folds_all_valid_and_excludes_stale`, `probe::test_missing_seq_folds_snapshot_only_plus_conflict` |
 
 ## Merge rules, gates, sort
 
@@ -101,7 +102,7 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 | Behavior | Pin |
 |---|---|
 | Registration precedes first call; torn registry reads as absent | `durability::test_torn_registry_reads_as_absent` |
-| Torn registry with sidecar adopts sidecar identity; without, zero-loss absent | `durability::test_torn_registry_with_sidecar_adopts_sidecar_identity`, `...::test_torn_registry_without_sidecar_is_zero_loss_absent` |
+| Torn registry with sidecar adopts sidecar identity; without, zero-loss absent | `probe::test_torn_registry_with_sidecar_adopts_sidecar_identity`, `probe::test_torn_registry_without_sidecar_is_zero_loss_absent` |
 | Fence terminates live writers; dead producers fence without signaling | `durability::test_fence_terminates_a_live_writer`, `...::test_dead_producer_fences_without_signaling` |
 | Eager registration before probe spawn; sealed fails before spawn | `durability::TestEagerProbeRegistration` (incl. `test_run_probe_strips_ambient_probe_context_when_disengaged`, H gap pin, mutation-checked) |
 | Runner exports F2 parent context | `durability::TestEagerProbeRegistration::test_run_probe_exports_parent_context` |
@@ -124,7 +125,7 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 | Pending marker blocks next entry; clears via flush/journal legs | `durability::test_pending_marker_blocks_next_entry_until_recovered`, `...::test_publish_clears_preexisting_marker_via_journal_leg` |
 | Surviving marker forces counter-specific incomplete | `durability::test_surviving_marker_forces_session_incomplete` |
 | Journal O_APPEND + remainder retry; close-after-complete is success | Area A journal tests in `durability` |
-| Torn journal tails benign; garbage middles fold partial + conflict | `durability::test_torn_journal_tail_is_benign`, `...::test_garbage_journal_middle_yields_partial_plus_conflict` |
+| Torn journal tails benign; garbage middles fold partial + conflict | `probe::test_torn_journal_tail_is_benign`, `probe::test_garbage_journal_middle_yields_partial_plus_conflict` |
 | K=1 cadence (window pin + immediate-flush behavior) | `durability::TestK1Cadence` (overhead measured ad-hoc per release; see the rc3 Area A overhead note) |
 
 ## Live proofs (suite-executed)
