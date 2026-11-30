@@ -439,7 +439,7 @@ def test_self_scan_guard_covers_split_files(
     for target in roots:
         shadow = tmp_path / target.name
         shadow.write_bytes(target.read_bytes() + plant)
-        scan = (shadow, *(root for root in roots if root != target))
+        scan = tuple(shadow if root == target else root for root in roots)
         monkeypatch.setattr(sys.modules[__name__], "_GUARD_SCAN_FILES", scan)
         try:
             test_mid_route_probe_plants_force_new_tick()
