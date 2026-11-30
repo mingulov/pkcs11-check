@@ -7,11 +7,17 @@ test module. Imported by the durability test files.
 
 from __future__ import annotations
 
+import ast
+import builtins
+import contextlib
+import importlib
 import json
 import subprocess
 import sys
+import types
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -442,3 +448,189 @@ def _probe_tmp_payload(
     if not finalized:
         payload["finalized"] = False
     return payload
+
+
+_DURABILITY_FACADE = "pkcs11_check.core._counters_durability"
+_DURABILITY_LEAF_PREFIX = "_durability_"
+
+
+class DurabilityFamily(NamedTuple):
+    """Family modules (dotted) + moved names, parsed off the facade file."""
+
+    facade: str
+    leaves: tuple[str, ...]
+    moved: frozenset[str]
+
+
+_FAMILY_CACHE: dict[tuple[str, int], DurabilityFamily] = {}
+
+
+def discover_durability_family(facade_path: Path | None = None) -> DurabilityFamily:
+    """Parse the facade file into (family modules, moved names).
+
+    Shared by the facade guard and ``patch_durability`` (ONE discovery
+    function: the guard and the helper can never disagree on what moved).
+    The moved-name set is the union of the facade's explicit
+    ``from ._durability_* import ...`` names (both spellings when aliased).
+    Fails CLOSED (ValueError) on any other leaf re-export spelling:
+    ``import *``, absolute from-imports, module-import re-exports, or a
+    module-level ``__getattr__``. Results cache by (path, mtime).
+    """
+    path = Path(str(durability.__file__)) if facade_path is None else Path(facade_path)
+    key = (str(path), path.stat().st_mtime_ns)
+    cached = _FAMILY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__getattr__":
+            raise ValueError(f"facade {path} defines module __getattr__: unhandled re-export")
+    moved: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[-1].startswith(_DURABILITY_LEAF_PREFIX):
+                    raise ValueError(
+                        f"facade {path} module-imports leaf {alias.name}: use relative from-import"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            last = module.split(".")[-1] if module else ""
+            if node.level and not module:
+                for alias in node.names:
+                    if alias.name.startswith(_DURABILITY_LEAF_PREFIX):
+                        raise ValueError(
+                            f"facade {path} module-imports leaf {alias.name}: "
+                            "use relative from-import"
+                        )
+            elif node.level and last.startswith(_DURABILITY_LEAF_PREFIX):
+                for alias in node.names:
+                    if alias.name == "*":
+                        raise ValueError(f"facade {path} star-imports leaf {module}")
+                    moved.setdefault(module, set()).update({alias.name, alias.asname} - {None})
+            elif not node.level and (
+                last.startswith(_DURABILITY_LEAF_PREFIX)
+                or any(a.name.startswith(_DURABILITY_LEAF_PREFIX) for a in node.names)
+            ):
+                raise ValueError(
+                    f"facade {path} absolute-imports leaf ({module}): use relative from-import"
+                )
+            elif node.level and any(a.name.startswith(_DURABILITY_LEAF_PREFIX) for a in node.names):
+                raise ValueError(
+                    f"facade {path} module-imports leaf via .{module}: use relative from-import"
+                )
+    leaves = tuple(sorted(f"pkcs11_check.core.{short}" for short in moved))
+    names = frozenset(name for group in moved.values() for name in group)
+    family = DurabilityFamily(facade=_DURABILITY_FACADE, leaves=leaves, moved=names)
+    _FAMILY_CACHE[key] = family
+    return family
+
+
+# Mutable module state (M0 state-owner map): each global keeps exactly ONE
+# owner binding; the helper asserts no copy exists (k5) instead of fanning out.
+_DURABILITY_STATE_GLOBALS = frozenset(
+    {
+        "_dir_cache",
+        "_BARRIER_LOCKS",
+        "_BARRIER_THREAD_META",
+        "_BARRIER_THREAD_GATES",
+        "_replace_fallback_warned",
+        "_STAGING_SNAPSHOT_SLOT",
+    }
+)
+
+_PATCH_MISSING = object()
+
+
+def _resolve_patch_targets(name: str) -> list[types.ModuleType]:
+    """Family modules to patch for ``name`` (helper targeting rules).
+
+    Original = the facade binding, else the owner's when the facade does
+    not bind it; patch every module whose binding ``is`` the original.
+    Unknown non-builtin names raise (raising=True preserved); unbound
+    builtin names shadow-inject into ALL family modules; state globals
+    patch the SINGLE owner binding and assert no copy exists.
+    """
+    family = discover_durability_family()
+    modules = [importlib.import_module(dotted) for dotted in (family.facade, *family.leaves)]
+    if name in _DURABILITY_STATE_GLOBALS:
+        binders = [module for module in modules if hasattr(module, name)]
+        assert len(binders) == 1, (
+            f"state global {name!r} bound in {len(binders)} family modules, want 1 (k5 copy-rebind)"
+        )
+        return binders
+    facade_module = modules[0]
+    if hasattr(facade_module, name):
+        original = getattr(facade_module, name)
+        return [m for m in modules if getattr(m, name, _PATCH_MISSING) is original]
+    bound: list[tuple[types.ModuleType, Any]] = []
+    for module in modules[1:]:
+        try:
+            bound.append((module, getattr(module, name)))
+        except AttributeError:
+            continue
+    if not bound:
+        if name in vars(builtins):
+            return modules
+        raise AttributeError(
+            f"cannot patch {name!r}: bound nowhere in the durability family "
+            f"{[family.facade, *family.leaves]}"
+        )
+    distinct: list[Any] = []
+    for _, value in bound:
+        if not any(value is seen for seen in distinct):
+            distinct.append(value)
+    if len(distinct) > 1:
+        raise ValueError(f"cannot patch {name!r}: distinct objects across owner modules")
+    return [module for module, _ in bound]
+
+
+def _durability_setattr(
+    monkeypatch: pytest.MonkeyPatch,
+    module: types.ModuleType,
+    name: str,
+    value: Any,
+    *,
+    raising: bool,
+) -> None:
+    """Single choke point for helper-applied patches (audit anchor)."""
+    monkeypatch.setattr(module, name, value, raising=raising)
+
+
+def patch_durability(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
+    """Patch ``name`` to ``value`` across the durability family.
+
+    Reproduces single-namespace patch semantics after the M2 split: every
+    family module whose binding ``is`` the original is patched, so no
+    caller keeps a stale copy. Unknown names raise; builtin shadows
+    inject everywhere; state globals assert single-ownership. Teardown
+    rides monkeypatch (undo removes injections that were absent before).
+    """
+    for module in _resolve_patch_targets(name):
+        _durability_setattr(monkeypatch, module, name, value, raising=hasattr(module, name))
+
+
+@contextlib.contextmanager
+def patch_durability_object(mod: types.ModuleType, name: str, new: Any) -> Iterator[Any]:
+    """Narrow ``mock.patch.object(mod, name, new)`` twin across the family.
+
+    Same 3-positional shape, same object set in every target module,
+    restores (or deletes injections) on exit even under exception, and
+    nests (inner exit restores the outer value). ``mod`` must be a family
+    module; targeting otherwise follows :func:`_resolve_patch_targets`.
+    """
+    family = discover_durability_family()
+    if getattr(mod, "__name__", None) not in (family.facade, *family.leaves):
+        raise TypeError(f"patch_durability_object target {mod!r} is not a durability family module")
+    targets = _resolve_patch_targets(name)
+    saved = [(target, getattr(target, name, _PATCH_MISSING)) for target in targets]
+    for target in targets:
+        setattr(target, name, new)
+    try:
+        yield new
+    finally:
+        for target, old in saved:
+            if old is _PATCH_MISSING:
+                delattr(target, name)
+            else:
+                setattr(target, name, old)
