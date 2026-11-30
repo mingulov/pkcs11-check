@@ -62,16 +62,18 @@ def test_helper_patches_every_is_holder(
     assert leaf.target is original
 
 
-def test_helper_skips_non_identical_binding(
+def test_helper_divergent_binding_raises(
     family: tuple[types.ModuleType, types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only is-identical holders are patched; same-name others are left."""
+    """A leaf binding a DIFFERENT object under the name fails LOUD (no silent skip)."""
     facade, leaf = family
     original = object()
     other = object()
     facade.target = original
     leaf.target = other  # same name, different object: NOT the original
-    fakes.patch_durability(monkeypatch, "target", object())
+    with pytest.raises(ValueError, match="different object"):
+        fakes.patch_durability(monkeypatch, "target", object())
+    assert facade.target is original
     assert leaf.target is other
 
 
@@ -139,6 +141,29 @@ def test_helper_shadow_prefers_real_binding(
     facade.id = original  # 'id' is a builtin, but really bound here
     fakes.patch_durability(monkeypatch, "id", object())
     assert not hasattr(leaf, "id")
+
+
+def test_helper_leaf_bound_builtin_patches_holders_only(
+    family: tuple[types.ModuleType, types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leaf really binding `open` wins over family-wide shadow injection.
+
+    The helper patches just the real holder; the facade (which resolves
+    the bare name to the builtin) is left alone — injecting there would
+    shadow the builtin for unrelated code, and injecting into the leaf
+    is already what the owner path does. See the decision comment in
+    ``_resolve_patch_targets``.
+    """
+    facade, leaf = family
+    original = object()
+    new = object()
+    leaf.open = original  # a real module-global named 'open' on the leaf only
+    fakes.patch_durability(monkeypatch, "open", new)
+    assert leaf.open is new
+    assert not hasattr(facade, "open")
+    monkeypatch.undo()
+    assert leaf.open is original
+    assert not hasattr(facade, "open")
 
 
 def test_helper_state_global_patches_single_owner(
@@ -250,6 +275,31 @@ def test_twin_rejects_nonfamily_module(
     with pytest.raises(TypeError):
         with fakes.patch_durability_object(outsider, "target", object()):
             pass  # pragma: no cover
+
+
+class _SetattrFailModule(types.ModuleType):
+    """A family module whose setattr of the patched name explodes mid-loop."""
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == "target":
+            raise RuntimeError("mid-loop failure")
+        super().__setattr__(name, value)
+
+
+def test_twin_mid_loop_failure_restores_earlier_targets(
+    family: tuple[types.ModuleType, types.ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing mid-loop target unwinds the already-patched facade (no leak)."""
+    facade, _leaf = family
+    failing = _SetattrFailModule(_LEAF)
+    monkeypatch.setitem(sys.modules, _LEAF, failing)
+    original = object()
+    facade.target = original
+    types.ModuleType.__setattr__(failing, "target", original)
+    with pytest.raises(RuntimeError, match="mid-loop failure"):
+        with fakes.patch_durability_object(facade, "target", object()):
+            pass  # pragma: no cover
+    assert facade.target is original
 
 
 def test_helper_distinct_owner_bindings_raise(
