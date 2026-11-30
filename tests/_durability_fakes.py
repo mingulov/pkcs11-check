@@ -1,9 +1,8 @@
 """Shared fakes and builders for the durability test split (v0.3.3 M1a).
 
-Every non-test module-level def shared by more than one durability
-test file lives here, moved verbatim from
-``test_call_counters_durability.py``, plus the module constants they
-close over. Imported by the durability test files.
+Fakes, builders, fixtures, and constants shared across durability
+test themes live here, moved verbatim from the original durability
+test module. Imported by the durability test files.
 """
 
 from __future__ import annotations

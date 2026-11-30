@@ -2826,8 +2826,6 @@ class TestSweepAndFence:
         assert tmp.exists(), "a refused rewrite is preserved, never re-read"
         assert sidecar.exists(), "the held rewrite pins its baseline"
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
-    # durability + sweep_holds; edit all copies together.
     def _loss_bind_info(self, **overrides: Any) -> dict[str, Any]:
         info: dict[str, Any] = {
             "path": "/x/t.tmp-a",
