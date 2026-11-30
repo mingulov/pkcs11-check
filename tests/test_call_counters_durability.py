@@ -404,11 +404,13 @@ def test_mid_route_probe_plants_force_new_tick() -> None:
     _assert_no_nested_probe_plants(_GUARD_SCAN_FILES)
 
 
-def test_self_scan_guard_covers_split_files(tmp_path: Path) -> None:
+def test_self_scan_guard_covers_split_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Meta-pin (M1a, generalized M1d): the guard scans every split file.
 
     For each guard scan root, plants a fake nested-plant violation at
-    the end of a temp shadow copy and requires the guard core to catch
+    the end of a temp shadow copy and requires the guard test to catch
     the plant there. Real split files are never mutated, so the pin is
     safe under parallel/xdist execution. A coverage assert requires
     the guard's scan roots to cover every durability split file on disk.
@@ -417,11 +419,14 @@ def test_self_scan_guard_covers_split_files(tmp_path: Path) -> None:
     # of its target (same basename) while the other roots scan at their
     # real paths (read-only). Nothing under tests/ is mutated, so a
     # concurrent guard run or xdist worker cannot observe a plant. Bytes
-    # I/O keeps the shadow exact on Windows (CRLF round-trip).
+    # I/O keeps the shadow exact on Windows (CRLF round-trip). The loop
+    # calls the guard test itself with the roots monkeypatched to the
+    # shadow tuple, so the guard's use of the roots is pinned too.
     family = {
         path.name for path in Path(__file__).parent.glob("test_call_counters_durability*.py")
     } | {"_durability_fakes.py"}
-    scanned = {path.name for path in _GUARD_SCAN_FILES}
+    roots = _GUARD_SCAN_FILES
+    scanned = {path.name for path in roots}
     assert scanned == family, (
         f"guard scan roots drifted: missing={sorted(family - scanned)} "
         f"extra={sorted(scanned - family)}"
@@ -431,12 +436,13 @@ def test_self_scan_guard_covers_split_files(tmp_path: Path) -> None:
         b"    def _planted_guard_probe_inner() -> None:\n"
         b"        _plant_probe_orphan(None)  # planted guard-test violation\n"
     )
-    for target in _GUARD_SCAN_FILES:
+    for target in roots:
         shadow = tmp_path / target.name
         shadow.write_bytes(target.read_bytes() + plant)
-        scan = (shadow, *(root for root in _GUARD_SCAN_FILES if root != target))
+        scan = (shadow, *(root for root in roots if root != target))
+        monkeypatch.setattr(sys.modules[__name__], "_GUARD_SCAN_FILES", scan)
         try:
-            _assert_no_nested_probe_plants(scan)
+            test_mid_route_probe_plants_force_new_tick()
         except AssertionError as error:
             assert "_planted_guard_probe_outer::_planted_guard_probe_inner" in str(error), (
                 f"{target.name}: guard failed without naming the plant: {error}"
