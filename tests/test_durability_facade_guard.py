@@ -15,17 +15,32 @@ Fails on:
   (ii)  any raising=False setattr on a family module (the F-E closer);
   (iii) string-target patches where X moved (facade or leaf path);
   (iv)  a family-module handle used outside the measured positions
-        (attribute base, setattr/delattr first arg, patch.object/multiple
-        target, twin first arg, getattr/hasattr argument): rebinding,
-        fixture-returns, walrus, Starred, containers, patch values, and
-        import/def shadowing all flag. Handles are plain aliases,
-        dotted chains spelling a family module (or core.<name>),
-        sys.modules["<member>"] (+ .get), and inline
-        import_module("<member>") calls.
+        (attribute base except __setattr__/__delattr__, setattr/delattr
+        first arg, patch.object/multiple target, twin first arg,
+        getattr/hasattr argument except a literal __dict__/__setattr__/
+        __delattr__ name): rebinding, fixture-returns, walrus, Starred,
+        containers, patch values, and import/def shadowing all flag.
+        Handles are plain aliases, dotted chains spelling a family
+        module (or core.<name>), sys.modules["<member>"] (+ .get), and
+        inline import_module("<member>") calls.
 
 alias.sub forms (durability.sys, ...) never flag: they patch a SHARED
 submodule object, split-safe by construction — except alias.__dict__,
 which IS the module namespace.
+
+Known limits (documented residuals; exotic, not worth pins):
+  - durability.<fn>.__globals__[...] / .__globals__.update(...) reaches
+    the leaf namespace through a from-imported function's globals.
+  - __import__("..._counters_durability", fromlist=[...]) binds a
+    handle the import collectors do not model.
+  - getattr(pkcs11_check.core, "_counters_durability") spells a handle
+    through a package-attribute read, not an import.
+  - sys.modules reached as an attribute of a renamed sys
+    (import sys as s) or a from-imported name (from sys import modules).
+  - Renamed-root chains (import pkcs11_check as p + p.core...).
+  - Star-imports from non-leaf facade modules (statically-unknown names).
+  - Tuple-unpack import bindings (a, b = import_module(...), ...).
+  - Dynamically-built import strings (import_module(prefix + name)).
 
 This file MUST NOT import ``_counters_durability`` (it would become a
 17th alias file and break the R6 inventory pin); plants are source
@@ -247,6 +262,10 @@ def _is_import_binding_target(node: ast.Name, par: ast.AST, family: fakes.Durabi
     return False
 
 
+#: getattr/hasattr name literals that hand back a namespace-write primitive.
+_DUNDER_WRITE_NAMES = frozenset({"__dict__", "__setattr__", "__delattr__"})
+
+
 def _call_pos_measured(
     call: ast.Call, node: ast.AST, aliases: dict[str, str], family: fakes.DurabilityFamily
 ) -> bool:
@@ -264,7 +283,20 @@ def _call_pos_measured(
         target = call.args[0] if call.args else kwargs.get("mod")
         return target is node
     if "." not in func and last in ("getattr", "hasattr"):
-        return bool(call.args) and call.args[0] is node
+        if not (bool(call.args) and call.args[0] is node):
+            return False
+        # A literal dunder name returns an opaque write primitive (the store
+        # logic cannot see through getattr), so the handle escapes (iv).
+        # hasattr is uniform (fail closed on a bizarre read); other names
+        # and dynamic names stay blessed reads.
+        name_arg = call.args[1] if len(call.args) > 1 else kwargs.get("name")
+        if (
+            isinstance(name_arg, ast.Constant)
+            and isinstance(name_arg.value, str)
+            and name_arg.value in _DUNDER_WRITE_NAMES
+        ):
+            return False
+        return True
     return False
 
 
@@ -277,6 +309,13 @@ def _escape_allowed(
 ) -> bool:
     """Whether a handle occurrence sits in a measured (blessed) position."""
     if isinstance(par, ast.Attribute) and par.value is node:
+        # __setattr__/__delattr__ on a handle is a dunder write entry: flag
+        # the ACCESS (iv), which also closes the bare-alias (f = h.__setattr__)
+        # shape that call-routing would miss. Stricter than setattr on unmoved
+        # names by design (dunder-direct writes are pathological in tests).
+        # __dict__ stays measured: it IS tracked, with moved-gated stores.
+        if par.attr in ("__setattr__", "__delattr__"):
+            return False
         return True
     if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
         return _is_import_binding_target(node, par, family)
@@ -1013,6 +1052,42 @@ def test_part_iv_flags_dotted_builtin_named_callee(tmp_path: Path) -> None:
     assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
 
 
+_DUNDER_GETATTR_STMTS = {
+    "getattr-dict-subscript": 'getattr({mod}, "__dict__")["' + _SYNTH_NAME + '"] = 1',
+    "getattr-setattr-call": 'getattr({mod}, "__setattr__")("' + _SYNTH_NAME + '", 1)',
+    "getattr-delattr-call": 'getattr({mod}, "__delattr__")("' + _SYNTH_NAME + '")',
+    "hasattr-dict": 'hasattr({mod}, "__dict__")',
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DUNDER_GETATTR_STMTS))
+@pytest.mark.parametrize("alias_style", ("top", "top_mod"))
+def test_part_iv_flags_getattr_dunder_names(tmp_path: Path, form: str, alias_style: str) -> None:
+    """A literal dunder write-name hands back an opaque primitive (iv)."""
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _DUNDER_GETATTR_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
+_DUNDER_ATTR_STMTS = {
+    "setattr-call": '{mod}.__setattr__("' + _SYNTH_NAME + '", 1)',
+    "delattr-call": '{mod}.__delattr__("' + _SYNTH_NAME + '")',
+    "setattr-bare": "f = {mod}.__setattr__",
+    "delattr-bare": "f = {mod}.__delattr__",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DUNDER_ATTR_STMTS))
+@pytest.mark.parametrize("alias_style", ("top", "top_mod"))
+def test_part_iv_flags_dunder_attr_access(tmp_path: Path, form: str, alias_style: str) -> None:
+    """__setattr__/__delattr__ accessed on a handle flags (calls and bare alias)."""
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _DUNDER_ATTR_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
 # ---------------------------------------------------------------------------
 # Root pin, end-to-end plant, derivation equality, real-tree scan
 # ---------------------------------------------------------------------------
@@ -1418,6 +1493,12 @@ def test_inline_import_binding_statement_passes(tmp_path: Path, annotated: bool)
 
 _PASS_SOURCES = {
     "hasattr": ("hasattr({mod}, 'x')", False),
+    "getattr-file": ('getattr({mod}, "__file__")', False),
+    "getattr-name": ('getattr({mod}, "__name__")', False),
+    "getattr-dynamic": ("getattr({mod}, NAME)", False),
+    "hasattr-dynamic": ("hasattr({mod}, NAME)", False),
+    "attr-read": ("x = {mod}.open", False),
+    "dunder-file-read": ("x = {mod}.__file__", False),
     "delattr-unmoved": ("delattr({mod}, 'unmoved')", True),
     "multiple-unmoved": ("mock.patch.multiple({mod}, unmoved=1)", True),
     "dict-read": ("x = {mod}.__dict__['whatever']", True),
