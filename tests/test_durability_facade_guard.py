@@ -257,7 +257,8 @@ def _scan_tree(rel: str, tree: ast.Module, family: fakes.DurabilityFamily) -> li
                     hit = _string_violation(rel, node.lineno, target.value, None, family)
                     if hit is not None:
                         out.append(hit)
-            if not _is_patch_callee(func) and last not in _BUILTINS and last != _TWIN_NAME:
+            builtin_read = "." not in func and last in _BUILTINS
+            if not _is_patch_callee(func) and not builtin_read and last != _TWIN_NAME:
                 call_args = list(args) + [k.value for k in node.keywords]
                 if any(isinstance(a, ast.Name) and a.id in aliases for a in call_args):
                     out.append(
@@ -518,6 +519,7 @@ def test_discovery_ignores_non_leaf_imports(tmp_path: Path) -> None:
     "source",
     [
         "from ._durability_a import *\n",
+        "from .x import *\n",
         "from pkcs11_check.core._durability_a import alpha\n",
         "from pkcs11_check.core import _durability_a\n",
         "from . import _durability_a\n",
@@ -688,6 +690,12 @@ def test_reads_pass(tmp_path: Path) -> None:
     source = _plant("top", 'getattr({mod}, "_zz_planted")')
     found = _scan_snippet(tmp_path, source, facade_source=_SYNTH_FACADE)
     assert found == []
+
+
+def test_part_iv_flags_dotted_builtin_named_callee(tmp_path: Path) -> None:
+    """obj.getattr(alias) is NOT a builtin read: dotted names flag (iv)."""
+    found = _scan_snippet(tmp_path, _plant("top", "obj.getattr({mod})"))
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
 
 
 # ---------------------------------------------------------------------------
