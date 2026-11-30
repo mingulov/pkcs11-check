@@ -49,7 +49,7 @@ from tests._durability_fakes import (
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
 
-# NOTE (M1a split): the `X as X` fixture imports above are deliberate
+# NOTE: the `X as X` fixture imports above are deliberate
 # re-exports — `engaged`/`disengaged` must be module-level names so pytest
 # injects them into the test params below. (isort keeps as-imports split.)
 
@@ -396,10 +396,9 @@ def test_mid_route_probe_plants_force_new_tick() -> None:
     the mid-pass exclusion test asserts the planted file stays out
     until the next pass, which forcing would break. Limit: only
     direct calls are detected; a nested mock planting through a
-    module-level wrapper would not be flagged. Since the M1a-M1d splits
-    the suite spans eight files, so the guard scans all of them
-    (``_GUARD_SCAN_FILES``: this file, probe, core, four sweep
-    sub-files, fakes).
+    module-level wrapper would not be flagged. The suite spans eight
+    files, so the guard scans all of them (``_GUARD_SCAN_FILES``:
+    this file, probe, core, four sweep sub-files, fakes).
     """
     _assert_no_nested_probe_plants(_GUARD_SCAN_FILES)
 
@@ -407,7 +406,7 @@ def test_mid_route_probe_plants_force_new_tick() -> None:
 def test_self_scan_guard_covers_split_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Meta-pin (M1a, generalized M1d): the guard scans every split file.
+    """Meta-pin: the guard scans every split file.
 
     For each guard scan root, plants a fake nested-plant violation at
     the end of a temp shadow copy and requires the guard test to catch
@@ -415,7 +414,7 @@ def test_self_scan_guard_covers_split_files(
     safe under parallel/xdist execution. A coverage assert requires
     the guard's scan roots to cover every durability split file on disk.
     """
-    # NOTE (M1d): shadow-tree mechanism - each plant lands in a tmp copy
+    # NOTE: shadow-tree mechanism - each plant lands in a tmp copy
     # of its target (same basename) while the other roots scan at their
     # real paths (read-only). Nothing under tests/ is mutated, so a
     # concurrent guard run or xdist worker cannot observe a plant. Bytes
@@ -1551,7 +1550,7 @@ class TestSweepAndFence:
         assert not staging.exists()
         assert not any("re-collect as fresh" in str(w.message) for w in seen3)
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_identity; edit all copies together.
     def _plant_held_cleanup_pass(self, engaged: Path, tmp_path: Path) -> tuple[Any, Any, Any]:
         """Pass 1 of the R28-3 dances: committed silence + held parents."""
@@ -4183,7 +4182,7 @@ class TestSweepAndFence:
         assert tmp.exists()
         assert Path(planted["registry"]).exists()
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_identity; edit all copies together.
     def _plant_unflushed_spawn(self, engaged: Path, planted: dict[str, Any], proc: Any) -> None:
         """Add a live unflushed spawn record to a planted sidecar (#88R22-4)."""
@@ -4500,7 +4499,7 @@ class TestSweepAndFence:
         assert full.exists()
         assert Path(planted["registry"]).exists()
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_verdicts + sweep_identity + sweep_holds; edit all copies together.
     def _plant_spawn_file(
         self,
@@ -5434,7 +5433,7 @@ class TestSweepAndFence:
         for records in plan["cache_records"].values():
             assert all(rec.get("total_calls", 0) != 7 for rec in records)
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_holds; edit all copies together.
     def _plant_parentless_loss_tmp(
         self,

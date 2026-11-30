@@ -1,4 +1,4 @@
-"""Shared fakes and builders for the durability test split (v0.3.3 M1a).
+"""Shared fakes and builders for the durability test family.
 
 Fakes, builders, fixtures, and constants shared across durability
 test themes live here, moved verbatim from the original durability

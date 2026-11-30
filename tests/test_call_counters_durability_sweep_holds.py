@@ -1,6 +1,6 @@
-"""Durability sweep theme, SF-E hold-loss-cross (v0.3.3 M1d).
+"""Durability hold-loss-cross theme: marker holds + loss binders + cross routes.
 
-Split verbatim from ``test_call_counters_durability.py``: the SF-E
+Split verbatim from ``test_call_counters_durability.py``: the hold-loss-cross
 methods of ``TestSweepAndFence`` in source order. Sweep-only helpers
 stay in the big file (imported); shared planters are duplicated
 byte-identical per needing file (see NOTE).
@@ -42,16 +42,16 @@ from tests.test_call_counters_durability import (
     _require_dead_producer,
 )
 
-# NOTE (M1d split): the `X as X` fixture import above is a deliberate
+# NOTE: the `X as X` fixture import above is a deliberate
 # re-export - `engaged` must be a module-level name so pytest injects it
 # into the test params below. (isort keeps as-imports split.)
-# NOTE (M1d sweep split): sweep-only helpers live in the big file (they
+# NOTE: sweep-only helpers live in the big file (they
 # serve staying sweep tops/classes too), hence the import above; fakes
 # holds cross-theme names only.
 
 
 # --------------------------------------------------------------------------
-# SF-E hold-loss-cross: marker holds + loss binders + cross routes
+# Marker holds + loss binders + cross routes
 # --------------------------------------------------------------------------
 
 
@@ -2400,7 +2400,7 @@ class TestSweepAndFence:
         assert len(lost) == 1
         assert lost[0]["end_state"] == "conflict"
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_verdicts + sweep_identity + sweep_holds; edit all copies together.
     def _plant_spawn_file(
         self,
@@ -2532,7 +2532,7 @@ class TestSweepAndFence:
                 proc.terminate()
                 proc.wait(timeout=30)
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_holds; edit all copies together.
     def _plant_parentless_loss_tmp(
         self,

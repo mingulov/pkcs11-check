@@ -1,6 +1,6 @@
-"""Durability sweep theme, SF-A sweep-verdicts (v0.3.3 M1d).
+"""Durability sweep-verdicts theme: sweep/fence verdicts on debris and evidence.
 
-Split verbatim from ``test_call_counters_durability.py``: the SF-A
+Split verbatim from ``test_call_counters_durability.py``: the sweep-verdict
 methods of ``TestSweepAndFence`` in source order. Sweep-only helpers
 stay in the big file (imported); shared planters are duplicated
 byte-identical per needing file (see NOTE).
@@ -42,16 +42,16 @@ from tests.test_call_counters_durability import (
     _tmp_payload,
 )
 
-# NOTE (M1d split): the `X as X` fixture import above is a deliberate
+# NOTE: the `X as X` fixture import above is a deliberate
 # re-export - `engaged` must be a module-level name so pytest injects it
 # into the test params below. (isort keeps as-imports split.)
-# NOTE (M1d sweep split): sweep-only helpers live in the big file (they
+# NOTE: sweep-only helpers live in the big file (they
 # serve staying sweep tops/classes too), hence the import above; fakes
 # holds cross-theme names only.
 
 
 # --------------------------------------------------------------------------
-# SF-A sweep-verdicts: sweep/fence verdicts on debris and evidence
+# Sweep/fence verdicts on debris and evidence
 # --------------------------------------------------------------------------
 
 
@@ -1340,7 +1340,7 @@ class TestSweepAndFence:
         assert probe.exists(), "evolution holds the whole set"
         assert tmp.exists()
 
-    # NOTE (M1d sweep split): shared planter, duplicated byte-identical in
+    # NOTE: shared planter, duplicated byte-identical in
     # durability + sweep_verdicts + sweep_identity + sweep_holds; edit all copies together.
     def _plant_spawn_file(
         self,

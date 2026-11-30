@@ -1,4 +1,4 @@
-"""Durability probe theme (v0.3.3 M1a/M1c): orphan adoption, channel,
+"""Durability probe theme: orphan adoption, channel,
 collection, consumed-marker, flush-commit, eager registration + tops.
 
 Split verbatim from ``test_call_counters_durability.py``: probe lifecycle
@@ -48,7 +48,7 @@ from tests._durability_fakes import (
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
 
-# NOTE (M1a split): the `X as X` fixture imports above are deliberate
+# NOTE: the `X as X` fixture imports above are deliberate
 # re-exports — they must be module-level names so pytest injects them
 # into the test params below. (isort keeps as-imports split.)
 

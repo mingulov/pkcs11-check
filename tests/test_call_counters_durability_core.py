@@ -1,4 +1,4 @@
-"""Durability core theme (v0.3.3 M1b): unit-level durability mechanics.
+"""Durability core theme: unit-level durability mechanics.
 
 Split verbatim from ``test_call_counters_durability.py``: registration,
 flush, journal, loss-ledger, mark-rule, extraction, K-cadence,
@@ -50,7 +50,7 @@ from tests._durability_fakes import (
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
 
-# NOTE (M1b split): the `X as X` fixture imports above are deliberate
+# NOTE: the `X as X` fixture imports above are deliberate
 # re-exports — `engaged`/`disengaged` must be module-level names so pytest
 # injects them into the test params below. (isort keeps as-imports split.)
 
