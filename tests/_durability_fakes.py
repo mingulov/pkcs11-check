@@ -1,9 +1,9 @@
 """Shared fakes and builders for the durability test split (v0.3.3 M1a).
 
-Every non-test module-level def of ``test_call_counters_durability.py``
-referenced from more than one M1 theme lives here, moved verbatim, plus
-the module constants they close over. Imported by the durability test
-files; see ``docs/v033-m1-theme-map.md`` for the theme assignment.
+Every non-test module-level def shared by more than one durability
+test file lives here, moved verbatim from
+``test_call_counters_durability.py``, plus the module constants they
+close over. Imported by the durability test files.
 """
 
 from __future__ import annotations
