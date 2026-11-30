@@ -818,11 +818,18 @@ def _bare_from_import_delenv_sites(
 
 
 def test_real_facade_vacuous() -> None:
-    """M2-0: no leaves exist, so parts (i)/(iii) are vacuous by construction."""
+    """Real-facade tree-state pin (name frozen: renames break collect-identity).
+
+    M2-0: no leaves existed (parts i/iii vacuous). M2a: exactly the unit-c
+    leaf exists; M2b-d extend the leaves tuple again the same way.
+    """
     family = fakes.discover_durability_family(FACADE_PATH)
     assert family.facade == "pkcs11_check.core._counters_durability"
-    assert family.leaves == ()
-    assert family.moved == frozenset()
+    assert family.leaves == ("pkcs11_check.core._durability_io",)
+    assert len(family.moved) == 140
+    assert "durability_dir" in family.moved
+    assert "_dir_cache" not in family.moved
+    assert "_replace_fallback_warned" not in family.moved
 
 
 def test_discovery_caches_per_path(tmp_path: Path) -> None:

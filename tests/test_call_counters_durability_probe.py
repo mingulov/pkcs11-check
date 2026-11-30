@@ -44,6 +44,7 @@ from tests._durability_fakes import (
     _test_entry,
     _test_report,
     _write_jsonl,
+    patch_durability,
 )
 from tests._durability_fakes import disengaged as disengaged
 from tests._durability_fakes import engaged as engaged
@@ -2669,7 +2670,7 @@ class TestProbeOrphanAdoption:
                 return None, None
             return real_digested(path)
 
-        monkeypatch.setattr(durability, "_read_registry_file_digested", _flaky_once)
+        patch_durability(monkeypatch, "_read_registry_file_digested", _flaky_once)
         records = durability.collect_unit(
             engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-9
         )
@@ -2798,7 +2799,7 @@ class TestProbeOrphanAdoption:
                 return None
             return real_read_lines(path)
 
-        monkeypatch.setattr(durability, "_read_jsonl_lines", _flaky_read_lines)
+        patch_durability(monkeypatch, "_read_jsonl_lines", _flaky_read_lines)
         with pytest.warns(UserWarning, match="cannot read"):
             records = durability.collect_unit(
                 engaged, unit="a.py", child_jsonl=child, status="crashed", returncode=-9
