@@ -11,7 +11,12 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 `tests/test_call_counters_results.py`, `durability` =
 `tests/test_call_counters_durability.py`, `probe` =
 `tests/test_call_counters_durability_probe.py`, `core` =
-`tests/test_call_counters_durability_core.py`, `child` =
+`tests/test_call_counters_durability_core.py`, `sweep_verdicts` =
+`tests/test_call_counters_durability_sweep_verdicts.py`, `sweep_identity` =
+`tests/test_call_counters_durability_sweep_identity.py`, `sweep_faults` =
+`tests/test_call_counters_durability_sweep_faults.py`, `sweep_holds` =
+`tests/test_call_counters_durability_sweep_holds.py`, `flush_k` =
+`tests/test_call_counters_flush_k.py`, `child` =
 `tests/test_call_counters_child.py`, `unit` =
 `tests/test_call_counters.py`, `module` =
 `tests/test_call_counters_module.py`, `plugin` =
@@ -104,7 +109,7 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 |---|---|
 | Registration precedes first call; torn registry reads as absent | `core::test_torn_registry_reads_as_absent` |
 | Torn registry with sidecar adopts sidecar identity; without, zero-loss absent | `probe::test_torn_registry_with_sidecar_adopts_sidecar_identity`, `probe::test_torn_registry_without_sidecar_is_zero_loss_absent` |
-| Fence terminates live writers; dead producers fence without signaling | `durability::test_fence_terminates_a_live_writer`, `...::test_dead_producer_fences_without_signaling` |
+| Fence terminates live writers; dead producers fence without signaling | `sweep_verdicts::test_fence_terminates_a_live_writer`, `sweep_identity::test_dead_producer_fences_without_signaling` |
 | Eager registration before probe spawn; sealed fails before spawn | `probe::TestEagerProbeRegistration` (incl. `test_run_probe_strips_ambient_probe_context_when_disengaged`, H gap pin, mutation-checked) |
 | Runner exports F2 parent context | `probe::TestEagerProbeRegistration::test_run_probe_exports_parent_context` |
 | Content-exact reunion heals prefix collisions | `core::TestContentExactReunion::test_ambiguity_healed_by_content_match` |
@@ -147,9 +152,9 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
   live against SoftHSM pre/post (295 = 295 with the split shifted;
   evidence in the Area E commit message). No committed live-provider
   test exists; the meta-suite uses fakes and fixtures.
-- Overhead follows K: `TestK1Cadence::test_flush_window_is_one` locks
-  the cadence; wall-clock overhead is measured ad-hoc per release with
-  a stop-and-adjudicate rule (rc3 Area A note).
+- Overhead follows K: `flush_k::test_default_k_is_one` locks the
+  default cadence; wall-clock overhead is measured ad-hoc per release
+  with a stop-and-adjudicate rule (rc3 Area A note).
 - Known residual (pre-existing, legacy-only): a legacy (pre-0.3.0,
   identity-less) orphan under an 8-char prefix collision retains
   loudly while its producer's anchors consume, so a staggered later
