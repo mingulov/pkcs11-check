@@ -1174,7 +1174,7 @@ class TestSweepAndFence:
                     return None
                 return real_birth(pid)
 
-            monkeypatch.setattr(durability, "birth_token_for_pid", _faulty_birth)
+            patch_durability(monkeypatch, "birth_token_for_pid", _faulty_birth)
             with pytest.warns(UserWarning, match="unverifiable|unresolved"):
                 plan1 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
             assert plan1["barrier_ok"] is True

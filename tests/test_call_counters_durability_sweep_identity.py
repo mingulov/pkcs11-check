@@ -798,7 +798,7 @@ class TestSweepAndFence:
     ) -> None:
         """#88R31-WIN1: without pidfd, a dead pid proves death (birth unreadable)."""
         patch_durability(monkeypatch, "_pinning_backend", lambda: None)
-        monkeypatch.setattr(durability, "birth_token_for_pid", lambda pid: None)
+        patch_durability(monkeypatch, "birth_token_for_pid", lambda pid: None)
         pid, _ = _dead_pid_with_birth()
         assert durability._incarnation_alive(pid, 424243) is False
         assert durability._incarnation_alive(os.getpid(), 424243) is True
@@ -808,7 +808,7 @@ class TestSweepAndFence:
     ) -> None:
         """#88R31-WIN1: existence short-circuits before the birth compare."""
         patch_durability(monkeypatch, "_pinning_backend", lambda: None)
-        monkeypatch.setattr(durability, "birth_token_for_pid", lambda pid: 424243)
+        patch_durability(monkeypatch, "birth_token_for_pid", lambda pid: 424243)
         pid, _ = _dead_pid_with_birth()
         assert durability._incarnation_alive(pid, 424243) is False
 
@@ -2644,7 +2644,7 @@ class TestSweepAndFence:
                 signaled.append("signaled")
                 raise AssertionError("must not signal a recycled pid")
 
-            monkeypatch.setattr(durability, "_terminate_verified", _spy)
+            patch_durability(monkeypatch, "_terminate_verified", _spy)
             assert durability.fence_producer(registry) == "fenced"
             assert signaled == []
             assert proc.poll() is None, "the live unrelated process survived"
@@ -2671,7 +2671,7 @@ class TestSweepAndFence:
             )
             registry = durability.read_registry_file(planted["registry"])
             assert registry is not None
-            monkeypatch.setattr(durability, "birth_token_for_pid", lambda _pid: None)
+            patch_durability(monkeypatch, "birth_token_for_pid", lambda _pid: None)
             assert durability.verify_producer(registry) == "unknown"
             signaled: list[str] = []
 
@@ -2679,7 +2679,7 @@ class TestSweepAndFence:
                 signaled.append("signaled")
                 raise AssertionError("must not signal an unverified producer")
 
-            monkeypatch.setattr(durability, "_terminate_verified", _spy)
+            patch_durability(monkeypatch, "_terminate_verified", _spy)
             with pytest.warns(UserWarning, match="unresolved"):
                 assert durability.fence_producer(registry) == "unresolved"
             assert signaled == []
@@ -2705,7 +2705,7 @@ class TestSweepAndFence:
             signaled.append("signaled")
             raise AssertionError("must not signal a dead producer")
 
-        monkeypatch.setattr(durability, "_terminate_verified", _spy)
+        patch_durability(monkeypatch, "_terminate_verified", _spy)
         assert durability.fence_producer(registry) == "fenced"
         assert signaled == []
 

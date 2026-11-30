@@ -2823,7 +2823,7 @@ class TestSweepAndFence:
                 return real_birth(target)
 
             monkeypatch.setattr(os, "kill", _eio)
-            monkeypatch.setattr(durability, "birth_token_for_pid", _no_birth)
+            patch_durability(monkeypatch, "birth_token_for_pid", _no_birth)
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
             assert plan["barrier_ok"] is True
             assert _UUID_A in plan["unresolved"], (
@@ -4620,7 +4620,7 @@ class TestSweepAndFence:
         assert plan1["barrier_ok"] is True
         assert str(slot) in plan1["cleanup_held"]
         monkeypatch.setattr(Path, "unlink", real_unlink)
-        monkeypatch.setattr(durability, "_incarnation_alive", lambda *a: True)
+        patch_durability(monkeypatch, "_incarnation_alive", lambda *a: True)
         with pytest.warns(UserWarning, match="live writer"):
             plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert plan2["barrier_ok"] is True
@@ -4973,7 +4973,7 @@ class TestSweepAndFence:
         # (simulating a birthless pid recycle the pass-1 absorb could
         # not see): adoption must retain, not reap.
         monkeypatch.setattr(Path, "unlink", real_unlink)
-        monkeypatch.setattr(durability, "_incarnation_alive", lambda *a: True)
+        patch_durability(monkeypatch, "_incarnation_alive", lambda *a: True)
         with pytest.warns(UserWarning, match="live writer"):
             plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert plan2["barrier_ok"] is True
@@ -8137,7 +8137,7 @@ def test_torn_sidecar_live_pid_skips(tmp_path: Path, monkeypatch: pytest.MonkeyP
         Path(planted["sidecar"]).write_text(json.dumps(sidecar_data), encoding="utf-8")
         # #88R3F5: even with birth unreadable (blind collector), a live
         # pid retains -- presence alone never proves death.
-        monkeypatch.setattr(durability, "birth_token_for_pid", lambda _pid: None)
+        patch_durability(monkeypatch, "birth_token_for_pid", lambda _pid: None)
         records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
         assert Path(planted["sidecar"]).exists()
@@ -8750,7 +8750,7 @@ def test_covered_ambiguous_live_writer_defers(
         uuid_a, _, marker, tmp = _plant_covered_collision(
             tmp_path, writer_pid=proc.pid, writer_birth=birth
         )
-        monkeypatch.setattr(durability, "_terminate_verified", lambda *a: False)
+        patch_durability(monkeypatch, "_terminate_verified", lambda *a: False)
         with pytest.warns(UserWarning, match="deferred"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
@@ -8905,7 +8905,7 @@ def test_fence_race_replacement_defers(tmp_path: Path, monkeypatch: pytest.Monke
             orphan.write_text(json.dumps(payload), encoding="utf-8")
             return real_terminate(pid, birth, timeout)
 
-        monkeypatch.setattr(durability, "_terminate_verified", _racing_fence)
+        patch_durability(monkeypatch, "_terminate_verified", _racing_fence)
         with pytest.warns(UserWarning, match="deferred"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
@@ -9560,7 +9560,7 @@ def test_snapshot_compare_is_type_strict(tmp_path: Path, monkeypatch: pytest.Mon
             orphan.write_text(json.dumps(payload), encoding="utf-8")
             return real_terminate(pid, birth, timeout)
 
-        monkeypatch.setattr(durability, "_terminate_verified", _racing_fence)
+        patch_durability(monkeypatch, "_terminate_verified", _racing_fence)
         with pytest.warns(UserWarning, match="deferred"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
@@ -9636,7 +9636,7 @@ def test_gone_baseline_with_tmp_warns_and_proceeds(
             orphan.unlink()
             return real_terminate(pid, birth, timeout)
 
-        monkeypatch.setattr(durability, "_terminate_verified", _vanishing_fence)
+        patch_durability(monkeypatch, "_terminate_verified", _vanishing_fence)
         with pytest.warns(UserWarning, match="vanished"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         partials = [rec for rec in records if rec["$report_type"] == "CallCountersPartial"]
@@ -11188,7 +11188,7 @@ def test_unfenceable_probe_defers_whole_producer(
             pid=proc.pid,
             birth=birth,
         )
-        monkeypatch.setattr(durability, "_terminate_verified", lambda *a: False)
+        patch_durability(monkeypatch, "_terminate_verified", lambda *a: False)
         with pytest.warns(UserWarning, match="deferred"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
@@ -11225,7 +11225,7 @@ def test_deferred_probe_collects_after_child_exit(
         def _fence_like_reality(pid: int, birth: int, timeout: float) -> bool:
             return proc.poll() is not None
 
-        monkeypatch.setattr(durability, "_terminate_verified", _fence_like_reality)
+        patch_durability(monkeypatch, "_terminate_verified", _fence_like_reality)
         with pytest.warns(UserWarning, match="deferred"):
             first = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert first == []
@@ -11271,7 +11271,7 @@ def test_live_writer_without_birth_defers(tmp_path: Path, monkeypatch: pytest.Mo
             signaled.append((pid, birth))
             return real_terminate(pid, birth, timeout)
 
-        monkeypatch.setattr(durability, "_terminate_verified", _spy)
+        patch_durability(monkeypatch, "_terminate_verified", _spy)
         with pytest.warns(UserWarning, match="deferred"):
             records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         assert records == []
@@ -11356,7 +11356,7 @@ def test_foreign_probe_never_fenced(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             fenced.append(pid)
             return True
 
-        monkeypatch.setattr(durability, "_terminate_verified", _spy)
+        patch_durability(monkeypatch, "_terminate_verified", _spy)
         records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
         partials = [rec for rec in records if rec["$report_type"] == "CallCountersPartial"]
         assert len(partials) == 1
@@ -11388,7 +11388,7 @@ def test_deferred_unit_joins_skipped_units(tmp_path: Path, monkeypatch: pytest.M
             pid=proc.pid,
             birth=birth,
         )
-        monkeypatch.setattr(durability, "_terminate_verified", lambda *a: False)
+        patch_durability(monkeypatch, "_terminate_verified", lambda *a: False)
         with pytest.warns(UserWarning, match="deferred"):
             plan = durability.prepare_resume(tmp_path, prior_merged_jsonl=None)
         assert plan["unresolved"] == [_UUID_A]
@@ -11581,7 +11581,7 @@ def test_deferred_live_writer_message(tmp_path: Path, monkeypatch: pytest.Monkey
             pid=proc.pid,
             birth=birth,
         )
-        monkeypatch.setattr(durability, "_terminate_verified", lambda *a: False)
+        patch_durability(monkeypatch, "_terminate_verified", lambda *a: False)
         with pytest.warns(UserWarning, match="deferred"):
             plan = durability.prepare_resume(tmp_path, prior_merged_jsonl=None)
         assert plan["skipped_units"] == ["a.py"]
@@ -11646,7 +11646,7 @@ def test_committed_path_never_fences_live_probe(
             signaled.append((pid, birth))
             return real_terminate(pid, birth, timeout)
 
-        monkeypatch.setattr(durability, "_terminate_verified", _spy)
+        patch_durability(monkeypatch, "_terminate_verified", _spy)
         child = _write_jsonl(
             tmp_path / "child.jsonl",
             [
@@ -32838,7 +32838,7 @@ def test_r43_h5b_reconcile_undecided_names_launch_proof(
         calls += 1
         return calls <= 2
 
-    monkeypatch.setattr(durability, "_spawn_births_agree", _flap_once)
+    patch_durability(monkeypatch, "_spawn_births_agree", _flap_once)
     records, texts = _h5b_collect_texts(engaged, tmp_path, pid)
     assert calls == 3, "scan + marker turn agree, finalization flips"
     assert records == []
