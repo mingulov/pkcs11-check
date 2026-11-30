@@ -496,6 +496,8 @@ def discover_durability_family(facade_path: Path | None = None) -> DurabilityFam
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             last = module.split(".")[-1] if module else ""
+            if any(a.name == "*" for a in node.names):
+                raise ValueError(f"facade {path} star-imports {module or '.'}: unhandled re-export")
             if node.level and not module:
                 for alias in node.names:
                     if alias.name.startswith(_DURABILITY_LEAF_PREFIX):
@@ -555,9 +557,11 @@ def _resolve_patch_targets(name: str) -> list[types.ModuleType]:
     modules = [importlib.import_module(dotted) for dotted in (family.facade, *family.leaves)]
     if name in _DURABILITY_STATE_GLOBALS:
         binders = [module for module in modules if hasattr(module, name)]
-        assert len(binders) == 1, (
-            f"state global {name!r} bound in {len(binders)} family modules, want 1 (k5 copy-rebind)"
-        )
+        if len(binders) != 1:
+            raise AssertionError(
+                f"state global {name!r} bound in {len(binders)} family modules,"
+                " want 1 (k5 copy-rebind)"
+            )
         return binders
     facade_module = modules[0]
     if hasattr(facade_module, name):
