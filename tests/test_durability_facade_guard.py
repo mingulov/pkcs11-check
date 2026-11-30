@@ -18,8 +18,9 @@ Fails on:
         (attribute base except __setattr__/__delattr__, setattr/delattr
         first arg, patch.object/multiple target, twin first arg,
         getattr/hasattr argument except a literal __dict__/__setattr__/
-        __delattr__ name): rebinding, fixture-returns, walrus, Starred,
-        containers, patch values, and import/def shadowing all flag.
+        __delattr__ name — and getattr on a __dict__ handle only with a
+        literal pure-dict-read name): rebinding, fixture-returns, walrus,
+        Starred, containers, patch values, and import/def shadowing all flag.
         Handles are plain aliases, dotted chains spelling a family
         module (or core.<name>), sys.modules["<member>"] (+ .get), and
         inline import_module("<member>") calls.
@@ -262,6 +263,31 @@ def _is_import_binding_target(node: ast.Name, par: ast.AST, family: fakes.Durabi
     return False
 
 
+_DICT_MUTATING = frozenset(
+    {"update", "pop", "popitem", "clear", "setdefault", "__setitem__", "__delitem__"}
+)
+#: Pure dict reads: trusted BOTH by _check_dict_call and by the __dict__-getattr
+#: rule in _call_pos_measured, so every member MUST be read-only w.r.t. the
+#: receiver (a mutating member would bless silent namespace writes). fromkeys
+#: qualifies: it is a classmethod constructor that builds a NEW dict and never
+#: touches the receiver. Pinned exactly by test_dict_pure_set_pinned_read_only.
+_DICT_PURE = frozenset(
+    {
+        "get",
+        "keys",
+        "values",
+        "items",
+        "copy",
+        "__len__",
+        "__contains__",
+        "__getitem__",
+        "__iter__",
+        "__reversed__",
+        "__sizeof__",
+        "fromkeys",
+    }
+)
+
 #: getattr/hasattr name literals that hand back a namespace-write primitive.
 _DUNDER_WRITE_NAMES = frozenset({"__dict__", "__setattr__", "__delattr__"})
 
@@ -296,6 +322,18 @@ def _call_pos_measured(
             and name_arg.value in _DUNDER_WRITE_NAMES
         ):
             return False
+        if last == "getattr" and _is_alias_dict(node, aliases, family):
+            # getattr on a __dict__ handle returns the named dict method, so
+            # ONLY a literal pure-read name stays blessed; mutating, unknown,
+            # and dynamic names escape (iv) — the store logic cannot see
+            # through getattr to the key. hasattr still passes unconditionally
+            # (a bool cannot write).
+            if not (
+                isinstance(name_arg, ast.Constant)
+                and isinstance(name_arg.value, str)
+                and name_arg.value in _DICT_PURE
+            ):
+                return False
         return True
     return False
 
@@ -378,26 +416,6 @@ def _import_bound_names(
 
 
 _MULTIPLE_OPTIONS = frozenset({"target", "spec", "create", "spec_set", "autospec", "new_callable"})
-
-_DICT_MUTATING = frozenset(
-    {"update", "pop", "popitem", "clear", "setdefault", "__setitem__", "__delitem__"}
-)
-_DICT_PURE = frozenset(
-    {
-        "get",
-        "keys",
-        "values",
-        "items",
-        "copy",
-        "__len__",
-        "__contains__",
-        "__getitem__",
-        "__iter__",
-        "__reversed__",
-        "__sizeof__",
-        "fromkeys",
-    }
-)
 
 
 def _check_dict_call(node: ast.Call, rel: str, out: list[Violation], moved: frozenset[str]) -> None:
@@ -1088,6 +1106,44 @@ def test_part_iv_flags_dunder_attr_access(tmp_path: Path, form: str, alias_style
     assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
 
 
+_DICT_GETATTR_STMTS = {
+    "getattr-update": 'getattr({mod}.__dict__, "update")(' + _SYNTH_NAME + "=1)",
+    "getattr-setdefault": 'getattr({mod}.__dict__, "setdefault")("' + _SYNTH_NAME + '", 1)',
+    "getattr-dynamic": "getattr({mod}.__dict__, NAME)",
+}
+
+
+@pytest.mark.parametrize("form", sorted(_DICT_GETATTR_STMTS))
+@pytest.mark.parametrize("alias_style", ("top", "top_mod"))
+def test_part_iv_flags_dict_getattr_methods(tmp_path: Path, form: str, alias_style: str) -> None:
+    """getattr on a __dict__ handle escapes unless the name is a pure read (iv)."""
+    found = _scan_snippet(
+        tmp_path, _plant(alias_style, _DICT_GETATTR_STMTS[form]), facade_source=_SYNTH_FACADE
+    )
+    assert [(v.part, v.file) for v in found] == [("iv", "tests/plant_test.py")]
+
+
+def test_dict_pure_set_pinned_read_only() -> None:
+    """_DICT_PURE blesses getattr on __dict__ handles: every member MUST be read-only."""
+    assert _DICT_PURE == frozenset(
+        {
+            "get",
+            "keys",
+            "values",
+            "items",
+            "copy",
+            "__len__",
+            "__contains__",
+            "__getitem__",
+            "__iter__",
+            "__reversed__",
+            "__sizeof__",
+            "fromkeys",
+        }
+    )
+    assert not _DICT_PURE & _DICT_MUTATING
+
+
 # ---------------------------------------------------------------------------
 # Root pin, end-to-end plant, derivation equality, real-tree scan
 # ---------------------------------------------------------------------------
@@ -1503,6 +1559,7 @@ _PASS_SOURCES = {
     "multiple-unmoved": ("mock.patch.multiple({mod}, unmoved=1)", True),
     "dict-read": ("x = {mod}.__dict__['whatever']", True),
     "dict-get": ("x = {mod}.__dict__.get('whatever')", True),
+    "dict-getattr-get": ('getattr({mod}.__dict__, "get")', True),
     "dict-store-unmoved": ("{mod}.__dict__['unmoved'] = 1", True),
     "update-noop": ("{mod}.__dict__.update()", True),
     "patch-dict-unmoved": ("mock.patch.dict({mod}.__dict__, {{'unmoved': 1}})", True),
