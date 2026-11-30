@@ -551,7 +551,11 @@ def _resolve_patch_targets(name: str) -> list[types.ModuleType]:
     not bind it; patch every module whose binding ``is`` the original.
     Unknown non-builtin names raise (raising=True preserved); unbound
     builtin names shadow-inject into ALL family modules; state globals
-    patch the SINGLE owner binding and assert no copy exists.
+    patch the SINGLE owner binding and assert no copy exists. A family
+    module binding a DIFFERENT object under the name raises instead of
+    being silently skipped (fail-closed: a skipped sibling keeps a live
+    unpatched copy, which is exactly the F-D bug this helper exists to
+    kill).
     """
     family = discover_durability_family()
     modules = [importlib.import_module(dotted) for dotted in (family.facade, *family.leaves)]
@@ -566,7 +570,18 @@ def _resolve_patch_targets(name: str) -> list[types.ModuleType]:
     facade_module = modules[0]
     if hasattr(facade_module, name):
         original = getattr(facade_module, name)
-        return [m for m in modules if getattr(m, name, _PATCH_MISSING) is original]
+        targets = []
+        for module in modules:
+            value = getattr(module, name, _PATCH_MISSING)
+            if value is _PATCH_MISSING:
+                continue
+            if value is not original:
+                raise ValueError(
+                    f"cannot patch {name!r}: {module.__name__} binds a different object"
+                    " than the facade original"
+                )
+            targets.append(module)
+        return targets
     bound: list[tuple[types.ModuleType, Any]] = []
     for module in modules[1:]:
         try:
@@ -574,6 +589,22 @@ def _resolve_patch_targets(name: str) -> list[types.ModuleType]:
         except AttributeError:
             continue
     if not bound:
+        # Builtin-shadow injection applies ONLY when the name is bound
+        # nowhere: a leaf that really binds a builtin name (e.g. its own
+        # module-global `open`) takes the owner path above, and the helper
+        # patches just the real holder(s). Rationale: (1) the contract
+        # orders facade-original, then owner, and consults builtin-ness
+        # only for the bound-nowhere fallback — injecting everywhere would
+        # CLOBBER the leaf's real binding, and that leaf's code resolves
+        # the bare name to its own global, not the builtin, so the shadow
+        # would corrupt behavior the real binding defines; (2) a leaf
+        # binding a builtin name at module scope is pathological (it
+        # shadows the builtin for the whole module), and any shadow-intent
+        # misfire stays loud via the facade rule that every
+        # fault-injection site is shown firing; (3) raising on
+        # builtin-plus-bound would strand a legitimately patchable real
+        # binding with no helper path (the guard forbids direct patching
+        # of moved names). Real binding wins; pinned by test below.
         if name in vars(builtins):
             return modules
         raise AttributeError(
@@ -628,12 +659,18 @@ def patch_durability_object(mod: types.ModuleType, name: str, new: Any) -> Itera
         raise TypeError(f"patch_durability_object target {mod!r} is not a durability family module")
     targets = _resolve_patch_targets(name)
     saved = [(target, getattr(target, name, _PATCH_MISSING)) for target in targets]
-    for target in targets:
-        setattr(target, name, new)
+    applied: list[tuple[types.ModuleType, Any]] = []
     try:
+        for target, old in saved:
+            setattr(target, name, new)
+            applied.append((target, old))
         yield new
     finally:
-        for target, old in saved:
+        # Restore only what was actually patched: a mid-loop setattr
+        # failure must unwind the earlier targets, while untouched ones
+        # (in particular missing-before names, whose delattr would raise)
+        # are left alone and the original error propagates.
+        for target, old in applied:
             if old is _PATCH_MISSING:
                 delattr(target, name)
             else:
