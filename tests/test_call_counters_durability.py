@@ -319,6 +319,11 @@ def _plant_probe_orphan_on_new_tick(root: Path, **kwargs: Any) -> Path:
     return planted
 
 
+# --------------------------------------------------------------------------
+# Meta-pins: the self-scan guard and its split-file coverage pin
+# --------------------------------------------------------------------------
+
+
 _GUARD_SCAN_FILES = (
     Path(__file__),
     Path(__file__).parent / "test_call_counters_durability_probe.py",
