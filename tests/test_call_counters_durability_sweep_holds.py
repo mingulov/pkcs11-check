@@ -497,7 +497,7 @@ class TestSweepAndFence:
                     return []
                 return real_read_spawns(root, *args, **kwargs)
 
-            monkeypatch.setattr(durability, "_read_spawn_file_records", _hide_until_revalidation)
+            patch_durability(monkeypatch, "_read_spawn_file_records", _hide_until_revalidation)
             child = _committed_child(tmp_path, dead, _counts_block(10))
             with pytest.warns(UserWarning, match="deferred"):
                 records = durability.collect_unit(
@@ -552,7 +552,7 @@ class TestSweepAndFence:
                     return []
                 return real_read_spawns(root, *args, **kwargs)
 
-            monkeypatch.setattr(durability, "_read_spawn_file_records", _hide_until_revalidation)
+            patch_durability(monkeypatch, "_read_spawn_file_records", _hide_until_revalidation)
             with pytest.warns(UserWarning, match="deferred"):
                 plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
             assert len(calls) >= 3, "the launch must surface at revalidation"

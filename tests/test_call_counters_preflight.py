@@ -36,6 +36,7 @@ from pkcs11_check.core.preflight import (
     run_preflight_subprocess,
     save_manifest,
 )
+from tests._durability_fakes import patch_durability
 
 _RUN = "20261116T120000000000Z-p100-a1b2c3d4"
 _UUID_A = "a" * 32
@@ -1547,7 +1548,7 @@ class TestCensusEngagement:
             provider_work.append("run")
             return 0
 
-        monkeypatch.setattr(durability_mod, "seal", _broken_seal)
+        patch_durability(monkeypatch, "seal", _broken_seal)
         monkeypatch.setattr(test_cmd, "run_preflight_subprocess", fake_preflight)
         monkeypatch.setattr(test_cmd, "discover_pytest_units", fake_discover)
         monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)

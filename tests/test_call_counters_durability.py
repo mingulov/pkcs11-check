@@ -3037,7 +3037,7 @@ class TestSweepAndFence:
             )
             return real_stage(*args, **kwargs)
 
-        monkeypatch.setattr(durability, "_write_barrier_staging", _ghosting_stage)
+        patch_durability(monkeypatch, "_write_barrier_staging", _ghosting_stage)
         first = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert first["barrier_ok"] is True
         assert probe.exists()
@@ -6546,7 +6546,7 @@ class TestBarrierFailure:
         def _broken_seal(*args: Any, **kwargs: Any) -> Any:
             raise durability.CounterPersistenceError("EACCES")
 
-        monkeypatch.setattr(durability, "seal", _broken_seal)
+        patch_durability(monkeypatch, "seal", _broken_seal)
         with pytest.warns(UserWarning, match="barrier unavailable"):
             plan = durability.prepare_resume(tmp_path / "counters", prior_merged_jsonl=None)
         assert plan["barrier_ok"] is False
@@ -6566,7 +6566,7 @@ class TestBarrierFailure:
         def _broken_seal(*args: Any, **kwargs: Any) -> Any:
             raise durability.CounterPersistenceError("EACCES")
 
-        monkeypatch.setattr(durability, "seal", _broken_seal)
+        patch_durability(monkeypatch, "seal", _broken_seal)
         saved_active = file_runner_mod._ACTIVE_COUNTERS_DIR
         try:
             state = FileRunState(units=["a.py"], fingerprint="fp", results=[])
@@ -6711,7 +6711,7 @@ class TestBarrierStaging:
                 assert release.wait(timeout=60), "rendezvous broke: A never released"
             return real_write(*args, **kwargs)
 
-        monkeypatch.setattr(durability, "_write_barrier_staging", _gated_write)
+        patch_durability(monkeypatch, "_write_barrier_staging", _gated_write)
         results: dict[str, Any] = {}
 
         def _run_a() -> None:
@@ -6980,7 +6980,7 @@ class TestBarrierStaging:
         def _boom(_root: Path) -> None:
             raise KeyboardInterrupt("injected at snapshot read")
 
-        monkeypatch.setattr(durability, "_read_barrier_snapshot", _boom)
+        patch_durability(monkeypatch, "_read_barrier_snapshot", _boom)
         with pytest.raises(KeyboardInterrupt, match="injected at snapshot read"):
             durability.prepare_resume(root, prior_merged_jsonl=None)
         assert not durability.is_sealed(root), "the interrupt releases the seal"
@@ -7067,7 +7067,7 @@ class TestBarrierStaging:
                 assert release.wait(timeout=60), "rendezvous broke: A never released"
             return real_write(*args, **kwargs)
 
-        monkeypatch.setattr(durability, "_write_barrier_staging", _gated_write)
+        patch_durability(monkeypatch, "_write_barrier_staging", _gated_write)
         results: dict[str, Any] = {}
 
         def _run_a() -> None:
@@ -7132,7 +7132,7 @@ class TestBarrierStaging:
                 assert release.wait(timeout=60), "rendezvous broke: A never released"
             return real_write(*args, **kwargs)
 
-        monkeypatch.setattr(durability, "_write_barrier_staging", _gated_write)
+        patch_durability(monkeypatch, "_write_barrier_staging", _gated_write)
         results: dict[str, Any] = {}
 
         def _run_a() -> None:
@@ -7411,7 +7411,7 @@ class TestBarrierStaging:
         planted = _plant_producer(
             root, uuid=_UUID_A, pid=pid, birth=birth, in_progress=_counts_block(5)
         )
-        monkeypatch.setattr(durability, "_write_barrier_staging", lambda *a, **k: False)
+        patch_durability(monkeypatch, "_write_barrier_staging", lambda *a, **k: False)
         plan = durability.prepare_resume(root, prior_merged_jsonl=None)
         assert plan["barrier_ok"] is False
         assert Path(planted["registry"]).exists(), "no consume without durable staging"
@@ -12941,7 +12941,7 @@ class TestFinalAccountingAuthorization:
 
         with (
             mock.patch.object(durability, "_consume_producer_files", _inject),
-            mock.patch.object(durability, "_write_barrier_staging", _write),
+            patch_durability_object(durability, "_write_barrier_staging", _write),
         ):
             plan2 = durability.prepare_resume(engaged, prior_merged_jsonl=None)
         assert hits == [True], "the baseline must blink mid-cleanup"
@@ -19838,7 +19838,6 @@ def test_r41fix_f51_live_claimant_retry_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R41-FIX F5-1: healed-tmp coincidence holds at P1, converges at P2."""
-    import unittest.mock as mock
     import warnings
 
     key = (_UUID_A, 1)
@@ -19904,7 +19903,7 @@ def test_r41fix_f51_live_claimant_retry_converges(
         binder_calls.append(reports)
         return real_binder(reports, *args, **kwargs)
 
-    with mock.patch.object(durability, "_bind_accounted_tmp_digests", _spy):
+    with patch_durability_object(durability, "_bind_accounted_tmp_digests", _spy):
         with warnings.catch_warnings(record=True) as seen2:
             warnings.simplefilter("always")
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=child)
@@ -19938,7 +19937,6 @@ def test_r41fix_f51_sole_bearer_retry_holds_loudly(
     sole-bearer cell (recovery-named, unclaimed) is pinned at unit
     level instead.
     """
-    import unittest.mock as mock
     import warnings
 
     key = (_UUID_A, 1)
@@ -19996,7 +19994,7 @@ def test_r41fix_f51_sole_bearer_retry_holds_loudly(
         calls.append(reports)
         return real_binder(reports, *args, **kwargs)
 
-    with mock.patch.object(durability, "_bind_accounted_tmp_digests", _spy):
+    with patch_durability_object(durability, "_bind_accounted_tmp_digests", _spy):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=child)
@@ -20018,7 +20016,6 @@ def test_r41fix_f51_authorized_tmp_keeps_the_shortcut(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R41-FIX F5-1 guard: an adjudicated tmp never punches through."""
-    import unittest.mock as mock
     import warnings
 
     pid, birth = _dead_pid_with_birth()
@@ -20051,7 +20048,7 @@ def test_r41fix_f51_authorized_tmp_keeps_the_shortcut(
         calls.append(reports)
         return real_binder(reports, *args, **kwargs)
 
-    with mock.patch.object(durability, "_bind_accounted_tmp_digests", _spy):
+    with patch_durability_object(durability, "_bind_accounted_tmp_digests", _spy):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             plan = durability.prepare_resume(engaged, prior_merged_jsonl=child)
@@ -20139,7 +20136,7 @@ def test_r42_8_post_seal_exception_releases_seal(
     def _boom(root: Path, *args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("injected post-seal fault")
 
-    monkeypatch.setattr(durability, "_load_barrier_staging", _boom)
+    patch_durability(monkeypatch, "_load_barrier_staging", _boom)
     with pytest.raises(RuntimeError, match="injected post-seal fault"):
         durability.prepare_resume(engaged, prior_merged_jsonl=None)
     assert not (engaged / durability.SEAL_FILENAME).exists(), "the finally releases the seal"
@@ -24559,7 +24556,7 @@ def test_r44_c2_rewrite_during_loads_refuses(
             staging_path.write_text(json.dumps(_r44_c2_staging_v2()), encoding="utf-8")
         return real_witnesses(root_arg, *args, **kwargs)
 
-    monkeypatch.setattr(durability, "_load_barrier_witnesses", _rewrite_then_load)
+    patch_durability(monkeypatch, "_load_barrier_witnesses", _rewrite_then_load)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=None)
@@ -42463,7 +42460,7 @@ def test_r44_c9r9_reset_internal_resolve_fault_releases_gate(
     def _looping_guard(target: Any) -> Any:
         raise RuntimeError("Symlink loop from guard path")
 
-    monkeypatch.setattr(durability, "_barrier_lock_path", _looping_guard)
+    patch_durability(monkeypatch, "_barrier_lock_path", _looping_guard)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         refused = _reset_fresh_run_artifacts(state_file, None)

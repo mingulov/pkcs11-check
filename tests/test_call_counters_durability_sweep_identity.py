@@ -586,7 +586,7 @@ class TestSweepAndFence:
                     )
                 return real_read_spawns(root, *args, **kwargs)
 
-            monkeypatch.setattr(durability, "_read_spawn_file_records", _inject_on_cleanup)
+            patch_durability(monkeypatch, "_read_spawn_file_records", _inject_on_cleanup)
             with pytest.warns(UserWarning, match="live writer"):
                 durability.collect_unit(
                     engaged, unit="a.py", child_jsonl=child, status="passed", returncode=0
