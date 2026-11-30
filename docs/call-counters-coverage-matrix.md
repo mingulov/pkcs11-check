@@ -105,8 +105,8 @@ Conventions: `extract` = `tests/test_call_counters_extract.py`,
 | Registration precedes first call; torn registry reads as absent | `core::test_torn_registry_reads_as_absent` |
 | Torn registry with sidecar adopts sidecar identity; without, zero-loss absent | `probe::test_torn_registry_with_sidecar_adopts_sidecar_identity`, `probe::test_torn_registry_without_sidecar_is_zero_loss_absent` |
 | Fence terminates live writers; dead producers fence without signaling | `durability::test_fence_terminates_a_live_writer`, `...::test_dead_producer_fences_without_signaling` |
-| Eager registration before probe spawn; sealed fails before spawn | `durability::TestEagerProbeRegistration` (incl. `test_run_probe_strips_ambient_probe_context_when_disengaged`, H gap pin, mutation-checked) |
-| Runner exports F2 parent context | `durability::TestEagerProbeRegistration::test_run_probe_exports_parent_context` |
+| Eager registration before probe spawn; sealed fails before spawn | `probe::TestEagerProbeRegistration` (incl. `test_run_probe_strips_ambient_probe_context_when_disengaged`, H gap pin, mutation-checked) |
+| Runner exports F2 parent context | `probe::TestEagerProbeRegistration::test_run_probe_exports_parent_context` |
 | Content-exact reunion heals prefix collisions | `core::TestContentExactReunion::test_ambiguity_healed_by_content_match` |
 | Legacy ambiguous orphans retain with one warning | `core::test_legacy_ambiguous_retained_and_warned` |
 | Cross-run/cross-unit orphans and sidecars retain loudly | `core::test_cross_run_orphan_skipped`, `core::TestStaleProducerSidecarFilter` |
