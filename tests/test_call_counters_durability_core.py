@@ -1139,7 +1139,7 @@ class TestPidfdTerminate:
             raise AssertionError("must not signal a recycled incarnation")
 
         monkeypatch.setattr(signal, "pidfd_send_signal", _explode, raising=False)
-        monkeypatch.setattr(durability, "_linux_starttime", lambda pid: 777)
+        patch_durability(monkeypatch, "_linux_starttime", lambda pid: 777)
         closes: list[int] = []
         monkeypatch.setattr(os, "close", lambda fd: closes.append(fd))
         assert durability._terminate_pidfd(424242, 776, 5.0) is True
@@ -1169,7 +1169,7 @@ class TestPidfdTerminate:
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfd fencing is Linux-only")
     def test_pidfd_signal_eperm_is_unresolved(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(os, "pidfd_open", lambda pid, flags: 999, raising=False)
-        monkeypatch.setattr(durability, "_linux_starttime", lambda pid: 776)
+        patch_durability(monkeypatch, "_linux_starttime", lambda pid: 776)
 
         def _denied(fd: int, sig: int) -> None:
             raise PermissionError("denied")
@@ -1183,7 +1183,7 @@ class TestPidfdTerminate:
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pidfd fencing is Linux-only")
     def test_pidfd_signal_lookup_error_is_fenced(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(os, "pidfd_open", lambda pid, flags: 999, raising=False)
-        monkeypatch.setattr(durability, "_linux_starttime", lambda pid: 776)
+        patch_durability(monkeypatch, "_linux_starttime", lambda pid: 776)
 
         def _gone(fd: int, sig: int) -> None:
             raise ProcessLookupError(fd)
@@ -1404,13 +1404,13 @@ class TestWindowsKernel32:
     def test_pid_exists_access_denied_reads_alive(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(open_result=0, last_error=5)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(424242) is True
 
     def test_pid_exists_not_found_reads_dead(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(open_result=0, last_error=87)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(424242) is False
 
     def test_pid_exists_unrepresentable_never_reaches_windows(
@@ -1419,7 +1419,7 @@ class TestWindowsKernel32:
         """#88R26-5: out-of-range pids never reach OpenProcess (no wrap-to-dead)."""
         fake = _FakeKernel32(open_result=0, last_error=87)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(2**32) is True
         assert durability._pid_exists(2**63) is True
         assert fake.calls == []
@@ -1427,7 +1427,7 @@ class TestWindowsKernel32:
     def test_pid_exists_open_handle_closes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(open_result=0xABCD, wait_result=258)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(424242) is True
         assert ("CloseHandle", 0xABCD) in fake.calls
 
@@ -1435,7 +1435,7 @@ class TestWindowsKernel32:
         """#88R31-WIN2: a signaled (terminated) handle reads dead, not alive."""
         fake = _FakeKernel32(open_result=0xABCD, wait_result=0)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(424242) is False
         assert ("CloseHandle", 0xABCD) in fake.calls
 
@@ -1443,13 +1443,13 @@ class TestWindowsKernel32:
         """#88R31-WIN2: a failed liveness wait stays alive-conservative."""
         fake = _FakeKernel32(open_result=0xABCD, wait_result=0xFFFFFFFF)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._pid_exists(424242) is True
         assert ("CloseHandle", 0xABCD) in fake.calls
 
     def test_windows_creation_time_round_trips(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(creation=123456789012345)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._windows_creation_time(424242) == 123456789012345
         assert ("CloseHandle", 0xABCD) in fake.calls
 
@@ -1469,7 +1469,7 @@ class TestWindowsKernel32:
         """#88R36-7: only a pinned matching birth plus WAIT_TIMEOUT proves life."""
         fake = _FakeKernel32(creation=creation, wait_result=wait_result)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._incarnation_running_proven(424242, 9876543210) is expected
         assert ("CloseHandle", 0xABCD) in fake.calls
         access = next(call[1] for call in fake.calls if call[0] == "OpenProcess")
@@ -1481,27 +1481,27 @@ class TestWindowsKernel32:
         """#88R36-7: a failed open proves nothing, never life."""
         fake = _FakeKernel32(open_result=0, last_error=5)
         monkeypatch.setattr(durability.sys, "platform", "win32")
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._incarnation_running_proven(424242, 9876543210) is False
 
     def test_windows_creation_time_open_failure_is_none(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _FakeKernel32(open_result=0, last_error=5)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._windows_creation_time(424242) is None
 
     def test_terminate_handle_access_denied_is_unresolved(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _FakeKernel32(open_result=0, last_error=5)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 9876543210, 5.0) is False
         assert fake.terminated() is False
 
     def test_terminate_handle_not_found_is_fenced(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(open_result=0, last_error=87)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 9876543210, 5.0) is True
         assert fake.terminated() is False
 
@@ -1509,7 +1509,7 @@ class TestWindowsKernel32:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _FakeKernel32(creation=111)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is True
         assert fake.terminated() is False
         assert ("CloseHandle", 0xABCD) in fake.calls
@@ -1520,26 +1520,26 @@ class TestWindowsKernel32:
         # Refused terminate on a RUNNING process stays unresolved; the
         # pre-check wait must report it running (0x102), not signaled.
         fake = _FakeKernel32(creation=222, terminate_ok=False, wait_result=0x102)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is False
 
     def test_terminate_handle_wait_timeout_is_unresolved(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         fake = _FakeKernel32(creation=222, wait_result=0x102)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is False
 
     def test_terminate_handle_happy_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = _FakeKernel32(creation=222, wait_results=[0x102, 0])
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is True
         assert fake.terminated() is True
 
     def test_terminate_handle_signaled_skips_signal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """#88R32-sigkill: an already-exited handle proves death without signaling."""
         fake = _FakeKernel32(creation=222)
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is True
         assert fake.terminated() is False
         assert ("CloseHandle", 0xABCD) in fake.calls
@@ -1549,7 +1549,7 @@ class TestWindowsKernel32:
     ) -> None:
         """#88R32-sigkill: the wait verifies the goal, not the signal call."""
         fake = _FakeKernel32(creation=222, terminate_ok=False, wait_results=[0x102, 0])
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is True
         assert fake.terminated() is True
         assert ("CloseHandle", 0xABCD) in fake.calls
@@ -1568,7 +1568,7 @@ class TestWindowsKernel32:
                 return super().GetProcessTimes(handle, creation_ptr, *rest)
 
         fake = _StrictKernel32()
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._windows_creation_time(424242) == 9876543210
 
     def test_terminate_reverify_receives_no_null_out_pointers(
@@ -1587,7 +1587,7 @@ class TestWindowsKernel32:
         # Running-then-exited: the fence must signal (exercising the
         # out-pointers) rather than short-circuit on a signaled handle.
         fake = _StrictKernel32(creation=222, wait_results=[0x102, 0])
-        monkeypatch.setattr(durability, "_kernel32", lambda: fake)
+        patch_durability(monkeypatch, "_kernel32", lambda: fake)
         assert durability._terminate_handle(424242, 222, 5.0) is True
         assert fake.terminated() is True
 

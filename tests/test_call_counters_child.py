@@ -39,6 +39,7 @@ from pkcs11_check.testcases._probes import (
 )
 from pkcs11_check.testcases._probes import subprocess_safety as subprocess_safety_probe
 from pkcs11_check.testcases._probes.runner import run_probe
+from tests._durability_fakes import patch_durability
 
 
 @pytest.fixture(autouse=True)
@@ -2163,7 +2164,7 @@ def test_sigkill_fence_refusal_stays_loud(tmp_path: Path, monkeypatch: pytest.Mo
             return real_terminate(pid, birth, timeout_s)
         return False
 
-    monkeypatch.setattr(durability, "_terminate_verified", _refuse_adoption)
+    patch_durability(monkeypatch, "_terminate_verified", _refuse_adoption)
     try:
         test_sigkill_mid_probe_run_recovers_flushed_prefix(tmp_path)
     except durability._DeferProducerError:
@@ -2239,8 +2240,8 @@ def test_sigkill_zombie_reuse_refusal_stays_loud(
                 return zb
             return current
 
-        monkeypatch.setattr(durability, "_terminate_verified", _refuse_adoption)
-        monkeypatch.setattr(durability, "birth_token_for_pid", _reuse)
+        patch_durability(monkeypatch, "_terminate_verified", _refuse_adoption)
+        patch_durability(monkeypatch, "birth_token_for_pid", _reuse)
         try:
             test_sigkill_mid_probe_run_recovers_flushed_prefix(tmp_path)
         except durability._DeferProducerError:

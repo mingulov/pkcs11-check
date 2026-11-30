@@ -1001,7 +1001,7 @@ class TestSweepAndFence:
                     return real_kill(target, sig)
 
                 monkeypatch.setattr(os, "kill", _eio)
-                monkeypatch.setattr(durability, "birth_token_for_pid", lambda pid: None)
+                patch_durability(monkeypatch, "birth_token_for_pid", lambda pid: None)
             swept = durability.sweep_orphans(
                 engaged,
                 current_run="R2",
