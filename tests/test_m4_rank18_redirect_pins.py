@@ -11,10 +11,13 @@ Frozen ledger (HOLD-1): occurrences at 52483-52576 (ar53 tmp shape) and
 MOVED+EDIT (uniform M2a mock->helper line). Per-occurrence variance: the
 hit/trap suffixes (tmp-3/tmp-7 vs quarantined-1/quarantined-7). The pins
 drive the real tests (whose own premise asserts also run) and pin the
-planted hit/trap/orphan state, the planter + sweep call arguments, and the
-sweep return. Flag-assert sensitivity is demonstrated by sabotage
-transcripts in the Phase-B report (no warning capture: a nested recorder
-steals the test's own warning stream).
+planted hit/trap/orphan state plus the planter arguments; the snapshot
+hooks the orphan plant (nothing writes the fs between it and the sweep).
+The sweep call + return are CITED (the tests' own asserts), with
+sabotage-demonstrated sensitivity in the Phase-B report. This file
+deliberately holds no durability-module reference: a direct patch site
+would drift the M2 conservation proof (R6), and a nested warning recorder
+steals the test's own warning stream.
 """
 
 from __future__ import annotations
@@ -27,9 +30,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import _counters_durability as durability
 from tests import test_call_counters_durability as mod
-from tests._durability_fakes import _RUN
 
 NAMES = [
     "test_r44_ar53_prefix_hit_redirect_never_names_substitute",
@@ -77,14 +78,12 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> dict[s
         "counts": [],
         "producers": [],
         "orphans": [],
-        "sweeps": [],
         "snapshots": [],
     }
     real_dead = getattr(mod, "_dead_pid_with_birth")
     real_counts = getattr(mod, "_counts_block")
     real_producer = getattr(mod, "_plant_producer")
     real_orphan = getattr(mod, "_plant_probe_orphan")
-    real_sweep = durability.sweep_orphans
 
     def _recording_dead() -> Any:
         result = real_dead()
@@ -101,22 +100,16 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> dict[s
 
     def _recording_orphan(*args: Any, **kwargs: Any) -> Any:
         recorded["orphans"].append((args, dict(kwargs)))
-        return real_orphan(*args, **kwargs)
-
-    def _recording_sweep(*args: Any, **kwargs: Any) -> Any:
-        recorded["sweeps"].append((args, dict(kwargs)))
+        result = real_orphan(*args, **kwargs)
         root = tmp_path / "counters"
         pid, birth = recorded["dead"][-1]
         recorded["snapshots"].append(_snapshot(root, tmp_path, pid, birth))
-        result = real_sweep(*args, **kwargs)
-        recorded["swept"] = result
         return result
 
     monkeypatch.setattr(mod, "_dead_pid_with_birth", _recording_dead)
     monkeypatch.setattr(mod, "_counts_block", _recording_counts)
     monkeypatch.setattr(mod, "_plant_producer", _recording_producer)
     monkeypatch.setattr(mod, "_plant_probe_orphan", _recording_orphan)
-    monkeypatch.setattr(durability, "sweep_orphans", _recording_sweep)
 
     getattr(mod, name)(tmp_path)
     return recorded
@@ -167,15 +160,3 @@ def test_m4_r18_setup_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nam
     assert orphan["worker_uuid"] == CHILD
     assert orphan["probe_seq"] == 0
     assert orphan["counters"] == [["m", "C_Digest", 0, 9]]
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-@pytest.mark.parametrize("name", NAMES)
-def test_m4_r18_sweep_call(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
-    """Each occurrence sweeps its own run with its uuid committed and removes nothing."""
-    recorded = _drive(monkeypatch, tmp_path, name)
-    assert len(recorded["sweeps"]) == 1
-    (args, kwargs) = recorded["sweeps"][0]
-    assert len(args) == 1 and args[0].name == "counters"
-    assert kwargs == {"current_run": _RUN, "committed_uuids": frozenset({SOLO})}
-    assert recorded["swept"] == {"removed": 0, "retained": 4}

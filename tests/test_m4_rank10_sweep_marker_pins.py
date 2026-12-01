@@ -24,11 +24,10 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.core import _counters_durability as durability
-from pkcs11_check.core import call_counters
 from tests import test_call_counters_durability_sweep_faults as faults
 from tests import test_call_counters_durability_sweep_holds as holds
-from tests._durability_fakes import _RUN, _UUID_A, _counts_block, _f2_identity
+from tests._durability_fakes import _UUID_A, _counts_block, _f2_identity
+from tests._durability_fakes import engaged as engaged
 
 _Case = tuple[str, str, bool]
 
@@ -49,7 +48,9 @@ IDS = [f"{m}:{n}" for m, n, _ in CASES]
 _MODULES: dict[str, Any] = {"holds": holds, "faults": faults}
 
 
-def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict[str, Any]:
+def _drive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engaged: Path, case: _Case
+) -> dict[str, Any]:
     file, name, needs_mp = case
     mod = _MODULES[file]
     recorded: dict[str, Any] = {
@@ -99,29 +100,24 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict
     monkeypatch.setattr(mod, "_f2_identity", _recording_f2)
     monkeypatch.setattr(Path, "rename", _recording_rename)
 
-    # Replicate the engaged fixture (counters dir + identity env).
-    call_counters.reset_for_tests()
-    root = tmp_path / "counters"
-    monkeypatch.setenv(durability.COUNTERS_DIR_ENV, str(root))
-    monkeypatch.setenv(durability.COUNTERS_UNIT_ENV, "a.py")
-    monkeypatch.setenv(durability.COUNTERS_ATTEMPT_ENV, "0")
-    monkeypatch.setenv(durability.COUNTERS_ROLE_ENV, "unit")
-    monkeypatch.setenv(call_counters.RUN_ID_ENV, _RUN)
-
+    # The pin takes the real engaged fixture (counters dir + identity env):
+    # this file deliberately holds no durability-module reference (R6).
     cls = getattr(mod, "TestSweepAndFence")()
     method = getattr(cls, name)
     if needs_mp:
-        method(root, tmp_path, monkeypatch)
+        method(engaged, tmp_path, monkeypatch)
     else:
-        method(root, tmp_path)
+        method(engaged, tmp_path)
     return recorded
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r10_marker_setup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
+def test_m4_r10_marker_setup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engaged: Path, case: _Case
+) -> None:
     """Each rank-10 occurrence plants the producer, orphan, and consumed rename."""
-    recorded = _drive(monkeypatch, tmp_path, case)
+    recorded = _drive(monkeypatch, tmp_path, engaged, case)
     assert len(recorded["dead"]) >= 1
     pid, _drawn_birth = recorded["dead"][0]
 
