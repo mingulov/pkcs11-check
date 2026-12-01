@@ -791,6 +791,40 @@ def _x942_setup_or_xfail[T](fn: Callable[[], T], label: str) -> T:
         raise
 
 
+def _setup_x942_parties(
+    rs: Any,
+    *,
+    mechanism: str,
+    skip_message: str,
+    purpose: str,
+) -> tuple[tuple[int, int, int, int, bytes, bytes], tuple[int, int, int, int, bytes, bytes]]:
+    """Gate on ``mechanism`` and import both parties' deterministic keys.
+
+    Shared head for the two-party derive tests. Returns (alice, bob).
+    The zero-inits and the surrounding try/finally stay with the caller
+    (they must be bound before any setup raise for cleanup).
+    """
+    if not rs.has_mechanism(mechanism):
+        pytest.skip(skip_message)
+    alice = _x942_setup_or_xfail(
+        lambda: _import_x942_party_keys(
+            rs,
+            _X942_RFC5114_ALICE_PRIVATE,
+            _X942_EXTENDED_ALICE_PRIVATE_2,
+        ),
+        purpose,
+    )
+    bob = _x942_setup_or_xfail(
+        lambda: _import_x942_party_keys(
+            rs,
+            _X942_EXTENDED_BOB_PRIVATE_1,
+            _X942_EXTENDED_BOB_PRIVATE_2,
+        ),
+        purpose,
+    )
+    return alice, bob
+
+
 def _x942_derive_or_xfail(fn: Callable[[], int], label: str) -> int:
     try:
         return fn()
@@ -2465,29 +2499,16 @@ class TestX942DHHybridDerive:
     def test_hybrid_derive_matches_between_parties(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_DH_HYBRID_DERIVE derives matching two-party secrets."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_DH_HYBRID_DERIVE"):
-            pytest.skip("CKM_X9_42_DH_HYBRID_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_DH_HYBRID_DERIVE",
+                skip_message="CKM_X9_42_DH_HYBRID_DERIVE not supported",
+                purpose="CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
@@ -2624,29 +2645,16 @@ class TestX942DHHybridDerive:
     def test_hybrid_derive_concatenate_other_info(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_DH_HYBRID_DERIVE supports concatenate KDF OtherInfo."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_DH_HYBRID_DERIVE"):
-            pytest.skip("CKM_X9_42_DH_HYBRID_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_DH_HYBRID_DERIVE",
+                skip_message="CKM_X9_42_DH_HYBRID_DERIVE not supported",
+                purpose="CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
@@ -2704,29 +2712,16 @@ class TestX942DHHybridDerive:
     def test_hybrid_derive_asn1_other_info(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_DH_HYBRID_DERIVE supports ASN.1 KDF DER OtherInfo."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_DH_HYBRID_DERIVE"):
-            pytest.skip("CKM_X9_42_DH_HYBRID_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_DH_HYBRID_DERIVE",
+                skip_message="CKM_X9_42_DH_HYBRID_DERIVE not supported",
+                purpose="CKM_X9_42_DH_HYBRID_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
@@ -2871,29 +2866,16 @@ class TestX942MQVDerive:
     def test_mqv_derive_matches_between_parties(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_MQV_DERIVE derives matching two-party secrets."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_MQV_DERIVE"):
-            pytest.skip("CKM_X9_42_MQV_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_MQV_DERIVE",
+                skip_message="CKM_X9_42_MQV_DERIVE not supported",
+                purpose="CKM_X9_42_MQV_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
@@ -3033,29 +3015,16 @@ class TestX942MQVDerive:
     def test_mqv_derive_concatenate_other_info(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_MQV_DERIVE supports concatenate KDF OtherInfo."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_MQV_DERIVE"):
-            pytest.skip("CKM_X9_42_MQV_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_MQV_DERIVE",
+                skip_message="CKM_X9_42_MQV_DERIVE not supported",
+                purpose="CKM_X9_42_MQV_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
@@ -3115,29 +3084,16 @@ class TestX942MQVDerive:
     def test_mqv_derive_asn1_other_info(self, p11_raw_session: Any) -> None:
         """CKM_X9_42_MQV_DERIVE supports ASN.1 KDF DER OtherInfo."""
         rs = p11_raw_session
-        if not rs.has_mechanism("X9_42_MQV_DERIVE"):
-            pytest.skip("CKM_X9_42_MQV_DERIVE not supported")
-
         alice = (0, 0, 0, 0, b"", b"")
         bob = (0, 0, 0, 0, b"", b"")
         alice_secret = 0
         bob_secret = 0
         try:
-            alice = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_RFC5114_ALICE_PRIVATE,
-                    _X942_EXTENDED_ALICE_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
-            )
-            bob = _x942_setup_or_xfail(
-                lambda: _import_x942_party_keys(
-                    rs,
-                    _X942_EXTENDED_BOB_PRIVATE_1,
-                    _X942_EXTENDED_BOB_PRIVATE_2,
-                ),
-                "CKM_X9_42_MQV_DERIVE deterministic key import",
+            alice, bob = _setup_x942_parties(
+                rs,
+                mechanism="X9_42_MQV_DERIVE",
+                skip_message="CKM_X9_42_MQV_DERIVE not supported",
+                purpose="CKM_X9_42_MQV_DERIVE deterministic key import",
             )
             (
                 _alice_pub1,
