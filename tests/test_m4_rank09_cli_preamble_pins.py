@@ -153,9 +153,7 @@ class _RunnerProxy:
         return self._real.invoke(*args, **kwargs)
 
 
-def _drive(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
-) -> dict[str, Any]:
+def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict[str, Any]:
     name, kwargs = case
     recorded: dict[str, Any] = {}
     monkeypatch.setattr(mod, "runner", _RunnerProxy(tmp_path, recorded))
@@ -177,7 +175,9 @@ def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cas
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r09_preflight_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
+def test_m4_r09_preflight_stub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
+) -> None:
     """Each rank-9 stub writes {} and returns the ok/3.2/empty-mechanisms manifest."""
     recorded = _drive(monkeypatch, tmp_path, case)
     assert len(recorded["stubs"]) == 1
