@@ -1891,13 +1891,13 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2480, characterization.total),
-        ("candidate_total", 1952, characterization.candidate_total),
+        ("total", 2475, characterization.total),
+        ("candidate_total", 1947, characterization.candidate_total),
         ("file_total", 260, characterization.file_total),
         (
             "statuses",
             (
-                ("explicit_mechanism_grouping", 790),
+                ("explicit_mechanism_grouping", 785),
                 ("explicit_mechanism_readback", 61),
                 ("non_readback", 528),
                 ("safe_mechanism_free_readback", 305),
@@ -1907,18 +1907,18 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         ),
         (
             "digest",
-            "6d883a04043e1c73af660360a4ed557f153a5547b4d5bb9c94fbb989928644c5",
+            "49fe6feffb2fc79c1ce7ba78d236c74dcede40358ad01256e7fe3a7d288951f3",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "f416dadb80f5eb6b58166bae12b381836e51f0ed407ade1f456cc488beba5a34",
+            "7fb60dbb8e37c3a6807709828e3207b0005f2d8afab5f631b7fdb0f0b195b54a",
             characterization.candidate_digest,
         ),
         (
             "state_statuses",
             (
-                ("explicit_mechanism_grouping", 2147),
+                ("explicit_mechanism_grouping", 2115),
                 ("explicit_mechanism_readback", 357),
                 ("non_readback", 1721),
                 ("safe_mechanism_free_readback", 3320),
@@ -1935,7 +1935,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         (
             "direct_emitter_census",
             (
-                ("assert_correct", 288),
+                ("assert_correct", 283),
                 ("classify", 600),
                 ("fail_as", 490),
                 ("record_as", 494),

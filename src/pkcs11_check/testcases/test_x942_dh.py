@@ -526,6 +526,63 @@ def _assert_x942_bytes(
         )
 
 
+def _check_x942_secret_agreement(
+    rs: Any,
+    alice_secret: int,
+    bob_secret: int,
+    *,
+    mechanism: str,
+    readback_infix: str,
+    agreement_suffix: str,
+) -> None:
+    """Read back two derived secrets, check them, and assert agreement.
+
+    Shared tail for the two-party derive tests: CKA_VALUE readbacks for
+    both secrets, byte checks (32 nonzero bytes), an early return when a
+    readback is missing, and the shared-secret agreement assertion.
+    Handle cleanup stays with the caller's ``finally``.
+    """
+    alice_value = _read_attr_or_record(
+        rs.raw,
+        rs.sh,
+        alice_secret,
+        CKA_VALUE,
+        label=f"{mechanism}:{readback_infix}Alice secret CKA_VALUE readback",
+    )
+    bob_value = _read_attr_or_record(
+        rs.raw,
+        rs.sh,
+        bob_secret,
+        CKA_VALUE,
+        label=f"{mechanism}:{readback_infix}Bob secret CKA_VALUE readback",
+    )
+    _assert_x942_bytes(
+        alice_value,
+        label=f"{mechanism}:{readback_infix}Alice secret CKA_VALUE readback",
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        expected_len=_X942_EXTENDED_SECRET_LEN,
+        require_nonzero=True,
+    )
+    _assert_x942_bytes(
+        bob_value,
+        label=f"{mechanism}:{readback_infix}Bob secret CKA_VALUE readback",
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+        expected_len=_X942_EXTENDED_SECRET_LEN,
+        require_nonzero=True,
+    )
+    if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
+        return
+    assert_correct(
+        actual=alice_value,
+        expected=bob_value,
+        label=f"{mechanism}:shared-secret agreement{agreement_suffix}",
+        operation="C_DeriveKey",
+        mechanism=mechanism,
+    )
+
+
 def _assert_x942_different(
     first: Any,
     second: Any,
@@ -2467,44 +2524,13 @@ class TestX942DHHybridDerive:
                 "CKM_X9_42_DH_HYBRID_DERIVE Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:shared-secret agreement",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
+                readback_infix="",
+                agreement_suffix="",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
@@ -2662,44 +2688,13 @@ class TestX942DHHybridDerive:
                 "CKM_X9_42_DH_HYBRID_DERIVE CKD_SHA1_KDF_CONCATENATE Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:concat Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:concat Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:concat Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:concat Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:shared-secret agreement (concat KDF)",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
+                readback_infix="concat ",
+                agreement_suffix=" (concat KDF)",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
@@ -2773,44 +2768,13 @@ class TestX942DHHybridDerive:
                 "CKM_X9_42_DH_HYBRID_DERIVE CKD_SHA1_KDF_ASN1 DER OtherInfo Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:ASN.1 Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:ASN.1 Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:ASN.1 Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:ASN.1 Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_DH_HYBRID_DERIVE:shared-secret agreement (CKD_SHA1_KDF_ASN1)",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_DH_HYBRID_DERIVE",
+                readback_infix="ASN.1 ",
+                agreement_suffix=" (CKD_SHA1_KDF_ASN1)",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
@@ -2968,44 +2932,13 @@ class TestX942MQVDerive:
                 "CKM_X9_42_MQV_DERIVE Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_MQV_DERIVE:Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_MQV_DERIVE:Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_MQV_DERIVE:shared-secret agreement",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
+                readback_infix="",
+                agreement_suffix="",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
@@ -3166,44 +3099,13 @@ class TestX942MQVDerive:
                 "CKM_X9_42_MQV_DERIVE CKD_SHA1_KDF_CONCATENATE Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:concat Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:concat Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_MQV_DERIVE:concat Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_MQV_DERIVE:concat Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_MQV_DERIVE:shared-secret agreement (CKD_SHA1_KDF_CONCATENATE)",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
+                readback_infix="concat ",
+                agreement_suffix=" (CKD_SHA1_KDF_CONCATENATE)",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
@@ -3279,44 +3181,13 @@ class TestX942MQVDerive:
                 "CKM_X9_42_MQV_DERIVE CKD_SHA1_KDF_ASN1 DER OtherInfo Bob side",
             )
 
-            alice_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
+            _check_x942_secret_agreement(
+                rs,
                 alice_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:ASN.1 Alice secret CKA_VALUE readback",
-            )
-            bob_value = _read_attr_or_record(
-                rs.raw,
-                rs.sh,
                 bob_secret,
-                CKA_VALUE,
-                label="CKM_X9_42_MQV_DERIVE:ASN.1 Bob secret CKA_VALUE readback",
-            )
-            _assert_x942_bytes(
-                alice_value,
-                label="CKM_X9_42_MQV_DERIVE:ASN.1 Alice secret CKA_VALUE readback",
-                operation="C_DeriveKey",
                 mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            _assert_x942_bytes(
-                bob_value,
-                label="CKM_X9_42_MQV_DERIVE:ASN.1 Bob secret CKA_VALUE readback",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
-                expected_len=_X942_EXTENDED_SECRET_LEN,
-                require_nonzero=True,
-            )
-            if alice_value is MISSING_ATTRIBUTE or bob_value is MISSING_ATTRIBUTE:
-                return
-            assert_correct(
-                actual=alice_value,
-                expected=bob_value,
-                label="CKM_X9_42_MQV_DERIVE:shared-secret agreement (CKD_SHA1_KDF_ASN1)",
-                operation="C_DeriveKey",
-                mechanism="CKM_X9_42_MQV_DERIVE",
+                readback_infix="ASN.1 ",
+                agreement_suffix=" (CKD_SHA1_KDF_ASN1)",
             )
         finally:
             for handle in (*alice[:4], *bob[:4], alice_secret, bob_secret):
