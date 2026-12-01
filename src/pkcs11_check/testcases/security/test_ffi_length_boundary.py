@@ -123,6 +123,53 @@ def _parse_prefixed_int(output: str, prefix: str) -> int:
     raise AssertionError(f"Missing {prefix!r} line in subprocess output: {output[-300:]}")
 
 
+def _run_ffi_length_probe(
+    rs: Any,
+    p11_config: Any,
+    *,
+    mechanism: str,
+    skip_message: str,
+    purpose: str,
+    probe: str,
+    context: str,
+) -> str:
+    """Gate on ``mechanism``, run one ``ffi_length`` probe, return its stdout.
+
+    Shared preamble for the NULL inner-parameter probes and the
+    guard/continuation probes: mechanism gate, an AES-256 setup key
+    (destroyed after setup), one ``run_probe`` call, and the crash gate.
+    Downstream classification stays with the caller.
+    """
+    if not rs.has_mechanism(mechanism):
+        pytest.skip(skip_message)
+    setup_key = gen_aes_key_or_xfail(
+        rs,
+        256,
+        purpose=purpose,
+    )
+    destroy_returned_handles(rs, setup_key)
+    result = run_probe(
+        "ffi_length",
+        {
+            "module_path": str(p11_config.module),
+            "slot_id": p11_config.slot,
+            "probe": probe,
+        },
+        pin=pin_from_config(p11_config),
+        timeout=10,
+        coverage="session",
+        interface=getattr(p11_config, "interface", "auto"),
+    )
+    rc, stdout, stderr = result.returncode, result.stdout, result.stderr
+    assert_subprocess_no_crash(
+        rc,
+        stdout,
+        stderr,
+        context=context,
+    )
+    return stdout
+
+
 # CPython traceback header (same line `runner._PYTHON_TRACEBACK` matches): a
 # hostile-path child exit carrying one is a probe bug, not provider behavior.
 _TRACEBACK_LINE = "Traceback (most recent call last)"
@@ -1266,31 +1313,13 @@ class TestMechanismNullInnerParams:
     ) -> None:
         """AES-GCM with pIv=NULL but ulIvLen=12, ulIvBits=96."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_GCM"):
-            pytest.skip("CKM_AES_GCM not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_GCM",
+            skip_message="CKM_AES_GCM not supported",
             purpose="AES-GCM NULL-IV crash probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "gcm_null_iv",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="gcm_null_iv",
             context="C_EncryptInit(AES_GCM, pIv=NULL, ulIvLen=12)",
         )
         rv = _parse_prefixed_int(stdout, "TARGET_RV:")
@@ -1743,31 +1772,13 @@ class TestAesCcmNullNonce:
     ) -> None:
         """AES-CCM EncryptInit with pNonce=NULL, ulNonceLen=7."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CCM"):
-            pytest.skip("CKM_AES_CCM not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CCM",
+            skip_message="CKM_AES_CCM not supported",
             purpose="AES-CCM NULL-nonce crash probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "ccm_null_nonce",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="ccm_null_nonce",
             context="C_EncryptInit(AES_CCM, pNonce=NULL, ulNonceLen=7)",
         )
         rv = _parse_prefixed_int(stdout, "TARGET_RV:")
@@ -2841,32 +2852,13 @@ class TestUpdateOutputGuard:
     ) -> None:
         """``C_EncryptUpdate`` with one declared output byte preserves guard bytes."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_EncryptUpdate guard probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "encrypt_update_guard",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="encrypt_update_guard",
             context="C_EncryptUpdate one-byte output buffer guard",
         )
         self._classify_update_guard(stdout, "C_EncryptUpdate", "Encrypt")
@@ -2878,32 +2870,13 @@ class TestUpdateOutputGuard:
     ) -> None:
         """``C_DecryptUpdate`` with one declared output byte preserves guard bytes."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_DecryptUpdate guard probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "decrypt_update_guard",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="decrypt_update_guard",
             context="C_DecryptUpdate one-byte output buffer guard",
         )
         self._classify_update_guard(stdout, "C_DecryptUpdate", "Decrypt")
@@ -2959,32 +2932,13 @@ class TestContinueAfterNullOutputQuery:
     ) -> None:
         """``C_EncryptUpdate`` real call after NULL-output size query succeeds."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_EncryptUpdate continuation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "encrypt_update_continuation",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="encrypt_update_continuation",
             context="C_EncryptUpdate continuation after NULL-output size query",
         )
         self._classify_continuation(
@@ -3000,32 +2954,13 @@ class TestContinueAfterNullOutputQuery:
     ) -> None:
         """``C_DecryptUpdate`` real call after NULL-output size query succeeds."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_DecryptUpdate continuation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "decrypt_update_continuation",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="decrypt_update_continuation",
             context="C_DecryptUpdate continuation after NULL-output size query",
         )
         self._classify_continuation(
@@ -3041,32 +2976,13 @@ class TestContinueAfterNullOutputQuery:
     ) -> None:
         """``C_EncryptFinal`` real call after NULL-output size query succeeds."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_EncryptFinal continuation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "encrypt_final_continuation",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="encrypt_final_continuation",
             context="C_EncryptFinal continuation after NULL-output size query",
         )
         self._classify_continuation(
@@ -3082,32 +2998,13 @@ class TestContinueAfterNullOutputQuery:
     ) -> None:
         """``C_DecryptFinal`` real call after NULL-output size query succeeds."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_DecryptFinal continuation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "decrypt_final_continuation",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="decrypt_final_continuation",
             context="C_DecryptFinal continuation after NULL-output size query",
         )
         self._classify_continuation(
@@ -3190,32 +3087,13 @@ class TestSingleShotOutputGuard:
     ) -> None:
         """``C_Encrypt`` with one declared output byte preserves guard bytes."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_Encrypt single-shot guard probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "encrypt_single_shot_guard",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="encrypt_single_shot_guard",
             context="C_Encrypt single-shot one-byte output buffer guard",
         )
         self._classify_single_shot_guard(stdout, "C_Encrypt", "Encrypt")
@@ -3227,32 +3105,13 @@ class TestSingleShotOutputGuard:
     ) -> None:
         """``C_Decrypt`` with one declared output byte preserves guard bytes."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_ECB"):
-            pytest.skip("CKM_AES_ECB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        stdout = _run_ffi_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_ECB",
+            skip_message="CKM_AES_ECB not supported",
             purpose="C_Decrypt single-shot guard probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "ffi_length",
-            {
-                "module_path": str(p11_config.module),
-                "slot_id": p11_config.slot,
-                "probe": "decrypt_single_shot_guard",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=10,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        rc, stdout, stderr = result.returncode, result.stdout, result.stderr
-        assert_subprocess_no_crash(
-            rc,
-            stdout,
-            stderr,
+            probe="decrypt_single_shot_guard",
             context="C_Decrypt single-shot one-byte output buffer guard",
         )
         self._classify_single_shot_guard(stdout, "C_Decrypt", "Decrypt")
