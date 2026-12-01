@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from _pytest.outcomes import Failed
+
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.types_std import CKA_VALUE
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
@@ -75,6 +77,69 @@ def _record_relation_mismatch(
                     "mechanism": right_mechanism,
                     "actual": repr(right),
                 },
+            }
+        },
+    )
+
+
+# Rank-19 classification shim, shared by test_ssl3 + test_tls12 (M4 rank 19).
+# Each file keeps a thin _record_wrong_attribute wrapper under the original
+# name/signature (all existing callers untouched) computing its per-file
+# summary prefix. The _read_attribute/_read_provider_attribute pair stays
+# per-file: the attribute-access guard verifies MISSING obligations within
+# each file, so MISSING-plumbing cannot move cross-file (like the
+# per-file _read_attr_or_record copies elsewhere).
+
+_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
+_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+
+class _ClassificationFailureError(Failed, AssertionError):
+    """Keep migrated failures compatible with callers expecting AssertionError."""
+
+
+def _record_wrong_attribute_with_prefix(
+    *,
+    label: str,
+    expected: Any,
+    actual: Any,
+    kind: str,
+    mechanism: str,
+    operation: str,
+    summary_prefix: str,
+) -> C.Classification:
+    """Record a wrong provider attribute under a caller-computed summary prefix.
+
+    The prefix is an explicit parameter: the two files compute it
+    differently (seam-guard pins document the divergence), so each
+    per-file wrapper passes its own spelling.
+    """
+    # Keep this helper safe even when a caller accidentally passes the explicit
+    # missing-attribute sentinel instead of a present provider value.  Missing
+    # output is an operability finding, never a false-like wrong-result finding.
+    if actual is MISSING_ATTRIBUTE:
+        return C.record_as(
+            "not_operational",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            mechanism=mechanism,
+            summary=f"{label}: provider did not return the requested attribute",
+            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
+        )
+    return C.record_as(
+        "wrong_result",
+        kind=kind,
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+        summary=f"{summary_prefix}: provider returned {actual!r}; expected {expected!r}",
+        detail={
+            "attribute": {
+                "name": "CKA_VALUE",
+                "id": int(CKA_VALUE),
+                "expected": repr(expected),
+                "actual": repr(actual),
             }
         },
     )

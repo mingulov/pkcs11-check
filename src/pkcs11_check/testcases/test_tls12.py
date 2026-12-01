@@ -93,7 +93,19 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._tls_recorders import (
+    _KIND_PRIORITY as _KIND_PRIORITY,
+)
+from pkcs11_check.testcases._tls_recorders import (
+    _SEVERITY_PRIORITY as _SEVERITY_PRIORITY,
+)
+from pkcs11_check.testcases._tls_recorders import (
+    _ClassificationFailureError as _ClassificationFailureError,
+)
+from pkcs11_check.testcases._tls_recorders import (
     _record_relation_mismatch as _record_relation_mismatch,
+)
+from pkcs11_check.testcases._tls_recorders import (
+    _record_wrong_attribute_with_prefix as _record_wrong_attribute_with_prefix,
 )
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
@@ -126,13 +138,6 @@ _TLS_TEMPLATE_CONFLICT_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_ATTRIBUTE_VALUE_INVALID,
 )
-
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
-class _ClassificationFailureError(Failed, AssertionError):
-    """Keep migrated failures compatible with callers expecting AssertionError."""
 
 
 def _read_attribute(attrs: Mapping[Any, Any], attr: Any, *, label: str, mechanism: str) -> Any:
@@ -189,37 +194,17 @@ def _record_wrong_attribute(
     mechanism: str,
     operation: str,
 ) -> C.Classification:
-    # Keep this helper safe even when a caller accidentally passes the explicit
-    # missing-attribute sentinel instead of a present provider value.  Missing
-    # output is an operability finding, never a false-like wrong-result finding.
-    if actual is MISSING_ATTRIBUTE:
-        return C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=label,
-            operation="C_GetAttributeValue",
-            mechanism=mechanism,
-            summary=f"{label}: provider did not return the requested attribute",
-            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
-        )
     summary_prefix = (
         f"{label} does not match known answer" if isinstance(expected, bytes) else label
     )
-    return C.record_as(
-        "wrong_result",
-        kind=kind,
+    return _record_wrong_attribute_with_prefix(
         label=label,
-        operation=operation,
+        expected=expected,
+        actual=actual,
+        kind=kind,
         mechanism=mechanism,
-        summary=f"{summary_prefix}: provider returned {actual!r}; expected {expected!r}",
-        detail={
-            "attribute": {
-                "name": "CKA_VALUE",
-                "id": int(CKA_VALUE),
-                "expected": repr(expected),
-                "actual": repr(actual),
-            }
-        },
+        operation=operation,
+        summary_prefix=summary_prefix,
     )
 
 
