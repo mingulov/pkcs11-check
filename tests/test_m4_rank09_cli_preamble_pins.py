@@ -149,7 +149,9 @@ class _RunnerProxy:
             timeout=9,
             output_path=out_path,
         )
-        self._recorded.setdefault("stubs", []).append((manifest, out_path.read_text()))
+        self._recorded.setdefault("stubs", []).append(
+            (manifest, out_path.read_text(encoding="utf-8"))
+        )
         return self._real.invoke(*args, **kwargs)
 
 
