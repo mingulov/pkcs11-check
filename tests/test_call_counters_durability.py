@@ -51902,6 +51902,25 @@ def _plant_r44_absent_setup(tmp_path: Path) -> tuple[Path, int, int | None, str,
     return root, pid, birth, solo, adir
 
 
+def _plant_r44_absent_orphan(root: Path, solo: str, pid: int, birth: int | None) -> Path:
+    """Plant the R44 absent-leg probe orphan (M4 rank 7 tails).
+
+    Shared by the seven R44 absent-leg tests with a bare orphan plant:
+    sequence 0, one (m, C_Digest, 0, 9) counter row, no identity, the
+    dead pid/birth forwarded.
+    """
+    return _plant_probe_orphan(
+        root,
+        parent_uuid=solo,
+        child_uuid="e" * 32,
+        seq=0,
+        counters=[["m", "C_Digest", 0, 9]],
+        identity=None,
+        pid=pid,
+        birth=birth,
+    )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 def test_r44_ar51_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
     """#88R44-[A]r51: a stably absent leg lists adopted-parent companions.
@@ -51939,16 +51958,7 @@ def test_r44_ar51_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
     reg = json.loads(registry.read_text(encoding="utf-8"))
     reg["sidecar"] = os.fspath(base)
     registry.write_text(json.dumps(reg), encoding="utf-8")
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         swept = durability.sweep_orphans(root, current_run=_RUN, committed_uuids=frozenset({solo}))
@@ -53753,16 +53763,7 @@ def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_state = durability._path_state
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
@@ -53814,16 +53815,7 @@ def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_state = durability._path_state
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
@@ -54201,16 +54193,7 @@ def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
     full_lists: list[bool] = []
@@ -54263,16 +54246,7 @@ def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: s
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_state = durability._path_state
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
@@ -54841,16 +54815,7 @@ def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_state = durability._path_state
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
@@ -55036,16 +55001,7 @@ def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
     import warnings
 
     root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
-    _plant_probe_orphan(
-        root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
-    )
+    _plant_r44_absent_orphan(root, solo, pid, birth)
     real_state = durability._path_state
     real_list = durability._list_evidence_files
     adir_key = os.fspath(adir)
