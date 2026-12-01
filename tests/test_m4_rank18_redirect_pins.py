@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core import _counters_durability as durability
 from tests import test_call_counters_durability as mod
 from tests._durability_fakes import _RUN
 
@@ -79,7 +80,6 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> dict[s
         "sweeps": [],
         "snapshots": [],
     }
-    durability = sys.modules["pkcs11_check.core._counters_durability"]
     real_dead = getattr(mod, "_dead_pid_with_birth")
     real_counts = getattr(mod, "_counts_block")
     real_producer = getattr(mod, "_plant_producer")
