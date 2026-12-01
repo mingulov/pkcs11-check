@@ -15,7 +15,7 @@ import json
 import subprocess
 import sys
 import types
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -675,3 +675,46 @@ def patch_durability_object(mod: types.ModuleType, name: str, new: Any) -> Itera
                 delattr(target, name)
             else:
                 setattr(target, name, old)
+
+
+def _plant_consumed_marker_setup(
+    engaged: Path,
+    *,
+    dead_pid_with_birth: Callable[[], tuple[int, int | None]],
+    counts_block: Callable[..., dict[str, Any]],
+    plant_producer: Callable[..., dict[str, Path]],
+    plant_probe_orphan: Callable[..., Path],
+    f2_identity: Callable[..., dict[str, Any]],
+) -> tuple[int, dict[str, Path], list[list[Any]], Path]:
+    """Plant the producer + consumed-marker setup for the sweep tests (M4 rank 10).
+
+    Shared by the nine ``TestSweepAndFence`` consumed-marker tests: a
+    dead-pid draw, a producer (UUID_A, hardcoded birth 424243, one
+    (2, C_Digest) block), a probe orphan renamed to ``probe-consumed-``.
+    Returns (pid, planted, rows, marker).
+
+    The planters are explicit parameters — not module globals — so the
+    sweep files pass their own (possibly monkeypatched) bindings and
+    per-module patch transparency is preserved.
+    """
+    pid, _ = dead_pid_with_birth()
+    planted = plant_producer(
+        engaged,
+        uuid=_UUID_A,
+        pid=pid,
+        birth=424243,
+        in_progress=counts_block(2, fn="C_Digest"),
+    )
+    rows = [["m", "C_Digest", 0, 1]]
+    marker_src = plant_probe_orphan(
+        engaged,
+        parent_uuid=_UUID_A,
+        seq=0,
+        counters=[list(row) for row in rows],
+        identity=f2_identity(_UUID_A),
+        pid=pid,
+        birth=None,
+    )
+    marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
+    marker_src.rename(marker)
+    return pid, planted, rows, marker

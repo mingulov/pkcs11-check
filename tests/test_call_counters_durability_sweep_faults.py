@@ -26,6 +26,7 @@ from tests._durability_fakes import (
     _dead_pid_with_birth,
     _f2_identity,
     _marker,
+    _plant_consumed_marker_setup,
     _plant_probe_orphan,
     _plant_probe_tmp,
     _plant_producer,
@@ -2365,26 +2366,14 @@ class TestSweepAndFence:
 
     def test_garbage_baseline_blocks_suppression_heal(self, engaged: Path, tmp_path: Path) -> None:
         """#88R22-6: corrupt baselines wait instead of proving recovery."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         baseline = _plant_probe_orphan(
             engaged,
             parent_uuid=_UUID_A,
@@ -2406,26 +2395,14 @@ class TestSweepAndFence:
 
     def test_garbage_tmp_rewrite_is_refused(self, engaged: Path, tmp_path: Path) -> None:
         """#88R22-6: malformed rewrites never replay into proof."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         orphan = _plant_probe_orphan(
             engaged,
             parent_uuid=_UUID_A,
