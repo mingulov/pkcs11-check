@@ -107,9 +107,7 @@ def test_m4_r17_journey_old_accepted_fields() -> None:
 
 def test_m4_r17_journey_old_other_fields() -> None:
     """Journey old-other record carries nonspec attribution + the clean RV."""
-    records, reached = sopin._assess_provision_journey(
-        _reached_trace(old_rejected=_GENERAL_ERROR)
-    )
+    records, reached = sopin._assess_provision_journey(_reached_trace(old_rejected=_GENERAL_ERROR))
     assert reached is True
     assert len(records) == 1
     record = records[0]
@@ -122,9 +120,7 @@ def test_m4_r17_journey_old_other_fields() -> None:
 
 def test_m4_r17_journey_new_refused_fields() -> None:
     """Journey new-refused record carries not_operational + the refusal RV."""
-    records, reached = sopin._assess_provision_journey(
-        _reached_trace(new_accepted=_GENERAL_ERROR)
-    )
+    records, reached = sopin._assess_provision_journey(_reached_trace(new_accepted=_GENERAL_ERROR))
     assert reached is True
     assert len(records) == 1
     record = records[0]
@@ -187,16 +183,12 @@ def test_m4_r17_persistence_new_refused_fields() -> None:
 def test_m4_r17_undefined_rv_fails(func: str, step: str) -> None:
     """Undefined old/new RVs fail self_contradiction/metadata on both functions."""
     if func == "journey":
-        records, reached = sopin._assess_provision_journey(
-            _reached_trace(**{step: _UNDEFINED})
-        )
+        records, reached = sopin._assess_provision_journey(_reached_trace(**{step: _UNDEFINED}))
         assert reached is True
     else:
         steps = [("setup:open", _OK), ("old_rejected", _PIN_INCORRECT), ("new_accepted", _OK)]
         steps = [(name, _UNDEFINED if name == step else rv) for name, rv in steps]
-        records = sopin._assess_provision_persistence(
-            _verify_trace(steps), canary_established=True
-        )
+        records = sopin._assess_provision_persistence(_verify_trace(steps), canary_established=True)
     assert len(records) == 1
     assert records[0].reason == "self_contradiction"
     assert records[0].kind == "metadata"
@@ -244,6 +236,4 @@ def test_m4_r17_missing_step_asserts(case: tuple[str, str]) -> None:
         else:
             kept.append(("new_accepted", _OK))
         with pytest.raises(AssertionError, match=step):
-            sopin._assess_provision_persistence(
-                _verify_trace(kept), canary_established=True
-            )
+            sopin._assess_provision_persistence(_verify_trace(kept), canary_established=True)
