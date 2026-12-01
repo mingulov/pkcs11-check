@@ -1116,43 +1116,27 @@ _X942_BYTES_PRODUCER_STATES: Counter[tuple[str, str, str]] = Counter(
             "CKM_X9_42_DH_DERIVE",
         ): 2,
         (
-            "TestX942DHHybridDerive.test_hybrid_derive_matches_between_parties",
-            "C_DeriveKey",
-            "CKM_X9_42_DH_HYBRID_DERIVE",
-        ): 2,
-        (
             "TestX942DHHybridDerive.test_hybrid_derive_value_len_truncation",
             "C_DeriveKey",
             "CKM_X9_42_DH_HYBRID_DERIVE",
         ): 1,
         (
-            "TestX942DHHybridDerive.test_hybrid_derive_concatenate_other_info",
-            "C_DeriveKey",
-            "CKM_X9_42_DH_HYBRID_DERIVE",
-        ): 2,
-        (
-            "TestX942DHHybridDerive.test_hybrid_derive_asn1_other_info",
-            "C_DeriveKey",
-            "CKM_X9_42_DH_HYBRID_DERIVE",
-        ): 2,
-        ("_assert_x942_params", "C_GenerateKey", "CKM_X9_42_DH_PARAMETER_GEN"): 3,
-        (
-            "TestX942MQVDerive.test_mqv_derive_matches_between_parties",
-            "C_DeriveKey",
-            "CKM_X9_42_MQV_DERIVE",
-        ): 2,
-        (
             "TestX942MQVDerive.test_mqv_derive_value_len_truncation",
             "C_DeriveKey",
             "CKM_X9_42_MQV_DERIVE",
         ): 1,
+        ("_assert_x942_params", "C_GenerateKey", "CKM_X9_42_DH_PARAMETER_GEN"): 3,
+        # M4 rank 3: the six two-party tests call _assert_x942_bytes only
+        # through _check_x942_secret_agreement (alice + bob checks); the
+        # audit resolves the helper's mechanism parameter to the two
+        # per-call-site literals.
         (
-            "TestX942MQVDerive.test_mqv_derive_concatenate_other_info",
+            "_check_x942_secret_agreement",
             "C_DeriveKey",
-            "CKM_X9_42_MQV_DERIVE",
+            "CKM_X9_42_DH_HYBRID_DERIVE",
         ): 2,
         (
-            "TestX942MQVDerive.test_mqv_derive_asn1_other_info",
+            "_check_x942_secret_agreement",
             "C_DeriveKey",
             "CKM_X9_42_MQV_DERIVE",
         ): 2,
