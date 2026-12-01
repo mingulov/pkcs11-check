@@ -991,6 +991,136 @@ def _qc10a_judge_wrap_setup_success(
         )
 
 
+def _qc10a_setup_unwrap_pair(
+    rs: Any,
+    label: str,
+    kek_attempt: dict[Any, Any],
+    setup_before: list[int],
+    *,
+    target_prefix: str,
+) -> tuple[int, int, bytes]:
+    """Set up the KEK + target + wrap triple for the unwrap legs.
+
+    Generates the KEK and the target key (each inventoried and judged)
+    and wraps the target with the KEK. ``setup_before`` is the pre-KEK
+    inventory; later legs re-derive their own. Partial state is
+    destroyed on failure exactly as the callers' ``finally`` would
+    (target, then KEK), so unwinding through here cleans up identically.
+    """
+    kek = 0
+    target = 0
+    try:
+        try:
+            candidate = gen_aes_key(rs.raw, rs.sh, 256, attrs=kek_attempt)
+        except CkrAssertionError as exc:
+            _qc10a_setup_failed(
+                exc,
+                operation="C_GenerateKey",
+                purpose=f"{label} KEK setup",
+                rs=rs,
+                sh=rs.sh,
+                before=setup_before,
+                attempt=kek_attempt,
+            )
+        setup_after = _qc10a_after_inventory_or_judge(
+            rs,
+            rs.sh,
+            rv=int(CKR_OK),
+            handle=candidate,
+            label=f"{label} KEK setup",
+            operation="C_GenerateKey",
+            leg="positive",
+        )
+        _qc10a_judge_setup_success(
+            rs,
+            rs.sh,
+            candidate,
+            before=setup_before,
+            after=setup_after,
+            attempt=kek_attempt,
+            label=f"{label} KEK setup",
+            operation="C_GenerateKey",
+        )
+        kek = candidate
+        setup_before = _qc10a_inventory_or_classify(
+            rs, rs.sh, phase="setup-before", label=f"{label} target setup"
+        )
+        target_attempt: dict[Any, Any] = {
+            CKA_TOKEN: False,
+            CKA_PRIVATE: False,
+            CKA_EXTRACTABLE: True,
+            CKA_LABEL: _qc10a_unique_label(target_prefix),
+        }
+        try:
+            candidate = gen_aes_key(rs.raw, rs.sh, 128, attrs=target_attempt)
+        except CkrAssertionError as exc:
+            _qc10a_setup_failed(
+                exc,
+                operation="C_GenerateKey",
+                purpose=f"{label} target setup",
+                rs=rs,
+                sh=rs.sh,
+                before=setup_before,
+                attempt=target_attempt,
+            )
+        setup_after = _qc10a_after_inventory_or_judge(
+            rs,
+            rs.sh,
+            rv=int(CKR_OK),
+            handle=candidate,
+            label=f"{label} target setup",
+            operation="C_GenerateKey",
+            leg="positive",
+        )
+        _qc10a_judge_setup_success(
+            rs,
+            rs.sh,
+            candidate,
+            before=setup_before,
+            after=setup_after,
+            attempt=target_attempt,
+            label=f"{label} target setup",
+            operation="C_GenerateKey",
+        )
+        target = candidate
+        setup_before = _qc10a_inventory_or_classify(
+            rs, rs.sh, phase="setup-before", label=f"{label} wrap setup"
+        )
+        try:
+            wrapped = wrap_key(rs.raw, rs.sh, kek, target, CKM_AES_KEY_WRAP)
+        except CkrAssertionError as exc:
+            _qc10a_setup_failed(
+                exc,
+                operation="C_WrapKey",
+                purpose=f"{label} wrap setup",
+                rs=rs,
+                sh=rs.sh,
+                before=setup_before,
+                attempt={},
+            )
+        setup_after = _qc10a_after_inventory_or_judge(
+            rs,
+            rs.sh,
+            rv=int(CKR_OK),
+            handle=0,
+            label=f"{label} wrap setup",
+            operation="C_WrapKey",
+            leg="positive",
+        )
+        _qc10a_judge_wrap_setup_success(
+            before=setup_before,
+            after=setup_after,
+            label=f"{label} wrap setup",
+        )
+        return kek, target, wrapped
+    except BaseException:
+        if target:
+            destroy_quietly(rs.raw, rs.sh, target)
+        if kek:
+            destroy_quietly(rs.raw, rs.sh, kek)
+        raise
+
+
 def _qc10a_premise_refusal(rv: int, *, operation: str, label: str) -> NoReturn:
     """Judge a login/state premise refusal: clean CK_RV xfails, undefined fails."""
     if _qc10a_is_clean(rv):
@@ -2486,107 +2616,8 @@ class TestSOPrivateCreation:
                 CKA_LABEL: source_label,
                 CKA_EXTRACTABLE: True,
             }
-            try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 256, attrs=kek_attempt)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_GenerateKey",
-                    purpose=f"{label} KEK setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt=kek_attempt,
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=candidate,
-                label=f"{label} KEK setup",
-                operation="C_GenerateKey",
-                leg="positive",
-            )
-            _qc10a_judge_setup_success(
-                rs,
-                rs.sh,
-                candidate,
-                before=setup_before,
-                after=setup_after,
-                attempt=kek_attempt,
-                label=f"{label} KEK setup",
-                operation="C_GenerateKey",
-            )
-            kek = candidate
-            setup_before = _qc10a_inventory_or_classify(
-                rs, rs.sh, phase="setup-before", label=f"{label} target setup"
-            )
-            target_attempt: dict[Any, Any] = {
-                CKA_TOKEN: False,
-                CKA_PRIVATE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_LABEL: _qc10a_unique_label("unwrap-tgt"),
-            }
-            try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 128, attrs=target_attempt)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_GenerateKey",
-                    purpose=f"{label} target setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt=target_attempt,
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=candidate,
-                label=f"{label} target setup",
-                operation="C_GenerateKey",
-                leg="positive",
-            )
-            _qc10a_judge_setup_success(
-                rs,
-                rs.sh,
-                candidate,
-                before=setup_before,
-                after=setup_after,
-                attempt=target_attempt,
-                label=f"{label} target setup",
-                operation="C_GenerateKey",
-            )
-            target = candidate
-            setup_before = _qc10a_inventory_or_classify(
-                rs, rs.sh, phase="setup-before", label=f"{label} wrap setup"
-            )
-            try:
-                wrapped = wrap_key(rs.raw, rs.sh, kek, target, CKM_AES_KEY_WRAP)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_WrapKey",
-                    purpose=f"{label} wrap setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt={},
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=0,
-                label=f"{label} wrap setup",
-                operation="C_WrapKey",
-                leg="positive",
-            )
-            _qc10a_judge_wrap_setup_success(
-                before=setup_before,
-                after=setup_after,
-                label=f"{label} wrap setup",
+            kek, target, wrapped = _qc10a_setup_unwrap_pair(
+                rs, label, kek_attempt, setup_before, target_prefix="unwrap-tgt"
             )
             identity = (int(CKO_SECRET_KEY), int(CKK_AES))
             control_label = _qc10a_unique_label("unwrap-pub")
@@ -2881,107 +2912,8 @@ class TestUserPrivateCreationControls:
                 CKA_LABEL: _qc10a_unique_label("uunwrap-kek"),
                 CKA_EXTRACTABLE: True,
             }
-            try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 256, attrs=kek_attempt)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_GenerateKey",
-                    purpose=f"{label} KEK setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt=kek_attempt,
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=candidate,
-                label=f"{label} KEK setup",
-                operation="C_GenerateKey",
-                leg="positive",
-            )
-            _qc10a_judge_setup_success(
-                rs,
-                rs.sh,
-                candidate,
-                before=setup_before,
-                after=setup_after,
-                attempt=kek_attempt,
-                label=f"{label} KEK setup",
-                operation="C_GenerateKey",
-            )
-            kek = candidate
-            setup_before = _qc10a_inventory_or_classify(
-                rs, rs.sh, phase="setup-before", label=f"{label} target setup"
-            )
-            target_attempt: dict[Any, Any] = {
-                CKA_TOKEN: False,
-                CKA_PRIVATE: False,
-                CKA_EXTRACTABLE: True,
-                CKA_LABEL: _qc10a_unique_label("uunwrap-tgt"),
-            }
-            try:
-                candidate = gen_aes_key(rs.raw, rs.sh, 128, attrs=target_attempt)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_GenerateKey",
-                    purpose=f"{label} target setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt=target_attempt,
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=candidate,
-                label=f"{label} target setup",
-                operation="C_GenerateKey",
-                leg="positive",
-            )
-            _qc10a_judge_setup_success(
-                rs,
-                rs.sh,
-                candidate,
-                before=setup_before,
-                after=setup_after,
-                attempt=target_attempt,
-                label=f"{label} target setup",
-                operation="C_GenerateKey",
-            )
-            target = candidate
-            setup_before = _qc10a_inventory_or_classify(
-                rs, rs.sh, phase="setup-before", label=f"{label} wrap setup"
-            )
-            try:
-                wrapped = wrap_key(rs.raw, rs.sh, kek, target, CKM_AES_KEY_WRAP)
-            except CkrAssertionError as exc:
-                _qc10a_setup_failed(
-                    exc,
-                    operation="C_WrapKey",
-                    purpose=f"{label} wrap setup",
-                    rs=rs,
-                    sh=rs.sh,
-                    before=setup_before,
-                    attempt={},
-                )
-            setup_after = _qc10a_after_inventory_or_judge(
-                rs,
-                rs.sh,
-                rv=int(CKR_OK),
-                handle=0,
-                label=f"{label} wrap setup",
-                operation="C_WrapKey",
-                leg="positive",
-            )
-            _qc10a_judge_wrap_setup_success(
-                before=setup_before,
-                after=setup_after,
-                label=f"{label} wrap setup",
+            kek, target, wrapped = _qc10a_setup_unwrap_pair(
+                rs, label, kek_attempt, setup_before, target_prefix="uunwrap-tgt"
             )
             attempt: dict[Any, Any] = {
                 CKA_CLASS: CKO_SECRET_KEY,
