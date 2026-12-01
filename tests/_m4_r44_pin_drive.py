@@ -100,13 +100,13 @@ def drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict[
         "pre_snapshots": [],
         "post_snapshots": [],
     }
-    real_dead = mod._dead_pid_with_birth
-    real_counts = mod._counts_block
-    real_producer = mod._plant_producer
-    real_orphan = mod._plant_probe_orphan
+    real_dead = getattr(mod, "_dead_pid_with_birth")
+    real_counts = getattr(mod, "_counts_block")
+    real_producer = getattr(mod, "_plant_producer")
+    real_orphan = getattr(mod, "_plant_probe_orphan")
 
     def _recording_dead() -> tuple[int, int | None]:
-        result = real_dead()
+        result: tuple[int, int | None] = real_dead()
         recorded["dead"].append(result)
         return result
 
