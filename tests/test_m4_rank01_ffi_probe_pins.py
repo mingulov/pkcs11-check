@@ -193,7 +193,14 @@ _CLEAN = ProbeResult(returncode=0, stdout="", stderr="")
 def test_m4_r01_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each rank-1 occurrence gates the right mechanism and probes the right name."""
     _cls_name, _method, mechanism, purpose, probe, context = case
-    recorded = _drive(monkeypatch, case, _CLEAN)
+    try:
+        recorded = _drive(monkeypatch, case, _CLEAN)
+    except (
+        pytest.fail.Exception,
+        pytest.xfail.Exception,
+        pytest.skip.Exception,
+    ) as exc:
+        pytest.fail(f"regression: {case[1]} raised {type(exc).__name__}: {exc}")
     assert recorded["mechanisms"] == [mechanism]
     assert recorded["gen_key"][0] == 256
     assert recorded["gen_key"][1] == {"purpose": purpose}
