@@ -205,6 +205,64 @@ def _classify_oracle(
         )
 
 
+def _run_output_length_probe(
+    rs: Any,
+    p11_config: Any,
+    *,
+    mechanism: str,
+    skip_message: str,
+    purpose: str,
+    which: str,
+    context: str,
+    reject_rvs: tuple[Any, ...],
+    op_name: str,
+    operation: str,
+    oracle_mechanism: str,
+    test_id: str,
+) -> None:
+    """Gate, probe, and classify one output-length truncation case (M4 ranks 12, 13).
+
+    Shared by the eight encrypt/decrypt truncation tests: mechanism
+    gate, an AES-256 setup key (destroyed after setup), one
+    ``run_probe("output_length", ...)`` call, the crash gate, and the
+    shared oracle verdict.
+    """
+    if not rs.has_mechanism(mechanism):
+        pytest.skip(skip_message)
+    setup_key = gen_aes_key_or_xfail(
+        rs,
+        256,
+        purpose=purpose,
+    )
+    destroy_returned_handles(rs, setup_key)
+
+    result = run_probe(
+        "output_length",
+        {
+            "module_path": str(p11_config.module),
+            "which": which,
+        },
+        pin=pin_from_config(p11_config),
+        timeout=_HONORING_TIMEOUT_S,
+        coverage="session",
+        interface=getattr(p11_config, "interface", "auto"),
+    )
+    assert_subprocess_no_crash(
+        result.returncode,
+        result.stdout,
+        result.stderr,
+        context=context,
+    )
+    _classify_oracle(
+        result.stdout,
+        reject_rvs=reject_rvs,
+        op_name=op_name,
+        operation=operation,
+        mechanism=oracle_mechanism,
+        test_id=test_id,
+    )
+
+
 class TestEncryptOutputLengthTruncation:
     """C_Encrypt must not silently truncate a 64-bit input/output length.
 
@@ -225,38 +283,18 @@ class TestEncryptOutputLengthTruncation:
     ) -> None:
         """C_Encrypt must reject or fully honor a 4 GiB+ AES-CTR input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CTR"):
-            pytest.skip("CKM_AES_CTR not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CTR",
+            skip_message="CKM_AES_CTR not supported",
             purpose="C_Encrypt output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_ctr_encrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_ctr_encrypt",
             context=f"C_Encrypt(AES_CTR, ulDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_OUTPUT_LENGTH_REJECT_RVS,
             op_name="C_Encrypt",
             operation="C_Encrypt",
-            mechanism="CKM_AES_CTR",
+            oracle_mechanism="CKM_AES_CTR",
             test_id=(
                 "TestEncryptOutputLengthTruncation.test_encrypt_oversized_length_rejects_or_honors"
             ),
@@ -280,38 +318,18 @@ class TestDecryptOutputLengthTruncation:
     ) -> None:
         """C_Decrypt must reject or fully honor a 4 GiB+ AES-CTR input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CTR"):
-            pytest.skip("CKM_AES_CTR not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CTR",
+            skip_message="CKM_AES_CTR not supported",
             purpose="C_Decrypt output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_ctr_decrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_ctr_decrypt",
             context=f"C_Decrypt(AES_CTR, ulEncryptedDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_DECRYPT_LENGTH_REJECT_RVS,
             op_name="C_Decrypt",
             operation="C_Decrypt",
-            mechanism="CKM_AES_CTR",
+            oracle_mechanism="CKM_AES_CTR",
             test_id=(
                 "TestDecryptOutputLengthTruncation.test_decrypt_oversized_length_rejects_or_honors"
             ),
@@ -340,38 +358,18 @@ class TestAesOFBOutputLengthTruncation:
     ) -> None:
         """C_Encrypt must reject or fully honor a 4 GiB+ AES-OFB input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_OFB"):
-            pytest.skip("CKM_AES_OFB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_OFB",
+            skip_message="CKM_AES_OFB not supported",
             purpose="C_Encrypt AES-OFB output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_ofb_encrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_ofb_encrypt",
             context=f"C_Encrypt(AES_OFB, ulDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_OUTPUT_LENGTH_REJECT_RVS,
             op_name="C_Encrypt(AES-OFB)",
             operation="C_Encrypt",
-            mechanism="CKM_AES_OFB",
+            oracle_mechanism="CKM_AES_OFB",
             test_id=(
                 "TestAesOFBOutputLengthTruncation.test_encrypt_oversized_length_rejects_or_honors"
             ),
@@ -385,38 +383,18 @@ class TestAesOFBOutputLengthTruncation:
     ) -> None:
         """C_Decrypt must reject or fully honor a 4 GiB+ AES-OFB input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_OFB"):
-            pytest.skip("CKM_AES_OFB not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_OFB",
+            skip_message="CKM_AES_OFB not supported",
             purpose="C_Decrypt AES-OFB output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_ofb_decrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_ofb_decrypt",
             context=f"C_Decrypt(AES_OFB, ulEncryptedDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_DECRYPT_LENGTH_REJECT_RVS,
             op_name="C_Decrypt(AES-OFB)",
             operation="C_Decrypt",
-            mechanism="CKM_AES_OFB",
+            oracle_mechanism="CKM_AES_OFB",
             test_id=(
                 "TestAesOFBOutputLengthTruncation.test_decrypt_oversized_length_rejects_or_honors"
             ),
@@ -444,38 +422,18 @@ class TestAesCFB128OutputLengthTruncation:
     ) -> None:
         """C_Encrypt must reject or fully honor a 4 GiB+ AES-CFB128 input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CFB128"):
-            pytest.skip("CKM_AES_CFB128 not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CFB128",
+            skip_message="CKM_AES_CFB128 not supported",
             purpose="C_Encrypt AES-CFB128 output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_cfb128_encrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_cfb128_encrypt",
             context=f"C_Encrypt(AES_CFB128, ulDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_OUTPUT_LENGTH_REJECT_RVS,
             op_name="C_Encrypt(AES-CFB128)",
             operation="C_Encrypt",
-            mechanism="CKM_AES_CFB128",
+            oracle_mechanism="CKM_AES_CFB128",
             test_id=(
                 "TestAesCFB128OutputLengthTruncation"
                 ".test_encrypt_oversized_length_rejects_or_honors"
@@ -490,38 +448,18 @@ class TestAesCFB128OutputLengthTruncation:
     ) -> None:
         """C_Decrypt must reject or fully honor a 4 GiB+ AES-CFB128 input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CFB128"):
-            pytest.skip("CKM_AES_CFB128 not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CFB128",
+            skip_message="CKM_AES_CFB128 not supported",
             purpose="C_Decrypt AES-CFB128 output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_cfb128_decrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_cfb128_decrypt",
             context=f"C_Decrypt(AES_CFB128, ulEncryptedDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_DECRYPT_LENGTH_REJECT_RVS,
             op_name="C_Decrypt(AES-CFB128)",
             operation="C_Decrypt",
-            mechanism="CKM_AES_CFB128",
+            oracle_mechanism="CKM_AES_CFB128",
             test_id=(
                 "TestAesCFB128OutputLengthTruncation"
                 ".test_decrypt_oversized_length_rejects_or_honors"
@@ -550,38 +488,18 @@ class TestAesCFB8OutputLengthTruncation:
     ) -> None:
         """C_Encrypt must reject or fully honor a 4 GiB+ AES-CFB8 input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CFB8"):
-            pytest.skip("CKM_AES_CFB8 not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CFB8",
+            skip_message="CKM_AES_CFB8 not supported",
             purpose="C_Encrypt AES-CFB8 output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_cfb8_encrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_cfb8_encrypt",
             context=f"C_Encrypt(AES_CFB8, ulDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_OUTPUT_LENGTH_REJECT_RVS,
             op_name="C_Encrypt(AES-CFB8)",
             operation="C_Encrypt",
-            mechanism="CKM_AES_CFB8",
+            oracle_mechanism="CKM_AES_CFB8",
             test_id=(
                 "TestAesCFB8OutputLengthTruncation.test_encrypt_oversized_length_rejects_or_honors"
             ),
@@ -595,38 +513,18 @@ class TestAesCFB8OutputLengthTruncation:
     ) -> None:
         """C_Decrypt must reject or fully honor a 4 GiB+ AES-CFB8 input length."""
         rs = p11_raw_session
-        if not rs.has_mechanism("AES_CFB8"):
-            pytest.skip("CKM_AES_CFB8 not supported")
-        setup_key = gen_aes_key_or_xfail(
+        _run_output_length_probe(
             rs,
-            256,
+            p11_config,
+            mechanism="AES_CFB8",
+            skip_message="CKM_AES_CFB8 not supported",
             purpose="C_Decrypt AES-CFB8 output-length truncation probe setup",
-        )
-        destroy_returned_handles(rs, setup_key)
-
-        result = run_probe(
-            "output_length",
-            {
-                "module_path": str(p11_config.module),
-                "which": "aes_cfb8_decrypt",
-            },
-            pin=pin_from_config(p11_config),
-            timeout=_HONORING_TIMEOUT_S,
-            coverage="session",
-            interface=getattr(p11_config, "interface", "auto"),
-        )
-        assert_subprocess_no_crash(
-            result.returncode,
-            result.stdout,
-            result.stderr,
+            which="aes_cfb8_decrypt",
             context=f"C_Decrypt(AES_CFB8, ulEncryptedDataLen=0x{OVERSIZE_WRITE_LEN:x})",
-        )
-        _classify_oracle(
-            result.stdout,
             reject_rvs=_DECRYPT_LENGTH_REJECT_RVS,
             op_name="C_Decrypt(AES-CFB8)",
             operation="C_Decrypt",
-            mechanism="CKM_AES_CFB8",
+            oracle_mechanism="CKM_AES_CFB8",
             test_id=(
                 "TestAesCFB8OutputLengthTruncation.test_decrypt_oversized_length_rejects_or_honors"
             ),
