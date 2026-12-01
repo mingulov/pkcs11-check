@@ -35,6 +35,7 @@ from pkcs11_check.raw.types_std import (
     CKK_EC,
     CKO_PRIVATE_KEY,
 )
+from tests._provision_fakes import install_force_unwrap_fakes
 from tests._skip_assert import assert_skips
 
 # ---------------------------------------------------------------------------
@@ -170,62 +171,7 @@ def test_force_unwrap_uses_pkcs8_payload_and_strips_ec_params(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """force-unwrap must call unwrap_key with PKCS#8 DER payload and strip CKA_EC_PARAMS."""
-    fake_ctx = _prov.WrapContext(
-        rsa_pub_der=b"\x00" * 32,
-        rsa_unwrap_handle=555,
-        aes_kek_handle=None,
-        sym_kek=None,
-        aes_bits=256,
-        oaep_hash="sha1",
-        strategy_name="RSA_AES_KEY_WRAP",
-    )
-
-    class FakeStrategy:
-        name = "RSA_AES_KEY_WRAP"
-        unwrap_mech = 0x00000250  # CKM_RSA_AES_KEY_WRAP value
-
-        def usable(self, profile: Any) -> bool:
-            return True
-
-        def max_target_size(self, ctx: _prov.WrapContext) -> int | None:
-            return None  # unbounded
-
-        def wrap(self, ctx: _prov.WrapContext, target: bytes) -> bytes:
-            return b"FAKEBLOB:" + target
-
-        def unwrap_mech_param(self, ctx: _prov.WrapContext) -> PackedMechanism | None:
-            return None
-
-        def unwrapping_key_handle(self, ctx: _prov.WrapContext) -> int | None:
-            return 555
-
-    fake_strategy = FakeStrategy()
-
-    unwrap_calls: list[dict[str, Any]] = []
-
-    def fake_unwrap(
-        raw: Any,
-        sh: int,
-        unwrapping_key: int,
-        wrapped_key: bytes,
-        mechanism: Any,
-        attrs: Any = None,
-        *,
-        mech_param: PackedMechanism | None = None,
-    ) -> int:
-        unwrap_calls.append(
-            {
-                "wrapped_key": wrapped_key,
-                "mechanism": mechanism,
-                "attrs": dict(attrs) if attrs else {},
-                "mech_param": mech_param,
-            }
-        )
-        return 200
-
-    monkeypatch.setattr(_prov, "build_wrap_context", lambda rs, cfg: fake_ctx)
-    monkeypatch.setattr(_prov, "DEFAULT_STRATEGIES", [fake_strategy])
-    monkeypatch.setattr("pkcs11_check.raw.recipes.unwrap_key", fake_unwrap)
+    fake_ctx, fake_strategy, unwrap_calls = install_force_unwrap_fakes(monkeypatch)
     _reset_cache()
 
     from pkcs11_check.testcases._provisioning import provision_ec_private_key
