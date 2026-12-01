@@ -1891,9 +1891,9 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2482, characterization.total),
-        ("candidate_total", 1954, characterization.candidate_total),
-        ("file_total", 261, characterization.file_total),
+        ("total", 2480, characterization.total),
+        ("candidate_total", 1952, characterization.candidate_total),
+        ("file_total", 260, characterization.file_total),
         (
             "statuses",
             (
@@ -1901,18 +1901,18 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 61),
                 ("non_readback", 528),
                 ("safe_mechanism_free_readback", 305),
-                ("unresolved", 798),
+                ("unresolved", 796),
             ),
             characterization.statuses,
         ),
         (
             "digest",
-            "b28529d3545687a5bc5a41bece10b2ec06430ab3ef5d09e4334927efbd14eb43",
+            "6d883a04043e1c73af660360a4ed557f153a5547b4d5bb9c94fbb989928644c5",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "486889f0c3260f635c5337242bff1bc72287d40122fbb6d29d01d9501662c77f",
+            "f416dadb80f5eb6b58166bae12b381836e51f0ed407ade1f456cc488beba5a34",
             characterization.candidate_digest,
         ),
         (
@@ -1922,7 +1922,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 357),
                 ("non_readback", 1721),
                 ("safe_mechanism_free_readback", 3320),
-                ("unresolved", 2963),
+                ("unresolved", 2962),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,
@@ -1937,7 +1937,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("assert_correct", 288),
                 ("classify", 600),
-                ("fail_as", 492),
+                ("fail_as", 490),
                 ("record_as", 494),
                 ("xfail_as", 398),
             ),
