@@ -287,63 +287,21 @@ def _qc11c_step_map(trace: token_admin.AdminTrace) -> dict[str, int]:
     return by_name
 
 
-def _assess_provision_journey(
-    trace: token_admin.AdminTrace,
-) -> tuple[list[Classification], bool]:
-    """Assess one journey trace; returns (records, reached-provisioned-state)."""
-    by_name = _qc11c_step_map(trace)
-    by_flag = dict(trace.flags)
-    records: list[Classification] = []
-    label = "QC11c provisioning journey"
-    detail: dict[str, Any] = {
-        "steps": {step.name: ckr_name(step.rv) for step in trace.steps},
-        "inv": list(trace.inv_objects),
-    }
-    # F1: token-info reads that went undefined FAIL, even when the functional
-    # legs passed (same doctrine as R19-04 phase-two snapshots).
-    records.extend(token_admin.undefined_snapshot_records(trace, label=label, detail=detail))
-    reached = True
-    refused_name: str | None = None
-    for name in _QC11C_JOURNEY_POSITIVE_STEPS:
-        rv = by_name.get(name)
-        assert rv is not None, f"{label}: journey trace incomplete at {name}"
-        if rv == int(CKR_OK):
-            continue
-        reached = False
-        refused_name = name
-        operation = _QC11C_STEP_OPERATIONS[name]
-        if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
-            records.append(
-                record_as(
-                    "self_contradiction",
-                    kind="metadata",
-                    label=f"{label}: {name}",
-                    operation=operation,
-                    mechanism=None,
-                    inherit_mechanism=False,
-                    actual=rv,
-                    summary=f"{label}: {name} returned undefined CK_RV",
-                    detail=detail,
-                )
-            )
-        else:
-            records.append(
-                record_as(
-                    "not_operational",
-                    label=f"{label}: {name}",
-                    operation=operation,
-                    mechanism=None,
-                    inherit_mechanism=False,
-                    actual=rv,
-                    summary=f"{label}: unexercised lifecycle: {name} refused with {ckr_name(rv)}",
-                    detail=detail,
-                )
-            )
-        break
-    if not reached:
-        assert refused_name is not None
-        _assess_journey_refusal_fallout(trace, by_name, by_flag, refused_name, records, detail)
-        return records, False
+def _assess_old_new_login(
+    by_name: dict[str, int],
+    label: str,
+    records: list[Classification],
+    detail: dict[str, Any],
+    *,
+    old_accepted_phrase: str,
+    new_refused_infix: str,
+) -> None:
+    """Classify the old-rejected / new-accepted login probes (M4 rank 17).
+
+    Shared by the journey and persistence assessors. The two summary
+    wordings differ per assessor ("after SetPIN" vs "after restart")
+    and arrive as fragments; everything else is identical.
+    """
     old = by_name.get("old_rejected")
     assert old is not None, f"{label}: missing old_rejected step"
     if old == int(CKR_OK):
@@ -357,7 +315,7 @@ def _assess_provision_journey(
                 inherit_mechanism=False,
                 expected=_QC11C_CANONICAL_OLD_REJECTED,
                 actual=old,
-                summary=f"{label}: old PIN still accepted after SetPIN",
+                summary=f"{label}: old PIN {old_accepted_phrase}",
                 detail=detail,
             )
         )
@@ -416,10 +374,77 @@ def _assess_provision_journey(
                 mechanism=None,
                 inherit_mechanism=False,
                 actual=new,
-                summary=f"{label}: new PIN refused with {ckr_name(new)}",
+                summary=f"{label}: new PIN refused {new_refused_infix}with {ckr_name(new)}",
                 detail=detail,
             )
         )
+
+
+def _assess_provision_journey(
+    trace: token_admin.AdminTrace,
+) -> tuple[list[Classification], bool]:
+    """Assess one journey trace; returns (records, reached-provisioned-state)."""
+    by_name = _qc11c_step_map(trace)
+    by_flag = dict(trace.flags)
+    records: list[Classification] = []
+    label = "QC11c provisioning journey"
+    detail: dict[str, Any] = {
+        "steps": {step.name: ckr_name(step.rv) for step in trace.steps},
+        "inv": list(trace.inv_objects),
+    }
+    # F1: token-info reads that went undefined FAIL, even when the functional
+    # legs passed (same doctrine as R19-04 phase-two snapshots).
+    records.extend(token_admin.undefined_snapshot_records(trace, label=label, detail=detail))
+    reached = True
+    refused_name: str | None = None
+    for name in _QC11C_JOURNEY_POSITIVE_STEPS:
+        rv = by_name.get(name)
+        assert rv is not None, f"{label}: journey trace incomplete at {name}"
+        if rv == int(CKR_OK):
+            continue
+        reached = False
+        refused_name = name
+        operation = _QC11C_STEP_OPERATIONS[name]
+        if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+            records.append(
+                record_as(
+                    "self_contradiction",
+                    kind="metadata",
+                    label=f"{label}: {name}",
+                    operation=operation,
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    actual=rv,
+                    summary=f"{label}: {name} returned undefined CK_RV",
+                    detail=detail,
+                )
+            )
+        else:
+            records.append(
+                record_as(
+                    "not_operational",
+                    label=f"{label}: {name}",
+                    operation=operation,
+                    mechanism=None,
+                    inherit_mechanism=False,
+                    actual=rv,
+                    summary=f"{label}: unexercised lifecycle: {name} refused with {ckr_name(rv)}",
+                    detail=detail,
+                )
+            )
+        break
+    if not reached:
+        assert refused_name is not None
+        _assess_journey_refusal_fallout(trace, by_name, by_flag, refused_name, records, detail)
+        return records, False
+    _assess_old_new_login(
+        by_name,
+        label,
+        records,
+        detail,
+        old_accepted_phrase="still accepted after SetPIN",
+        new_refused_infix="",
+    )
     canary = by_name.get("create_canary")
     assert canary is not None, f"{label}: missing create_canary step"
     canary_ok = canary == int(CKR_OK)
@@ -638,82 +663,14 @@ def _assess_provision_persistence(
     # F1: token-info reads that went undefined FAIL, even when the functional
     # legs passed (same doctrine as R19-04 phase-two snapshots).
     records.extend(token_admin.undefined_snapshot_records(trace, label=label, detail=detail))
-    old = by_name.get("old_rejected")
-    assert old is not None, f"{label}: missing old_rejected step"
-    if old == int(CKR_OK):
-        records.append(
-            record_as(
-                "accepted_invalid",
-                kind="lifecycle",
-                label=f"{label}: old_rejected",
-                operation="C_Login",
-                mechanism=None,
-                inherit_mechanism=False,
-                expected=_QC11C_CANONICAL_OLD_REJECTED,
-                actual=old,
-                summary=f"{label}: old PIN accepted after restart",
-                detail=detail,
-            )
-        )
-    elif not (is_standard_ckr(old) or is_vendor_defined_ckr(old)):
-        records.append(
-            record_as(
-                "self_contradiction",
-                kind="metadata",
-                label=f"{label}: old_rejected",
-                operation="C_Login",
-                mechanism=None,
-                inherit_mechanism=False,
-                actual=old,
-                summary=f"{label}: old-PIN probe returned undefined CK_RV",
-                detail=detail,
-            )
-        )
-    elif old != int(CKR_PIN_INCORRECT):
-        records.append(
-            record_as(
-                "nonspec_reject",
-                label=f"{label}: old_rejected",
-                operation="C_Login",
-                mechanism=None,
-                inherit_mechanism=False,
-                expected=_QC11C_CANONICAL_OLD_REJECTED,
-                actual=old,
-                summary=f"{label}: old PIN rejected with {ckr_name(old)}",
-                detail=detail,
-            )
-        )
-    new = by_name.get("new_accepted")
-    assert new is not None, f"{label}: missing new_accepted step"
-    if new == int(CKR_OK):
-        pass
-    elif not (is_standard_ckr(new) or is_vendor_defined_ckr(new)):
-        records.append(
-            record_as(
-                "self_contradiction",
-                kind="metadata",
-                label=f"{label}: new_accepted",
-                operation="C_Login",
-                mechanism=None,
-                inherit_mechanism=False,
-                actual=new,
-                summary=f"{label}: new-PIN probe returned undefined CK_RV",
-                detail=detail,
-            )
-        )
-    else:
-        records.append(
-            record_as(
-                "not_operational",
-                label=f"{label}: new_accepted",
-                operation="C_Login",
-                mechanism=None,
-                inherit_mechanism=False,
-                actual=new,
-                summary=f"{label}: new PIN refused after restart with {ckr_name(new)}",
-                detail=detail,
-            )
-        )
+    _assess_old_new_login(
+        by_name,
+        label,
+        records,
+        detail,
+        old_accepted_phrase="accepted after restart",
+        new_refused_infix="after restart ",
+    )
     # Without phase-1 establishment the canary leg is unexercised (the phase-1
     # setup-failure records carry the verdict); only an established-then-lost
     # canary proves a persistence failure.

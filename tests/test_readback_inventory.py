@@ -1891,7 +1891,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2472, characterization.total),
+        ("total", 2467, characterization.total),
         ("candidate_total", 1945, characterization.candidate_total),
         ("file_total", 261, characterization.file_total),
         (
@@ -1899,7 +1899,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("explicit_mechanism_grouping", 785),
                 ("explicit_mechanism_readback", 59),
-                ("non_readback", 527),
+                ("non_readback", 522),
                 ("safe_mechanism_free_readback", 305),
                 ("unresolved", 796),
             ),
@@ -1907,7 +1907,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         ),
         (
             "digest",
-            "2250083643f572f563dbefd84d6fc8c84de3e406d97fbfcc432b2b55dd1bf671",
+            "9293262d759ff0443e45781b2c46bc8e4c09a73df5c2956a3b090a7f5f09a984",
             characterization.digest,
         ),
         (
@@ -1920,7 +1920,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("explicit_mechanism_grouping", 2115),
                 ("explicit_mechanism_readback", 357),
-                ("non_readback", 1685),
+                ("non_readback", 1680),
                 ("safe_mechanism_free_readback", 3320),
                 ("unresolved", 2948),
                 ("unsafe_inherited_readback", 22),
@@ -1938,7 +1938,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("assert_correct", 283),
                 ("classify", 600),
                 ("fail_as", 490),
-                ("record_as", 491),
+                ("record_as", 486),
                 ("xfail_as", 398),
             ),
             characterization.direct_emitter_census,
