@@ -4445,9 +4445,17 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
     assert coverage["mechanism_coverage"]["invoked_names"] == ["CKM_AES_CBC", "CKM_AES_GCM"]
 
 
-def test_run_isolated_pytest_units_resume_json_uses_state_records_without_coverage_report(
+def _resume_file_harness(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+) -> tuple[list[list[str]], list[str], list[str], Path, Path, Path]:
+    """Build the resume-harness preamble shared by the two resume-json tests (M4 rank 15).
+
+    Two units, fixed pytest args, state/results/report paths, and the
+    canned-JSONL ``fake_run`` installed as ``_run_subprocess_tee``.
+    Returns (seen_cmds, units, pytest_args, state_file, results_path,
+    report_jsonl_path). The ``save_run_state`` call stays with the
+    caller (its records differ per test).
+    """
     seen_cmds: list[list[str]] = []
     units = ["test_a.py", "test_b.py"]
     pytest_args = ["--p11-module", "/tmp/module.so"]
@@ -4520,6 +4528,15 @@ def test_run_isolated_pytest_units_resume_json_uses_state_records_without_covera
         return (0, "", "")
 
     monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    return seen_cmds, units, pytest_args, state_file, results_path, report_jsonl_path
+
+
+def test_run_isolated_pytest_units_resume_json_uses_state_records_without_coverage_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen_cmds, units, pytest_args, state_file, results_path, report_jsonl_path = (
+        _resume_file_harness(monkeypatch, tmp_path)
+    )
     save_run_state(
         state_file,
         FileRunState(
@@ -4907,78 +4924,9 @@ def test_run_isolated_pytest_units_resume_json_rebuilds_multi_unit_log_without_c
 def test_run_isolated_pytest_units_resume_json_merges_existing_report_log(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    seen_cmds: list[list[str]] = []
-    units = ["test_a.py", "test_b.py"]
-    pytest_args = ["--p11-module", "/tmp/module.so"]
-    state_file = tmp_path / "state.json"
-    results_path = tmp_path / "results.json"
-    report_jsonl_path = tmp_path / "report.jsonl"
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        env: dict[str, str] | None = None,
-        timeout: int = 0,
-    ) -> tuple[int, str, str]:
-        del env, timeout
-        seen_cmds.append(list(cmd))
-        for i, arg in enumerate(cmd):
-            if arg == "--report-log" and i + 1 < len(cmd):
-                jsonl_path = Path(cmd[i + 1])
-                jsonl_path.write_text(
-                    "\n".join(
-                        [
-                            json.dumps({"$report_type": "SessionStart"}),
-                            _jsonl_line(
-                                nodeid="test_b.py::test_case",
-                                when="call",
-                                outcome="passed",
-                            ),
-                            json.dumps(
-                                {
-                                    "$report_type": "SelectionReport",
-                                    "selection_coverage": {
-                                        "encrypt_roundtrip": {
-                                            "selected_mechanisms": ["CKM_AES_GCM"],
-                                            "rejected_mechanisms": [],
-                                            "rejected_reason_counts": {},
-                                        }
-                                    },
-                                }
-                            ),
-                            json.dumps(
-                                {
-                                    "$report_type": "CoverageReport",
-                                    "function_coverage": {
-                                        "available": 1,
-                                        "called_names": ["C_Encrypt"],
-                                        "uncalled_names": [],
-                                        "called_counts": {"C_Encrypt": 1},
-                                        "bootstrap_counts": {},
-                                    },
-                                    "mechanism_coverage": {
-                                        "available": 2,
-                                        "available_names": ["CKM_AES_CBC", "CKM_AES_GCM"],
-                                        "invoked": 1,
-                                        "invoked_names": ["CKM_AES_GCM"],
-                                        "invoked_counts": {"CKM_AES_GCM": 1},
-                                        "not_invoked": 1,
-                                        "not_invoked_names": ["CKM_AES_CBC"],
-                                        "invoked_detail": ["encrypt_roundtrip"],
-                                        "invoked_detail_counts": {"encrypt_roundtrip": 1},
-                                    },
-                                }
-                            ),
-                            json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
-                        ]
-                    )
-                    + "\n",
-                    encoding="utf-8",
-                )
-                break
-        return (0, "", "")
-
-    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    seen_cmds, units, pytest_args, state_file, results_path, report_jsonl_path = (
+        _resume_file_harness(monkeypatch, tmp_path)
+    )
     save_run_state(
         state_file,
         FileRunState(
