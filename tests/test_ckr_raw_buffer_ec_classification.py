@@ -78,6 +78,44 @@ def _complete_unavailable_setup() -> str:
     )
 
 
+def _ec_usable_point_setup(*, value_len: int, encoding: str, done_status: str) -> str:
+    """Build the usable-point setup head: two present attributes, a usable point, done.
+
+    The caller appends its own trailer (``"\\n"`` plus measurement lines
+    and/or a cleanup record): trailers vary per test and stay at the call
+    site.
+    """
+    return (
+        _setup(
+            "attribute",
+            operation="C_GetAttributeValue",
+            attribute={"name": "CKA_EC_POINT", "id": 385},
+            state="present",
+            value_len=value_len,
+        )
+        + "\n"
+        + _setup(
+            "attribute",
+            operation="C_GetAttributeValue",
+            attribute={"name": "CKA_EC_PARAMS", "id": 384},
+            state="present",
+            value_len=10,
+        )
+        + "\n"
+        + _setup(
+            "point",
+            operation="C_GetAttributeValue",
+            attribute={"name": "CKA_EC_POINT", "id": 385},
+            curve="secp256r1",
+            state="usable",
+            encoding=encoding,
+            diagnostic="",
+        )
+        + "\n"
+        + _setup("done", status=done_status)
+    )
+
+
 @pytest.mark.parametrize(
     ("selected_probe", "payload_probe"),
     [
@@ -1022,33 +1060,7 @@ def test_read_error_with_attributes_retains_exact_ckr_and_contradiction() -> Non
 def test_usable_point_cannot_finish_as_invalid_point() -> None:
     """DONE status must agree with the point state, not merely its presence."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="der_compressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="invalid_point")
+        _ec_usable_point_setup(value_len=65, encoding="der_compressed", done_status="invalid_point")
         + "\nCKR:0x00000150\nINITIAL_COUNT:16\nRETURNED_COUNT:16\n"
         + "GUARD_OVERWRITTEN:0\nOK\n"
     )
@@ -1384,33 +1396,7 @@ def test_ec_protocol_rejects_boolean_integer_fields() -> None:
 def test_ready_ec_setup_requires_a_complete_buffer_measurement() -> None:
     """A ready setup disposition cannot terminate the probe by itself."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="raw_uncompressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=65, encoding="raw_uncompressed", done_status="ready")
         + "\n"
     )
 
@@ -1421,33 +1407,7 @@ def test_ready_ec_setup_requires_a_complete_buffer_measurement() -> None:
 def test_ready_ec_setup_accepts_complete_buffer_measurement() -> None:
     """A ready setup plus complete buffer facts reaches normal classification."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="der_compressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=65, encoding="der_compressed", done_status="ready")
         + "\nCKR:0x00000150\nINITIAL_COUNT:16\nRETURNED_COUNT:16\n"
         + "GUARD_OVERWRITTEN:0\nOK\n"
     )
@@ -1615,33 +1575,7 @@ def test_unexpected_reader_exception_cleanup_keeps_exact_ckr_without_done_noise(
 def test_ready_cleanup_then_measurement_is_phase_invalid() -> None:
     """No buffer measurement may start after EC object cleanup begins."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="raw_uncompressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=65, encoding="raw_uncompressed", done_status="ready")
         + "\n"
         + _cleanup("target_key", 6)
         + "\nCKR:0x00000150\nINITIAL_COUNT:16\nRETURNED_COUNT:16\n"
@@ -1661,33 +1595,7 @@ def test_ready_cleanup_then_measurement_is_phase_invalid() -> None:
 def test_ready_cleanup_without_terminal_measurement_is_probe_incomplete() -> None:
     """Cleanup lifecycle xfails cannot make ready-without-measurement complete."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="raw_uncompressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=65, encoding="raw_uncompressed", done_status="ready")
         + "\n"
         + _cleanup("target_key", 6)
         + "\n"
@@ -1706,33 +1614,7 @@ def test_ready_cleanup_without_terminal_measurement_is_probe_incomplete() -> Non
 def test_ready_cleanup_then_setup_refusal_is_phase_invalid() -> None:
     """A legacy refusal after cleanup cannot complete the ready phase."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=65,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="raw_uncompressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=65, encoding="raw_uncompressed", done_status="ready")
         + "\n"
         + _cleanup("target_key", 6)
         + "\nSETUP_XFAIL:late import refusal\n"
@@ -1880,33 +1762,7 @@ def test_deep_marker_before_ready_preserves_guard_evidence() -> None:
 def test_usable_point_encoding_is_attached_to_buffer_findings() -> None:
     """Later EC buffer findings retain the validated point representation."""
     output = (
-        _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            state="present",
-            value_len=35,
-        )
-        + "\n"
-        + _setup(
-            "attribute",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_PARAMS", "id": 384},
-            state="present",
-            value_len=10,
-        )
-        + "\n"
-        + _setup(
-            "point",
-            operation="C_GetAttributeValue",
-            attribute={"name": "CKA_EC_POINT", "id": 385},
-            curve="secp256r1",
-            state="usable",
-            encoding="der_compressed",
-            diagnostic="",
-        )
-        + "\n"
-        + _setup("done", status="ready")
+        _ec_usable_point_setup(value_len=35, encoding="der_compressed", done_status="ready")
         + "\nCKR:0x00000150\nINITIAL_COUNT:16\nRETURNED_COUNT:16\n"
         + "GUARD_OVERWRITTEN:1\nOK\n"
     )
