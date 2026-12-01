@@ -28,6 +28,7 @@ from tests._durability_fakes import (
     _f2_identity,
     _lost_key,
     _marker,
+    _plant_consumed_marker_setup,
     _plant_probe_orphan,
     _plant_probe_tmp,
     _plant_producer,
@@ -876,26 +877,14 @@ class TestSweepAndFence:
         """
         import warnings
 
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         orphan = _plant_probe_orphan(
             engaged,
             parent_uuid=_UUID_A,
@@ -954,26 +943,14 @@ class TestSweepAndFence:
 
     def test_withheld_marker_ignores_torn_baseline(self, engaged: Path, tmp_path: Path) -> None:
         """#88R19-1: a debris-consumed baseline proves no receipt."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         slot = engaged / f"probe-{_UUID_A[:8]}-0-feedface.json"
         slot.write_text("{torn", encoding="utf-8")
         tmp = _plant_probe_tmp(slot, _probe_tmp_payload(_UUID_B, 0, [list(row) for row in rows]))
@@ -1059,26 +1036,14 @@ class TestSweepAndFence:
     def test_withheld_marker_waits_for_refused_rewrite(self, engaged: Path, tmp_path: Path) -> None:
         """#88R19-1: an unadjudicated rewrite blocks the reconcile."""
         child_c = "c" * 32
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         orphan = _plant_probe_orphan(
             engaged,
             parent_uuid=_UUID_A,
@@ -1707,26 +1672,14 @@ class TestSweepAndFence:
         self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R21-2: a rewrite landing after its turn withholds at finalize."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         slot = engaged / f"probe-{_UUID_A[:8]}-0-feedface.json"
         tmp = _plant_probe_tmp(slot, _probe_tmp_payload(_UUID_B, 0, [list(row) for row in rows]))
         real_list_tmps = durability._list_tmp_paths
@@ -1877,26 +1830,14 @@ class TestSweepAndFence:
         every read -- the family still holds via the marker-covered
         route.
         """
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         slot = engaged / f"probe-{_UUID_A[:8]}-0-feedface.json"
         baseline = _plant_probe_orphan(
             engaged,
@@ -1949,26 +1890,14 @@ class TestSweepAndFence:
         self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R22-3: observed return evidence needs a proved disposition."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         slot = engaged / f"probe-{_UUID_A[:8]}-0-feedface.json"
         baseline = _plant_probe_orphan(
             engaged,
@@ -2016,26 +1945,14 @@ class TestSweepAndFence:
         self, engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R22-3: a rewrite vanishing mid-turn holds instead of clearing."""
-        pid, _ = _dead_pid_with_birth()
-        planted = _plant_producer(
+        pid, planted, rows, marker = _plant_consumed_marker_setup(
             engaged,
-            uuid=_UUID_A,
-            pid=pid,
-            birth=424243,
-            in_progress=_counts_block(2, fn="C_Digest"),
+            dead_pid_with_birth=_dead_pid_with_birth,
+            counts_block=_counts_block,
+            plant_producer=_plant_producer,
+            plant_probe_orphan=_plant_probe_orphan,
+            f2_identity=_f2_identity,
         )
-        rows = [["m", "C_Digest", 0, 1]]
-        marker_src = _plant_probe_orphan(
-            engaged,
-            parent_uuid=_UUID_A,
-            seq=0,
-            counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
-            pid=pid,
-            birth=None,
-        )
-        marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
-        marker_src.rename(marker)
         slot = engaged / f"probe-{_UUID_A[:8]}-0-feedface.json"
         tmp = _plant_probe_tmp(slot, _probe_tmp_payload(_UUID_B, 0, [list(row) for row in rows]))
         real_list_tmps = durability._list_tmp_paths
