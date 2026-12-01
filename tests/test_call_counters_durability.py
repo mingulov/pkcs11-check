@@ -51872,6 +51872,36 @@ def test_r44_ar51_render_matches_exact_spelling(tmp_path: Path) -> None:
     assert any(f"Adir/{solo}-x.partial.json" in text for text in offers), texts
 
 
+def _plant_r44_absent_setup(tmp_path: Path) -> tuple[Path, int, int | None, str, Path]:
+    """Plant the R44 absent-leg setup: producer, fence dirs, trap, registry rewrite.
+
+    Shared by the eight R44 absent-leg tests (M4 rank 8): a producer with
+    a (2, C_Digest) block, wrap/Adir fence dirs with a mid symlink, a
+    tmp-3 trap beside Adir, and the registry sidecar rewrite. Returns
+    (root, pid, birth, solo, adir).
+    """
+    root = tmp_path / "counters"
+    root.mkdir()
+    pid, birth = _dead_pid_with_birth()
+    solo = "c" * 32
+    planted = _plant_producer(
+        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
+    )
+    registry = Path(planted["registry"])
+    wrap = root / "wrap"
+    wrap.mkdir()
+    adir = root / "Adir"
+    adir.mkdir()
+    mid = wrap / "mid"
+    os.symlink(adir, mid)
+    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
+    base = wrap / "mid" / f"{solo}-x.partial.json"
+    reg = json.loads(registry.read_text(encoding="utf-8"))
+    reg["sidecar"] = os.fspath(base)
+    registry.write_text(json.dumps(reg), encoding="utf-8")
+    return root, pid, birth, solo, adir
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 def test_r44_ar51_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
     """#88R44-[A]r51: a stably absent leg lists adopted-parent companions.
@@ -53720,29 +53750,9 @@ def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
     listing at all (any missing errno, not just vanished
     directories).
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -53801,29 +53811,9 @@ def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
     vanished mid-render -- proven disappearance re-observes
     instead of faulting.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -54208,29 +54198,9 @@ def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
     sees it, so the pass re-observes rather than publishing
     from either observation alone.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -54290,29 +54260,9 @@ def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: s
     re-observing. Characterization pin: no churn holds here,
     so drift cannot outrank the fault.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -54888,29 +54838,9 @@ def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
     r60 empty-first post-check passes through on truth here
     (present), so the re-list still fires on both legs.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -55003,29 +54933,9 @@ def test_r44_ar60_absent_vanish_marks_over_presence(
     instead. Full-form halves: the member arm shares the
     short substrings.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     probe = _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -55123,29 +55033,9 @@ def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
     listing -- it must neither publish an agreed-empty set nor
     rerun a vanish it cannot prove.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     _plant_probe_orphan(
         root,
         parent_uuid=solo,
@@ -55401,29 +55291,9 @@ def test_r44_ar59_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
     voice still names the link. Full-form halves: the member
     arm shares the short substrings.
     """
-    import json
-    import os
     import warnings
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    (adir / f"{solo}-x.partial.json.tmp-3").write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
+    root, pid, birth, solo, adir = _plant_r44_absent_setup(tmp_path)
     probe = _plant_probe_orphan(
         root,
         parent_uuid=solo,
