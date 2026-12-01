@@ -52489,7 +52489,7 @@ def _run_redirect_trap_sweep(
 
     Shared by the tmp-shape (ar53) and quarantined-shape (ar55) redirect
     tests: hit + trap plants, registry sidecar rewrite, orphan plant,
-    swap/restore/record patches, the sweep, and the 10 premise asserts.
+    swap/restore/record patches, the sweep, and the 9 premise asserts.
     """
     import json
     import os
