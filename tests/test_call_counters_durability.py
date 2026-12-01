@@ -52472,61 +52472,37 @@ def test_r44_ar53_agreeing_leg_missing_base_renders_adopted(tmp_path: Path) -> N
     assert not any("Bdir/" in text for text in texts), texts
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> None:
-    """#88R44-[A]r53: an adopted rewrite never yields to a substitute.
+def _run_redirect_trap_sweep(
+    root: Path,
+    solo: str,
+    pid: int,
+    birth: int | None,
+    adir: Path,
+    bdir: Path,
+    wrap: Path,
+    registry: Path,
+    *,
+    hit_suffix: str,
+    trap_suffix: str,
+) -> None:
+    """Plant the redirect hit/trap pair and sweep under a held redirect (M4 rank 18).
 
-    Codex R52-2: an adopted prefix hit's spelling joined the
-    render bases while its target rode only the late set
-    comparison, so a redirect through an unsampled ancestor
-    during rendering substituted an in-root rewrite the
-    post-restore rescan then approved. The resolved target is
-    pinned at adoption now, so the render holds the adopted
-    rewrite while live resolution disagrees -- and the drift
-    check withholds the offer, so no substitute content ever
-    publishes. The redirect stays up through validation and
-    restores at the fresh classification (Claude Q3 N2: the
-    earlier touch-count window answered a seam the render
-    never consults -- phase-mapped, the substitute served
-    nothing, so the old offer asserted a truth sweep; the
-    windowed shape is unrepairable because no offer can name
-    adopted content past live disagreement by design).
-    Bdir carries same-named bait plus an unmapped trap: either
-    would name Bdir/ if the render ever resolved live. A
-    hit-live premise proves the adopted map held (Codex R59
-    minor): without recording, the fallback would strictly
-    resolve the hit spelling mid-swap, and drift would mask
-    the acceptance -- so the test records those resolutions
-    and requires none.
+    Shared by the tmp-shape (ar53) and quarantined-shape (ar55) redirect
+    tests: hit + trap plants, registry sidecar rewrite, orphan plant,
+    swap/restore/record patches, the sweep, and the 10 premise asserts.
     """
     import json
     import os
     import warnings
     from unittest import mock
 
-    root = tmp_path / "counters"
-    root.mkdir()
-    pid, birth = _dead_pid_with_birth()
-    solo = "c" * 32
-    planted = _plant_producer(
-        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
-    )
-    registry = Path(planted["registry"])
-    wrap = root / "wrap"
-    wrap.mkdir()
-    adir = root / "Adir"
-    adir.mkdir()
-    bdir = root / "Bdir"
-    bdir.mkdir()
-    mid = wrap / "mid"
-    os.symlink(adir, mid)
-    hit_name = f"{solo}-x.partial.json.tmp-3"
+    hit_name = f"{solo}-x.partial.json.{hit_suffix}"
     (adir / hit_name).write_text("{}\n", encoding="utf-8")
     (bdir / hit_name).write_text("{}\n", encoding="utf-8")
     # Unmapped bait: Bdir hosts no base, so adoption never
     # scans it and the trap resolves live through the
     # redirect -- it would render Bdir/ if the pass published.
-    trap_name = f"{solo}-x.partial.json.tmp-7"
+    trap_name = f"{solo}-x.partial.json.{trap_suffix}"
     (bdir / trap_name).write_text("{}\n", encoding="utf-8")
     base = wrap / "mid" / f"{solo}-x.partial.json"
     reg = json.loads(registry.read_text(encoding="utf-8"))
@@ -52611,6 +52587,65 @@ def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> 
     assert any("rerun to re-list" in text for text in texts), texts
     assert not any("together with this family" in text for text in texts), texts
     assert not any("Bdir/" in text for text in texts), texts
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> None:
+    """#88R44-[A]r53: an adopted rewrite never yields to a substitute.
+
+    Codex R52-2: an adopted prefix hit's spelling joined the
+    render bases while its target rode only the late set
+    comparison, so a redirect through an unsampled ancestor
+    during rendering substituted an in-root rewrite the
+    post-restore rescan then approved. The resolved target is
+    pinned at adoption now, so the render holds the adopted
+    rewrite while live resolution disagrees -- and the drift
+    check withholds the offer, so no substitute content ever
+    publishes. The redirect stays up through validation and
+    restores at the fresh classification (Claude Q3 N2: the
+    earlier touch-count window answered a seam the render
+    never consults -- phase-mapped, the substitute served
+    nothing, so the old offer asserted a truth sweep; the
+    windowed shape is unrepairable because no offer can name
+    adopted content past live disagreement by design).
+    Bdir carries same-named bait plus an unmapped trap: either
+    would name Bdir/ if the render ever resolved live. A
+    hit-live premise proves the adopted map held (Codex R59
+    minor): without recording, the fallback would strictly
+    resolve the hit spelling mid-swap, and drift would mask
+    the acceptance -- so the test records those resolutions
+    and requires none.
+    """
+    import os
+
+    root = tmp_path / "counters"
+    root.mkdir()
+    pid, birth = _dead_pid_with_birth()
+    solo = "c" * 32
+    planted = _plant_producer(
+        root, uuid=solo, pid=pid, birth=birth, in_progress=_counts_block(2, fn="C_Digest")
+    )
+    registry = Path(planted["registry"])
+    wrap = root / "wrap"
+    wrap.mkdir()
+    adir = root / "Adir"
+    adir.mkdir()
+    bdir = root / "Bdir"
+    bdir.mkdir()
+    mid = wrap / "mid"
+    os.symlink(adir, mid)
+    _run_redirect_trap_sweep(
+        root,
+        solo,
+        pid,
+        birth,
+        adir,
+        bdir,
+        wrap,
+        registry,
+        hit_suffix="tmp-3",
+        trap_suffix="tmp-7",
+    )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
@@ -52813,10 +52848,7 @@ def test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute(
     recording, the fallback would strictly resolve the hit
     spelling mid-swap, and drift would mask the acceptance.
     """
-    import json
     import os
-    import warnings
-    from unittest import mock
 
     root = tmp_path / "counters"
     root.mkdir()
@@ -52834,97 +52866,18 @@ def test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute(
     bdir.mkdir()
     mid = wrap / "mid"
     os.symlink(adir, mid)
-    hit_name = f"{solo}-x.partial.json.quarantined-1"
-    (adir / hit_name).write_text("{}\n", encoding="utf-8")
-    (bdir / hit_name).write_text("{}\n", encoding="utf-8")
-    # Unmapped bait: Bdir hosts no base, so adoption never
-    # scans it and the trap resolves live through the
-    # redirect -- it would render Bdir/ if the pass published.
-    trap_name = f"{solo}-x.partial.json.quarantined-7"
-    (bdir / trap_name).write_text("{}\n", encoding="utf-8")
-    base = wrap / "mid" / f"{solo}-x.partial.json"
-    reg = json.loads(registry.read_text(encoding="utf-8"))
-    reg["sidecar"] = os.fspath(base)
-    registry.write_text(json.dumps(reg), encoding="utf-8")
-    _plant_probe_orphan(
+    _run_redirect_trap_sweep(
         root,
-        parent_uuid=solo,
-        child_uuid="e" * 32,
-        seq=0,
-        counters=[["m", "C_Digest", 0, 9]],
-        identity=None,
-        pid=pid,
-        birth=birth,
+        solo,
+        pid,
+        birth,
+        adir,
+        bdir,
+        wrap,
+        registry,
+        hit_suffix="quarantined-1",
+        trap_suffix="quarantined-7",
     )
-    real_list = durability._list_evidence_files
-    real_classify = durability._probe_ambiguity_prefixes
-    real_resolve = os.path.realpath
-    adir_key = os.fspath(adir)
-    trap_key = os.fspath(adir / trap_name)
-    hit_key = os.fspath(adir / hit_name)
-    swapped: list[bool] = []
-    restored: list[bool] = []
-    trap_resolved: list[bool] = []
-    hit_live: list[bool] = []
-    stash_cell: list[Path] = []
-    events: list[str] = []
-
-    def _list_then_swap(directory: Any, prefix: str, suffix: str) -> Any:
-        if not swapped and prefix == "" and suffix == "" and os.fspath(directory) == adir_key:
-            swapped.append(True)
-            events.append("swap")
-            stash = adir.with_name("Adir-stash")
-            adir.rename(stash)
-            stash_cell.append(stash)
-            os.symlink(bdir, adir)
-            return real_list(directory, prefix, suffix)
-        return real_list(directory, prefix, suffix)
-
-    def _classify_then_restore(root_arg: Any, *args: Any, **kwargs: Any) -> Any:
-        # Restore once the render consumed the redirected
-        # listing: assembly classifications precede the swap
-        # and delegate untouched; the fresh classification
-        # lands after the render and before the late checks.
-        if swapped and not restored:
-            restored.append(True)
-            events.append("restore")
-            adir.unlink()
-            stash_cell[0].rename(adir)
-        return real_classify(root_arg, *args, **kwargs)
-
-    def _resolve_then_record(path: Any, *args: Any, **kwargs: Any) -> Any:
-        # The trap spelling exists only through the redirect
-        # (Bdir hosts no base), so resolving it proves
-        # validation encountered the substitute entry.
-        if os.fspath(path) == trap_key and kwargs.get("strict", False):
-            trap_resolved.append(True)
-        # The hit spelling resolves at adoption (truth, before
-        # the swap); resolving it again mid-swap would prove
-        # the adopted map missed and the live fallback served.
-        if os.fspath(path) == hit_key and kwargs.get("strict", False) and swapped and not restored:
-            hit_live.append(True)
-        return real_resolve(path, *args, **kwargs)
-
-    with (
-        patch_durability_object(durability, "_list_evidence_files", _list_then_swap),
-        mock.patch.object(durability, "_probe_ambiguity_prefixes", _classify_then_restore),
-        mock.patch.object(os.path, "realpath", _resolve_then_record),
-    ):
-        with warnings.catch_warnings(record=True) as seen:
-            warnings.simplefilter("always")
-            swept = durability.sweep_orphans(
-                root, current_run=_RUN, committed_uuids=frozenset({solo})
-            )
-    assert swapped, "the swap bracketed the render listing (premise)"
-    assert restored, "the restore landed before the late checks (premise)"
-    assert events == ["swap", "restore"], "swap, then exactly one restore (premise)"
-    assert trap_resolved, "validation resolved the trap live (premise)"
-    assert not hit_live, "the adopted map held: no live fallback mid-swap (premise)"
-    assert swept["removed"] == 0, swept
-    texts = [str(found.message) for found in seen]
-    assert any("rerun to re-list" in text for text in texts), texts
-    assert not any("together with this family" in text for text in texts), texts
-    assert not any("Bdir/" in text for text in texts), texts
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
