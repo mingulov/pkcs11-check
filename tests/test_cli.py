@@ -427,6 +427,32 @@ class TestCompareCoverageCommand:
         }
 
 
+def _stub_preflight_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install the canned ok/3.2/empty-mechanisms preflight stub (M4 rank 9).
+
+    Shared by the eight ``TestTestCommand`` preamble tests: the stub
+    writes ``{}`` to the output path and returns an ok manifest. The
+    ``mechanisms=[]`` field is invisible to the tests' own asserts (see
+    the rank-9 pins), so the stub body must stay exact.
+    """
+    monkeypatch.setattr(
+        test_cmd,
+        "run_preflight_subprocess",
+        lambda module, *, interface, slot, timeout, output_path, counters=None: (
+            output_path.write_text("{}", encoding="utf-8"),
+            CapabilityManifest(
+                status="ok",
+                module_path=str(module),
+                requested_interface=interface,
+                interface_version="3.2",
+                slot_index=slot,
+                slot_count=1,
+                mechanisms=[],
+            ),
+        )[1],
+    )
+
+
 class TestTestCommand:
     def test_test_requires_module(self) -> None:
         result = runner.invoke(app, ["test"])
@@ -2151,22 +2177,7 @@ class TestTestCommand:
                 str(default_root / "test_alpha.py")
             ],
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -2408,22 +2419,7 @@ class TestTestCommand:
             "discover_auto_isolation_units",
             _auto_discover_with_collected(collected),  # type: ignore[arg-type]
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -2954,22 +2950,7 @@ class TestTestCommand:
             "collect_pytest_items_with_skips",
             lambda targets, pytest_args: (collected, []),  # type: ignore[arg-type]
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -3139,22 +3120,7 @@ class TestTestCommand:
                 "ignored disabled baseline must not trigger metadata collection"
             ),
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -3187,22 +3153,7 @@ class TestTestCommand:
         state_file.write_text(
             '{"fingerprint":"old","results":[],"units":["a.py"]}\n', encoding="utf-8"
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -3291,22 +3242,7 @@ class TestTestCommand:
             return 0
 
         monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -3835,22 +3771,7 @@ class TestTestCommand:
             return 0
 
         monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
@@ -4328,22 +4249,7 @@ class TestTestCommand:
                 str(default_root / "test_alpha.py")
             ],
         )
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, *, interface, slot, timeout, output_path, counters=None: (
-                output_path.write_text("{}", encoding="utf-8"),
-                CapabilityManifest(
-                    status="ok",
-                    module_path=str(module),
-                    requested_interface=interface,
-                    interface_version="3.2",
-                    slot_index=slot,
-                    slot_count=1,
-                    mechanisms=[],
-                ),
-            )[1],
-        )
+        _stub_preflight_subprocess(monkeypatch)
 
         result = runner.invoke(
             app,
