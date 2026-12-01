@@ -74,6 +74,9 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._tls_recorders import (
+    _record_relation_mismatch as _record_relation_mismatch,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     classify_negative_rv,
@@ -221,69 +224,6 @@ def _record_wrong_attribute(
                 "id": int(attr),
                 "expected": repr(expected),
                 "actual": repr(actual),
-            }
-        },
-    )
-
-
-def _record_relation_mismatch(
-    *,
-    label: str,
-    expected: str,
-    left: Any,
-    left_label: str,
-    left_mechanism: str,
-    right: Any,
-    right_label: str,
-    right_mechanism: str,
-) -> C.Classification:
-    """Record a relation over both WTLS derive legs without choosing one leg."""
-    # The caller normally proves both values are present bytes.  Keep a
-    # defensive absence branch here as well so relation evidence can never turn
-    # a missing provider attribute into a wrong-result finding.
-    if left is MISSING_ATTRIBUTE:
-        return C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=f"{label}:{left_label}",
-            operation="C_GetAttributeValue",
-            mechanism=left_mechanism,
-            summary=f"{label}: {left_label} attribute was not returned",
-            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
-        )
-    if right is MISSING_ATTRIBUTE:
-        return C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=f"{label}:{right_label}",
-            operation="C_GetAttributeValue",
-            mechanism=right_mechanism,
-            summary=f"{label}: {right_label} attribute was not returned",
-            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
-        )
-    return C.record_as(
-        "wrong_result",
-        kind="crypto",
-        label=label,
-        operation="C_DeriveKey",
-        # This finding is about the relation, so neither leg is a truthful
-        # single mechanism identity.  Both identities remain in detail.
-        mechanism=None,
-        summary=f"{label}: provider outputs violate the required relation",
-        detail={
-            "relation": {
-                "operator": "must_differ",
-                "expected": expected,
-                "left": {
-                    "label": left_label,
-                    "mechanism": left_mechanism,
-                    "actual": repr(left),
-                },
-                "right": {
-                    "label": right_label,
-                    "mechanism": right_mechanism,
-                    "actual": repr(right),
-                },
             }
         },
     )

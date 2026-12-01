@@ -1891,15 +1891,15 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2475, characterization.total),
-        ("candidate_total", 1947, characterization.candidate_total),
-        ("file_total", 260, characterization.file_total),
+        ("total", 2472, characterization.total),
+        ("candidate_total", 1945, characterization.candidate_total),
+        ("file_total", 261, characterization.file_total),
         (
             "statuses",
             (
                 ("explicit_mechanism_grouping", 785),
-                ("explicit_mechanism_readback", 61),
-                ("non_readback", 528),
+                ("explicit_mechanism_readback", 59),
+                ("non_readback", 527),
                 ("safe_mechanism_free_readback", 305),
                 ("unresolved", 796),
             ),
@@ -1907,12 +1907,12 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         ),
         (
             "digest",
-            "05a0f616c6139124b413edc501c6780157e3dde7077cd2d54a7961dd8023ad7d",
+            "2250083643f572f563dbefd84d6fc8c84de3e406d97fbfcc432b2b55dd1bf671",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "277546ce454a951d658ddfcce153ff99b30bb1bd56d62f5ec5d7084f1a911107",
+            "a45e684fbb810aa8b7da2b3eea46f538a1fff3806f041528edc659b08576033a",
             characterization.candidate_digest,
         ),
         (
@@ -1938,7 +1938,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("assert_correct", 283),
                 ("classify", 600),
                 ("fail_as", 490),
-                ("record_as", 494),
+                ("record_as", 491),
                 ("xfail_as", 398),
             ),
             characterization.direct_emitter_census,

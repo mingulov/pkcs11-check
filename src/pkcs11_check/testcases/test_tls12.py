@@ -92,6 +92,9 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._tls_recorders import (
+    _record_relation_mismatch as _record_relation_mismatch,
+)
 from pkcs11_check.testcases.conftest import (
     destroy_returned_handles,
     is_known_error,
@@ -236,66 +239,6 @@ def _record_parameter_mismatch(
                 "name": parameter,
                 "expected": repr(expected),
                 "actual": repr(actual),
-            }
-        },
-    )
-
-
-def _record_relation_mismatch(
-    *,
-    label: str,
-    expected: str,
-    left: Any,
-    left_label: str,
-    left_mechanism: str,
-    right: Any,
-    right_label: str,
-    right_mechanism: str,
-) -> C.Classification:
-    """Record a relation over both extended-master derive legs."""
-    if left is MISSING_ATTRIBUTE:
-        return C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=f"{label}:{left_label}",
-            operation="C_GetAttributeValue",
-            mechanism=left_mechanism,
-            summary=f"{label}: {left_label} attribute was not returned",
-            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
-        )
-    if right is MISSING_ATTRIBUTE:
-        return C.record_as(
-            "not_operational",
-            kind="metadata",
-            label=f"{label}:{right_label}",
-            operation="C_GetAttributeValue",
-            mechanism=right_mechanism,
-            summary=f"{label}: {right_label} attribute was not returned",
-            detail={"attribute": {"name": "CKA_VALUE", "id": int(CKA_VALUE)}},
-        )
-    return C.record_as(
-        "wrong_result",
-        kind="crypto",
-        label=label,
-        operation="C_DeriveKey",
-        # The finding concerns the relation, so retain both mechanisms in
-        # detail rather than assigning it to one side.
-        mechanism=None,
-        summary=f"{label}: provider outputs violate the required relation",
-        detail={
-            "relation": {
-                "operator": "must_differ",
-                "expected": expected,
-                "left": {
-                    "label": left_label,
-                    "mechanism": left_mechanism,
-                    "actual": repr(left),
-                },
-                "right": {
-                    "label": right_label,
-                    "mechanism": right_mechanism,
-                    "actual": repr(right),
-                },
             }
         },
     )
