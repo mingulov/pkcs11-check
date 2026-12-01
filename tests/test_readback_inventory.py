@@ -1907,12 +1907,12 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         ),
         (
             "digest",
-            "d78e45910d292fda559860544c13dc0fcb7a3ad617603e489abc5202ec8acb47",
+            "05a0f616c6139124b413edc501c6780157e3dde7077cd2d54a7961dd8023ad7d",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "7fb60dbb8e37c3a6807709828e3207b0005f2d8afab5f631b7fdb0f0b195b54a",
+            "277546ce454a951d658ddfcce153ff99b30bb1bd56d62f5ec5d7084f1a911107",
             characterization.candidate_digest,
         ),
         (
@@ -1922,7 +1922,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 357),
                 ("non_readback", 1685),
                 ("safe_mechanism_free_readback", 3320),
-                ("unresolved", 2962),
+                ("unresolved", 2948),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,
