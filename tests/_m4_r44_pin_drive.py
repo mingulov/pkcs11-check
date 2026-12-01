@@ -1,0 +1,141 @@
+"""Shared driver for the M4 rank-7 / rank-8 R44 characterization pins.
+
+Lifetime: PERMANENT (lives as long as the rank-7 / rank-8 pin files).
+Consumer: ``tests/test_m4_rank07_r44_tails_pins.py`` and
+``tests/test_m4_rank08_r44_whole_span_pins.py`` only.
+
+Drives the nine R44 absent-leg durability tests against recording wrappers
+(all delegates are REAL): the dead-pid/birth draw, the counts block, the
+producer plant, and the probe-orphan plant are recorded, and the counters
+directory is snapshotted immediately BEFORE the orphan plant (post rank-8
+span state) and immediately AFTER it (post rank-7 tail state).
+Snapshots normalize the volatile values (tmp path, dead pid, birth token)
+so goldens are byte-stable across runs.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests import test_call_counters_durability as mod
+
+_Case = tuple[str, dict[str, Any]]
+
+# Rank 7: the 7 bare-call orphan tails (R7#1 ar51 + R7#2..R7#7).
+CASES_R7: tuple[_Case, ...] = (
+    ("test_r44_ar51_absent_leg_lists_adopted_companions", {}),
+    ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
+    ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
+    ("test_r44_ar58_absent_empty_relist_diverges_reruns", {}),
+    ("test_r44_ar59_absent_listing_fault_nonmissing_faults", {"post": "present"}),
+    ("test_r44_ar59_absent_relist_fault_split", {"post": "present"}),
+    ("test_r44_ar60_absent_empty_unreadable_faults", {}),
+)
+
+# Rank 8: the 8 whole 22-line spans (imports + 19 setup lines).
+CASES_R8: tuple[_Case, ...] = (
+    ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
+    ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
+    ("test_r44_ar58_absent_empty_relist_diverges_reruns", {}),
+    ("test_r44_ar59_absent_listing_fault_nonmissing_faults", {"post": "present"}),
+    ("test_r44_ar59_absent_relist_fault_split", {"post": "present"}),
+    (
+        "test_r44_ar60_absent_vanish_marks_over_presence",
+        {"pre": "present", "mechanism": "fault", "reruns": True},
+    ),
+    ("test_r44_ar60_absent_empty_unreadable_faults", {}),
+    ("test_r44_ar59_absent_mismatch_outranks_cofault", {}),
+)
+
+IDS_R7 = [name for name, _ in CASES_R7]
+IDS_R8 = [name for name, _ in CASES_R8]
+
+SOLO = "c" * 32
+CHILD = "e" * 32
+
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+
+
+def _snapshot(root: Path, tmp_path: Path, pid: int, birth: int | None) -> dict[str, Any]:
+    """Normalized ``{relpath: content}`` snapshot (paths ``$T``, pid/birth ``0``).
+
+    Volatile integers normalize to ``0`` (not a placeholder token) so JSON
+    payloads stay parseable; pid/birth forwarding itself is pinned through
+    the recorded planter arguments, not the snapshot.
+    """
+    out: dict[str, Any] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            out[rel] = ("link", str(path.readlink()))
+        elif path.is_dir():
+            out[rel] = ("dir", None)
+        else:
+            out[rel] = ("file", path.read_text(encoding="utf-8"))
+    normed: dict[str, Any] = {}
+    for rel, (kind, value) in out.items():
+        if isinstance(value, str):
+            value = value.replace(str(tmp_path), "$T")
+            value = re.sub(rf"\b{pid}\b", "0", value)
+            if birth is not None:
+                value = re.sub(rf"\b{birth}\b", "0", value)
+        normed[rel] = (kind, value)
+    return normed
+
+
+def drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict[str, Any]:
+    """Run one R44 test with recording wrappers; return calls + snapshots."""
+    name, kwargs = case
+    recorded: dict[str, Any] = {
+        "dead": [],
+        "counts": [],
+        "producers": [],
+        "orphans": [],
+        "pre_snapshots": [],
+        "post_snapshots": [],
+    }
+    real_dead = mod._dead_pid_with_birth
+    real_counts = mod._counts_block
+    real_producer = mod._plant_producer
+    real_orphan = mod._plant_probe_orphan
+
+    def _recording_dead() -> tuple[int, int | None]:
+        result = real_dead()
+        recorded["dead"].append(result)
+        return result
+
+    def _recording_counts(*args: Any, **kwargs: Any) -> Any:
+        recorded["counts"].append((args, dict(kwargs)))
+        return real_counts(*args, **kwargs)
+
+    def _recording_producer(*args: Any, **kwargs: Any) -> Any:
+        recorded["producers"].append((args, dict(kwargs)))
+        return real_producer(*args, **kwargs)
+
+    def _recording_orphan(*args: Any, **kwargs: Any) -> Any:
+        recorded["orphans"].append((args, dict(kwargs)))
+        root = tmp_path / "counters"
+        pid, birth = recorded["dead"][-1]
+        recorded["pre_snapshots"].append(_snapshot(root, tmp_path, pid, birth))
+        result = real_orphan(*args, **kwargs)
+        recorded["post_snapshots"].append(_snapshot(root, tmp_path, pid, birth))
+        return result
+
+    monkeypatch.setattr(mod, "_dead_pid_with_birth", _recording_dead)
+    monkeypatch.setattr(mod, "_counts_block", _recording_counts)
+    monkeypatch.setattr(mod, "_plant_producer", _recording_producer)
+    monkeypatch.setattr(mod, "_plant_probe_orphan", _recording_orphan)
+
+    getattr(mod, name)(tmp_path, **kwargs)
+    return recorded
+
+
+def parse(payload: str) -> Any:
+    """Parse a snapshotted JSON file with volatile placeholders intact."""
+    return json.loads(payload)
