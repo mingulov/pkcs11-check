@@ -537,7 +537,7 @@ def test_kem_keypair_setup_reject_has_exact_operation_context(
     assert record.actual_ckr == "CKR_FUNCTION_NOT_SUPPORTED"
 
 
-def test_f7_policy_attribute_access_scoped_analyzer_is_clean() -> None:
+def test_policy_attribute_access_scoped_analyzer_is_clean() -> None:
     root = Path(__file__).parents[1]
     paths = [
         root / "src/pkcs11_check/testcases/test_key_usage_policy.py",
