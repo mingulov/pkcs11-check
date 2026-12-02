@@ -26,7 +26,7 @@ import pytest
 
 from tests import test_call_counters_durability_sweep_faults as faults
 from tests import test_call_counters_durability_sweep_holds as holds
-from tests._durability_fakes import _UUID_A, _counts_block, _f2_identity
+from tests._durability_fakes import _UUID_A, _counts_block, _probeid_identity
 from tests._durability_fakes import engaged as engaged
 
 _Case = tuple[str, str, bool]
@@ -65,7 +65,7 @@ def _drive(
     real_counts = getattr(mod, "_counts_block")
     real_producer = getattr(mod, "_plant_producer")
     real_orphan = getattr(mod, "_plant_probe_orphan")
-    real_f2 = getattr(mod, "_f2_identity")
+    real_f2 = getattr(mod, "_probeid_identity")
     real_rename = Path.rename
 
     def _recording_dead() -> Any:
@@ -97,7 +97,7 @@ def _drive(
     monkeypatch.setattr(mod, "_counts_block", _recording_counts)
     monkeypatch.setattr(mod, "_plant_producer", _recording_producer)
     monkeypatch.setattr(mod, "_plant_probe_orphan", _recording_orphan)
-    monkeypatch.setattr(mod, "_f2_identity", _recording_f2)
+    monkeypatch.setattr(mod, "_probeid_identity", _recording_f2)
     monkeypatch.setattr(Path, "rename", _recording_rename)
 
     # The pin takes the real engaged fixture (counters dir + identity env):
@@ -135,7 +135,7 @@ def test_marker_setup(
     assert orphan_kwargs["parent_uuid"] == _UUID_A
     assert orphan_kwargs["seq"] == 0
     assert orphan_kwargs["counters"] == [["m", "C_Digest", 0, 1]]
-    assert orphan_kwargs["identity"] == _f2_identity(_UUID_A)
+    assert orphan_kwargs["identity"] == _probeid_identity(_UUID_A)
     assert orphan_kwargs["pid"] == pid
     assert orphan_kwargs["birth"] is None
 

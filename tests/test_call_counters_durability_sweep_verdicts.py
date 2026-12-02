@@ -25,13 +25,13 @@ from tests._durability_fakes import (
     _UUID_B,
     _counts_block,
     _dead_pid_with_birth,
-    _f2_identity,
     _lost_key,
     _marker,
     _plant_probe_orphan,
     _plant_probe_tmp,
     _plant_producer,
     _probe_tmp_payload,
+    _probeid_identity,
     _write_jsonl,
     patch_durability,
 )
@@ -1132,7 +1132,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -1292,7 +1292,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1556,7 +1556,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -1588,7 +1588,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", 0, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
