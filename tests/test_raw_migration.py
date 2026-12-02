@@ -14,7 +14,7 @@ FORBIDDEN_PATTERNS = (
     "class CK_MECHANISM(ctypes.Structure):",
     "class CK_ATTRIBUTE(ctypes.Structure):",
 )
-TASK8_SPEC_FIX_PATTERNS = {
+SPEC_FIX_PATTERNS = {
     ROOT / "src/pkcs11_check/testcases/test_remaining_gaps.py": (
         "raw._funcs",
         "SEU:EXCEPTION",
@@ -34,15 +34,15 @@ TASK8_SPEC_FIX_PATTERNS = {
 }
 
 
-def test_task8_target_files_use_shared_raw_helpers() -> None:
+def test_target_files_use_shared_raw_helpers() -> None:
     for path in TARGETS:
         source = path.read_text(encoding="utf-8")
         for pattern in FORBIDDEN_PATTERNS:
             assert pattern not in source, f"{path.relative_to(ROOT)} still contains {pattern!r}"
 
 
-def test_task8_spec_fix_followups_use_public_helpers_only() -> None:
-    for path, patterns in TASK8_SPEC_FIX_PATTERNS.items():
+def test_spec_fix_followups_use_public_helpers_only() -> None:
+    for path, patterns in SPEC_FIX_PATTERNS.items():
         source = path.read_text(encoding="utf-8")
         for pattern in patterns:
             assert pattern not in source, f"{path.relative_to(ROOT)} still contains {pattern!r}"
