@@ -1,12 +1,12 @@
-"""M4 rank-17 characterization pins: C_Login classification blocks (W 76x2).
+"""C_Login classification blocks characterization pins (W 76x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-17 extraction lands).
-Consumer: the M4 rank-17 extraction (the old/new-PIN classification blocks
+they stay alongside the shared C_Login classification blocks helper).
+Consumer: the C_Login classification blocks shared helper (the old/new-PIN classification blocks
 in ``_assess_provision_journey`` / ``_assess_provision_persistence`` in
 ``src/pkcs11_check/testcases/test_so_pin.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 347-422 (journey) and 641-716
+Characterization record (frozen): occurrences at 347-422 (journey) and 641-716
 (persistence); fp ``256c8c8e9a6492c5``; both IN-PLACE. The OK/other/missing
 arms are already covered by existing tests in
 ``tests/test_token_admin_contract.py`` (cited in the Phase-B report with

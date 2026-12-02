@@ -1,12 +1,12 @@
-"""M4 rank-20 characterization pins: provision force-unwrap fakes (CF 74x2).
+"""provision force-unwrap fakes characterization pins (CF 74x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-20 extraction lands).
-Consumer: the M4 rank-20 extraction (the force-unwrap fake strategy /
+they stay alongside the shared provision force-unwrap fakes helper).
+Consumer: the provision force-unwrap fakes shared helper (the force-unwrap fake strategy /
 context / unwrapper shared by ``tests/test_provision_ec_private_key.py`` /
 ``tests/test_provision_rsa_private_key.py``) and the suite.
 
-Frozen ledger (HOLD-1, FROZEN per N-M4-1): exactly
+Characterization record (frozen): exactly
 ``test_provision_ec_private_key.py:[158:232]`` +
 ``test_provision_rsa_private_key.py:[194:270]``; both IN-PLACE. The span
 covers the (a)-test tail asserts plus the (b)-test fake setup; the two

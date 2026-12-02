@@ -1,12 +1,12 @@
-"""M4 rank-9 characterization pins: CLI preflight-stub preamble (W 23x8).
+"""CLI preflight-stub preamble characterization pins (W 23x8).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-9 extraction lands).
-Consumer: the M4 rank-9 extraction (the ``run_preflight_subprocess`` stub +
+they stay alongside the shared CLI preflight-stub preamble helper).
+Consumer: the CLI preflight-stub preamble shared helper (the ``run_preflight_subprocess`` stub +
 ``runner.invoke`` head shared by the eight ``TestTestCommand`` tests in
 ``tests/test_cli.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 2154, 2411, 2957, 3142, 3190, 3294,
+Characterization record (frozen): occurrences at 2154, 2411, 2957, 3142, 3190, 3294,
 3838, 4331; fp ``baa1149e89c2711c``; all IN-PLACE. Each pin drives the real
 test (whose own asserts also run) through a recording CLI-runner proxy that
 pins the full argv per occurrence and calls the test-installed preflight
@@ -184,7 +184,7 @@ def _expand_argv(expected: list[str], tmp_str: str, sep: str = os.sep) -> list[s
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
-    """Each rank-9 occurrence invokes the CLI with its exact argv."""
+    """Each pinned occurrence invokes the CLI with its exact argv."""
     name, _kwargs = case
     recorded = _drive(monkeypatch, tmp_path, case)
     assert len(recorded["argvs"]) == 1
@@ -195,7 +195,7 @@ def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cas
 def test_m4_r09_preflight_stub(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
 ) -> None:
-    """Each rank-9 stub writes {} and returns the ok/3.2/empty-mechanisms manifest."""
+    """Each pinned stub writes {} and returns the ok/3.2/empty-mechanisms manifest."""
     recorded = _drive(monkeypatch, tmp_path, case)
     assert len(recorded["stubs"]) == 1
     manifest, content = recorded["stubs"][0]

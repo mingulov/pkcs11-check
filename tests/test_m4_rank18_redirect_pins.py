@@ -1,12 +1,12 @@
-"""M4 rank-18 characterization pins: redirect/trap setup + sweep (W 75x2).
+"""redirect/trap setup + sweep characterization pins (W 75x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-18 extraction lands).
-Consumer: the M4 rank-18 extraction (the hit/trap plant + registry rewrite
+they stay alongside the shared redirect/trap setup + sweep helper).
+Consumer: the redirect/trap setup + sweep shared helper (the hit/trap plant + registry rewrite
 + orphan + swap/restore fakes + sweep + premise asserts shared by the two
 redirect tests in ``tests/test_call_counters_durability.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 52483-52576 (ar53 tmp shape) and
+Characterization record (frozen): occurrences at 52483-52576 (ar53 tmp shape) and
 52797-52890 (ar55 quarantined shape); BASE fp ``e52bd82c5b14e966``; both
 MOVED+EDIT (uniform M2a mock->helper line). Per-occurrence variance: the
 hit/trap suffixes (tmp-3/tmp-7 vs quarantined-1/quarantined-7). The pins

@@ -1,12 +1,12 @@
-"""M4 rank-1 characterization pins: FFI-length probe preamble (W 33x10).
+"""FFI-length probe preamble characterization pins (W 33x10).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-1 extraction lands).
-Consumer: the M4 rank-1 extraction (one helper + 10 call-site swaps in
+they stay alongside the shared FFI-length probe preamble helper).
+Consumer: the FFI-length probe preamble shared helper (one helper + 10 call-site swaps in
 ``src/pkcs11_check/testcases/security/test_ffi_length_boundary.py``) and the
 suite at large.
 
-Frozen ledger (HOLD-1): occurrences at 1263, 1740, 2838, 2875, 2956, 2997,
+Characterization record (frozen): occurrences at 1263, 1740, 2838, 2875, 2956, 2997,
 3038, 3079, 3187, 3224; fp ``da1802bd1af5c16b``; all IN-PLACE. The block is
 the probe preamble: mechanism gate, key setup, ``run_probe("ffi_length",
 ...)``, ``assert_subprocess_no_crash``. Per-occurrence concrete values
@@ -137,7 +137,7 @@ def _drive(
     canned: ProbeResult,
     recorded: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run one rank-1 test method against fakes; return recorded calls."""
+    """Run one pinned test method against fakes; return recorded calls."""
     cls_name, method_name, _mechanism, _purpose, _probe, _context = case
     if recorded is None:
         recorded = {}
@@ -191,7 +191,7 @@ _CLEAN = ProbeResult(returncode=0, stdout="", stderr="")
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
 def test_m4_r01_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
-    """Each rank-1 occurrence gates the right mechanism and probes the right name."""
+    """Each pinned occurrence gates the right mechanism and probes the right name."""
     _cls_name, _method, mechanism, purpose, probe, context = case
     try:
         recorded = _drive(monkeypatch, case, _CLEAN)
@@ -223,7 +223,7 @@ _CRASH = ProbeResult(returncode=-11, stdout="", stderr="fatal signal")
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
 def test_m4_r01_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
-    """Each rank-1 occurrence fails (not passes) when the probe crashes."""
+    """Each pinned occurrence fails (not passes) when the probe crashes."""
     _cls_name, _method, _mechanism, _purpose, _probe, context = case
     recorded: dict[str, Any] = {}
     with pytest.raises(pytest.fail.Exception):

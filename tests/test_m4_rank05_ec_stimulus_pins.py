@@ -1,12 +1,12 @@
-"""M4 rank-5 characterization pins: EC buffer-classification stimuli (W 30x7).
+"""EC buffer-classification stimuli characterization pins (W 30x7).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-5 extraction lands).
-Consumer: the M4 rank-5 extraction (the probe-output construction shared by
-the seven tests in ``tests/test_ckr_raw_buffer_ec_classification.py``) and
-the suite.
+they stay alongside the shared EC buffer-classification stimuli helper).
+Consumer: the EC buffer-classification stimuli shared helper
+(the probe-output construction shared by the seven tests in
+``tests/test_ckr_raw_buffer_ec_classification.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 1023, 1385, 1422, 1616, 1662, 1707,
+Characterization record (frozen): occurrences at 1023, 1385, 1422, 1616, 1662, 1707,
 1881; fp ``92a87f2575f03e47``; all IN-PLACE. Each pin drives the real test
 (whose own verdict asserts also run) through a recording ``_check_ec``
 wrapper and pins the constructed stimulus string byte-exactly: any
@@ -138,7 +138,7 @@ _NAMES = list(_GOLDENS)
 
 @pytest.mark.parametrize("name", _NAMES)
 def test_m4_r05_output_strings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    """Each rank-5 occurrence builds its exact stimulus string."""
+    """Each pinned occurrence builds its exact stimulus string."""
     recorded: dict[str, object] = {}
     real_check_ec = getattr(mod, "_check_ec")
 

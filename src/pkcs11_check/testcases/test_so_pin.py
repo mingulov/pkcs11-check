@@ -296,7 +296,7 @@ def _assess_old_new_login(
     old_accepted_phrase: str,
     new_refused_infix: str,
 ) -> None:
-    """Classify the old-rejected / new-accepted login probes (M4 rank 17).
+    """Classify the old-rejected / new-accepted login probes.
 
     Shared by the journey and persistence assessors. The two summary
     wordings differ per assessor ("after SetPIN" vs "after restart")

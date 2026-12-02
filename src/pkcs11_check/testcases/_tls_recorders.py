@@ -1,8 +1,8 @@
-"""Shared TLS derive-leg recorders (M4 ranks 14 + 19).
+"""Shared TLS derive-leg recorders.
 
-Lifetime: PERMANENT (lives with the M4 TLS extractions).
-Consumer (approved caller list): ``test_ssl3`` + ``test_tls12`` (rank-19
-classification shim) and ``test_wtls`` (rank-14 relation recorder).
+Lifetime: PERMANENT (lives with the shared TLS helpers).
+Consumer (approved caller list): ``test_ssl3`` + ``test_tls12`` (classification
+shim) and ``test_wtls`` (relation recorder).
 ``test_wtls`` keeps its own ``_record_wrong_attribute`` (different
 signature) and ``_validate_output`` (diverging bodies) — only the
 relation recorder is shared with it.
@@ -82,7 +82,7 @@ def _record_relation_mismatch(
     )
 
 
-# Rank-19 classification shim, shared by test_ssl3 + test_tls12 (M4 rank 19).
+# Classification shim, shared by test_ssl3 + test_tls12.
 # Each file keeps a thin _record_wrong_attribute wrapper under the original
 # name/signature (all existing callers untouched) computing its per-file
 # summary prefix. The _read_attribute/_read_provider_attribute pair stays

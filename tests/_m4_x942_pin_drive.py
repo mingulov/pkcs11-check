@@ -1,6 +1,6 @@
-"""Shared driver for the M4 rank-3 / rank-11 x942 characterization pins.
+"""Shared driver for the x942 readback/agreement tails + setup heads characterization pins.
 
-Lifetime: PERMANENT (lives as long as the rank-3 / rank-11 pin files).
+Lifetime: PERMANENT (lives as long as the tails + setup-heads pin files).
 Consumer: ``tests/test_m4_rank03_x942_agreement_pins.py`` and
 ``tests/test_m4_rank11_x942_setup_pins.py`` only.
 

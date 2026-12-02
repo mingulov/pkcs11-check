@@ -1,14 +1,14 @@
-"""Shared driver for the M4 rank-7 / rank-8 R44 characterization pins.
+"""Shared driver for the R44 orphan-plant tails + whole setup spans characterization pins.
 
-Lifetime: PERMANENT (lives as long as the rank-7 / rank-8 pin files).
+Lifetime: PERMANENT (lives as long as the tails + whole-span pin files).
 Consumer: ``tests/test_m4_rank07_r44_tails_pins.py`` and
 ``tests/test_m4_rank08_r44_whole_span_pins.py`` only.
 
 Drives the nine R44 absent-leg durability tests against recording wrappers
 (all delegates are REAL): the dead-pid/birth draw, the counts block, the
 producer plant, and the probe-orphan plant are recorded, and the counters
-directory is snapshotted immediately BEFORE the orphan plant (post rank-8
-span state) and immediately AFTER it (post rank-7 tail state).
+directory is snapshotted immediately BEFORE the orphan plant
+(post whole-span state) and immediately AFTER it (post tail state).
 Snapshots normalize the volatile values (tmp path, dead pid, birth token)
 so goldens are byte-stable across runs.
 """
@@ -27,7 +27,7 @@ from tests import test_call_counters_durability as mod
 
 _Case = tuple[str, dict[str, Any]]
 
-# Rank 7: the 7 bare-call orphan tails (R7#1 ar51 + R7#2..R7#7).
+# Tails: the 7 bare-call orphan tails (tail#1 ar51 + tail#2..tail#7).
 CASES_R7: tuple[_Case, ...] = (
     ("test_r44_ar51_absent_leg_lists_adopted_companions", {}),
     ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
@@ -38,7 +38,7 @@ CASES_R7: tuple[_Case, ...] = (
     ("test_r44_ar60_absent_empty_unreadable_faults", {}),
 )
 
-# Rank 8: the 8 whole 22-line spans (imports + 19 setup lines).
+# Whole spans: the 8 22-line spans (imports + 19 setup lines).
 CASES_R8: tuple[_Case, ...] = (
     ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
     ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),

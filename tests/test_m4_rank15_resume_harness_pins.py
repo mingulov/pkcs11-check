@@ -1,11 +1,11 @@
-"""M4 rank-15 characterization pins: resume-harness preamble (W 78x2).
+"""resume-harness preamble characterization pins (W 78x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-15 extraction lands).
-Consumer: the M4 rank-15 extraction (the resume-harness preamble shared by
+they stay alongside the shared resume-harness preamble helper).
+Consumer: the resume-harness preamble shared helper (the resume-harness preamble shared by
 the two tests in ``tests/test_file_runner.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 4449 and 4908; fp
+Characterization record (frozen): occurrences at 4449 and 4908; fp
 ``29b918d213769b5b``; both IN-PLACE. Each pin drives the real test
 (whose own merge asserts also run) and pins the saved resume state,
 the runner-call arguments, and the byte-exact canned JSONL the

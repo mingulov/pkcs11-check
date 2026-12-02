@@ -1,12 +1,12 @@
-"""M4 rank-19 characterization pins: TLS classification shim (CF 74x2).
+"""TLS classification shim characterization pins (CF 74x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-19 extraction lands).
-Consumer: the M4 rank-19 extraction (the classification shim shared by
+they stay alongside the shared TLS classification shim helper).
+Consumer: the TLS classification shim shared helper (the classification shim shared by
 ``src/pkcs11_check/testcases/test_ssl3.py`` /
 ``src/pkcs11_check/testcases/test_tls12.py``) and the suite.
 
-Frozen ledger (HOLD-1): ``test_ssl3.py:[128:202]`` +
+Characterization record (frozen): ``test_ssl3.py:[128:202]`` +
 ``test_tls12.py:[126:201]``; both IN-PLACE; the only CF pair with
 cross-file fp identity. Every pin runs against BOTH copies with identical
 stimuli. The ``_record_wrong_attribute`` tail below the span diverges per
