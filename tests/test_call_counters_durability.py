@@ -33,7 +33,6 @@ from tests._durability_fakes import (
     _counts_block,
     _coverage_payload,
     _dead_pid_with_birth,
-    _f2_identity,
     _lost_key,
     _lost_record,
     _marker,
@@ -42,6 +41,7 @@ from tests._durability_fakes import (
     _plant_probe_tmp,
     _plant_producer,
     _probe_tmp_payload,
+    _probeid_identity,
     _test_entry,
     _test_report,
     _write_jsonl,
@@ -1152,7 +1152,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", 0, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=birth,
             )
@@ -1251,7 +1251,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=2**32,
             birth=424243,
         )
@@ -2181,7 +2181,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2221,7 +2221,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2251,7 +2251,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2302,7 +2302,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2358,7 +2358,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2434,7 +2434,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2514,7 +2514,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2591,7 +2591,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -3011,7 +3011,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -3084,7 +3084,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=birth,
             )
@@ -3095,7 +3095,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -3181,7 +3181,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 lost_keys=[nested],
                 pid=pid,
                 birth=birth,
@@ -3193,7 +3193,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -3294,7 +3294,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=birth,
             )
@@ -3305,7 +3305,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -3381,7 +3381,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=birth,
             )
@@ -3392,7 +3392,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -3450,7 +3450,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -3461,7 +3461,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -3542,7 +3542,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -3586,7 +3586,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -3685,7 +3685,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=None,
                 birth=None,
             )
@@ -3786,7 +3786,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=None,
                 birth=None,
             )
@@ -3844,7 +3844,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=None,
             birth=None,
             nonce="feedface",
@@ -3854,7 +3854,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=dead,
             birth=None,
             nonce="deadbeef",
@@ -3941,7 +3941,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -3980,7 +3980,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -4029,7 +4029,7 @@ class TestSweepAndFence:
             seq=0,
             nonce="aaaa1111",
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4043,7 +4043,7 @@ class TestSweepAndFence:
             seq=0,
             nonce="bbbb2222",
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4083,7 +4083,7 @@ class TestSweepAndFence:
             seq=0,
             nonce="aaaa1111",
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4149,7 +4149,7 @@ class TestSweepAndFence:
             seq=0,
             nonce="aaaa1111",
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4161,7 +4161,7 @@ class TestSweepAndFence:
             seq=0,
             nonce="ffff2222",
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4237,7 +4237,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4254,7 +4254,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4306,7 +4306,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -4319,7 +4319,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=1,
                 counters=[["m", "C_Digest", 0, 3]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -4347,7 +4347,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -4392,7 +4392,7 @@ class TestSweepAndFence:
             seq=0,
             child_uuid=_UUID_B,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4407,7 +4407,7 @@ class TestSweepAndFence:
             seq=0,
             child_uuid=child_c,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4423,7 +4423,7 @@ class TestSweepAndFence:
             seq=0,
             child_uuid=_UUID_B,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4469,7 +4469,7 @@ class TestSweepAndFence:
             seq=0,
             child_uuid=_UUID_B,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4481,7 +4481,7 @@ class TestSweepAndFence:
             seq=0,
             child_uuid=child_c,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4545,7 +4545,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4599,7 +4599,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4644,7 +4644,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4720,7 +4720,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4801,7 +4801,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4867,7 +4867,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -4938,7 +4938,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5062,7 +5062,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -5073,7 +5073,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -5141,7 +5141,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -5153,7 +5153,7 @@ class TestSweepAndFence:
                 seq=0,
                 nonce="deadbeef",
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -5656,7 +5656,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5676,7 +5676,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5791,7 +5791,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5809,7 +5809,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5818,7 +5818,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=5,
             counters=[["m", "C_Digest", 9, 3]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
             nonce="novelnov",
@@ -5913,7 +5913,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5933,7 +5933,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5970,7 +5970,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 3, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -5996,7 +5996,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 3, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -6005,7 +6005,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=1,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -6058,7 +6058,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -6137,7 +6137,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -7641,7 +7641,7 @@ class TestBarrierAdoptionE2E:
             root,
             parent_uuid=_UUID_A,
             seq=0,
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
         )
         prior = _write_jsonl(
             tmp_path / "prior.jsonl",
@@ -8289,7 +8289,7 @@ def test_unreadable_probe_baseline_defers_producer(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8334,7 +8334,7 @@ def test_foreign_stamped_marker_not_consumed(tmp_path: Path) -> None:
         parent_uuid=uuid_b,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(uuid_b, run_id="R-prior", unit="b.py"),
+        identity=_probeid_identity(uuid_b, run_id="R-prior", unit="b.py"),
         pid=pid,
         birth=None,
     )
@@ -8362,7 +8362,7 @@ def test_cross_run_marker_skipped_loudly(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A, run_id="R-prior"),
+        identity=_probeid_identity(_UUID_A, run_id="R-prior"),
         pid=pid,
         birth=None,
     )
@@ -8391,7 +8391,7 @@ def test_unreadable_owned_marker_defers(tmp_path: Path, monkeypatch: pytest.Monk
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8436,7 +8436,7 @@ def test_unreadable_foreign_marker_skipped(tmp_path: Path, monkeypatch: pytest.M
         parent_uuid=uuid_b,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(uuid_b, unit="b.py"),
+        identity=_probeid_identity(uuid_b, unit="b.py"),
         pid=pid,
         birth=None,
     )
@@ -8483,7 +8483,7 @@ def test_covered_legacy_orphan_holds_despite_ambiguity(tmp_path: Path) -> None:
         parent_uuid=uuid_a,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(uuid_a),
+        identity=_probeid_identity(uuid_a),
         pid=pid,
         birth=None,
     )
@@ -8659,7 +8659,7 @@ def test_commit_marks_full_uuid_despite_transient_fault(
         tmp_path,
         parent_uuid=parent,
         seq=3,
-        identity=_f2_identity(parent),
+        identity=_probeid_identity(parent),
         pid=pid,
         birth=None,
     )
@@ -8711,7 +8711,7 @@ def _plant_covered_collision(
         parent_uuid=uuid_a,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(uuid_a),
+        identity=_probeid_identity(uuid_a),
         pid=pid,
         birth=None,
     )
@@ -8798,7 +8798,7 @@ def test_covered_owned_new_rewrite_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8809,7 +8809,7 @@ def test_covered_owned_new_rewrite_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8843,7 +8843,7 @@ def test_covered_ambiguous_foreign_run_retained(tmp_path: Path) -> None:
         parent_uuid=uuid_a,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(uuid_a),
+        identity=_probeid_identity(uuid_a),
         pid=pid,
         birth=None,
     )
@@ -8889,7 +8889,7 @@ def test_fence_race_replacement_defers(tmp_path: Path, monkeypatch: pytest.Monke
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -8931,7 +8931,7 @@ def test_covered_advanced_baseline_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8942,7 +8942,7 @@ def test_covered_advanced_baseline_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -8972,7 +8972,7 @@ def test_covered_stale_baseline_holds(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -8983,7 +8983,7 @@ def test_covered_stale_baseline_holds(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -9018,7 +9018,7 @@ def test_covered_divergent_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9029,7 +9029,7 @@ def test_covered_divergent_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -9063,7 +9063,7 @@ def test_committed_covered_live_writer_skipped(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -9074,7 +9074,7 @@ def test_committed_covered_live_writer_skipped(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=None,
         )
@@ -9155,7 +9155,7 @@ def test_barrier_skip_excluded_from_sweep_then_converges(tmp_path: Path) -> None
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -9166,7 +9166,7 @@ def test_barrier_skip_excluded_from_sweep_then_converges(tmp_path: Path) -> None
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=durability.birth_token_for_pid(proc.pid),
         )
@@ -9243,7 +9243,7 @@ def test_committed_uncovered_live_writer_defers(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=None,
         )
@@ -9281,7 +9281,7 @@ def test_committed_durable_covered_live_writer_defers(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=None,
         )
@@ -9317,7 +9317,7 @@ def test_committed_unstamped_advance_skips_and_retains(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     marker = marker_src.with_name(marker_src.name.replace("probe-", "probe-consumed-", 1))
     marker_src.rename(marker)
@@ -9326,7 +9326,7 @@ def test_committed_unstamped_advance_skips_and_retains(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     advanced = dict(json.loads(orphan.read_text(encoding="utf-8")))
     advanced["counters"] = [["m", "C_Digest", 0, 1]]
@@ -9367,7 +9367,7 @@ def test_postmortem_advance_between_rereads_defers(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9378,7 +9378,7 @@ def test_postmortem_advance_between_rereads_defers(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9419,7 +9419,7 @@ def test_liveness_recycled_pid_reads_dead(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9430,7 +9430,7 @@ def test_liveness_recycled_pid_reads_dead(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=os.getpid(),
         birth=own_birth + 1,
     )
@@ -9488,7 +9488,7 @@ def test_liveness_zombie_reads_dead(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -9499,7 +9499,7 @@ def test_liveness_zombie_reads_dead(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=zombie_birth,
         )
@@ -9544,7 +9544,7 @@ def test_snapshot_compare_is_type_strict(tmp_path: Path, monkeypatch: pytest.Mon
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", True, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -9583,7 +9583,7 @@ def test_nan_snapshot_compares_stable(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9619,7 +9619,7 @@ def test_gone_baseline_with_tmp_warns_and_proceeds(
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -9661,7 +9661,7 @@ def test_covered_new_loss_key_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9672,7 +9672,7 @@ def test_covered_new_loss_key_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -9701,7 +9701,7 @@ def test_covered_larger_loss_scalar_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9712,7 +9712,7 @@ def test_covered_larger_loss_scalar_defers(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -9737,7 +9737,7 @@ def test_transient_baseline_fault_folds_call(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9776,7 +9776,7 @@ def test_transient_marker_fault_keeps_coverage(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 6]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -9785,7 +9785,7 @@ def test_transient_marker_fault_keeps_coverage(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 6]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="deadbeef",
@@ -10380,7 +10380,7 @@ def test_probe_tmp_population_mismatch_skipped(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(
         orphan,
@@ -10675,7 +10675,7 @@ def test_foreign_child_quarantine_does_not_veto(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -10745,7 +10745,7 @@ def test_cross_birth_quarantine_does_not_veto(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=424243,
     )
@@ -10802,7 +10802,7 @@ def test_partial_probe_quarantine_retry_holds(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -10913,7 +10913,7 @@ def test_probe_orphan_missing_returns_named(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
     partials = [rec for rec in records if rec["$report_type"] == "CallCountersPartial"]
@@ -10933,7 +10933,7 @@ def test_probe_tmp_replays_return(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(
         orphan,
@@ -10958,7 +10958,7 @@ def test_probe_tmp_torn_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(orphan, None, raw="torn-bytes")
     records = _collect_crashed88(tmp_path, tmp_path / "child.jsonl")
@@ -10979,7 +10979,7 @@ def test_probe_tmp_wrong_seq_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(
         orphan,
@@ -11003,7 +11003,7 @@ def test_probe_tmp_wrong_run_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(
         orphan,
@@ -11027,7 +11027,7 @@ def test_probe_tmp_bool_seq_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=1,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     payload = _probe_tmp_payload(_UUID_B, True, [["m", "C_Digest", 0, 1]])
     _plant_probe_tmp(orphan, payload)
@@ -11085,7 +11085,7 @@ def test_probe_tmp_wrong_unit_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(
         orphan,
@@ -11107,7 +11107,7 @@ def test_probe_tmp_divergent_warns_and_keeps_orphan(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _plant_probe_tmp(orphan, _probe_tmp_payload(_UUID_B, 0, [["m", "C_Digest", 0, 2]]), pid=1001)
     _plant_probe_tmp(orphan, _probe_tmp_payload(_UUID_B, 0, [["m", "C_Digest", 1, 2]]), pid=1002)
@@ -11148,7 +11148,7 @@ def test_live_probe_orphan_fenced_and_folded(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11180,7 +11180,7 @@ def test_unfenceable_probe_defers_whole_producer(
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11213,7 +11213,7 @@ def test_deferred_probe_collects_after_child_exit(
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11252,7 +11252,7 @@ def test_live_writer_without_birth_defers(tmp_path: Path, monkeypatch: pytest.Mo
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=None,
         )
@@ -11306,7 +11306,7 @@ def test_foreign_probe_never_defers_unrelated_producer(
             parent_uuid=uuid_b,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(uuid_b, unit="b.py"),
+            identity=_probeid_identity(uuid_b, unit="b.py"),
             pid=proc.pid,
             birth=None,
         )
@@ -11342,7 +11342,7 @@ def test_foreign_probe_never_fenced(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             parent_uuid=uuid_b,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(uuid_b, unit="b.py"),
+            identity=_probeid_identity(uuid_b, unit="b.py"),
             pid=proc.pid,
             birth=birth,
         )
@@ -11380,7 +11380,7 @@ def test_deferred_unit_joins_skipped_units(tmp_path: Path, monkeypatch: pytest.M
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11437,7 +11437,7 @@ def test_committed_unreadable_probe_defers_collect_unit(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -11477,7 +11477,7 @@ def test_committed_unreadable_probe_defers_barrier(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -11521,7 +11521,7 @@ def test_deferred_evidence_message_not_live(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -11532,7 +11532,7 @@ def test_deferred_evidence_message_not_live(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -11573,7 +11573,7 @@ def test_deferred_live_writer_message(tmp_path: Path, monkeypatch: pytest.Monkey
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11603,7 +11603,7 @@ def test_dead_writer_without_birth_proceeds(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -11631,7 +11631,7 @@ def test_committed_path_never_fences_live_probe(
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth,
         )
@@ -11685,7 +11685,7 @@ def test_recycled_probe_pid_proceeds(tmp_path: Path) -> None:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=proc.pid,
             birth=birth + 1,
         )
@@ -11709,7 +11709,7 @@ def test_probe_tmp_pid_mismatch_ignored(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=111111,
         birth=222222,
     )
@@ -12090,7 +12090,7 @@ class TestStatFaultTolerance:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -12102,7 +12102,7 @@ class TestStatFaultTolerance:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -12602,7 +12602,7 @@ class TestStatFaultTolerance:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -12651,7 +12651,7 @@ class TestStatFaultTolerance:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13032,7 +13032,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13056,7 +13056,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13189,7 +13189,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13217,7 +13217,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13251,7 +13251,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13287,7 +13287,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13327,7 +13327,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=5,
             counters=[["m", "C_Digest", 3, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13369,7 +13369,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13388,7 +13388,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=counters if counters is not None else [["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13618,7 +13618,7 @@ class TestFinalAccountingAuthorization:
             child_uuid=_UUID_B,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
             lost_keys=[_lost_key(_UUID_B, 1)],
@@ -13747,7 +13747,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13774,7 +13774,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13816,7 +13816,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -13842,7 +13842,7 @@ class TestFinalAccountingAuthorization:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -14061,7 +14061,7 @@ def test_probe_replay_refuses_dual_form_tmp(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     payload = dict(
         _probe_tmp_payload(_UUID_B, 0, [["m", "C_Digest", 0, 2]]),
@@ -14073,7 +14073,7 @@ def test_probe_replay_refuses_dual_form_tmp(engaged: Path) -> None:
             payload,
             child_uuid=_UUID_B,
             seq=0,
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             producer_run=_RUN,
             producer_unit="a.py",
             orphan_pid=None,
@@ -14139,7 +14139,7 @@ def test_dual_form_probe_orphan_holds(engaged: Path, tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _add_baseline_arm(orphan, "in_progress", _counts_block(3, fn="C_Encrypt"))
     child = _write_jsonl(
@@ -14181,7 +14181,7 @@ def test_dual_form_consumed_marker_holds_receipt(engaged: Path, tmp_path: Path) 
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _add_baseline_arm(orphan, "in_progress", _counts_block(3, fn="C_Encrypt"))
     marker = durability.mark_probe_consumed(orphan)
@@ -14191,7 +14191,7 @@ def test_dual_form_consumed_marker_holds_receipt(engaged: Path, tmp_path: Path) 
         seq=0,
         nonce="beefbeef",
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     child = _write_jsonl(
         tmp_path / "child.jsonl",
@@ -14516,7 +14516,7 @@ def test_reunion_delta_holds_entries_novelty(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -14532,7 +14532,7 @@ def test_reunion_delta_holds_entries_novelty(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=5,
         counters=[["m", "C_Digest", None, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="novelnov",
@@ -14617,7 +14617,7 @@ def test_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: Path) ->
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -14633,7 +14633,7 @@ def test_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: Path) ->
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -14642,7 +14642,7 @@ def test_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: Path) ->
         parent_uuid=_UUID_A,
         seq=5,
         counters=[["m", "C_Digest", None, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="novelnov",
@@ -15586,7 +15586,7 @@ def _r40_4_stage_gap(engaged: Path, tmp_path: Path) -> dict[str, Any]:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -15618,7 +15618,7 @@ def _r40_4_add_loss_tmp(
         parent_uuid=_UUID_A,
         seq=0,
         counters=counters if counters is not None else [["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=state["pid"],
         birth=None,
     )
@@ -16028,7 +16028,7 @@ def _r40_7_stage_skip_held(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -16041,7 +16041,7 @@ def _r40_7_stage_skip_held(
             seq=seq,
             child_uuid=child_uuid,
             counters=counters,
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -16060,7 +16060,7 @@ def _r40_7_replant_baseline(engaged: Path, pid: int) -> Path:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -16104,7 +16104,7 @@ def test_same_volume_different_receipt_held(engaged: Path, tmp_path: Path) -> No
         seq=2,
         child_uuid="d" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -16154,7 +16154,7 @@ def test_same_receipt_advance_beyond_proved_version_held(engaged: Path, tmp_path
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -16195,7 +16195,7 @@ def test_uncovered_adoption_heal_withheld(engaged: Path, tmp_path: Path) -> None
         seq=5,
         child_uuid="d" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -16243,7 +16243,7 @@ def test_same_version_retry_converges(engaged: Path, tmp_path: Path) -> None:
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -16665,7 +16665,7 @@ def test_o2_lenient_winner_barrier_heal_withheld(engaged: Path, tmp_path: Path) 
         seq=5,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -16768,7 +16768,7 @@ def test_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> 
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -16877,7 +16877,7 @@ def test_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> 
         seq=2,
         child_uuid="d" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -17436,7 +17436,7 @@ def test_d1a_wrong_scope_holds_family(engaged: Path, tmp_path: Path, with_regist
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -17575,7 +17575,7 @@ def test_parentless_holdout_veto_holds(engaged: Path, tmp_path: Path, keep: str)
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -17729,7 +17729,7 @@ def test_census_vetoed_prefix_stays_ambiguous(engaged: Path, tmp_path: Path) -> 
         parent_uuid=_R41_1_UUID_C,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_R41_1_UUID_C),
+        identity=_probeid_identity(_R41_1_UUID_C),
         pid=pid_c,
         birth=None,
     )
@@ -17916,7 +17916,7 @@ def test_d2a_redelivery_under_strict_failing_winner_holds(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18050,7 +18050,7 @@ def test_strict_winner_covered_redelivery_converges(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18607,7 +18607,7 @@ def test_historical_duplicate_lost_keys_never_silently_delete(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18638,7 +18638,7 @@ def test_historical_duplicate_lost_keys_never_silently_delete(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18769,7 +18769,7 @@ def test_outgrown_gap_reemits_uncovered_key(engaged: Path, tmp_path: Path) -> No
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18796,7 +18796,7 @@ def test_outgrown_gap_reemits_uncovered_key(engaged: Path, tmp_path: Path) -> No
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18895,7 +18895,7 @@ def test_fresh_empty_staging_holds_different_receipt(engaged: Path, tmp_path: Pa
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -18928,7 +18928,7 @@ def test_fresh_empty_staging_holds_different_receipt(engaged: Path, tmp_path: Pa
         seq=2,
         child_uuid=uuid_d,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -18999,7 +18999,7 @@ def test_same_receipt_advance_vs_genuine_legacy_holds(engaged: Path, tmp_path: P
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="c0ffee",
@@ -19066,7 +19066,7 @@ def test_byte_identical_legacy_redelivery_converges_via_digest(
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -19439,7 +19439,7 @@ def test_parentless_probe_converges_under_covering_session(engaged: Path, tmp_pa
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -19564,7 +19564,7 @@ def _r41fix_void_orphan(engaged: Path, pid: int) -> Path:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -19847,7 +19847,7 @@ def test_live_claimant_retry_converges(
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -19945,7 +19945,7 @@ def test_sole_bearer_retry_holds_loudly(
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -20179,7 +20179,7 @@ def _plant_probe_divergence(
             parent_uuid=parent,
             seq=seq,
             counters=[["m", "C_Digest", None, 2]],
-            identity=_f2_identity(parent, run_id=run_id, unit=unit),
+            identity=_probeid_identity(parent, run_id=run_id, unit=unit),
             pid=pid,
             birth=None,
         )
@@ -20190,7 +20190,7 @@ def _plant_probe_divergence(
         parent_uuid=parent,
         seq=seq,
         counters=[["m", "C_Digest", None, 2]],
-        identity=_f2_identity(parent, run_id=run_id, unit=unit),
+        identity=_probeid_identity(parent, run_id=run_id, unit=unit),
         pid=pid,
         birth=None,
         nonce="bead1234",
@@ -20650,7 +20650,7 @@ def test_sibling_converges_while_conflict_held(tmp_path: Path) -> None:
         parent_uuid=sibling,
         seq=0,
         counters=[["m", "C_Sign", 0, 3]],
-        identity=_f2_identity(sibling, run_id="OLD", unit="b.py"),
+        identity=_probeid_identity(sibling, run_id="OLD", unit="b.py"),
         pid=pid,
         birth=None,
     )
@@ -21142,7 +21142,7 @@ def _r42_2_stage_retry(
         child_uuid=_UUID_B,
         nonce="deadbeef",
         seq=0,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", probe_rv, 1]],
         pid=pid,
         birth=birth,
@@ -21581,7 +21581,7 @@ def test_adopted_orphan_remainder_holds_covered_gap(
         seq=0,
         counters=[],
         probes_lost=1,
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     log = _r42_3_winner_log(tmp_path, _r42_3_lenient_winner(pid), "r42-3-orphan.jsonl")
     recwarn.clear()
@@ -21625,7 +21625,7 @@ def test_keyed_adopted_orphan_remainder_holds(
         counters=[],
         probes_lost=3,
         lost_keys=[_lost_key(_UUID_A, 10), _lost_key(_UUID_A, 11)],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     log = _r42_3_winner_log(tmp_path, _r42_3_lenient_winner(pid), "r42-3-keyed-orphan.jsonl")
     recwarn.clear()
@@ -21671,7 +21671,7 @@ def test_gap_key_surplus_cannot_absorb_adopted_remainder(
         seq=0,
         counters=[],
         probes_lost=1,
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     log = _r42_3_winner_log(tmp_path, _r42_3_lenient_winner(pid), "r42-3-gap-absorb.jsonl")
     recwarn.clear()
@@ -21817,7 +21817,7 @@ def test_version_verdict_holds_despite_covered_remainder(engaged: Path, tmp_path
         seq=2,
         child_uuid="d" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -21956,7 +21956,7 @@ def test_e4_suppressed_digest_holds_redelivery(
         parent_uuid=_UUID_A,
         seq=1,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -22064,7 +22064,7 @@ def test_folded_witness_converges_redelivery(
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -22130,7 +22130,7 @@ def test_genuine_old_format_holds_with_documented_exit(
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -22241,7 +22241,7 @@ def test_replayed_contributor_mismatch_holds(
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="c0ffee",
@@ -22345,7 +22345,7 @@ def test_checkpoint_proof_voided_publication_holds_duplicate(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -22369,7 +22369,7 @@ def test_checkpoint_proof_voided_publication_holds_duplicate(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -22448,7 +22448,7 @@ def _r42_1_recordless_pass1(
         child_uuid=_UUID_B,
         nonce="deadbeef",
         seq=1,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=probe_counters if probe_counters is not None else [],
         pid=pid,
         birth=birth,
@@ -23066,7 +23066,7 @@ def test_omitted_cover_routes_body_owner(
         child_uuid=_UUID_B,
         nonce="c0ffee42",
         seq=2,
-        identity=_f2_identity(_UUID_B, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_B, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", 0, 1]],
         pid=pid,
         birth=birth,
@@ -23388,7 +23388,7 @@ def test_two_producers_split_on_proof(
         child_uuid=_UUID_B,
         nonce="deadbeef",
         seq=1,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", 0, 1]],
         pid=pid,
         birth=birth,
@@ -23407,7 +23407,7 @@ def test_two_producers_split_on_proof(
         child_uuid=uuid_e,
         nonce="deadbeef",
         seq=1,
-        identity=_f2_identity(uuid_d, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(uuid_d, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", 0, 1]],
         pid=pid,
         birth=birth,
@@ -23561,7 +23561,7 @@ def test_partial_proof_holds_whole_uuid(
         child_uuid=_UUID_B,
         nonce="deadbeef",
         seq=1,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", 0, 1]],
         pid=pid,
         birth=birth,
@@ -23572,7 +23572,7 @@ def test_partial_proof_holds_whole_uuid(
         child_uuid=_UUID_B,
         nonce="cafef00d",
         seq=2,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", 0, 1]],
         pid=pid,
         birth=birth,
@@ -23792,7 +23792,7 @@ def test_carried_recovery_holds(
             child_uuid="e" * 32,
             seq=0,
             counters=[],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
             probes_lost=1,
@@ -23817,7 +23817,7 @@ def test_carried_recovery_holds(
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -23883,7 +23883,7 @@ def test_probe_hold_converges_next_pass(tmp_path: Path, monkeypatch: pytest.Monk
         child_uuid="e" * 32,
         seq=0,
         counters=[],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         probes_lost=1,
@@ -23907,7 +23907,7 @@ def test_probe_hold_converges_next_pass(tmp_path: Path, monkeypatch: pytest.Monk
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -24125,7 +24125,7 @@ def test_partial_append_holds_other_producers(
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -24221,7 +24221,7 @@ def test_unstamped_probe_revokes_attributed_run(tmp_path: Path, route: str) -> N
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -24307,7 +24307,7 @@ def test_staged_run_revokes_adopted_probe(tmp_path: Path, monkeypatch: pytest.Mo
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -24857,7 +24857,7 @@ def _g10_plant_undecided_slot(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -25768,7 +25768,7 @@ def test_legacy_unstamped_target_holds_without_run(
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -26703,7 +26703,7 @@ def _g10_vacuous_marker(engaged: Path, *, seq: int, pid: int, birth: int | None)
         child_uuid=_UUID_B,
         nonce="c10c10",
         seq=seq,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[],
         pid=pid,
         birth=birth,
@@ -27195,7 +27195,7 @@ def test_replay_uses_spawn_resolved_writer(tmp_path: Path) -> None:
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
     )
@@ -27457,7 +27457,7 @@ def _r42_7_late_marker(
         child_uuid=_UUID_B,
         nonce=nonce,
         seq=seq,
-        identity=_f2_identity(_UUID_A, run_id=_RUN, unit="a.py"),
+        identity=_probeid_identity(_UUID_A, run_id=_RUN, unit="a.py"),
         counters=[["m", "C_Digest", rv, 1]],
         pid=pid,
         birth=birth,
@@ -27715,7 +27715,7 @@ def test_proved_adoption_heal_publishes_without_veto(engaged: Path, tmp_path: Pa
         seq=5,
         child_uuid=uuid_d,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -27944,7 +27944,7 @@ def test_proved_heal_converges(
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -28073,7 +28073,7 @@ def _r42_h5_refused_pass2(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -28092,7 +28092,7 @@ def _r42_h5_refused_pass2(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -28231,7 +28231,7 @@ def test_uncovered_hold_names_missing_proof(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -28248,7 +28248,7 @@ def test_uncovered_hold_names_missing_proof(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=5,
         counters=[["m", "C_Digest", None, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="novelnov",
@@ -28299,7 +28299,7 @@ def test_unproved_hold_names_missing_proof(engaged: Path, tmp_path: Path) -> Non
         seq=2,
         child_uuid="d" * 32,
         counters=[["m", "C_Digest", 9, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -28463,7 +28463,7 @@ def test_scalarless_key_plus_keyless_orphan(
             seq=0,
             counters=[],
             probes_lost=1,
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
         )
         prior = _r40_7_prior_empty(base, "prior.jsonl")
         recwarn.clear()
@@ -28565,7 +28565,7 @@ def test_same_identity_both_fields_wire_exact(
         counters=[],
         probes_lost=1,
         lost_keys=[_lost_key(_UUID_A, 0)],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     prior = _r40_7_prior_empty(base, "prior.jsonl")
     recwarn.clear()
@@ -28821,7 +28821,7 @@ def test_null_orphan_sessionless_holds(tmp_path: Path, scalar: Any, route: str) 
         seq=0,
         counters=[],
         probes_lost=1,
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _r43_plant_null_scalar(orphan, scalar)
     prior = _r40_7_prior_empty(base, "prior.jsonl")
@@ -28880,7 +28880,7 @@ def test_null_orphan_under_winner_stays_loud(
         seq=0,
         counters=[],
         probes_lost=1,
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     _r43_plant_null_scalar(orphan, None)
     prior = _r42_3_winner_log(base, _r42_3_lenient_winner(pid), "prior.jsonl")
@@ -28921,7 +28921,7 @@ def test_absence_converges(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> 
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     assert "probes_lost" not in json.loads(Path(planted["sidecar"]).read_bytes())
     assert "probes_lost" not in json.loads(orphan.read_bytes())
@@ -29061,7 +29061,7 @@ def test_orphan_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder)
         seq=0,
         counters=[],
         probes_lost=1,
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     payload = dict(json.loads(orphan.read_bytes()))
     payload["probes_lost"] = None
@@ -29614,7 +29614,7 @@ def _r43_f6a_plant_pair(root: Path, tmp_uuid: str, rec_uuid: str) -> dict[str, A
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(rec_uuid),
+        identity=_probeid_identity(rec_uuid),
         pid=fix[rec_uuid]["pid"],
         birth=fix[rec_uuid]["birth"],
     )
@@ -29788,7 +29788,7 @@ def _r43_f6a_hold_passes(
         seq=1,
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -29922,7 +29922,7 @@ def _r43_f5_pair(base: Path) -> dict[bool, tuple[Any, ...]]:
             child_uuid=_UUID_B,
             seq=1,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid_live,
             birth=None,
         )
@@ -30062,7 +30062,7 @@ def test_stripped_twin_of_same_occurrence_converges(
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -30127,7 +30127,7 @@ def test_occurrence_without_witness_holds_with_documented_exit(
         seq=1,
         child_uuid="c" * 32,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         nonce="deadbeef",
@@ -30418,7 +30418,7 @@ def test_fresh_orphan_under_winner_holds(
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 2]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             child_uuid="c" * 32,
         )
         prior = _r43_f4_winner_prior(base, pid, [{"worker_uuid": _UUID_B, "probe_seq": 0}])
@@ -30477,7 +30477,7 @@ def test_same_receipt_unwitnessed_bytes_hold(
         seq=0,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         nonce="abcdef01",
     )
     prior = _r43_f4_winner_prior(base, pid, [{"worker_uuid": _UUID_B, "probe_seq": 0}])
@@ -30520,7 +30520,7 @@ def _r43_f4_stage_witnessed_winner(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -30593,7 +30593,7 @@ def test_staged_witness_mismatch_holds(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="abcdef01",
@@ -30642,7 +30642,7 @@ def test_claim_covered_advance_holds(
         seq=0,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         nonce="abcdef01",
     )
     session = _r42_3_lenient_winner(pid, calls=2)
@@ -30715,7 +30715,7 @@ def test_witnessed_redelivery_converges(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="deadbeef",
@@ -30756,7 +30756,7 @@ def test_snapshot_covered_redelivery_converges(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
         nonce="abcdef01",
@@ -30797,7 +30797,7 @@ def test_fresh_publication_wins_without_superseder(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         child_uuid="c" * 32,
     )
     prior = _r40_7_prior_empty(base, "prior.jsonl")
@@ -30930,7 +30930,7 @@ def _r43_f4r1_stage_held_baseline(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -31080,7 +31080,7 @@ def test_checkpoint_covered_advance_holds(tmp_path: Path, recwarn: pytest.Warnin
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     prior = _r40_7_prior_empty(base, "prior.jsonl")
     recwarn.clear()
@@ -31125,7 +31125,7 @@ def test_checkpoint_covered_exact_suppression_converges(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
     )
     prior = _r40_7_prior_empty(base, "prior.jsonl")
     recwarn.clear()
@@ -31177,7 +31177,7 @@ def test_session_covered_suppression_converges(engaged: Path, tmp_path: Path) ->
         parent_uuid=_UUID_A,
         seq=0,
         counters=[],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         lost_keys=[new_key],
         pid=pid,
         birth=birth,
@@ -31772,7 +31772,7 @@ def test_proved_adoption_heal_spends_staged_pool(engaged: Path, tmp_path: Path) 
         seq=5,
         child_uuid=uuid_d,
         counters=[list(row) for row in counters],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -31884,7 +31884,7 @@ def _r43_f7b_disputed_marker(engaged: Path, pid: int) -> Path:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -32286,7 +32286,7 @@ def test_staged_adoption_holds_newly_cancelled_probe(
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 0, 2]],
         lost_keys=[_lost_key(*key)],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -32356,7 +32356,7 @@ def test_adoption_converges_without_recovery(
         child_uuid="c" * 32,
         counters=[["m", "C_Digest", 0, 2]],
         lost_keys=[_lost_key(*key)],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -32659,7 +32659,7 @@ def test_undecided_marker_names_launch_proof(engaged: Path, tmp_path: Path) -> N
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
     )
@@ -32693,7 +32693,7 @@ def test_receipt_group_undecided_names_launch_proof(engaged: Path, tmp_path: Pat
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
         nonce="feedface",
@@ -32703,7 +32703,7 @@ def test_receipt_group_undecided_names_launch_proof(engaged: Path, tmp_path: Pat
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=dead,
         birth=None,
         nonce="deadbeef",
@@ -32745,7 +32745,7 @@ def test_reconcile_undecided_names_launch_proof(
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
     )
@@ -32789,7 +32789,7 @@ def test_direct_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> Non
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", None, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -32831,7 +32831,7 @@ def test_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
             nonce=nonce,
@@ -32872,7 +32872,7 @@ def test_finalize_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
             nonce=nonce,
@@ -32908,7 +32908,7 @@ def test_outstanding_hold_names_prerequisite(engaged: Path, tmp_path: Path) -> N
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -32919,7 +32919,7 @@ def test_outstanding_hold_names_prerequisite(engaged: Path, tmp_path: Path) -> N
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -32987,7 +32987,7 @@ def test_covered_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> 
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
     )
@@ -33000,7 +33000,7 @@ def test_covered_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> 
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=None,
         birth=None,
         nonce="deadbeef",
@@ -33039,7 +33039,7 @@ def test_covered_contradictory_names_forensics(engaged: Path, tmp_path: Path) ->
         seq=0,
         nonce="aaaa1111",
         counters=[list(row) for row in rows_entry],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33051,7 +33051,7 @@ def test_covered_contradictory_names_forensics(engaged: Path, tmp_path: Path) ->
         seq=0,
         nonce="aaaa1111",
         counters=[list(row) for row in rows_entry],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33061,7 +33061,7 @@ def test_covered_contradictory_names_forensics(engaged: Path, tmp_path: Path) ->
         seq=0,
         nonce="bbbb2222",
         counters=[list(row) for row in rows_cancel],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33094,7 +33094,7 @@ def test_covered_malformed_markers_names_forensics(engaged: Path, tmp_path: Path
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows] + [["m", "C_Digest", 0, True]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33105,7 +33105,7 @@ def test_covered_malformed_markers_names_forensics(engaged: Path, tmp_path: Path
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33136,7 +33136,7 @@ def test_covered_malformed_evidence_names_forensics(engaged: Path, tmp_path: Pat
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33147,7 +33147,7 @@ def test_covered_malformed_evidence_names_forensics(engaged: Path, tmp_path: Pat
         parent_uuid=_UUID_A,
         seq=0,
         counters=[list(row) for row in rows] + [["m", "C_Digest", 0, True]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33181,7 +33181,7 @@ def test_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) -> None:
         seq=0,
         child_uuid=_UUID_B,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33193,7 +33193,7 @@ def test_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) -> None:
         seq=0,
         child_uuid=child_c,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33205,7 +33205,7 @@ def test_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) -> None:
         seq=0,
         child_uuid=_UUID_B,
         counters=[list(row) for row in rows],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33302,7 +33302,7 @@ def test_staged_spawn_malformed_requires_adjudication(engaged: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33576,7 +33576,7 @@ def test_collect_session_claimed_advance_holds(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33639,7 +33639,7 @@ def test_barrier_firstsight_session_claimed_advance_holds(tmp_path: Path) -> Non
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33703,7 +33703,7 @@ def test_covered_session_claimed_suppression_holds(tmp_path: Path) -> None:
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33770,7 +33770,7 @@ def test_barrier_claim_retry_byte_gate_pins(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -33886,7 +33886,7 @@ def test_collect_uncovered_absorb_lag_holds(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         child_uuid="c" * 32,
     )
     child = _committed_child(base, pid, _counts_block(5))
@@ -33935,7 +33935,7 @@ def test_covered_duplicate_fold_converges(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Login", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         child_uuid="c" * 32,
     )
     assert Path(planted["sidecar"]).exists()
@@ -33979,7 +33979,7 @@ def _r43_blb4_stage_admission(root: Path) -> None:
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 5]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -34854,7 +34854,7 @@ def test_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -34919,7 +34919,7 @@ def test_g2_unwitnessed_claim_or_fold_holds(tmp_path: Path, route: str, receipts
         child_uuid=_UUID_B,
         seq=1,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -34983,7 +34983,7 @@ def test_entries_only_uncovered_holds(tmp_path: Path, route: str) -> None:
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Login", None, 5]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35055,7 +35055,7 @@ def test_split_cover_holds(tmp_path: Path, route: str) -> None:
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 2], ["m", "C_Login", None, 5]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35124,7 +35124,7 @@ def test_first_sight_suppression_wins(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -35173,7 +35173,7 @@ def test_lenient_retires_without_authority(
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35268,7 +35268,7 @@ def test_covered_suppression_needs_publication_proof(
             child_uuid=_UUID_B,
             seq=1,
             counters=[["m", "C_Digest", 0, 3]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -35287,7 +35287,7 @@ def test_covered_suppression_needs_publication_proof(
         child_uuid=_UUID_B,
         seq=1,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35360,7 +35360,7 @@ def test_healing_marker_withholds_while_duplicate_holds(tmp_path: Path) -> None:
         child_uuid=_UUID_B,
         seq=1,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35371,7 +35371,7 @@ def test_healing_marker_withholds_while_duplicate_holds(tmp_path: Path) -> None:
         child_uuid=_UUID_B,
         seq=1,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -35439,7 +35439,7 @@ def test_witnessed_claim_holds_when_superseded(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -35476,7 +35476,7 @@ def test_witnessed_claim_holds_when_superseded(
         seq=1,
         child_uuid=_UUID_B,
         counters=[["m", "C_Digest", 0, 3]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=None,
     )
@@ -35550,7 +35550,7 @@ def _g8a_plant(
         seq=0,
         counters=counters if counters is not None else [["m", "C_Digest", 0, 1]],
         lost_keys=[nested],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
         probes_lost=1,
@@ -35957,7 +35957,7 @@ def test_version_hold_strips_selectively(tmp_path: Path) -> None:
         seq=1,
         counters=[],
         lost_keys=[_lost_key(_UUID_A, 8)],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=raw["pid"],
         birth=raw.get("birth_token"),
     )
@@ -36290,7 +36290,7 @@ def _g3_stage_witnessed(
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -36806,7 +36806,7 @@ def test_staged_history_revokes_adopted_probe(
         child_uuid="c" * 32,
         seq=1,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(_UUID_B),
+        identity=_probeid_identity(_UUID_B),
         pid=pid_b,
         birth=birth_b,
     )
@@ -37913,7 +37913,7 @@ def test_sweep_attributed_probe_clears_hold(tmp_path: Path) -> None:
         child_uuid="e" * 32,
         seq=0,
         counters=[["m", "C_Digest", 9, 2]],
-        identity=_f2_identity(first),
+        identity=_probeid_identity(first),
         pid=_dead_pid_with_birth()[0],
         birth=None,
     )
@@ -42872,7 +42872,7 @@ def test_vetoed_usable_baseline_retains_listed_torn_tmp(tmp_path: Path) -> None:
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -42905,7 +42905,7 @@ def test_unvetoed_usable_baseline_prunes_listed_torn_tmp(tmp_path: Path) -> None
         child_uuid=_UUID_B,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -43221,7 +43221,7 @@ def test_first_sight_hold_flows_nested_keys(tmp_path: Path) -> None:
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         child_uuid="c" * 32,
         lost_keys=[nested],
     )
@@ -43417,7 +43417,7 @@ def test_attestation_alone_never_releases(engaged: Path, tmp_path: Path) -> None
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Digest", 0, 1]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         pid=pid,
         birth=birth,
     )
@@ -43498,7 +43498,7 @@ def test_first_sight_hold_withdraws_replay_binding(engaged: Path, tmp_path: Path
         parent_uuid=_UUID_A,
         seq=0,
         counters=[["m", "C_Login", 0, 2]],
-        identity=_f2_identity(_UUID_A),
+        identity=_probeid_identity(_UUID_A),
         child_uuid="c" * 32,
     )
     tmp = _plant_probe_tmp(

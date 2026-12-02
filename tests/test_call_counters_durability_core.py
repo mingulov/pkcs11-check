@@ -34,13 +34,13 @@ from tests._durability_fakes import (
     _broken_writer,
     _counts_block,
     _dead_pid_with_birth,
-    _f2_identity,
     _lost_key,
     _lost_record,
     _marker,
     _partial_record,
     _plant_probe_orphan,
     _plant_producer,
+    _probeid_identity,
     _read_sidecar,
     _record_calls,
     _test_entry,
@@ -3978,7 +3978,7 @@ class TestContentExactReunion:
         _plant_producer(engaged, uuid=first, pid=pid, birth=birth, in_progress=_counts_block(5))
         _plant_producer(engaged, uuid=second, pid=pid, birth=birth, in_progress=_counts_block(7))
         orphan = _plant_probe_orphan(
-            engaged, parent_uuid=first, seq=0, identity=_f2_identity(first)
+            engaged, parent_uuid=first, seq=0, identity=_probeid_identity(first)
         )
         child = _write_jsonl(
             tmp_path / "child.jsonl",
@@ -4017,7 +4017,7 @@ class TestContentExactReunion:
             engaged,
             parent_uuid=_UUID_A,
             seq=0,
-            identity=_f2_identity(_UUID_A, run_id="R-prior"),
+            identity=_probeid_identity(_UUID_A, run_id="R-prior"),
         )
         child = _write_jsonl(
             tmp_path / "child.jsonl",

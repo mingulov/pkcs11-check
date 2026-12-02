@@ -32,13 +32,13 @@ from tests._durability_fakes import (
     _collect_crashed88,
     _counts_block,
     _dead_pid_with_birth,
-    _f2_identity,
     _fake_popen_factory,
     _marker,
     _plant_probe_orphan,
     _plant_probe_tmp,
     _plant_producer,
     _probe_tmp_payload,
+    _probeid_identity,
     _write_jsonl,
     patch_durability,
 )
@@ -503,7 +503,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -554,7 +554,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=dead,
                 birth=None,
             )
@@ -1061,7 +1061,7 @@ class TestSweepAndFence:
             seq=1,
             nonce="deadbeef",
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1090,7 +1090,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1132,7 +1132,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1188,7 +1188,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 lost_keys=[{"parent_uuid": "c" * 32, "probe_seq": 7}],
                 pid=pid,
                 birth=birth,
@@ -1200,7 +1200,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -1284,7 +1284,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 lost_keys=[nested],
                 pid=pid,
                 birth=birth,
@@ -1296,7 +1296,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=durability.birth_token_for_pid(proc.pid),
             )
@@ -1384,7 +1384,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1395,7 +1395,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -1472,7 +1472,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -1483,7 +1483,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -1546,7 +1546,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -1557,7 +1557,7 @@ class TestSweepAndFence:
                 parent_uuid=_UUID_A,
                 seq=0,
                 counters=[["m", "C_Digest", None, 1]],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -1644,7 +1644,7 @@ class TestSweepAndFence:
                 seq=0,
                 nonce="aaaa1111",
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -1657,7 +1657,7 @@ class TestSweepAndFence:
                 seq=0,
                 nonce="aaaa1111",
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -1671,7 +1671,7 @@ class TestSweepAndFence:
                 seq=0,
                 nonce="bbbb2222",
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=pid,
                 birth=None,
             )
@@ -1684,7 +1684,7 @@ class TestSweepAndFence:
                 seq=0,
                 nonce="bbbb2222",
                 counters=[list(row) for row in rows],
-                identity=_f2_identity(_UUID_A),
+                identity=_probeid_identity(_UUID_A),
                 pid=proc.pid,
                 birth=None,
             )
@@ -1729,7 +1729,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -1877,7 +1877,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -1911,7 +1911,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -1929,7 +1929,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2157,7 +2157,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2169,7 +2169,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[list(row) for row in rows],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2488,7 +2488,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -2539,7 +2539,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", None, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -2583,7 +2583,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=birth,
         )
@@ -2794,7 +2794,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2812,7 +2812,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=0,
             counters=[["m", "C_Digest", 0, 1]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
         )
@@ -2821,7 +2821,7 @@ class TestSweepAndFence:
             parent_uuid=_UUID_A,
             seq=5,
             counters=[["m", "C_Digest", 9, 3]],
-            identity=_f2_identity(_UUID_A),
+            identity=_probeid_identity(_UUID_A),
             pid=pid,
             birth=None,
             nonce="novelnov",

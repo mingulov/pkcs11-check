@@ -357,7 +357,7 @@ def _plant_probe_orphan(
     return path
 
 
-def _f2_identity(
+def _probeid_identity(
     parent: str, run_id: str = _RUN, unit: str = "a.py", attempt: int = 0
 ) -> dict[str, Any]:
     """Full F2 self-describing block for a planted orphan."""
