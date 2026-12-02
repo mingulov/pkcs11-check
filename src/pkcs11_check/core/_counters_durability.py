@@ -34,9 +34,14 @@ Scope is process death (SIGKILL, ``os._exit``, C-level termination): page
 cache survives those, so no fsync is used anywhere here. Machine crash can
 lose the unflushed tail; that is documented and out of scope.
 
-This module imports only stdlib plus ``counters_schema`` and
-``report_log.user_property`` (both stdlib-only leaves), so
-``call_counters`` can import it without cycles.
+This module is the facade and public import surface for durable counter
+evidence: it re-exports the four leaves (``_durability_io``,
+``_durability_proc``, ``_durability_staging``, ``_durability_wal``) via
+relative from-imports and directly owns the remaining registration,
+probe-channel, gap-collection, sweep, and barrier logic. It imports
+stdlib plus ``counters_schema``, ``report_log``, and the leaves; the leaf
+modules never import the facade, so ``call_counters`` can import it
+without cycles. External importers use the facade, never the leaves.
 """
 
 from __future__ import annotations
