@@ -91,7 +91,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
             "",
             context="C_EncryptInit with misaligned CK_MECHANISM_PTR",
             input_desc=_MECH_DESC,
-            test_id="TestF12.test",
+            test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
         assert "hostile-caller" in note.description
@@ -108,7 +108,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
             f"partial\n{SUBPROCESS_TIMEOUT_MARKER}:10s\n",
             context="C_GenerateKey with misaligned CK_ATTRIBUTE.pValue scalars",
             input_desc=_SCALAR_DESC,
-            test_id="TestF12.test",
+            test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
         assert "hostile-caller" in note.description
@@ -125,7 +125,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
             "",
             context="C_GenerateKey with misaligned CK_ATTRIBUTE.pValue scalars",
             input_desc=_SCALAR_DESC,
-            test_id="TestF12.test",
+            test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
         assert "hostile-caller" in note.description
@@ -140,7 +140,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
             "",
             context="C_EncryptInit with misaligned CK_MECHANISM_PTR",
             input_desc=_MECH_DESC,
-            test_id="TestF12.test",
+            test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
         assert "hostile-caller" in note.description
@@ -157,7 +157,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
             "",
             context="C_EncryptInit with misaligned CK_MECHANISM_PTR",
             input_desc=_MECH_DESC,
-            test_id="TestF12.test",
+            test_id="TestP11C0198_013HostileCallerObservation.test",
         )
         (note,) = _extended_notes()
         assert "CKR_ARGUMENTS_BAD" in note.description
@@ -172,7 +172,7 @@ class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-
                 "Traceback (most recent call last):\nValueError: f12 probe bug\n",
                 context="C_EncryptInit with misaligned CK_MECHANISM_PTR",
                 input_desc=_MECH_DESC,
-                test_id="TestF12.test",
+                test_id="TestP11C0198_013HostileCallerObservation.test",
             )
         assert _extended_notes() == []
 
