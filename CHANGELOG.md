@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.3.3] - 2026-12-02
+
+Internal restructuring release (not published): the test framework was
+reorganized for maintainability with no behavior change. Every check
+from 0.3.2 runs with identical results. Bug fixes and new checks land
+in the release that follows on top of this one.
+
+### Changed
+
+- Counter-evidence internals are split into focused modules (file and
+  registry handling, process tracking, barrier state, journal handling)
+  behind one stable import surface, so future work touches smaller
+  files.
+- Duplicated test helpers are unified into shared helpers with
+  regression coverage locking the unified behavior; dead helpers and
+  stale working notes were removed.
+- The durability test suite is organized by theme (one file per theme)
+  with a documented map of where each family lives.
+- Fixed a test-only path comparison that failed on Windows (exact
+  command-line pins now compare in native form).
+
+### Known limitations
+
+- This release is internal-only and is not published to package
+  indexes; it exists so the follow-up fixes release builds on a
+  clean, reviewed tree.
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.2] - 2026-11-29
 
 Crash-recovery release: every call is recorded as it
