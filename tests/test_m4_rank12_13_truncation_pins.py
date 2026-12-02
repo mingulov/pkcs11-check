@@ -1,14 +1,14 @@
-"""M4 rank-12 + rank-13 characterization pins: output-length bodies (W 41x4 x2).
+"""output-length bodies characterization pins (W 41x4 x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-12/rank-13 extractions land).
-Consumer: the M4 rank-12 (encrypt) and rank-13 (decrypt) extractions (the
+they stay alongside the shared output-length-bodies helpers).
+Consumer: the output-length-bodies shared helpers (the
 oversized-length probe + oracle bodies in
 ``src/pkcs11_check/testcases/security/test_output_length_truncation.py``)
-and the suite. One file covers both ranks because the encrypt/decrypt
+and the suite. One file covers both because the encrypt/decrypt
 bodies share one driver shape (interleaved groups, same oracle).
 
-Frozen ledger (HOLD-1): rank 12 at 220, 335, 439, 545 (fp
+Characterization record (frozen): rank 12 at 220, 335, 439, 545 (fp
 ``1b50590e1ace4e0f``) + rank 13 at 275, 380, 485, 590 (fp
 ``e318e34c3c16df52``); all IN-PLACE. Per-occurrence probe selectors,
 reject-RV tables, oracle identities, and crash/underfill sensitivity are

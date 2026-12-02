@@ -220,7 +220,7 @@ def _run_output_length_probe(
     oracle_mechanism: str,
     test_id: str,
 ) -> None:
-    """Gate, probe, and classify one output-length truncation case (M4 ranks 12, 13).
+    """Gate, probe, and classify one output-length truncation case.
 
     Shared by the eight encrypt/decrypt truncation tests: mechanism
     gate, an AES-256 setup key (destroyed after setup), one

@@ -4448,7 +4448,7 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
 def _resume_file_harness(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> tuple[list[list[str]], list[str], list[str], Path, Path, Path]:
-    """Build the resume-harness preamble shared by the two resume-json tests (M4 rank 15).
+    """Build the resume-harness preamble shared by the two resume-json tests.
 
     Two units, fixed pytest args, state/results/report paths, and the
     canned-JSONL ``fake_run`` installed as ``_run_subprocess_tee``.

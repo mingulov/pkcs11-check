@@ -1126,7 +1126,7 @@ _X942_BYTES_PRODUCER_STATES: Counter[tuple[str, str, str]] = Counter(
             "CKM_X9_42_MQV_DERIVE",
         ): 1,
         ("_assert_x942_params", "C_GenerateKey", "CKM_X9_42_DH_PARAMETER_GEN"): 3,
-        # M4 rank 3: the six two-party tests call _assert_x942_bytes only
+        # The six two-party tests call _assert_x942_bytes only
         # through _check_x942_secret_agreement (alice + bob checks); the
         # audit resolves the helper's mechanism parameter to the two
         # per-call-site literals.

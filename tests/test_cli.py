@@ -428,12 +428,12 @@ class TestCompareCoverageCommand:
 
 
 def _stub_preflight_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Install the canned ok/3.2/empty-mechanisms preflight stub (M4 rank 9).
+    """Install the canned ok/3.2/empty-mechanisms preflight stub.
 
     Shared by the eight ``TestTestCommand`` preamble tests: the stub
     writes ``{}`` to the output path and returns an ok manifest. The
     ``mechanisms=[]`` field is invisible to the tests' own asserts (see
-    the rank-9 pins), so the stub body must stay exact.
+    the CLI preamble pins), so the stub body must stay exact.
     """
     monkeypatch.setattr(
         test_cmd,

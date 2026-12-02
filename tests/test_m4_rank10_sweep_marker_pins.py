@@ -1,15 +1,15 @@
-"""M4 rank-10 characterization pins: sweep consumed-marker setup (W 20x9).
+"""sweep consumed-marker setup characterization pins (W 20x9).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-10 extraction lands).
-Consumer: the M4 rank-10 extraction (the producer + orphan + consumed-marker
+they stay alongside the shared sweep consumed-marker setup helper).
+Consumer: the sweep consumed-marker setup shared helper (the producer + orphan + consumed-marker
 rename setup shared by nine ``TestSweepAndFence`` tests across
 ``tests/test_call_counters_durability_sweep_holds.py`` (7) and
 ``tests/test_call_counters_durability_sweep_faults.py`` (2)) and the suite.
 
-Frozen ledger (HOLD-1): 9 occurrences (holds 879, 957, 1062, 1710, 1880,
+Characterization record (frozen): 9 occurrences (holds 879, 957, 1062, 1710, 1880,
 1952, 2019 + faults 2368, 2409); fp ``940970cfea0f159f``; all MOVED
-cross-file by M1d. Each pin drives the real test (whose own sweep asserts
+cross-file by the sweep split. Each pin drives the real test (whose own sweep asserts
 also run) through recording planter wrappers and pins the first producer /
 orphan / counts / F2-identity calls plus the consumed-marker rename: the
 hardcoded birth ``424243``, the ``(2, C_Digest)`` block, the single-row
@@ -116,7 +116,7 @@ def _drive(
 def test_m4_r10_marker_setup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engaged: Path, case: _Case
 ) -> None:
-    """Each rank-10 occurrence plants the producer, orphan, and consumed rename."""
+    """Each pinned occurrence plants the producer, orphan, and consumed rename."""
     recorded = _drive(monkeypatch, tmp_path, engaged, case)
     assert len(recorded["dead"]) >= 1
     pid, _drawn_birth = recorded["dead"][0]

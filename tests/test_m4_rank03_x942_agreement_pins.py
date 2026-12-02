@@ -1,12 +1,12 @@
-"""M4 rank-3 characterization pins: x942 readback/agreement tails (W 46x6).
+"""x942 readback/agreement tails characterization pins (W 46x6).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-3 extraction lands).
-Consumer: the M4 rank-3 extraction (the readback + ``_assert_x942_bytes``
+they stay alongside the shared x942 readback/agreement tails helper).
+Consumer: the x942 readback/agreement tails shared helper (the readback + ``_assert_x942_bytes``
 + ``assert_correct`` + cleanup tail in the six two-party derive tests in
 ``src/pkcs11_check/testcases/test_x942_dh.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 2466, 2661, 2772, 2967, 3165, 3278;
+Characterization record (frozen): occurrences at 2466, 2661, 2772, 2967, 3165, 3278;
 fp ``613db1860aad9108``; all IN-PLACE. The verdict calls stay REAL inside
 the driver (``tests/_m4_x942_pin_drive.py``); only party import, derive,
 and attribute readback are canned.

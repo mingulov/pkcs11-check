@@ -1,6 +1,6 @@
-"""Force-unwrap fakes shared by the provision tests (M4 rank 20).
+"""Force-unwrap fakes shared by the provision tests.
 
-Lifetime: PERMANENT (lives with the M4 rank-20 extraction).
+Lifetime: PERMANENT (lives with the shared provision force-unwrap fakes helper).
 Consumer (approved caller list): the (b) force-unwrap tests in
 ``tests/test_provision_ec_private_key.py`` +
 ``tests/test_provision_rsa_private_key.py``.

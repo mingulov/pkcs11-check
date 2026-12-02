@@ -1,18 +1,18 @@
-"""M4 rank-2 characterization pins: CKR ``_check`` expectation tables (CF 150x2).
+"""CKR ``_check`` expectation tables characterization pins (CF 150x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-2 extraction lands).
-Consumer: the M4 rank-2 extraction (the ``_check`` func-to-expectation
+they stay alongside the shared CKR ``_check`` expectation tables helper).
+Consumer: the CKR ``_check`` expectation tables shared helper (the ``_check`` func-to-expectation
 tables in ``test_ckr_v30_raw.py`` / ``test_ckr_v32_raw.py``) and the suite.
 
-Frozen ledger (HOLD-1): ``test_ckr_v30_raw.py:[115:265]`` +
+Characterization record (frozen): ``test_ckr_v30_raw.py:[115:265]`` +
 ``test_ckr_v32_raw.py:[133:283]``; both IN-PLACE. The span covers the tail
 of ``_check`` (expected-phases / expected-RVs tables + delegation) and the
 head of ``_check_protocol`` (record parsing). These pins drive ``_check``
 end to end with synthetic probe records and pin each table row: the pass
 RV(s), the default branch, the wrong-RV verdict, the CKR_OK direction, and
 the deliberate FUNCTION_NOT_SUPPORTED exclusion (skip, never silent pass).
-The protocol engine itself is pinned separately by the rank-4 pins.
+The protocol engine itself is pinned separately by the ``_check_protocol`` pins.
 """
 
 from __future__ import annotations
