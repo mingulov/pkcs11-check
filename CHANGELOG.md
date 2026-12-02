@@ -3,9 +3,9 @@
 ## [0.3.3] - 2026-12-02
 
 Internal restructuring release (not published): the test framework was
-reorganized for maintainability with no behavior change. Every check
-from 0.3.2 runs with identical results. Bug fixes and new checks land
-in the release that follows on top of this one.
+reorganized for maintainability with no behavior change. The full
+comparison runs produce results identical to 0.3.2. Bug fixes and new
+checks land in the release that follows on top of this one.
 
 ### Changed
 
@@ -18,8 +18,8 @@ in the release that follows on top of this one.
   stale working notes were removed.
 - The durability test suite is organized by theme (one file per theme)
   with a documented map of where each family lives.
-- Fixed a test-only path comparison that failed on Windows (exact
-  command-line pins now compare in native form).
+- Reworked a test-only path comparison into native form for the
+  exact command-line pins (Windows confirmation pending CI).
 
 ### Known limitations
 
