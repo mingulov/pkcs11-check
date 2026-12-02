@@ -24,7 +24,7 @@ Site classes (13 diagnostics grouped by identical guard shape):
      creation-time acceptance of the nested-template attribute, so ``claimed`` now
      defaults to True and only a present-but-malformed readback can disprove it (a
      missing readback no longer downgrades the claim -- see
-     tests/test_f7_remaining_gaps_template_claim_sweep.py and the tests below).
+     tests/test_attribute_access_remaining_gaps_template_claim_sweep.py and the tests below).
   B. Hard xfail via ``attr_or_record`` + ``raise_for_record`` (+ ``harness_error``
      totality fallback) -- ``_read_attr_safe`` (test_mech_attribute.py) and
      ``_read_local_flag`` (test_mech_keygen.py).
