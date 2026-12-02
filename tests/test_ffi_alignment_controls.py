@@ -80,7 +80,7 @@ def _scalar_of(attr: CK_ATTRIBUTE) -> int:
     return int(ctypes.cast(attr.pValue, ctypes.POINTER(CK_ULONG)).contents.value)
 
 
-class TestF12HostileCallerObservation:
+class TestP11C0198_013HostileCallerObservation:  # noqa: N801 - embeds the P11C-0198-013 finding key
     """The alignment observer records EXTENDED robustness notes and never fails."""
 
     def test_hostile_mech_crash_is_observation_not_finding(self) -> None:
@@ -185,7 +185,7 @@ class TestF12HostileCallerObservation:
         assert not test_ffi_alignment._is_hostile_caller("")
 
 
-class TestF12HostileRouting:
+class TestP11C0198_013HostileRouting:  # noqa: N801 - embeds the P11C-0198-013 finding key
     """Marker-first routing: hostile crashes observe, anything earlier still fails."""
 
     def test_mech_crash_with_marker_is_observation(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -301,7 +301,7 @@ class _ProbeRaw:
         return int(CKR_OK)
 
 
-class TestF12ProbeMarkers:
+class TestP11C0198_013ProbeMarkers:  # noqa: N801 - embeds the P11C-0198-013 finding key
     """Both hostile probes mark the wire before the target provider call."""
 
     def test_probe_marker_value_is_canonical(self) -> None:
@@ -442,7 +442,7 @@ class _ControlSession:
         return True
 
 
-class TestF12AlignedControls:
+class TestP11C0198_013AlignedControls:  # noqa: N801 - embeds the P11C-0198-013 finding key
     """Aligned controls pass on valid typed storage and separate setup/target."""
 
     def test_scalar_control_passes_with_aligned_storage(self) -> None:
