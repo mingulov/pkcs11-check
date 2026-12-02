@@ -1,4 +1,4 @@
-"""output-length bodies characterization pins (W 41x4 x2).
+"""Output-length bodies characterization pins (W 41x4 x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
 they stay alongside the shared output-length-bodies helpers).
