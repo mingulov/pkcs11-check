@@ -171,19 +171,14 @@ jobs:
             --isolation auto \
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest"
-      - name: NSS sibling-crasher debug (TEMPORARY)
-        if: failure()
-        continue-on-error: true
+      - name: NSS mech catalog collect (TEMPORARY)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
-          P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
-            --module "$MOD" \
-            --slot 1 \
-            --timeout 60 \
-            --isolation auto \
-            --marker "not security" \
-            --match "test_sign_flag_callable" \
-            --verbose
+          uv run pytest src/pkcs11_check/testcases/test_mech_flags.py \
+            -k test_sign_flag_callable \
+            --p11-module "$MOD" --p11-interface auto --p11-slot 1 \
+            --timeout 60 -m "not security" \
+            --collect-only -q
 
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
