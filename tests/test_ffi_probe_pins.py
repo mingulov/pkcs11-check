@@ -190,7 +190,7 @@ _CLEAN = ProbeResult(returncode=0, stdout="", stderr="")
 
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
-def test_m4_r01_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each pinned occurrence gates the right mechanism and probes the right name."""
     _cls_name, _method, mechanism, purpose, probe, context = case
     try:
@@ -222,7 +222,7 @@ _CRASH = ProbeResult(returncode=-11, stdout="", stderr="fatal signal")
 
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
-def test_m4_r01_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each pinned occurrence fails (not passes) when the probe crashes."""
     _cls_name, _method, _mechanism, _purpose, _probe, context = case
     recorded: dict[str, Any] = {}

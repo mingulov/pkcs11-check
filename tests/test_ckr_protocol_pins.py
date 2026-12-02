@@ -80,7 +80,7 @@ _PASS_CASES: tuple[tuple[str, str], ...] = (
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
 @pytest.mark.parametrize("name,out", _PASS_CASES, ids=[c[0] for c in _PASS_CASES])
-def test_m4_r04_engine_pass(module: str, name: str, out: str) -> None:
+def test_engine_pass(module: str, name: str, out: str) -> None:
     """Complete expected records with a terminal marker pass on both copies."""
     phases = ("F",) if name == "single" else ("F.a", "F.b")
     _expect_pass(module, out, phases=phases)
@@ -88,7 +88,7 @@ def test_m4_r04_engine_pass(module: str, name: str, out: str) -> None:
 
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
-def test_m4_r04_engine_harness_marker_returns(module: str) -> None:
+def test_engine_harness_marker_returns(module: str) -> None:
     """An explicit HARNESS_ERROR marker is a handled return, not a raise."""
     _expect_pass(module, "", err="HARNESS_ERROR:synthetic\n")
 
@@ -174,9 +174,7 @@ _FAIL_IDS = [c[0] for c in _FAIL_CASES]
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
 @pytest.mark.parametrize("name,out,match,phases", _FAIL_CASES, ids=_FAIL_IDS)
-def test_m4_r04_engine_fail(
-    module: str, name: str, out: str, match: str, phases: tuple[str, ...]
-) -> None:
+def test_engine_fail(module: str, name: str, out: str, match: str, phases: tuple[str, ...]) -> None:
     """Each malformed / contradictory record fails loudly with its own tag."""
     func = "F"
     if name == "mixed_skip_result":
@@ -187,7 +185,7 @@ def test_m4_r04_engine_fail(
 
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
-def test_m4_r04_engine_crash_after_prefix_fails(module: str) -> None:
+def test_engine_crash_after_prefix_fails(module: str) -> None:
     """A valid prefix followed by a signal death is a crash fail, kept loud."""
     if sys.platform == "win32":
         # No signal deaths on Windows: feed the native AV code and expect
@@ -209,7 +207,7 @@ _XFAIL_IDS = [c[0] for c in _XFAIL_CASES]
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
 @pytest.mark.parametrize("name,out", _XFAIL_CASES, ids=_XFAIL_IDS)
-def test_m4_r04_engine_xfail(module: str, name: str, out: str) -> None:
+def test_engine_xfail(module: str, name: str, out: str) -> None:
     """Clean deviations xfail with the classified reason recorded."""
     with pytest.raises(pytest.xfail.Exception):
         _call(module, out)
@@ -218,7 +216,7 @@ def test_m4_r04_engine_xfail(module: str, name: str, out: str) -> None:
 
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
-def test_m4_r04_engine_valid_skip_skips(module: str) -> None:
+def test_engine_valid_skip_skips(module: str) -> None:
     """A listed skip token skips under the caller's function identity."""
     func, token = _VALID_SKIP[module]
     with pytest.raises(pytest.skip.Exception, match=token):
@@ -226,7 +224,7 @@ def test_m4_r04_engine_valid_skip_skips(module: str) -> None:
 
 
 @pytest.mark.parametrize("module", ["v30", "v32"])
-def test_m4_r04_engine_unimplemented_skips(module: str) -> None:
+def test_engine_unimplemented_skips(module: str) -> None:
     """FUNCTION_NOT_SUPPORTED observations skip with the function named."""
     with pytest.raises(pytest.skip.Exception, match="not implemented"):
         _call(module, _result("F", _FNS) + "OK:F\n")

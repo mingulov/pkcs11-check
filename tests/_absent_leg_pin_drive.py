@@ -28,7 +28,7 @@ from tests import test_call_counters_durability as mod
 _Case = tuple[str, dict[str, Any]]
 
 # Tails: the 7 bare-call orphan tails (tail#1 ar51 + tail#2..tail#7).
-CASES_R7: tuple[_Case, ...] = (
+CASES_TAILS: tuple[_Case, ...] = (
     ("test_r44_ar51_absent_leg_lists_adopted_companions", {}),
     ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
     ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
@@ -39,7 +39,7 @@ CASES_R7: tuple[_Case, ...] = (
 )
 
 # Whole spans: the 8 22-line spans (imports + 19 setup lines).
-CASES_R8: tuple[_Case, ...] = (
+CASES_WHOLESPANS: tuple[_Case, ...] = (
     ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
     ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
     ("test_r44_ar58_absent_empty_relist_diverges_reruns", {}),
@@ -53,8 +53,8 @@ CASES_R8: tuple[_Case, ...] = (
     ("test_r44_ar59_absent_mismatch_outranks_cofault", {}),
 )
 
-IDS_R7 = [name for name, _ in CASES_R7]
-IDS_R8 = [name for name, _ in CASES_R8]
+IDS_TAILS = [name for name, _ in CASES_TAILS]
+IDS_WHOLESPANS = [name for name, _ in CASES_WHOLESPANS]
 
 SOLO = "c" * 32
 CHILD = "e" * 32

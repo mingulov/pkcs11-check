@@ -19,9 +19,9 @@ from pathlib import Path
 import pytest
 
 from tests._absent_leg_pin_drive import (
-    CASES_R7,
+    CASES_TAILS,
     CHILD,
-    IDS_R7,
+    IDS_TAILS,
     SOLO,
     _Case,
     drive,
@@ -30,11 +30,9 @@ from tests._absent_leg_pin_drive import (
 )
 
 
-@pytest.mark.parametrize("case", CASES_R7, ids=IDS_R7)
+@pytest.mark.parametrize("case", CASES_TAILS, ids=IDS_TAILS)
 @posix_only
-def test_m4_r07_tail_plants_orphan(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
-) -> None:
+def test_tail_plants_orphan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
     """Each pinned tail plants the same probe orphan for the same parent."""
     recorded = drive(monkeypatch, tmp_path, case)
     assert len(recorded["orphans"]) == 1

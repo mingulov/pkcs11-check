@@ -39,7 +39,7 @@ _LABELS: dict[str, tuple[str, str]] = {
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r03_agreement_pass(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_agreement_pass(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Matching 32-byte secrets pass, read back under per-side labels, all cleaned up."""
     _cls, method, _gate, stem = case
     infix, suffix = _LABELS[method]
@@ -63,14 +63,14 @@ def test_m4_r03_agreement_pass(monkeypatch: pytest.MonkeyPatch, case: _Case) -> 
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r03_mismatch_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_mismatch_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Differing party secrets fail the agreement check (never pass silently)."""
     with pytest.raises(pytest.fail.Exception, match="agreement"):
         drive(monkeypatch, case, alice_value=_AGREE, bob_value=_BOB_DIFFERS)
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r03_missing_attr_returns(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_missing_attr_returns(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """An unreadable secret returns early: no agreement verdict, still cleaned up."""
     recorded: dict[str, Any] = {}
     try:
@@ -88,14 +88,14 @@ def test_m4_r03_missing_attr_returns(monkeypatch: pytest.MonkeyPatch, case: _Cas
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r03_short_secret_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_short_secret_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """A 16-byte secret fails the 32-byte length check."""
     with pytest.raises(pytest.fail.Exception, match="unexpected byte length"):
         drive(monkeypatch, case, alice_value=_SHORT, bob_value=_SHORT)
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r03_zero_secret_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_zero_secret_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """An all-zero 32-byte secret fails the nonzero check."""
     with pytest.raises(pytest.fail.Exception, match="all-zero secret"):
         drive(monkeypatch, case, alice_value=_ZERO, bob_value=_ZERO)

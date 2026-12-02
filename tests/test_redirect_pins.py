@@ -117,7 +117,7 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> dict[s
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 @pytest.mark.parametrize("name", NAMES)
-def test_m4_r18_setup_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+def test_setup_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
     """Each occurrence plants its hit/trap/orphan and rewrites the registry sidecar."""
     recorded = _drive(monkeypatch, tmp_path, name)
     pid, birth = recorded["dead"][0]

@@ -113,7 +113,7 @@ def _drive(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r10_marker_setup(
+def test_marker_setup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, engaged: Path, case: _Case
 ) -> None:
     """Each pinned occurrence plants the producer, orphan, and consumed rename."""

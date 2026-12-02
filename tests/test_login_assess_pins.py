@@ -89,7 +89,7 @@ def _verify_trace(steps: list[tuple[str, int]]) -> token_admin.AdminTrace:
     )
 
 
-def test_m4_r17_journey_old_accepted_fields() -> None:
+def test_journey_old_accepted_fields() -> None:
     """Journey old-OK record carries lifecycle attribution + canonical expectation."""
     records, reached = sopin._assess_provision_journey(_reached_trace(old_rejected=_OK))
     assert reached is True
@@ -105,7 +105,7 @@ def test_m4_r17_journey_old_accepted_fields() -> None:
     assert "old PIN still accepted after SetPIN" in (record.summary or "")
 
 
-def test_m4_r17_journey_old_other_fields() -> None:
+def test_journey_old_other_fields() -> None:
     """Journey old-other record carries nonspec attribution + the clean RV."""
     records, reached = sopin._assess_provision_journey(_reached_trace(old_rejected=_GENERAL_ERROR))
     assert reached is True
@@ -118,7 +118,7 @@ def test_m4_r17_journey_old_other_fields() -> None:
     assert record.actual_ckr == ckr_name(_GENERAL_ERROR)
 
 
-def test_m4_r17_journey_new_refused_fields() -> None:
+def test_journey_new_refused_fields() -> None:
     """Journey new-refused record carries not_operational + the refusal RV."""
     records, reached = sopin._assess_provision_journey(_reached_trace(new_accepted=_GENERAL_ERROR))
     assert reached is True
@@ -131,7 +131,7 @@ def test_m4_r17_journey_new_refused_fields() -> None:
     assert "new PIN refused" in (record.summary or "")
 
 
-def test_m4_r17_persistence_old_accepted_fields() -> None:
+def test_persistence_old_accepted_fields() -> None:
     """Persistence old-OK record carries lifecycle attribution + restart summary."""
     records = sopin._assess_provision_persistence(
         _verify_trace([("setup:open", _OK), ("old_rejected", _OK), ("new_accepted", _OK)]),
@@ -146,7 +146,7 @@ def test_m4_r17_persistence_old_accepted_fields() -> None:
     assert "after restart" in (record.summary or "")
 
 
-def test_m4_r17_persistence_old_other_fields() -> None:
+def test_persistence_old_other_fields() -> None:
     """Persistence old-other record carries nonspec attribution."""
     records = sopin._assess_provision_persistence(
         _verify_trace(
@@ -160,7 +160,7 @@ def test_m4_r17_persistence_old_other_fields() -> None:
     assert records[0].actual_ckr == ckr_name(_GENERAL_ERROR)
 
 
-def test_m4_r17_persistence_new_refused_fields() -> None:
+def test_persistence_new_refused_fields() -> None:
     """Persistence new-refused record carries not_operational + restart summary."""
     records = sopin._assess_provision_persistence(
         _verify_trace(
@@ -180,7 +180,7 @@ def test_m4_r17_persistence_new_refused_fields() -> None:
 
 @pytest.mark.parametrize("func", ["journey", "persistence"])
 @pytest.mark.parametrize("step", ["old_rejected", "new_accepted"])
-def test_m4_r17_undefined_rv_fails(func: str, step: str) -> None:
+def test_undefined_rv_fails(func: str, step: str) -> None:
     """Undefined old/new RVs fail self_contradiction/metadata on both functions."""
     if func == "journey":
         records, reached = sopin._assess_provision_journey(_reached_trace(**{step: _UNDEFINED}))
@@ -204,7 +204,7 @@ def test_m4_r17_undefined_rv_fails(func: str, step: str) -> None:
     ],
     ids=["journey:new", "persistence:old", "persistence:new"],
 )
-def test_m4_r17_missing_step_asserts(case: tuple[str, str]) -> None:
+def test_missing_step_asserts(case: tuple[str, str]) -> None:
     """Missing old/new steps are harness bugs (journey-old already covered)."""
     func, step = case
     if func == "journey":

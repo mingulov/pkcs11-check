@@ -26,7 +26,7 @@ _AGREE = b"A" * 32
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r11_setup_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_setup_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each setup head gates its mechanism and imports its deterministic parties."""
     _cls, _method, gate, stem = case
     recorded = expect_pass(monkeypatch, case, alice_value=_AGREE, bob_value=_AGREE)
@@ -45,7 +45,7 @@ def test_m4_r11_setup_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None
 
 
 @pytest.mark.parametrize("case", CASES, ids=CASE_IDS)
-def test_m4_r11_setup_failure_xfails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_setup_failure_xfails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """A refused deterministic import xfails as not-operational (never fails)."""
     with pytest.raises(pytest.xfail.Exception, match="not operational"):
         drive(

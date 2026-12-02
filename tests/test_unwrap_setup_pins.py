@@ -200,7 +200,7 @@ def _expect_pass(
 
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
-def test_m4_r06_setup_sequence(
+def test_setup_sequence(
     monkeypatch: pytest.MonkeyPatch, case: tuple[str, str, str, str, str]
 ) -> None:
     """Both unwrap setups generate KEK+target, judge both, wrap, and reach the legs."""
@@ -262,7 +262,7 @@ def test_m4_r06_setup_sequence(
 
 
 @pytest.mark.parametrize("case", _CASES, ids=_CASE_IDS)
-def test_m4_r06_setup_failure_routes(
+def test_setup_failure_routes(
     monkeypatch: pytest.MonkeyPatch, case: tuple[str, str, str, str, str]
 ) -> None:
     """A refused KEK gen routes to the setup-failed judge with purpose + attempt."""
