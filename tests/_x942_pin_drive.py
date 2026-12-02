@@ -1,8 +1,8 @@
 """Shared driver for the x942 readback/agreement tails + setup heads characterization pins.
 
 Lifetime: PERMANENT (lives as long as the tails + setup-heads pin files).
-Consumer: ``tests/test_m4_rank03_x942_agreement_pins.py`` and
-``tests/test_m4_rank11_x942_setup_pins.py`` only.
+Consumer: ``tests/test_x942_agreement_pins.py`` and
+``tests/test_x942_setup_pins.py`` only.
 
 Drives the six two-party derive tests (three hybrid + three MQV) against
 fakes: party import, generic-secret derive, and CKA_VALUE readback are

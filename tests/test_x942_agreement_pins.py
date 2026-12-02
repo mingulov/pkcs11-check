@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.testcases import test_x942_dh as mod
-from tests._m4_x942_pin_drive import CASE_IDS, CASES, _Case, drive, expect_pass
+from tests._x942_pin_drive import CASE_IDS, CASES, _Case, drive, expect_pass
 
 _AGREE = b"A" * 32
 _BOB_DIFFERS = b"B" * 32

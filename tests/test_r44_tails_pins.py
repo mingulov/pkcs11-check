@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._m4_r44_pin_drive import (
+from tests._absent_leg_pin_drive import (
     CASES_R7,
     CHILD,
     IDS_R7,
