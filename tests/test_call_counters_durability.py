@@ -16715,7 +16715,7 @@ def _r40_b7_2_strip_snapshots(engaged: Path) -> int:
     return stripped
 
 
-def test_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> None:
+def test_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R40-B7-2: benign same-orphan redelivery vs legacy staging converges.
 
     Pre-R40 this converged via aggregate cover; the per-probe verdict
@@ -16749,7 +16749,9 @@ def test_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> 
     # Vacuous slot debris (#88R44-F2r2): the marker slot keeps
     # existing (skip mechanics intact) but carries no rows, so no
     # incidental (B, 0) version hold drowns the legacy proof under
-    # test (that hold rides separately in test_r40_7_*).
+    # test (that hold rides separately in the #88R40-7 pins
+    # test_same_volume_different_receipt_held and
+    # test_same_receipt_advance_beyond_proved_version_held).
     for debris in (
         list(engaged.glob("probe-*-0-*.json.tmp-*"))
         + list(engaged.glob("probe-consumed-*-0-*.json"))
@@ -16783,7 +16785,7 @@ def test_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> 
     assert any("legacy" in text for text in texts), texts
 
 
-def test_2_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder) -> None:
+def test_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder) -> None:
     """#88R40-B7-2, hardened by #88R41-FIX F4-1: no proofs, no fallback.
 
     Staging holds a legacy winner (receipts, no snapshots) plus a
@@ -16838,7 +16840,7 @@ def test_2_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder) -> Non
     )
 
 
-def test_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> None:
+def test_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> None:
     """#88R40-B7-2 residual, REVERSED by #88R41-4: a C1-shaped package holds loud.
 
     Equal aggregate volumes from a DIFFERENT probe no longer
@@ -16898,7 +16900,7 @@ def test_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> 
     assert rvs["9"]["count"] == 3, "extraction shows only the staged probe"
 
 
-def test_1_bool_attempt_withholds(recwarn: pytest.WarningsRecorder) -> None:
+def test_bool_attempt_withholds(recwarn: pytest.WarningsRecorder) -> None:
     """#88R40-B4-1: a bool attempt never matches the delta scope (True != 1).
 
     The scope split promises "missing or mistyped never matches": a
@@ -33681,7 +33683,7 @@ def test_covered_session_claimed_suppression_holds(tmp_path: Path) -> None:
     full volumes: Rev-2 rejected the receipt-plus-aggregate shortcut, so
     the unwitnessed suppression now holds loudly (nothing released)
     instead of consuming silently. The witnessed replacement converges
-    in ``test_r44_g1g2_witnessed_claim_converges``.
+    in ``test_witnessed_claim_holds_when_superseded``.
     """
     import warnings
 
