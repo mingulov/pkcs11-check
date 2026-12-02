@@ -8,7 +8,7 @@ Consumer: the x942 readback/agreement tails shared helper (the readback + ``_ass
 
 Characterization record (frozen): occurrences at 2466, 2661, 2772, 2967, 3165, 3278;
 fp ``613db1860aad9108``; all IN-PLACE. The verdict calls stay REAL inside
-the driver (``tests/_m4_x942_pin_drive.py``); only party import, derive,
+the driver (``tests/_x942_pin_drive.py``); only party import, derive,
 and attribute readback are canned.
 """
 
