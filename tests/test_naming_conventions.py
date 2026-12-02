@@ -19,6 +19,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from tests._git_guard import requires_git_tracked_files
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,27 +37,37 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # after the digits). Namespaced test_fixround2_f01_ /
     # test_v022fix_f2_ / test_importaudit_f1_ are clean, and so is
     # domain language like test_f2m_curve_parameters (binary-field F2M).
+    # Known gap, accepted: a future RSA-exponent test_f4_* matches this
+    # shape too, and F4-as-finding vs F4-as-exponent is undecidable by
+    # pattern. Allowlist it with rationale when that day comes (same
+    # silence-beats-revival precedent as the v3 prefix below).
     (
         re.compile(r"^test_f(1[0-3]|[1-9])_"),
         "F-code test prefix namespaced per file",
     ),
-    # Bare G-code test prefix. No legit test_g<digit>_ shape exists.
+    # Bare G-code test prefix. Known gap, accepted: a future BLS test
+    # test_g1_* matches too and is undecidable by pattern; allowlist on
+    # arrival (v3 precedent).
     (re.compile(r"^test_g\d"), "G-code test prefix namespaced"),
     # Bare A-audit test prefix. No legit test_a<digit>_ shape exists.
     (re.compile(r"^test_a\d"), "A-audit test prefix namespaced"),
     # Bare F-code test class prefix (TestF2*, TestF12*). Namespaced
-    # TestV022Fix* / TestP11C0198_013* are clean.
-    (re.compile(r"^TestF\d"), "F-code test class prefix namespaced"),
+    # TestV022Fix* / TestP11C0198_013* are clean, and so is TestF2m*
+    # (binary-field F2M) via the lowercase lookahead.
+    (re.compile(r"^TestF\d(?![a-z])"), "F-code test class prefix namespaced"),
     # F2 helper infix. The v022fix_f2_ and task22fix3_f2_ namespaces are
     # the mandated homes for finding-2 tests, so only a bare
-    # (non-namespaced) _f2_ is dead.
+    # (non-namespaced) _f2_ is dead. Known gap, accepted: GF(2^m)
+    # domain spellings such as test_gf2m_f2_field match too and are
+    # undecidable by pattern; allowlist on arrival (v3 precedent).
     (
         re.compile(r"(?<!v022fix)(?<!task22fix3)_f2_"),
         "F2 helper infix moved to _probeid_",
     ),
-    # R44 helper infix (case-insensitive: _r44_g* -> _g*, _R44FlakyCloseFile
-    # -> _FlakyCloseFile). Other rounds' helpers were out of rename scope.
-    (re.compile(r"_r44_", re.IGNORECASE), "R44 helper infix stripped"),
+    # R44 helper infix, underscore or camel tail (_r44_g* -> _g*,
+    # _R44FlakyCloseFile -> _FlakyCloseFile). Other rounds' helpers
+    # were out of rename scope.
+    (re.compile(r"_[rR]44(_|[A-Z])"), "R44 helper infix stripped"),
     # M4 rank infix in case tables.
     (re.compile(r"CASES_R\d"), "M4 rank case tables renamed to TAILS/etc"),
     (re.compile(r"IDS_R\d"), "M4 rank case ids renamed to TAILS/etc"),
@@ -73,9 +85,10 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"batch\d"), "batch file-era code"),
     (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
 )
-# Known gap, documented, not enforced: *_nN (re-review) and *_pN (PR64
-# point) suffixes are indistinguishable from legitimate numeric suffixes
-# by pattern; they are review-enforced (see the AGENTS.md naming rule).
+# Known gap, documented, not enforced: *_nN (re-review), *_pN (PR64
+# point), and *_rN (review-round, 71 occurrences tree-wide) suffixes
+# are indistinguishable from legitimate numeric suffixes by pattern;
+# they are review-enforced (see the AGENTS.md naming rule).
 
 FILENAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"m4_rank"), "M4 pin files renamed to behavioral names"),
@@ -84,9 +97,11 @@ FILENAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Unanchored F-code: catches test_f7_/test_f11_/test_f14_ and the
     # _audit_f17_f20_ infix alike. Mandated test_fixround* / test_v022fix*
     # / test_importaudit_* filenames carry no bare _fNN_ infix.
+    # Known gap, accepted: GF-domain spellings such as test_gf2_f2_field
+    # match too and are undecidable by pattern; allowlist on arrival.
     (re.compile(r"_f\d\d?_"), "F-batch file infix renamed"),
     (re.compile(r"^test_r\d"), "R-round file infix stripped"),
-    (re.compile(r"_r44_", re.IGNORECASE), "R44 file infix stripped"),
+    (re.compile(r"_[rR]44(_|[A-Z])"), "R44 file infix stripped"),
     (re.compile(r"batch\d"), "batch file-era code"),
     (re.compile(r"task\d+_"), "task file-era code"),
     (re.compile(r"^test_v3_"), "v3 file prefix moved to reporting_v3"),
@@ -98,9 +113,10 @@ FILENAME_ALLOWLIST: dict[str, str] = {
     # orphan-plant tails + whole spans, so r44 still describes content.
     "test_r44_tails_pins.py": "R1-mandated strip; r44 names the pinned content",
     "test_r44_wholespan_pins.py": "R1-mandated strip; r44 names the pinned content",
-    # Controller decision: batchN mirrors the import-skip-audit §4
-    # structure (audit-structural key, not process jargon); conftest
-    # keys match these stems. Kept.
+    # Controller decision: batchN mirrors the import-skip-audit execution
+    # plan (audit-structural key, not process jargon); conftest keys match
+    # these stems. Row map: "Finding-key namespaces" in
+    # docs/quality-checks.md. Kept.
     "test_import_skip_xfail_batch1.py": "kept: audit-structural batch key",
     "test_import_skip_xfail_batch2.py": "kept: audit-structural batch key",
     "test_import_skip_xfail_batch3a.py": "kept: audit-structural batch key",
@@ -111,8 +127,13 @@ FILENAME_ALLOWLIST: dict[str, str] = {
 # (relative file, ident) -> why the dead code legitimately remains.
 IDENT_ALLOWLIST: dict[tuple[str, str], str] = {
     # Controller decision: non-test R-helpers keep their codes pending
-    # per-site adjudication (a mechanical strip fails: 1 illegal ident
-    # + 13 collision groups, prechecked). Follow-up, not this unit.
+    # per-site adjudication. A mechanical strip was prechecked and FAILS:
+    # 1 uninformative stump (_r40_b7_2_strip_snapshots, legal but
+    # meaningless) + 13 collision groups (7 same-file: _merged,
+    # _patch_sidecar, _plant_lenient_gap x2, _prior, _stage_gap,
+    # _stage_retry, _triple, _assert_fail_preempts_skip; 6 against
+    # existing names: _winner, _child, _prior x3,
+    # _assert_snapshot_fail_record). Follow-up, not this unit.
     (
         "tests/test_call_counters_durability.py",
         "_r44_flaky_close_open",
@@ -236,6 +257,7 @@ def _check_allowlist_hygiene(violations: list[str]) -> None:
             violations.append(f"stale ident allowlist: {rel}::{name}")
 
 
+@pytest.mark.timeout(300)
 @requires_git_tracked_files
 def test_no_dead_naming_codes() -> None:
     violations: list[str] = []
@@ -261,3 +283,90 @@ def test_no_dead_naming_codes() -> None:
                     break
     _check_allowlist_hygiene(violations)
     assert violations == [], "\n".join(sorted(violations))
+
+
+# Adjudicated pattern boundaries (tier-2 review): dead samples MUST match
+# at least one pattern of their kind; clean samples MUST match none.
+# Pure pattern checks, no tree scan, so this runs anywhere (incl. the
+# source-archive runs where the tracked-files guard above skips).
+_DEAD_IDENTS = (
+    "_m4_x942_pin_drive",
+    "test_r19_probe",
+    "test_r44_g1_probe",
+    "test_f7_probe",
+    "test_f12_probe",
+    "test_g2_checks_cleanup",
+    "test_a9_probe",
+    "TestF2Foo",
+    "TestF12Bar",
+    "helper_f2_probe",
+    "_R44FlakyCloseFile",
+    "_r44_flaky_close_open",
+    "CASES_R7",
+    "IDS_R8",
+    "test_v3_probe",
+    "test_o1_probe",
+    "test_cx1_probe",
+    "batch3_probe",
+    "task8_probe",
+    "TASK8_SPEC_FIX_PATTERNS",
+)
+_CLEAN_IDENTS = (
+    "test_fixround2_f01_probe",
+    "test_v022fix_f2_probe",
+    "test_importaudit_f1_probe",
+    "test_f2m_curve_parameters",
+    "test_task22fix3_f1_probe",
+    "test_reporting_v3_probe",
+    "TestV022FixProbe",
+    "TestP11C0198_013Probe",
+    "TestF2mCurves",
+    "_probeid_probe",
+    "_g6b_earn_sidecar_digest",
+    "_FlakyCloseFile",
+    "test_rereview1_n3_probe",
+    "v022fix_f2_probe",
+    "task22fix3_f2_probe",
+    "test_importaudit_a9_probe",
+)
+_DEAD_FILES = (
+    "test_m4_rank07_slug_pins.py",
+    "_m4_x942_pin_drive.py",
+    "test_f7_probe.py",
+    "test_audit_f17_f20_goldens.py",
+    "test_r19_probe.py",
+    "test_r44_probe.py",
+    "test_import_skip_xfail_batch9.py",
+    "test_task8_probe.py",
+    "test_v3_probe.py",
+)
+_CLEAN_FILES = (
+    "test_attribute_access_probe.py",
+    "test_fixround2_probe.py",
+    "test_v022fix_probe.py",
+    "test_importaudit_probe.py",
+    "test_reporting_v3_probe.py",
+    "test_task22fix3_probe.py",
+    "test_probeid_probe.py",
+    "_x942_pin_drive.py",
+    "test_rereview1_probe.py",
+)
+
+
+def test_guard_patterns_pin_boundaries() -> None:
+    failures: list[str] = []
+    for name in _DEAD_IDENTS:
+        if not any(pat.search(name) for pat, _ in IDENT_PATTERNS):
+            failures.append(f"dead ident not caught: {name}")
+    for name in _CLEAN_IDENTS:
+        hits = [pat.pattern for pat, _ in IDENT_PATTERNS if pat.search(name)]
+        if hits:
+            failures.append(f"clean ident flagged: {name} by {hits}")
+    for base in _DEAD_FILES:
+        if not any(pat.search(base) for pat, _ in FILENAME_PATTERNS):
+            failures.append(f"dead filename not caught: {base}")
+    for base in _CLEAN_FILES:
+        hits = [pat.pattern for pat, _ in FILENAME_PATTERNS if pat.search(base)]
+        if hits:
+            failures.append(f"clean filename flagged: {base} by {hits}")
+    assert failures == [], "\n".join(sorted(failures))
