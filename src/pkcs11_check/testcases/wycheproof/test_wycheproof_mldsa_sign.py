@@ -52,10 +52,6 @@ def _load(filename: str) -> list[dict[str, Any]]:
     return vectors
 
 
-def _vid(v: dict[str, Any]) -> str:
-    return f"tc{v['tcId']}-{v['result']}"
-
-
 _PARAM_MAP: dict[int, int] = {
     CKP_ML_DSA_44: CKP_ML_DSA_44,
     CKP_ML_DSA_65: CKP_ML_DSA_65,
