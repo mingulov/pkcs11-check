@@ -91,7 +91,7 @@ def _ecdsa_vec(result: str = "valid") -> dict[str, Any]:
     }
 
 
-def test_a5_ecdsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a5_ecdsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A5: broad CKR from negotiated EC import -> xfail (advertised but not operational)."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa as mod
 
@@ -104,7 +104,9 @@ def test_a5_ecdsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) ->
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a5_ecdsa_curve_unsupported_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a5_ecdsa_curve_unsupported_still_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A5: curve-unsupported CKR keeps the genuine-absence skip (split preserved)."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa as mod
 
@@ -121,7 +123,7 @@ def test_a5_ecdsa_curve_unsupported_still_skips(monkeypatch: pytest.MonkeyPatch)
     )
 
 
-def test_a5_ecdsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a5_ecdsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A5 negative pin: a non-CKR AssertionError propagates (not xfail, not skip)."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ecdsa as mod
 
@@ -148,7 +150,7 @@ def _ed25519_vec() -> dict[str, Any]:
     }
 
 
-def test_a7_ed25519_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a7_ed25519_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A7: broad CKR from the Edwards multi-encoding import -> xfail."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ed25519 as mod
 
@@ -166,7 +168,9 @@ def test_a7_ed25519_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) 
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a7_ed25519_curve_unsupported_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a7_ed25519_curve_unsupported_still_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A7: curve-unsupported CKR keeps the genuine-absence skip (split preserved)."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ed25519 as mod
 
@@ -185,7 +189,7 @@ def test_a7_ed25519_curve_unsupported_still_skips(monkeypatch: pytest.MonkeyPatc
     )
 
 
-def test_a7_ed25519_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a7_ed25519_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A7 negative pin: a non-CKR AssertionError propagates."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_ed25519 as mod
 
@@ -214,7 +218,9 @@ def _acvp_eddsa_vec() -> dict[str, Any]:
     }
 
 
-def test_a8_acvp_eddsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a8_acvp_eddsa_broad_import_reject_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A8: broad CKR from the EdDSA public-key import -> xfail."""
     import pkcs11_check.testcases.acvp.test_acvp_eddsa as mod
 
@@ -231,7 +237,9 @@ def test_a8_acvp_eddsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatc
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a8_acvp_eddsa_curve_absent_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a8_acvp_eddsa_curve_absent_still_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A8: curve-absent CKR keeps the genuine-absence skip (split preserved)."""
     import pkcs11_check.testcases.acvp.test_acvp_eddsa as mod
 
@@ -249,7 +257,7 @@ def test_a8_acvp_eddsa_curve_absent_still_skips(monkeypatch: pytest.MonkeyPatch)
     )
 
 
-def test_a8_acvp_eddsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a8_acvp_eddsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A8 negative pin: a non-CKR AssertionError propagates."""
     import pkcs11_check.testcases.acvp.test_acvp_eddsa as mod
 
@@ -282,7 +290,9 @@ def _acvp_ecdsa_vec() -> dict[str, Any]:
     }
 
 
-def test_a14_acvp_ecdsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a14_acvp_ecdsa_broad_import_reject_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A14: broad CKR from provision_public_key (create path) -> xfail."""
     import pkcs11_check.testcases.acvp.test_acvp_ecdsa as mod
 
@@ -297,7 +307,9 @@ def test_a14_acvp_ecdsa_broad_import_reject_xfails(monkeypatch: pytest.MonkeyPat
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a14_acvp_ecdsa_curve_absent_still_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a14_acvp_ecdsa_curve_absent_still_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A14: curve-absent CKR keeps the genuine-absence skip (split preserved)."""
     import pkcs11_check.testcases.acvp.test_acvp_ecdsa as mod
 
@@ -313,7 +325,7 @@ def test_a14_acvp_ecdsa_curve_absent_still_skips(monkeypatch: pytest.MonkeyPatch
     )
 
 
-def test_a14_acvp_ecdsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a14_acvp_ecdsa_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A14 negative pin: a non-CKR AssertionError propagates."""
     import pkcs11_check.testcases.acvp.test_acvp_ecdsa as mod
 

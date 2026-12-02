@@ -101,7 +101,7 @@ def _fresh_caches() -> None:
 # ===========================================================================
 
 
-def test_a13_classify_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a13_classify_helper_xfails_on_broad_ckr() -> None:
     """A13: a broad import CKR -> xfail 'advertised but not operational', not skip.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -115,7 +115,7 @@ def test_a13_classify_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a13_classify_helper_xfail_carries_probe_key() -> None:
+def test_importaudit_a13_classify_helper_xfail_carries_probe_key() -> None:
     """A13: the xfail wording is the shared ECDSA:key-import probe key + curve + CKR."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -123,7 +123,7 @@ def test_a13_classify_helper_xfail_carries_probe_key() -> None:
         wy._classify_ec_public_import_reject(_TEMPLATE_INCONS, "secp384r1")
 
 
-def test_a13_classify_helper_curve_unsupported_skips() -> None:
+def test_importaudit_a13_classify_helper_curve_unsupported_skips() -> None:
     """A13: a curve-absence CKR keeps the genuine-absence skip (split preserved)."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -135,7 +135,7 @@ def test_a13_classify_helper_curve_unsupported_skips() -> None:
     )
 
 
-def test_a13_classify_helper_domain_params_skips() -> None:
+def test_importaudit_a13_classify_helper_domain_params_skips() -> None:
     """A13: CKR_DOMAIN_PARAMS_INVALID also keeps the genuine-absence skip."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -147,7 +147,7 @@ def test_a13_classify_helper_domain_params_skips() -> None:
     )
 
 
-def test_a13_classify_helper_propagates_non_ckr() -> None:
+def test_importaudit_a13_classify_helper_propagates_non_ckr() -> None:
     """A13 negative pin: a non-CKR AssertionError must not be xfailed or skipped."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -162,7 +162,9 @@ def _first_valid_ecdsa_p256_vec(wy: Any) -> dict[str, Any]:
     pytest.skip("no usable ECDSA P-256 vector")
 
 
-def test_a13_p256_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a13_p256_real_function_xfails_on_broad_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A13: the real test_ecdsa_p256_sha256_verify xfails when the negotiated import is rejected."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -179,7 +181,9 @@ def test_a13_p256_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPa
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a13_p256_curve_unsupported_real_function_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a13_p256_curve_unsupported_real_function_skips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A13: the real test still SKIPS on a genuine curve-absence CKR (split preserved)."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof as wy
 
@@ -194,7 +198,9 @@ def test_a13_p256_curve_unsupported_real_function_skips(monkeypatch: pytest.Monk
     )
 
 
-def test_a13_negotiation_genuinely_exhausts_before_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a13_negotiation_genuinely_exhausts_before_xfail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A13: the xfail means negotiation EXHAUSTED, not 'first attempt failed'.
 
     Patch ONLY the C-level create_object recipe (not the negotiated importer) to
@@ -236,7 +242,7 @@ def test_a13_negotiation_genuinely_exhausts_before_xfail(monkeypatch: pytest.Mon
 # ===========================================================================
 
 
-def test_a15_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a15_helper_xfails_on_broad_ckr() -> None:
     """A15: a broad import CKR -> xfail 'advertised but not operational', not skip.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -250,7 +256,7 @@ def test_a15_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a15_helper_xfail_carries_probe_key() -> None:
+def test_importaudit_a15_helper_xfail_carries_probe_key() -> None:
     """A15: the xfail wording is the shared ECDSA_SHA256:key-import probe key."""
     from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
 
@@ -258,7 +264,7 @@ def test_a15_helper_xfail_carries_probe_key() -> None:
         cctv._skip_or_xfail_cctv_ec_import_reject(_KEY_SIZE_RANGE, "P-256 private-key")
 
 
-def test_a15_helper_curve_unsupported_skips() -> None:
+def test_importaudit_a15_helper_curve_unsupported_skips() -> None:
     """A15: a curve-absence CKR keeps the genuine-absence skip (split preserved)."""
     from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
 
@@ -270,7 +276,7 @@ def test_a15_helper_curve_unsupported_skips() -> None:
     )
 
 
-def test_a15_helper_domain_params_skips() -> None:
+def test_importaudit_a15_helper_domain_params_skips() -> None:
     """A15: CKR_DOMAIN_PARAMS_INVALID also keeps the genuine-absence skip."""
     from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
 
@@ -282,7 +288,7 @@ def test_a15_helper_domain_params_skips() -> None:
     )
 
 
-def test_a15_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a15_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A15 negative pin: a non-CKR AssertionError propagates.
 
     Driven through the real test function so the helper's terminal ``raise`` runs
@@ -296,7 +302,7 @@ def test_a15_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
         cctv.test_rfc6979_ecdsa_verify(_session())
 
 
-def test_a15_public_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a15_public_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -> None:
     """A15: the real test_rfc6979_ecdsa_verify xfails on a broad negotiated-import CKR."""
     from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
 
@@ -312,7 +318,7 @@ def test_a15_public_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a15_private_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a15_private_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -> None:
     """A15: the private-key site xfails on a broad import CKR (provision_ec_private_key path)."""
     from pkcs11_check.testcases import test_cctv_rfc6979 as cctv
 

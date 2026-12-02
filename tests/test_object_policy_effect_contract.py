@@ -6675,7 +6675,7 @@ def test_qc4c_unsupported_create_skips() -> None:
 # witness, before any later fallible call can preempt it.
 
 
-def test_qc4b_create_witnessed_aes_use_survives_vendor_halves_refusal_n1() -> None:
+def test_qc4b_create_witnessed_aes_use_survives_vendor_halves_refusal_rereview1_n1() -> None:
     """N1: EC type confusion FAILs before the halves read can xfail vendor."""
     fake = _PolicyFake(get_attr_script=[None, None, _VENDOR_RV])
     _run_must_fail(_qc4b_create, _rs(fake), "ec", "swap_secret_class_asym_type")
@@ -6697,7 +6697,7 @@ def test_qc4b_create_witnessed_aes_use_survives_vendor_halves_refusal_n1() -> No
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_witnessed_aes_use_survives_undefined_halves_refusal_n1() -> None:
+def test_qc4b_create_witnessed_aes_use_survives_undefined_halves_refusal_rereview1_n1() -> None:
     """N1: the type-confusion FAIL is reported, not a later metadata FAIL."""
     fake = _PolicyFake(get_attr_script=[None, None, _UNDEFINED_RV])
     _run_must_fail(_qc4b_create, _rs(fake), "ec", "swap_secret_class_asym_type")
@@ -6711,7 +6711,7 @@ def test_qc4b_create_witnessed_aes_use_survives_undefined_halves_refusal_n1() ->
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_rsa_witnessed_aes_use_fails_before_encrypt_n1() -> None:
+def test_qc4b_create_rsa_witnessed_aes_use_fails_before_encrypt_rereview1_n1() -> None:
     """N1 (RSA branch): AES witness FAILs before the follow-on encrypt probe."""
     fake = _PolicyFake(encrypt_rv={("create", _RSA_PKCS): _VENDOR_RV})
     _run_must_fail(_qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type")
@@ -6727,7 +6727,7 @@ def test_qc4b_create_rsa_witnessed_aes_use_fails_before_encrypt_n1() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_pqc_witnessed_aes_use_fails_before_verify_n1() -> None:
+def test_qc4b_create_pqc_witnessed_aes_use_fails_before_verify_rereview1_n1() -> None:
     """N1 (PQC branch): AES witness FAILs before the trusted-sign setup."""
     fake = _PolicyFake(sign_script=[_VENDOR_RV])
     _run_must_fail(_qc4b_create, _rs(fake), "pqc", "swap_asym_class_secret_type")
@@ -6743,7 +6743,7 @@ def test_qc4b_create_pqc_witnessed_aes_use_fails_before_verify_n1() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_ec_missing_point_short_signature_fails_n2() -> None:
+def test_qc4b_create_ec_missing_point_short_signature_fails_rereview1_n2() -> None:
     """N2: known P-256 params + missing point + 63-byte Sign fails wrong_result."""
     fake = _PolicyFake(sign_output=b"B" * 63)
     _run_must_fail(_qc4b_create, _rs(fake), "ec", "missing_point")
@@ -6758,7 +6758,7 @@ def test_qc4b_create_ec_missing_point_short_signature_fails_n2() -> None:
     _assert_no_secret_bytes()
 
 
-def test_use_ec_sign_missing_point_short_output_fails_n2() -> None:
+def test_use_ec_sign_missing_point_short_output_fails_rereview1_n2() -> None:
     """N2 (direct): the length gate precedes the point/oracle requirement."""
     mod = _policy_module()
     fake = _PolicyFake(sign_output=b"B" * 63)
@@ -6779,7 +6779,7 @@ def test_use_ec_sign_missing_point_short_output_fails_n2() -> None:
     assert (record.detail or {}).get("expected_sig_len") == 64, record.detail
 
 
-def test_use_ec_sign_unknown_params_short_output_unverifiable_n2() -> None:
+def test_use_ec_sign_unknown_params_short_output_unverifiable_rereview1_n2() -> None:
     """N2 guard: unknown params + non-64-byte output stays unverifiable."""
     mod = _policy_module()
     fake = _PolicyFake(sign_output=b"B" * 63)
@@ -6799,7 +6799,7 @@ def test_use_ec_sign_unknown_params_short_output_unverifiable_n2() -> None:
     assert not [rec for rec in C.get_records() if rec.outcome == "fail"]
 
 
-def test_use_ec_sign_missing_point_full_length_unverifiable_n2() -> None:
+def test_use_ec_sign_missing_point_full_length_unverifiable_rereview1_n2() -> None:
     """N2 guard: missing point + 64-byte output stays unverifiable (no oracle)."""
     mod = _policy_module()
     fake = _PolicyFake(sign_output=b"B" * 64)
@@ -6818,7 +6818,7 @@ def test_use_ec_sign_missing_point_full_length_unverifiable_n2() -> None:
     assert not [rec for rec in C.get_records() if rec.outcome == "fail"]
 
 
-def test_qc4b_create_vendor_refusal_leak_fails_n7() -> None:
+def test_qc4b_create_vendor_refusal_leak_fails_rereview1_n7() -> None:
     """N7: a vendor refusal that leaks is inventoried, cleaned, and FAILs."""
     label = _attempt_label("create", "rsa", "missing_modulus")
     fake = _PolicyFake(create_script=[None, _VENDOR_RV], leak_labeled=label)
@@ -6839,7 +6839,7 @@ def test_qc4b_create_vendor_refusal_leak_fails_n7() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_undefined_refusal_leak_fails_n7() -> None:
+def test_qc4b_create_undefined_refusal_leak_fails_rereview1_n7() -> None:
     """N7: undefined-RV metadata FAIL is retained AND the leak is recorded."""
     label = _attempt_label("create", "rsa", "missing_modulus")
     fake = _PolicyFake(create_script=[None, _UNDEFINED_RV], leak_labeled=label)
@@ -6893,7 +6893,7 @@ def _n3_family(mod: Any, key_type: int, param_set: int) -> Any:
         (int(CKK_SLH_DSA), int(CKP_SLH_DSA_SHA2_128S), 7856),
     ],
 )
-def test_pqc_sig_shape_family_keyed_lengths_n3(
+def test_pqc_sig_shape_family_keyed_lengths_rereview1_n3(
     key_type: int, param_set: int, expected: int
 ) -> None:
     """N3: signature length is a (family, parameter set) property."""
@@ -6916,7 +6916,7 @@ def test_pqc_sig_shape_family_keyed_lengths_n3(
     assert (record.detail or {}).get("expected_sig_len") == expected, record.detail
 
 
-def test_pqc_sig_shape_ml44_and_slh_coexist_n3() -> None:
+def test_pqc_sig_shape_ml44_and_slh_coexist_rereview1_n3() -> None:
     """N3: ML-DSA-44 (2420) and SLH-DSA-128s (7856) coexist; int 1 collides not."""
     mod = _policy_module()
     ml44 = _n3_family(mod, int(CKK_ML_DSA), int(CKP_ML_DSA_44))
@@ -6940,7 +6940,7 @@ def test_pqc_sig_shape_ml44_and_slh_coexist_n3() -> None:
     assert (record.detail or {}).get("expected_sig_len") == 2420, record.detail
 
 
-def test_qc4b_generate_pqc_missing_params_admitted_44_not_failed_n3() -> None:
+def test_qc4b_generate_pqc_missing_params_admitted_44_not_failed_rereview1_n3() -> None:
     """N3: provider-default ML-DSA-44 output is not failed against assumed 65."""
     fake = _PolicyFake(
         sign_output=b"G" * 2420,
@@ -6957,7 +6957,7 @@ def test_qc4b_generate_pqc_missing_params_admitted_44_not_failed_n3() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_generate_pqc_missing_params_wrong_length_for_admitted_fails_n3() -> None:
+def test_qc4b_generate_pqc_missing_params_wrong_length_for_admitted_fails_rereview1_n3() -> None:
     """N3: a genuinely wrong length under the qualified (read-back) set fails."""
     fake = _PolicyFake(
         sign_output=b"G" * 3309,
@@ -6974,7 +6974,7 @@ def test_qc4b_generate_pqc_missing_params_wrong_length_for_admitted_fails_n3() -
     _assert_no_secret_bytes()
 
 
-def test_qc4b_generate_pqc_missing_params_unqualified_not_failed_n3() -> None:
+def test_qc4b_generate_pqc_missing_params_unqualified_not_failed_rereview1_n3() -> None:
     """N3: an unqualified admitted set is never gated as assumed ML-DSA-65."""
     fake = _PolicyFake(sign_output=b"G" * 2420, verify_script=[_OK])
     assert_xfails(_qc4b_generate, _rs(fake), "pqc", "missing_params")
@@ -6988,7 +6988,9 @@ def test_qc4b_generate_pqc_missing_params_unqualified_not_failed_n3() -> None:
 
 
 @pytest.mark.parametrize(("family", "malformation"), _CREATE_CELLS)
-def test_qc4b_create_control_inherits_attempt_usage_n4(family: str, malformation: str) -> None:
+def test_qc4b_create_control_inherits_attempt_usage_rereview1_n4(
+    family: str, malformation: str
+) -> None:
     """N4: the control carries the attempt's usage/token premises verbatim."""
     fake = _PolicyFake(create_script=[None, _literal_malformed_refusal(malformation)])
     _qc4b_create(_rs(fake), family, malformation)
@@ -7011,7 +7013,7 @@ def test_qc4b_create_control_inherits_attempt_usage_n4(family: str, malformation
         ("pqc", "swap_asym_class_secret_type", CKA_VERIFY),
     ],
 )
-def test_qc4b_create_permission_refusal_voids_not_passes_n4(
+def test_qc4b_create_permission_refusal_voids_not_passes_rereview1_n4(
     family: str, malformation: str, attr: Any
 ) -> None:
     """N4: permission-only import refusal voids via the control, never passes."""
@@ -7026,7 +7028,7 @@ def test_qc4b_create_permission_refusal_voids_not_passes_n4(
     _assert_nothing_leaked(fake)
 
 
-def test_qc4b_generate_rsa_pub_encrypt_witness_with_permission_n5() -> None:
+def test_qc4b_generate_rsa_pub_encrypt_witness_with_permission_rereview1_n5() -> None:
     """N5: the generated RSA pub Encrypt witness runs with CKA_ENCRYPT requested."""
     label = _attempt_label("generate", "rsa", "swap_secret_class_asym_type")
     fake = _PolicyFake(
@@ -7050,7 +7052,7 @@ def test_qc4b_generate_rsa_pub_encrypt_witness_with_permission_n5() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_generate_rsa_pub_encrypt_genuine_refusal_unproved_n5() -> None:
+def test_qc4b_generate_rsa_pub_encrypt_genuine_refusal_unproved_rereview1_n5() -> None:
     """N5 twin: a genuine Encrypt refusal with permission stays unproved."""
     label = _attempt_label("generate", "rsa", "swap_secret_class_asym_type")
     fake = _PolicyFake(
@@ -7072,7 +7074,7 @@ def test_qc4b_generate_rsa_pub_encrypt_genuine_refusal_unproved_n5() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_generate_rsa_control_pub_requests_encrypt_n5() -> None:
+def test_qc4b_generate_rsa_control_pub_requests_encrypt_rereview1_n5() -> None:
     """N5: attempt and matching control RSA pub templates both request ENCRYPT."""
     fake = _PolicyFake(keypair_script=[None, _TEMPLATE_INCOMPLETE])
     _qc4b_generate(_rs(fake), "rsa", "missing_modulus_bits")
@@ -7088,7 +7090,7 @@ def test_qc4b_generate_rsa_control_pub_requests_encrypt_n5() -> None:
 # Oracle group (N8): no manufactured oracle from substituted components.
 
 
-def test_qc4b_unwrap_rsa_unreadable_admitted_other_key_sig_unproved_n8() -> None:
+def test_qc4b_unwrap_rsa_unreadable_admitted_other_key_sig_unproved_rereview1_n8() -> None:
     """N8: valid-under-another-key sig + unreadable admitted halves is unproved."""
     mod = _policy_module()
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -7103,7 +7105,7 @@ def test_qc4b_unwrap_rsa_unreadable_admitted_other_key_sig_unproved_n8() -> None
     _assert_no_secret_bytes()
 
 
-def test_qc4b_unwrap_ec_unreadable_admitted_other_key_sig_unproved_n8() -> None:
+def test_qc4b_unwrap_ec_unreadable_admitted_other_key_sig_unproved_rereview1_n8() -> None:
     """N8 (EC twin): no substituted params/point oracle for an admitted key."""
     mod = _policy_module()
     other = ec.generate_private_key(ec.SECP256R1())
@@ -7120,7 +7122,7 @@ def test_qc4b_unwrap_ec_unreadable_admitted_other_key_sig_unproved_n8() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_unwrap_rsa_partial_admitted_oracle_unproved_n8() -> None:
+def test_qc4b_unwrap_rsa_partial_admitted_oracle_unproved_rereview1_n8() -> None:
     """N8: a half-qualified oracle (modulus only) is unqualified: unproved."""
     mod = _policy_module()
     other = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -7137,7 +7139,7 @@ def test_qc4b_unwrap_rsa_partial_admitted_oracle_unproved_n8() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_generate_rsa_priv_sign_survives_component_absence_n8() -> None:
+def test_qc4b_generate_rsa_priv_sign_survives_component_absence_rereview1_n8() -> None:
     """N8 guard: an independent priv-Sign witness survives later absence.
 
     The private-component absence only voids the pub-half judgment that
@@ -7159,7 +7161,7 @@ def test_qc4b_generate_rsa_priv_sign_survives_component_absence_n8() -> None:
 # Paging / evidence group (N6, N9, N10).
 
 
-def test_qc4b_create_short_find_page_still_catches_leak_n6() -> None:
+def test_qc4b_create_short_find_page_still_catches_leak_rereview1_n6() -> None:
     """N6: one-handle pages are not exhaustion; a second-page leak FAILs."""
     label = _attempt_label("create", "rsa", "swap_secret_class_asym_type")
     fake = _PolicyFake(
@@ -7180,7 +7182,7 @@ def test_qc4b_create_short_find_page_still_catches_leak_n6() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4b_create_short_find_page_no_leak_passes_n6() -> None:
+def test_qc4b_create_short_find_page_no_leak_passes_rereview1_n6() -> None:
     """N6 twin: no leak passes only after an empty page ends each inventory."""
     label = _attempt_label("create", "rsa", "swap_secret_class_asym_type")
     fake = _PolicyFake(create_script=[None, _TEMPLATE_INCONSISTENT], find_page_cap=1)
@@ -7193,7 +7195,7 @@ def test_qc4b_create_short_find_page_no_leak_passes_n6() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4a_wrap_vendor_peer_cleanup_assertion_bites_n9() -> None:
+def test_qc4a_wrap_vendor_peer_cleanup_assertion_bites_rereview1_n9() -> None:
     """N9 bite: the cleanup assertion catches a missed destroy under a peer xfail."""
     fake = _PolicyFake(
         get_attr_script=[None, None, _VENDOR_RV],
@@ -7206,7 +7208,7 @@ def test_qc4a_wrap_vendor_peer_cleanup_assertion_bites_n9() -> None:
         _assert_cleaned_up(fake)
 
 
-def test_qc4a_wrap_sensitive_peer_read_records_deviation_n9() -> None:
+def test_qc4a_wrap_sensitive_peer_read_records_deviation_rereview1_n9() -> None:
     """N9 §4(b): SENSITIVE on public peer metadata is a recorded deviation.
 
     Traced bucket (no production change): the hatch does not silence a
@@ -7233,7 +7235,7 @@ def test_qc4a_wrap_sensitive_peer_read_records_deviation_n9() -> None:
     _assert_no_secret_bytes()
 
 
-def test_qc4a_wrap_sentinel_peer_read_records_deviation_n9() -> None:
+def test_qc4a_wrap_sentinel_peer_read_records_deviation_rereview1_n9() -> None:
     """N9 §4(b): CKR_OK + sentinel on the peer read is a recorded deviation.
 
     Traced bucket (no production change): success-without-value falls

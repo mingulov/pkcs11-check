@@ -127,7 +127,7 @@ def _first_valid_pkcs1() -> tuple[str, dict[str, Any]]:
 # ===========================================================================
 
 
-def test_a12_gate_not_advertised_skips() -> None:
+def test_importaudit_a12_gate_not_advertised_skips() -> None:
     """A12: RSA_PKCS not advertised -> test skips via the new has_mechanism gate.
 
     Hard-pin: the gate must exist. If the test proceeds instead of skipping,
@@ -149,7 +149,7 @@ def test_a12_gate_not_advertised_skips() -> None:
 # ===========================================================================
 
 
-def test_a12_import_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a12_import_helper_xfails_on_broad_ckr() -> None:
     """A12: the import helper xfails 'advertised but not operational' on broad CKR.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -161,7 +161,7 @@ def test_a12_import_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a12_import_helper_xfail_carries_probe_key() -> None:
+def test_importaudit_a12_import_helper_xfail_carries_probe_key() -> None:
     """A12: the xfail wording carries the RSA_PKCS:key-import probe key."""
     try:
         with pytest.raises(pytest.xfail.Exception, match="RSA_PKCS:key-import"):
@@ -170,7 +170,7 @@ def test_a12_import_helper_xfail_carries_probe_key() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a12_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a12_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12 negative pin: a non-CKR AssertionError from the negotiated importer propagates.
 
     Driven through the real test function so the helper's terminal ``raise`` runs
@@ -192,7 +192,7 @@ def test_a12_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -
 # ===========================================================================
 
 
-def test_a12_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a12_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12: the real test_rsa_pkcs1_decrypt xfails when negotiated import is rejected.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -213,7 +213,7 @@ def test_a12_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) 
         rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
 
 
-def test_a12_real_function_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a12_real_function_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12 negative pin: a non-CKR AssertionError from the negotiated importer propagates."""
     rsa_dec._UNSUPPORTED_RSA_KEY_SIZES.clear()
     vec_id, vec = _first_valid_pkcs1()
@@ -231,7 +231,7 @@ def test_a12_real_function_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -
 # ===========================================================================
 
 
-def test_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a12_cached_keysize_early_exit_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
     """A12: the cached unsupported-key-size early exit xfails (was skip before fix).
 
     A broad import reject populates _UNSUPPORTED_RSA_KEY_SIZES; the next vector
