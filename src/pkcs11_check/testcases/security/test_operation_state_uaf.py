@@ -461,15 +461,6 @@ class TestVerifyOperationStateUAF:
 _UAF_FACT_MAX_BYTES = 1024
 _UAF_STRING_MAX_CHARS = 256
 _UAF_RV_RE = re.compile(rf"0x[0-9a-f]{{8,{2 * ctypes.sizeof(ctypes.c_ulong)}}}")
-_UAF_MISSING_FACT = {
-    "schema": 1,
-    "probe": "derive",
-    "event": "SETUP_ATTRIBUTE",
-    "attribute": {"name": "CKA_EC_POINT", "id": 385},
-    "state": "missing",
-    "value_type": None,
-    "value_len": None,
-}
 _UAF_FACT_COMMON_KEYS = frozenset({"schema", "probe", "event", "attribute", "state"})
 _UAF_FACT_ATTRIBUTE = {"name": "CKA_EC_POINT", "id": 385}
 _UAF_FACT_STATES = frozenset(
@@ -551,14 +542,6 @@ def _parse_uaf_fact(line: str) -> dict[str, object]:
             or len(diagnostic) > _UAF_STRING_MAX_CHARS
         ):
             raise ValueError("point UAF fact has an invalid diagnostic")
-    return value
-
-
-def _parse_uaf_missing_fact(line: str) -> dict[str, object]:
-    """Parse and validate the legacy missing-peer-point fact."""
-    value = _parse_uaf_fact(line)
-    if value["state"] != "missing" or value != _UAF_MISSING_FACT:
-        raise ValueError("UAF fact does not match the exact derive omission schema")
     return value
 
 
