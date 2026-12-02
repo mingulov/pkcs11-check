@@ -183,7 +183,7 @@ def _expand_argv(expected: list[str], tmp_str: str, sep: str = os.sep) -> list[s
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
+def test_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
     """Each pinned occurrence invokes the CLI with its exact argv."""
     name, _kwargs = case
     recorded = _drive(monkeypatch, tmp_path, case)
@@ -192,9 +192,7 @@ def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cas
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r09_preflight_stub(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
-) -> None:
+def test_preflight_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
     """Each pinned stub writes {} and returns the ok/3.2/empty-mechanisms manifest."""
     recorded = _drive(monkeypatch, tmp_path, case)
     assert len(recorded["stubs"]) == 1
@@ -209,7 +207,7 @@ def test_m4_r09_preflight_stub(
     assert manifest.mechanisms == []
 
 
-def test_m4_r09_argv_comparison_is_separator_native() -> None:
+def test_argv_comparison_is_separator_native() -> None:
     """$T-entries expand to NATIVE form so Windows backslash argv matches.
 
     Regression: the old strip-prefix compare left ``$T\\dummy.so`` on

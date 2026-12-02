@@ -217,7 +217,7 @@ _UNDERFILL = ProbeResult(returncode=0, stdout="TARGET_RV:0\nUNDERFILL:1\nOUT_LEN
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r1213_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each body gates its mechanism, probes its selector, and oracles its table."""
     cls_name, _method, _kind, gate, purpose, which, ctx_fmt, rvs, op, operation, mech = case
     recorded = _expect_pass(monkeypatch, case, _CLEAN)
@@ -242,7 +242,7 @@ def test_m4_r1213_probe_args(monkeypatch: pytest.MonkeyPatch, case: _Case) -> No
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r1213_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each body fails (not passes) when the probe crashes."""
     recorded: dict[str, Any] = {}
     with pytest.raises(pytest.fail.Exception):
@@ -252,7 +252,7 @@ def test_m4_r1213_crash_raises(monkeypatch: pytest.MonkeyPatch, case: _Case) -> 
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r1213_underfill_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_underfill_fails(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """CKR_OK with silent underfill fails wrong_result through the real oracle."""
     with pytest.raises(pytest.fail.Exception, match="under-filled"):
         _drive(monkeypatch, case, _UNDERFILL, mock_oracle=False)

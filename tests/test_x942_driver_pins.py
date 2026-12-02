@@ -128,7 +128,7 @@ def _valid_mech_param(mechanism: int, param_type: type[Any]) -> Any:
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r16_import_shape(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_import_shape(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each import fake allocates sequential handles with alice-then-bob prefixes."""
     fakes = _drive(monkeypatch, case)
     assert sorted(set(fakes["pubs"])) == [
@@ -149,9 +149,7 @@ _SABOTAGES = ["wrong_mechanism", "wrong_len", "wrong_param_type", "zero_lengths"
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 @pytest.mark.parametrize("sabotage", _SABOTAGES)
-def test_m4_r16_derive_strictness(
-    monkeypatch: pytest.MonkeyPatch, case: _Case, sabotage: str
-) -> None:
+def test_derive_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case, sabotage: str) -> None:
     """Each derive fake rejects its sabotaged input and no other arm fires first."""
     fakes = _drive(monkeypatch, case)
     mechanism = fakes["mechanism"]
@@ -172,7 +170,7 @@ def test_m4_r16_derive_strictness(
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
-def test_m4_r16_read_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+def test_read_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     """Each readback fake serves CKA_VALUE reads and rejects anything else."""
     fakes = _drive(monkeypatch, case)
     from pkcs11_check.raw.types_std import CKA_VALUE

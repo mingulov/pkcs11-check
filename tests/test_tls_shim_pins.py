@@ -35,7 +35,7 @@ def _missing(module: str) -> Any:
 
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
-def test_m4_r19_priorities(module: str) -> None:
+def test_priorities(module: str) -> None:
     """Both shims rank kinds and severities identically."""
     mod = _MODULES[module]
     assert mod._KIND_PRIORITY == {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
@@ -43,7 +43,7 @@ def test_m4_r19_priorities(module: str) -> None:
 
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
-def test_m4_r19_failure_error(module: str) -> None:
+def test_failure_error(module: str) -> None:
     """Both failure errors stay compatible with Failed and AssertionError callers."""
     error = _MODULES[module]._ClassificationFailureError("boom")
     assert isinstance(error, Failed)
@@ -53,7 +53,7 @@ def test_m4_r19_failure_error(module: str) -> None:
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
 @pytest.mark.parametrize("case", ["present", "missing"])
-def test_m4_r19_read_attribute(module: str, case: str) -> None:
+def test_read_attribute(module: str, case: str) -> None:
     """Present attributes read through; missing ones record not_operational."""
     mod = _MODULES[module]
     if case == "present":
@@ -71,7 +71,7 @@ def test_m4_r19_read_attribute(module: str, case: str) -> None:
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
 @pytest.mark.parametrize("case", ["ok", "known", "unknown", "plain"])
-def test_m4_r19_read_provider(module: str, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_read_provider(module: str, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Provider reads classify typed errors and reraise anything else."""
     mod = _MODULES[module]
     if case == "ok":
@@ -142,7 +142,7 @@ def test_m4_r19_read_provider(module: str, case: str, monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
-def test_m4_r19_wrong_attribute_head(module: str) -> None:
+def test_wrong_attribute_head(module: str) -> None:
     """A missing actual stays not_operational on both copies (defensive branch)."""
     mod = _MODULES[module]
     record = mod._record_wrong_attribute(
@@ -171,7 +171,7 @@ def test_m4_r19_wrong_attribute_head(module: str) -> None:
     ],
     ids=["bytes", "str", "ssl3-mech"],
 )
-def test_m4_r19_wrong_attribute_tail(module: str, expected: Any, mechanism: str) -> None:
+def test_wrong_attribute_tail(module: str, expected: Any, mechanism: str) -> None:
     """SEAM GUARD (below-span tail): per-file summary prefixes documented."""
     mod = _MODULES[module]
     record = mod._record_wrong_attribute(

@@ -137,7 +137,7 @@ _NAMES = list(_GOLDENS)
 
 
 @pytest.mark.parametrize("name", _NAMES)
-def test_m4_r05_output_strings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+def test_output_strings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Each pinned occurrence builds its exact stimulus string."""
     recorded: dict[str, object] = {}
     real_check_ec = getattr(mod, "_check_ec")

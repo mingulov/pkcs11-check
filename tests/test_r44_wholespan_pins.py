@@ -22,15 +22,21 @@ from typing import Any
 import pytest
 
 from tests import test_call_counters_durability as mod
-from tests._absent_leg_pin_drive import CASES_R8, IDS_R8, SOLO, _Case, drive, parse, posix_only
+from tests._absent_leg_pin_drive import (
+    CASES_WHOLESPANS,
+    IDS_WHOLESPANS,
+    SOLO,
+    _Case,
+    drive,
+    parse,
+    posix_only,
+)
 from tests._durability_fakes import _RUN
 
 
-@pytest.mark.parametrize("case", CASES_R8, ids=IDS_R8)
+@pytest.mark.parametrize("case", CASES_WHOLESPANS, ids=IDS_WHOLESPANS)
 @posix_only
-def test_m4_r08_whole_span_state(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
-) -> None:
+def test_whole_span_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> None:
     """Each pinned span plants the producer, fence, trap, and rewritten registry."""
     recorded = drive(monkeypatch, tmp_path, case)
     assert len(recorded["dead"]) == 1

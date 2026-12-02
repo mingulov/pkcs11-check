@@ -72,7 +72,7 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> dict[s
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_m4_r15_harness_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+def test_harness_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
     """Each preamble saves the same resume state and runs the same file-granularity resume."""
     recorded = _drive(monkeypatch, tmp_path, name)
     state = recorded["state"]
@@ -96,7 +96,7 @@ def test_m4_r15_harness_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, na
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_m4_r15_fake_run_emits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+def test_fake_run_emits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
     """Each preamble fake emits the byte-exact canned JSONL and rc 0."""
     recorded = _drive(monkeypatch, tmp_path, name)
     assert recorded["fake_rc"] == (0, "", "")

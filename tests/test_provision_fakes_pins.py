@@ -54,7 +54,7 @@ def _drive(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> dict[str, 
 
 
 @pytest.mark.parametrize("case", _CASES, ids=IDS)
-def test_m4_r20_fake_strategy(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
+def test_fake_strategy(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
     """Each force-unwrap fake strategy always succeeds with the canned blob."""
     strategy = _drive(monkeypatch, case)["strategy"]
     assert strategy.name == "RSA_AES_KEY_WRAP"
@@ -67,7 +67,7 @@ def test_m4_r20_fake_strategy(monkeypatch: pytest.MonkeyPatch, case: tuple[str, 
 
 
 @pytest.mark.parametrize("case", _CASES, ids=IDS)
-def test_m4_r20_fake_context(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
+def test_fake_context(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
     """Each force-unwrap fake context carries the canned RSA/AES material."""
     ctx = _drive(monkeypatch, case)["ctx"]
     assert ctx.rsa_pub_der == b"\x00" * 32
@@ -80,7 +80,7 @@ def test_m4_r20_fake_context(monkeypatch: pytest.MonkeyPatch, case: tuple[str, s
 
 
 @pytest.mark.parametrize("case", _CASES, ids=IDS)
-def test_m4_r20_fake_unwrap(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
+def test_fake_unwrap(monkeypatch: pytest.MonkeyPatch, case: tuple[str, str]) -> None:
     """Each force-unwrap fake unwrapper records its call and returns handle 200."""
     _drive(monkeypatch, case)
     calls: list[dict[str, Any]] = []

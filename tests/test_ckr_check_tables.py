@@ -123,7 +123,7 @@ _PASS_IDS = [f"{m}:{f}:{r}" for m, f, _p, r in _pass_cases()]
 
 
 @pytest.mark.parametrize("case", _pass_cases(), ids=_PASS_IDS)
-def test_m4_r02_expected_pass(case: tuple[str, str, tuple[str, ...], str]) -> None:
+def test_expected_pass(case: tuple[str, str, tuple[str, ...], str]) -> None:
     """Each table row passes on its expected RV(s); unknown funcs take the default."""
     module, func, phases, rv_name = case
     _expect_pass(module, _record(phases, _RV_BY_NAME[rv_name], func), func)
@@ -145,7 +145,7 @@ _WRONG_IDS = [f"{m}:{f}" for m, f, _p, _r in _wrong_cases()]
 
 
 @pytest.mark.parametrize("case", _wrong_cases(), ids=_WRONG_IDS)
-def test_m4_r02_unexpected_rv_xfails(case: tuple[str, str, tuple[str, ...], str]) -> None:
+def test_unexpected_rv_xfails(case: tuple[str, str, tuple[str, ...], str]) -> None:
     """A defined-but-unexpected RV is a nonspec_reject xfail, never a pass."""
     module, func, phases, rv_name = case
     with pytest.raises(pytest.xfail.Exception, match="non-spec rejection"):
@@ -165,7 +165,7 @@ _OK_IDS = [f"{m}:{f}" for m, f, _p in _ok_cases()]
 
 
 @pytest.mark.parametrize("case", _ok_cases(), ids=_OK_IDS)
-def test_m4_r02_ok_accepted_invalid_fails(case: tuple[str, str, tuple[str, ...]]) -> None:
+def test_ok_accepted_invalid_fails(case: tuple[str, str, tuple[str, ...]]) -> None:
     """CKR_OK on an invalid op is accepted_invalid fail wherever the table lacks OK."""
     module, func, phases = case
     with pytest.raises(pytest.fail.Exception, match="accepted invalid operation"):
@@ -188,7 +188,7 @@ _UNSUPPORTED_IDS = [f"{m}:{f}" for m, f, _p in _UNSUPPORTED_CASES]
 
 
 @pytest.mark.parametrize("case", _UNSUPPORTED_CASES, ids=_UNSUPPORTED_IDS)
-def test_m4_r02_unimplemented_skips(case: tuple[str, str, tuple[str, ...]]) -> None:
+def test_unimplemented_skips(case: tuple[str, str, tuple[str, ...]]) -> None:
     """FUNCTION_NOT_SUPPORTED is a named skip: the tables must never absorb it."""
     module, func, phases = case
     with pytest.raises(pytest.skip.Exception, match="not implemented"):

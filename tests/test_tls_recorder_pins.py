@@ -36,7 +36,7 @@ _RELATION_CASES = ["left_missing", "right_missing", "both_present"]
 
 @pytest.mark.parametrize("module", ["tls12", "wtls"])
 @pytest.mark.parametrize("case", _RELATION_CASES)
-def test_m4_r14_relation_mismatch(module: str, case: str) -> None:
+def test_relation_mismatch(module: str, case: str) -> None:
     """Both relation recorders split absence from relation violation identically."""
     mod = _MODULES[module]
     missing = _missing(module)
@@ -85,7 +85,7 @@ def test_m4_r14_relation_mismatch(module: str, case: str) -> None:
 
 
 @pytest.mark.parametrize("value", [b"v" * 8, "not-bytes"])
-def test_m4_r14_parameter_mismatch(value: Any) -> None:
+def test_parameter_mismatch(value: Any) -> None:
     """The TLS 1.2 parameter recorder reports wrong_result with parameter detail."""
     record = tls12._record_parameter_mismatch(
         label="lbl",
@@ -109,7 +109,7 @@ def test_m4_r14_parameter_mismatch(value: Any) -> None:
 
 
 @pytest.mark.parametrize("attr", [CKA_VALUE, CKA_KEY_TYPE])
-def test_m4_r14_wtls_wrong_attribute(attr: Any) -> None:
+def test_wtls_wrong_attribute(attr: Any) -> None:
     """The WTLS wrong-attribute tail reports wrong_result with attribute detail."""
     expected_name = "CKA_KEY_TYPE" if int(attr) == int(CKA_KEY_TYPE) else "CKA_VALUE"
     record = wtls._record_wrong_attribute(
@@ -133,7 +133,7 @@ def test_m4_r14_wtls_wrong_attribute(attr: Any) -> None:
     }
 
 
-def test_m4_r14_wtls_missing_seam() -> None:
+def test_wtls_missing_seam() -> None:
     """SEAM GUARD (out-of-span head): missing attributes stay not_operational."""
     record = wtls._record_wrong_attribute(
         attr=CKA_VALUE,
@@ -151,7 +151,7 @@ def test_m4_r14_wtls_missing_seam() -> None:
 
 @pytest.mark.parametrize("module", ["tls12", "wtls"])
 @pytest.mark.parametrize("value", ["MISSING", "non-bytes", "clean"])
-def test_m4_r14_validate_output_head(module: str, value: str) -> None:
+def test_validate_output_head(module: str, value: str) -> None:
     """Both validate heads pass MISSING through and flag non-bytes."""
     mod = _MODULES[module]
     if value == "MISSING":
