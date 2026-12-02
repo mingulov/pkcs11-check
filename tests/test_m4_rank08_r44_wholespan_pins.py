@@ -16,7 +16,6 @@ registry/sidecar JSON, symlink, trap file bytes).
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,19 +24,6 @@ import pytest
 from tests import test_call_counters_durability as mod
 from tests._durability_fakes import _RUN
 from tests._m4_r44_pin_drive import CASES_R8, IDS_R8, SOLO, _Case, drive, parse, posix_only
-
-
-def _birth_token_field() -> dict[str, int]:
-    """Expected ``birth_token`` entry for this platform (possibly none).
-
-    The driver plants through the REAL dead-pid draw, so the field
-    follows production: emitted only where a birth source exists
-    (Linux starttime, Windows creation time) and omitted where
-    ``birth_token_for_pid`` returns None (macOS). Mirrors that rule.
-    """
-    if sys.platform == "win32" or sys.platform.startswith("linux"):
-        return {"birth_token": 0}
-    return {}
 
 
 @pytest.mark.parametrize("case", CASES_R8, ids=IDS_R8)
@@ -85,7 +71,7 @@ def test_m4_r08_whole_span_state(
         "role": "unit",
         "timestamp": 1234.5,
         "sidecar": f"$T/counters/wrap/mid/{SOLO}-x.partial.json",
-        **_birth_token_field(),
+        "birth_token": 0,
         "isolation": "file",
     }
     sidecar = parse(pre[f"{SOLO}-nonce1.partial.json"][1])
@@ -98,7 +84,10 @@ def test_m4_r08_whole_span_state(
         "in_progress": counts_oracle,
         "receipts": [],
         "journal_seq": 0,
-        **_birth_token_field(),
+        # The sidecar planter omits birth_token exactly when the draw
+        # yields birth None (macOS: no birth source); the registry
+        # planter defaults it to 0 instead. Derive from the draw.
+        **({"birth_token": 0} if birth is not None else {}),
     }
     assert len(recorded["orphans"]) == 1
     orphan_pre_arg: dict[str, Any] = recorded["orphans"][0][1]
