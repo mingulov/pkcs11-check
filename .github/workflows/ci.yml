@@ -116,6 +116,54 @@ jobs:
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest"
 
+  smoke-nss-arm64:
+    # TRIAL: native ARM64 execution against NSS softoken (apt-provided
+    # libnss3, no build). Module path resolved dynamically: the arch
+    # triplet differs per runner (aarch64 vs x86_64).
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: |
+          attempt=0
+          until sudo apt-get update && sudo apt-get install -y libnss3; do
+            attempt=$((attempt + 1))
+            if [ "$attempt" -ge 5 ]; then exit 1; fi
+            sleep 30
+          done
+      - run: uv sync --frozen --extra dev
+      - name: Record NSS findings (informational)
+        continue-on-error: true
+        run: |
+          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          echo "NSS module: $MOD"
+          uv run pkcs11-check test \
+            --module "$MOD" \
+            --slot 1 \
+            --timeout 60 \
+            --isolation auto \
+            --marker "not security" \
+            --match "test_encrypt or test_sign or test_digest"
+      - name: NSS smoke (known findings deselected)
+        run: |
+          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          cat > /tmp/nss-smoke-disabled.txt <<'EOF'
+          # NSS softoken known findings in the smoke subset (full-matrix
+          # coverage tracks them there, not in this per-push gate):
+          # NULL-mechanism worker crash + undersized-buffer count semantics.
+          src/pkcs11_check/testcases/ckr/test_ckr_raw_args_bad.py::TestArgsBadNullPointers::test_digest_init_null_mechanism
+          src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_digest_buffer_too_small
+          src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_encrypt_buffer_too_small
+          src/pkcs11_check/testcases/test_buffers.py::TestOutputBufferEdgeCases::test_sign_final_buffer_too_small_then_correct
+          EOF
+          P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
+            --module "$MOD" \
+            --slot 1 \
+            --timeout 60 \
+            --isolation auto \
+            --marker "not security" \
+            --match "test_encrypt or test_sign or test_digest"
+
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
