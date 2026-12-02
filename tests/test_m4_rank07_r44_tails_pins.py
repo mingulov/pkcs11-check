@@ -1,12 +1,12 @@
-"""M4 rank-7 characterization pins: R44 orphan-plant tails (W 29x7 tails).
+"""R44 orphan-plant tails characterization pins (W 29x7 tails).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-7 extraction lands).
-Consumer: the M4 rank-7 extraction (the uniform 10-line ``_plant_probe_orphan``
+they stay alongside the shared R44 orphan-plant tails helper).
+Consumer: the R44 orphan-plant tails shared helper (the uniform 10-line ``_plant_probe_orphan``
 tails in ``tests/test_call_counters_durability.py``, extracted AFTER the
-rank-8 whole spans per the HOLD-1 R8-first order) and the suite.
+whole spans per the whole-spans-first order) and the suite.
 
-Frozen ledger (HOLD-1): 7 tails = last 10 sig lines of the R7 spans at
+Characterization record (frozen): 7 tails = last 10 sig lines of the R44 orphan-plant spans at
 51893, 53727, 53808, 54215, 54297, 54895, 55130; tail fp uniform. Each pin
 drives the real test (whose own sweep asserts also run) and pins the tail's
 orphan-plant arguments plus the orphan file it creates.
@@ -35,7 +35,7 @@ from tests._m4_r44_pin_drive import (
 def test_m4_r07_tail_plants_orphan(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
 ) -> None:
-    """Each rank-7 tail plants the same probe orphan for the same parent."""
+    """Each pinned tail plants the same probe orphan for the same parent."""
     recorded = drive(monkeypatch, tmp_path, case)
     assert len(recorded["orphans"]) == 1
     (args, kwargs), _name = recorded["orphans"][0], case[0]

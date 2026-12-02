@@ -1,12 +1,12 @@
-"""M4 rank-16 characterization pins: x942 runtime-driver fakes (W 52x3).
+"""x942 runtime-driver fakes characterization pins (W 52x3).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-16 extraction lands).
-Consumer: the M4 rank-16 extraction (the nested party-import / derive /
+they stay alongside the shared x942 runtime-driver fakes helper).
+Consumer: the x942 runtime-driver fakes shared helper (the nested party-import / derive /
 readback fakes shared by the three typed-params meta-tests in
 ``tests/test_x942_dh_runtime_classification.py``) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 1040, 1484, 1586; fp
+Characterization record (frozen): occurrences at 1040, 1484, 1586; fp
 ``a119d887cc07fa07``; all IN-PLACE. Each pin drives the real meta-test
 (whose own asserts also run, the positive control) and then probes the
 test-installed fakes with sabotaged inputs: every in-block assert must

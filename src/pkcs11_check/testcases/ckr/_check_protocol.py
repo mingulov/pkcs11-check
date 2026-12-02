@@ -1,6 +1,6 @@
 """Shared ``_check_protocol`` engine for the v3.0/v3.2 raw CKR probes.
 
-Lifetime: PERMANENT (lives with the M4 rank-2/rank-4 extraction).
+Lifetime: PERMANENT (lives with the shared CKR check engine).
 Consumer: ``test_ckr_v30_raw._check_protocol`` and
 ``test_ckr_v32_raw._check_protocol`` only (thin wrappers passing their own
 skip-token tables; the v3.0/v3.2 expectation tables in ``_check`` stay

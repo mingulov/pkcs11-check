@@ -528,7 +528,7 @@ def discover_durability_family(facade_path: Path | None = None) -> DurabilityFam
     return family
 
 
-# Mutable module state (M0 state-owner map): each global keeps exactly ONE
+# Mutable module state (single-owner rule): each global keeps exactly ONE
 # owner binding; the helper asserts no copy exists (k5) instead of fanning out.
 _DURABILITY_STATE_GLOBALS = frozenset(
     {
@@ -635,7 +635,7 @@ def _durability_setattr(
 def patch_durability(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
     """Patch ``name`` to ``value`` across the durability family.
 
-    Reproduces single-namespace patch semantics after the M2 split: every
+    Reproduces single-namespace patch semantics after the facade/leaf split: every
     family module whose binding ``is`` the original is patched, so no
     caller keeps a stale copy. Unknown names raise; builtin shadows
     inject everywhere; state globals assert single-ownership. Teardown
@@ -686,7 +686,7 @@ def _plant_consumed_marker_setup(
     plant_probe_orphan: Callable[..., Path],
     f2_identity: Callable[..., dict[str, Any]],
 ) -> tuple[int, dict[str, Path], list[list[Any]], Path]:
-    """Plant the producer + consumed-marker setup for the sweep tests (M4 rank 10).
+    """Plant the producer + consumed-marker setup for the sweep tests.
 
     Shared by the nine ``TestSweepAndFence`` consumed-marker tests: a
     dead-pid draw, a producer (UUID_A, hardcoded birth 424243, one

@@ -51875,7 +51875,7 @@ def test_r44_ar51_render_matches_exact_spelling(tmp_path: Path) -> None:
 def _plant_r44_absent_setup(tmp_path: Path) -> tuple[Path, int, int | None, str, Path]:
     """Plant the R44 absent-leg setup: producer, fence dirs, trap, registry rewrite.
 
-    Shared by the eight R44 absent-leg tests (M4 rank 8): a producer with
+    Shared by the eight R44 absent-leg tests: a producer with
     a (2, C_Digest) block, wrap/Adir fence dirs with a mid symlink, a
     tmp-3 trap beside Adir, and the registry sidecar rewrite. Returns
     (root, pid, birth, solo, adir).
@@ -51903,7 +51903,7 @@ def _plant_r44_absent_setup(tmp_path: Path) -> tuple[Path, int, int | None, str,
 
 
 def _plant_r44_absent_orphan(root: Path, solo: str, pid: int, birth: int | None) -> Path:
-    """Plant the R44 absent-leg probe orphan (M4 rank 7 tails).
+    """Plant the R44 absent-leg probe orphan.
 
     Shared by the seven R44 absent-leg tests with a bare orphan plant:
     sequence 0, one (m, C_Digest, 0, 9) counter row, no identity, the
@@ -52485,7 +52485,7 @@ def _run_redirect_trap_sweep(
     hit_suffix: str,
     trap_suffix: str,
 ) -> None:
-    """Plant the redirect hit/trap pair and sweep under a held redirect (M4 rank 18).
+    """Plant the redirect hit/trap pair and sweep under a held redirect.
 
     Shared by the tmp-shape (ar53) and quarantined-shape (ar55) redirect
     tests: hit + trap plants, registry sidecar rewrite, orphan plant,

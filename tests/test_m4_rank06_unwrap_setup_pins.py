@@ -1,13 +1,13 @@
-"""M4 rank-6 characterization pins: QC10a unwrap-setup sequence (W 104x2).
+"""QC10a unwrap-setup sequence characterization pins (W 104x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-6 extraction lands).
-Consumer: the M4 rank-6 extraction (the KEK + target + wrap setup sequence
+they stay alongside the shared QC10a unwrap-setup sequence helper).
+Consumer: the QC10a unwrap-setup sequence shared helper (the KEK + target + wrap setup sequence
 in the two unwrap tests in
 ``src/pkcs11_check/testcases/security/test_public_session_private_creation.py``)
 and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 2487-2590
+Characterization record (frozen): occurrences at 2487-2590
 (``TestSOPrivateCreation.test_so_cannot_unwrap_private_key``) and 2882-2985
 (``TestUserPrivateCreationControls.test_user_can_unwrap_private_key``); fp
 ``b40db74ccf36bbd3``; both IN-PLACE. Note the span starts mid-dict (the

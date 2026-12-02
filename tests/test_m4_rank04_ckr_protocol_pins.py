@@ -1,16 +1,16 @@
-"""M4 rank-4 characterization pins: CKR ``_check_protocol`` engine (CF 121x2).
+"""CKR ``_check_protocol`` engine characterization pins (CF 121x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-4 extraction lands).
-Consumer: the M4 rank-4 extraction (the ``_check_protocol`` verdict engine
+they stay alongside the shared CKR ``_check_protocol`` engine helper).
+Consumer: the CKR ``_check_protocol`` engine shared helper (the ``_check_protocol`` verdict engine
 shared by ``test_ckr_v30_raw.py`` / ``test_ckr_v32_raw.py``) and the suite.
 
-Frozen ledger (HOLD-1): ``test_ckr_v30_raw.py:[279:400]`` +
+Characterization record (frozen): ``test_ckr_v30_raw.py:[279:400]`` +
 ``test_ckr_v32_raw.py:[298:419]``; both IN-PLACE. Every case runs against
 BOTH copies with identical stimuli and asserts identical outcomes, which
 is exactly the unification premise the extraction will rely on. (The two
 copies differ only in a docstring line and a loop-hoisting inside the
-265-278 middle slice that sits between the rank-2 and rank-4 spans.)
+265-278 middle slice that sits between the expectation-table and protocol-engine spans.)
 """
 
 from __future__ import annotations

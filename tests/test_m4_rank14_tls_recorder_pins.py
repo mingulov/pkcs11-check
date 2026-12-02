@@ -1,12 +1,12 @@
-"""M4 rank-14 characterization pins: TLS relation-mismatch recorders (CF 81x2).
+"""TLS relation-mismatch recorders characterization pins (CF 81x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-14 extraction lands).
-Consumer: the M4 rank-14 extraction (the relation-mismatch recorder region
+they stay alongside the shared TLS relation-mismatch recorders helper).
+Consumer: the TLS relation-mismatch recorders shared helper (the relation-mismatch recorder region
 in ``src/pkcs11_check/testcases/test_tls12.py`` /
 ``src/pkcs11_check/testcases/test_wtls.py``) and the suite.
 
-Frozen ledger (HOLD-1): ``test_tls12.py:[236:317]`` +
+Characterization record (frozen): ``test_tls12.py:[236:317]`` +
 ``test_wtls.py:[221:304]``; both IN-PLACE. Each span crosses function
 boundaries (recorder tail + whole ``_record_relation_mismatch`` +
 ``_validate_output`` head); the pins call each covered function directly

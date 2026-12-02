@@ -1,12 +1,12 @@
-"""M4 rank-8 characterization pins: R44 whole setup spans (W 23x8 -> 22x8).
+"""R44 whole setup spans characterization pins (W 23x8 -> 22x8).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay after the rank-8 extraction lands).
-Consumer: the M4 rank-8 extraction (the 8 whole 22-line setup spans in
-``tests/test_call_counters_durability.py``, extracted FIRST per the HOLD-1
-R8-first order, before the rank-7 tails) and the suite.
+they stay alongside the shared R44 whole setup spans helper).
+Consumer: the R44 whole setup spans shared helper (the 8 whole 22-line setup spans in
+``tests/test_call_counters_durability.py``, extracted FIRST per the whole-spans-first
+order, before the orphan-plant tails) and the suite.
 
-Frozen ledger (HOLD-1): occurrences at 53723, 53804, 54211, 54293, 54891,
+Characterization record (frozen): occurrences at 53723, 53804, 54211, 54293, 54891,
 55006, 55126, 55404 (MOVED+EDIT: uniform ``from unittest import mock`` head
 deletion by M2a); BASE fp ``11847bb1d3f2b57c``. Each pin drives the real
 test (whose own sweep asserts also run) and pins the producer/counts call
@@ -31,7 +31,7 @@ from tests._m4_r44_pin_drive import CASES_R8, IDS_R8, SOLO, _Case, drive, parse,
 def test_m4_r08_whole_span_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case
 ) -> None:
-    """Each rank-8 span plants the producer, fence, trap, and rewritten registry."""
+    """Each pinned span plants the producer, fence, trap, and rewritten registry."""
     recorded = drive(monkeypatch, tmp_path, case)
     assert len(recorded["dead"]) == 1
     pid, birth = recorded["dead"][0]
