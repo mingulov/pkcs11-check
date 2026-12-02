@@ -65,13 +65,13 @@ parents grouping their lettered children.
 - **QC4**: family. Tables and shared legs in
   `testcases/ckr/_object_policy.py`. Contracts:
   `tests/test_object_policy_effect_contract.py`.
-- **QC4a**: `CKA_ALLOWED_MECHANISMS` per-function constrained key
+- **QC4a** (`#56.1`): `CKA_ALLOWED_MECHANISMS` per-function constrained key
   (derive → base key, wrap → wrapping key, unwrap → unwrapping key,
   encapsulate → public key, decapsulate → private key). Included legs
   complete with an independently verified effect; excluded legs refuse
   with the policy singleton. Production: `ckr/test_ckr_object.py`,
   `ckr/test_ckr_kem.py`.
-- **QC4b**: Create/Unwrap/Generate × RSA/EC/offered-PQC malformed
+- **QC4b** (`#56.2`): Create/Unwrap/Generate × RSA/EC/offered-PQC malformed
   class/type matrix. Rejection proves zero inventory delta; acceptance
   inspects the readback identity and uses the material; FAIL only on a
   proved contradiction. Production: `ckr/test_ckr_object.py`.
@@ -81,14 +81,15 @@ parents grouping their lettered children.
 
 ## QC5 - signature width and subgroup order ([#57](https://github.com/mingulov/pkcs11-check/issues/57))
 
-- **QC5**: family (Task 14 legs W1/W2/W3). Contracts:
+- **QC5**: family (ECDSA overlong halves, DSA padded halves,
+  subgroup-order separation). Contracts:
   `tests/test_signature_width_contract.py`.
-- **QC5a** (W1): ECDSA overlong zero-padded halves (1/2/100 bytes per
+- **QC5a**: ECDSA overlong zero-padded halves (1/2/100 bytes per
   half, `LEN_RANGE` expectation); Verify permits shorter even
   encodings, Sign must return exactly `2*nLen`.
-- **QC5b** (W2): even padded-half DSA in the ordinary profile via a
+- **QC5b**: even padded-half DSA in the ordinary profile via a
   bounded fixed-vector fixture (RFC 6979 A.2.2 DSA-2048).
-- **QC5c** (W3): trusted subgroup orders stored separately from field
+- **QC5c**: trusted subgroup orders stored separately from field
   sizes (SEC 2 citations), `ceil(order.bit_length()/8)` crosscheck,
   independent ECDSA verification. Production legs also in
   `testcases/test_ec_curves.py`.
@@ -190,6 +191,65 @@ parents grouping their lettered children.
 
 ## QC12 - recovery composition ([#54](https://github.com/mingulov/pkcs11-check/issues/54))
 
-- **QC12b** (`#54.3`, the recovery half; Task 23): composed 1-byte
+- **QC12b** (`#54.3`, the recovery half): composed 1-byte
   recovery must fail or be refused. Production:
   `testcases/test_misc_kdf.py`. (No `QC12a` exists in-tree.)
+
+## Finding-key namespaces
+
+The 0.3.4 rename replaced bare planning/review codes with namespaced
+finding keys. Each namespace below resolves in-repo: grep the infix
+and land on its tests, plus this entry for the meaning.
+
+- `test_fixround2_f01_*`, `test_fixround3_g01_*`,
+  `test_fixround4_h01_*`: copy-attribute review fix rounds 2-4 (QC3,
+  [#55](https://github.com/mingulov/pkcs11-check/issues/55)). The
+  letter+number (`f01`, `g01`, `h01`) is the finding key kept from
+  that round. File: `tests/test_copy_attribute_contract.py`.
+- `test_v022fix_f2_*` / `TestV022Fix*`, `test_junegap_f1_*`:
+  crash-survival subprocess-wrapper regressions: `v022fix` (fixed
+  for v0.2.2), `junegap` (June gap review). File:
+  `tests/test_security_subprocess_regressions.py`.
+- `test_task22fix3_f1_*`: token-admin fix 3 of task 22 (QC11,
+  [#52](https://github.com/mingulov/pkcs11-check/issues/52)). File:
+  `tests/test_token_admin_contract.py`.
+- `test_importaudit_a<n>_*`: import-skip audit Category-A row `<n>`
+  (converted rows: A1, A4-A15, A18, A19; A2/A3 were swap-only with
+  no row legs; A16 resolved in D3; A17 deferred DSA).
+- `test_rereview1_n<n>_*`, `test_reporting_v3_*`: re-review round-1
+  codes and reporting-v3 probes from the raw-CKR subprocess
+  reporting sweep. File: `tests/test_ckr_raw_subprocess_reporting.py`.
+- `test_p11c0198_017_*`, `TestP11C0198_013*`: public finding keys
+  P11C-0198-017 (ex-F13) and P11C-0198-013 (ex-F12). Files:
+  `tests/test_subprocess_safety_runtime_classification.py`,
+  `tests/test_ffi_alignment_controls.py`.
+- `R44`: fix round 44 of the #88 durability loop; content-family
+  key for the orphan-plant pin files (`tests/test_r44_*_pins.py`)
+  and the `#88R44-*` prose tags.
+- `batch1`..`batch4` stems: import-skip audit execution-plan
+  batches. `batch1`: Batch-1 mechanical swaps (A1-A6; row legs
+  a1/a4/a6a-c; A2/A3 swap-only). `batch2`: Batch-2
+  split-preserving swaps (A5/A7/A8/A14). `batch3a`: Batch-3
+  RSA/secret legs (A9-RSA/secret, A10, A11). `batch3b`: Batch-3 EC
+  legs (A9-EC, A13, A15). `batch4`: Batch-4 new-importer swaps
+  (A18/A19; A16 done in D3, A17 deferred). A12 legs live in
+  `tests/test_wycheproof_rsa_decrypt_guards.py`. Conftest keys
+  match the `batch3a`/`batch3b` stems.
+- `D2` file and `test_d2a_*`/`test_d2b_*`: import-skip audit
+  Category-D row 2 (XDH/ECDH valid-vector private import is the
+  spec path; broad CKR becomes xfail). File:
+  `tests/test_import_skip_xfail_d2.py`.
+- Durability-loop row codes (`test_d1a_*`, `test_d1b_*`,
+  `test_d2a_redelivery_*`, `test_d2b_fresh_*`, `test_e1_*`,
+  `test_e4_*`, `test_e5a_*`, `test_e5b_*`, `test_e7_*`,
+  `test_o2_*`, `test_c2_*`): R2-strip outputs retaining the
+  #88-loop row code as the finding key (the round infix is fully
+  stripped; the row code is the slug's key). Note the two `d2`
+  families: `test_d2a_redelivery_*` here is the durability-loop
+  row, while `test_d2a_xdh_*` in the D2 file above is the audit
+  row. `_gNN_` helpers (ex-`_r44_g*`) plus `_f3r2`/`_f6r2` are
+  the kept helper finding keys.
+- `_nN` / `_pN` / `_rN` suffixes: review-enforced, pattern-
+  indistinguishable from legitimate numeric suffixes (see the
+  known-gap note in `tests/test_naming_conventions.py`); not
+  renamed in 0.3.4.
