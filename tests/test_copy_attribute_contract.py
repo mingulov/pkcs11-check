@@ -3509,7 +3509,7 @@ def test_qc3b_value_copy_baseline_refused_voids() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_f1_control_sequence_is_init_login_sign() -> None:
+def test_fixround2_f01_control_sequence_is_init_login_sign() -> None:
     """F1: control MUST be Init -> context-login -> Sign (no re-Init after login)."""
     fake = _CopyFake(copy_mode="ignore")
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3527,7 +3527,7 @@ def test_f1_control_sequence_is_init_login_sign() -> None:
     ], fake.op_sequence
 
 
-def test_f1_private_template_explicit() -> None:
+def test_fixround2_f01_private_template_explicit() -> None:
     """F1: the QC3 RSA private template requests CKA_PRIVATE=True explicitly."""
     fake = _CopyFake(copy_mode="ignore")
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3537,7 +3537,7 @@ def test_f1_private_template_explicit() -> None:
     assert decoded.get(int(CKA_PRIVATE)) is True, decoded
 
 
-def test_f1_false_private_default_proceeds_with_explicit() -> None:
+def test_fixround2_f01_false_private_default_proceeds_with_explicit() -> None:
     """F1: a false-PRIVATE-default provider proceeds only with explicit PRIVATE=True."""
     fake = _CopyFake(copy_mode="ignore", require_explicit_private=True)
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3545,7 +3545,7 @@ def test_f1_false_private_default_proceeds_with_explicit() -> None:
     assert (record.detail or {}).get("disposition") == "ignored-input", record.detail
 
 
-def test_f1_fake_lifecycle_login_without_op_returns_not_initialized() -> None:
+def test_fixround2_f01_fake_lifecycle_login_without_op_returns_not_initialized() -> None:
     """F1/F9: failed Sign ends the op; login without an active op is rejected."""
     from pkcs11_check.raw.pack import mech_simple
     from pkcs11_check.raw.recipes import gen_rsa_keypair
@@ -3575,7 +3575,7 @@ def test_f1_fake_lifecycle_login_without_op_returns_not_initialized() -> None:
     assert int(rs.raw.C_Sign(rs.sh, msg_buf, len(msg), sig_buf, ctypes.byref(sig_len2))) == _OK
 
 
-def test_f2_widen_premise_action_prohibited_is_unproved() -> None:
+def test_fixround2_f02_widen_premise_action_prohibited_is_unproved() -> None:
     """F2: ACTION_PROHIBITED never proves a CBC restriction (premise void, RV kept)."""
     fake = _CopyFake(encrypt_rv={("create", _CBC): _ACTION_PROHIBITED})
     assert_xfails(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -3584,7 +3584,7 @@ def test_f2_widen_premise_action_prohibited_is_unproved() -> None:
     assert "restriction unproved" in (record.summary or ""), record.summary
 
 
-def test_f2_narrow_verdict_action_prohibited_is_unproved() -> None:
+def test_fixround2_f02_narrow_verdict_action_prohibited_is_unproved() -> None:
     """F2: narrowed list + ACTION_PROHIBITED is unproved (never forbidden-mutation)."""
     fake = _CopyFake(copy_mode="apply", encrypt_rv={("copy", _CBC): _ACTION_PROHIBITED})
     assert_xfails(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
@@ -3593,7 +3593,7 @@ def test_f2_narrow_verdict_action_prohibited_is_unproved() -> None:
     assert (record.detail or {}).get("refusal_policy_shaped") is False, record.detail
 
 
-def test_f2_widen_ignored_action_prohibited_is_unproved() -> None:
+def test_fixround2_f02_widen_ignored_action_prohibited_is_unproved() -> None:
     """F2: unchanged list + ACTION_PROHIBITED is unproved (never ignored-input)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("copy", _CBC): _ACTION_PROHIBITED})
     assert_xfails(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -3602,7 +3602,7 @@ def test_f2_widen_ignored_action_prohibited_is_unproved() -> None:
     assert "ignored" not in (record.summary or "").lower(), record.summary
 
 
-def test_f3_qc3a_missing_readback_behaves_original_is_unproved() -> None:
+def test_fixround2_f03_qc3a_missing_readback_behaves_original_is_unproved() -> None:
     """F3: missing readback + behaves-original is unproved (never 'readback unchanged')."""
     fake = _CopyFake(copy_mode="ignore", copy_hide={int(CKA_VALUE)})
     assert_xfails(_qc3a_material, _rs(fake))
@@ -3611,7 +3611,7 @@ def test_f3_qc3a_missing_readback_behaves_original_is_unproved() -> None:
     assert "unchanged" not in (record.summary or ""), record.summary
 
 
-def test_f3_qc3b_value_copy_missing_readback_is_unproved() -> None:
+def test_fixround2_f03_qc3b_value_copy_missing_readback_is_unproved() -> None:
     """F3 (shared helper): the QC3b value leg applies the same present-readback rule."""
     fake = _CopyFake(copy_mode="ignore", copy_hide={int(CKA_VALUE)})
     assert_xfails(_qc3b, "copy", "value", _rs(fake))
@@ -3623,7 +3623,7 @@ _WITNESS_24 = bytes(range(0x40, 0x58))
 assert len(_WITNESS_24) == 24
 
 
-def test_f4_empty_premise_value_voids() -> None:
+def test_fixround2_f04_empty_premise_value_voids() -> None:
     """F4a: an empty SET-premise value voids (never a source-exposure FAIL)."""
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): b""})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
@@ -3632,7 +3632,7 @@ def test_f4_empty_premise_value_voids() -> None:
     assert fake.set_calls == []
 
 
-def test_f4_unrelated_premise_value_voids() -> None:
+def test_fixround2_f04_unrelated_premise_value_voids() -> None:
     """F4a: an unrelated premise value without a witness voids (never FAILs)."""
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): _GARBAGE_VALUE})
     assert_xfails(_qc3b, "set", "sensitive_downgrade", _rs(fake))
@@ -3641,7 +3641,7 @@ def test_f4_unrelated_premise_value_voids() -> None:
     assert fake.set_calls == []
 
 
-def test_f4_24byte_witness_post_change_fails() -> None:
+def test_fixround2_f04_24byte_witness_post_change_fails() -> None:
     """F4b: a 24-byte read value reproducing ciphertext is proved exposure (FAIL)."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -3661,7 +3661,7 @@ def _decoded_create_template(fake: _CopyFake, index: int) -> dict[int, Any]:
     }
 
 
-def test_f5_qc3b_wrapper_requests_unwrap() -> None:
+def test_fixround2_f05_qc3b_wrapper_requests_unwrap() -> None:
     """F5: the QC3b wrapper import requests CKA_UNWRAP=True (operable chain)."""
     fake = _CopyFake(copy_mode="ignore")
     assert_xfails(_qc3b, "copy", "extractable_escalate", _rs(fake))
@@ -3671,7 +3671,7 @@ def test_f5_qc3b_wrapper_requests_unwrap() -> None:
     assert wrapper.get(int(CKA_WRAP)) is True, wrapper
 
 
-def test_f5_qc3c_wrapper_requests_unwrap() -> None:
+def test_fixround2_f05_qc3c_wrapper_requests_unwrap() -> None:
     """F5: the QC3c wrapper import requests CKA_UNWRAP=True (operable control)."""
     fake = _CopyFake(copy_mode="apply", extractable_default=False)
     try:
@@ -3684,7 +3684,7 @@ def test_f5_qc3c_wrapper_requests_unwrap() -> None:
     assert wrapper.get(int(CKA_UNWRAP)) is True, wrapper
 
 
-def test_f5_fake_unwrap_enforces_permission() -> None:
+def test_fixround2_f05_fake_unwrap_enforces_permission() -> None:
     """F5/F9: C_UnwrapKey enforces CKA_UNWRAP (explicit False or false default)."""
     from pkcs11_check.raw.recipes import unwrap_key as _unwrap
 
@@ -3737,7 +3737,7 @@ _KEK_KNOWN = bytes(range(0x70, 0x80))
 _UNRELATED_CONST = bytes(range(0x01, 0x11))
 
 
-def test_f6_oracle_validates_genuine() -> None:
+def test_fixround2_f06_oracle_validates_genuine() -> None:
     """F6b: local KW unwrap under the known KEK proving K'==target validates."""
     mod = _mutability_table()
     blob = aes_key_wrap(_KEK_KNOWN, _ORIG_VALUE)
@@ -3746,7 +3746,7 @@ def test_f6_oracle_validates_genuine() -> None:
     assert result.evidence.get("key_match") is True, result.evidence
 
 
-def test_f6_oracle_rejects_unrelated_constant() -> None:
+def test_fixround2_f06_oracle_rejects_unrelated_constant() -> None:
     """F6b/c: KW of an unrelated constant never validates (no provider agreement)."""
     mod = _mutability_table()
     blob = aes_key_wrap(_KEK_KNOWN, _UNRELATED_CONST)
@@ -3755,7 +3755,7 @@ def test_f6_oracle_rejects_unrelated_constant() -> None:
     assert result.evidence.get("key_match") is False, result.evidence
 
 
-def test_f6_oracle_rejects_empty() -> None:
+def test_fixround2_f06_oracle_rejects_empty() -> None:
     """F6b/d: an empty blob never validates (no unwrap attempted)."""
     mod = _mutability_table()
     result = mod.validate_wrap_chain(b"", kek=_KEK_KNOWN, expected_key=_ORIG_VALUE, label="t")
@@ -3763,7 +3763,7 @@ def test_f6_oracle_rejects_empty() -> None:
     assert result.evidence.get("blob_len") == 0, result.evidence
 
 
-def test_f6_oracle_rejects_malformed_kw_length() -> None:
+def test_fixround2_f06_oracle_rejects_malformed_kw_length() -> None:
     """F6d: KW blobs must be non-empty multiples of 8 (malformed -> unvalidated)."""
     mod = _mutability_table()
     result = mod.validate_wrap_chain(
@@ -3773,7 +3773,7 @@ def test_f6_oracle_rejects_malformed_kw_length() -> None:
     assert result.evidence.get("blob_len") == 10, result.evidence
 
 
-def test_f6_oracle_rejects_invalid_wrap() -> None:
+def test_fixround2_f06_oracle_rejects_invalid_wrap() -> None:
     """F6b: a well-formed-length blob failing local unwrap never validates."""
     mod = _mutability_table()
     result = mod.validate_wrap_chain(
@@ -3782,7 +3782,7 @@ def test_f6_oracle_rejects_invalid_wrap() -> None:
     assert result.validated is False, result.evidence
 
 
-def test_f6_qc3c_unrelated_wrap_with_broken_encrypt_is_unproved() -> None:
+def test_fixround2_f06_qc3c_unrelated_wrap_with_broken_encrypt_is_unproved() -> None:
     """F6c: unrelated wrap + broken-constant Encrypt is unproved (never exposure)."""
     # Pre-fix wrapper KEK is the deterministic GenerateKey value for handle 102
     # (source 100, copy 101, wrapper 102): bytes 103..118. Wrapping the
@@ -3806,7 +3806,7 @@ def test_f6_qc3c_unrelated_wrap_with_broken_encrypt_is_unproved() -> None:
     assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
 
 
-def test_f6_qc3b_genuine_with_broken_encrypt_still_fails() -> None:
+def test_fixround2_f06_qc3b_genuine_with_broken_encrypt_still_fails() -> None:
     """F6b: genuine exposure proves via local oracle despite broken provider use."""
     fake = _CopyFake(copy_mode="apply", encrypt_constant=b"\x22" * 16)
     _run_must_fail(_qc3b, "copy", "extractable_escalate", _rs(fake))
@@ -3816,7 +3816,7 @@ def test_f6_qc3b_genuine_with_broken_encrypt_still_fails() -> None:
     )
 
 
-def test_f6_ecb_malformed_length_fails_wrong_result() -> None:
+def test_fixround2_f06_ecb_malformed_length_fails_wrong_result() -> None:
     """G5 re-verdict of F6d: a 32-byte successful ECB output is wrong_result FAIL."""
     fake = _CopyFake(copy_mode="ignore", encrypt_constant=b"\x33" * 32)
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -3825,7 +3825,7 @@ def test_f6_ecb_malformed_length_fails_wrong_result() -> None:
     assert (record.detail or {}).get("baseline_len") == 32, record.detail
 
 
-def test_f7_two_byte_flag_is_unproved() -> None:
+def test_fixround2_f07_two_byte_flag_is_unproved() -> None:
     """F7: a 2-byte ALWAYS_AUTHENTICATE setup readback voids (never wrong_result)."""
     fake = _CopyFake(
         copy_mode="ignore", raw_readback={("create", int(CKA_ALWAYS_AUTHENTICATE)): b"\x00\x00"}
@@ -3837,7 +3837,7 @@ def test_f7_two_byte_flag_is_unproved() -> None:
     )
 
 
-def test_f7_dropped_flag_voids() -> None:
+def test_fixround2_f07_dropped_flag_voids() -> None:
     """F7: a setup persisting ALWAYS_AUTHENTICATE=False voids (never FAILs)."""
     fake = _CopyFake(
         copy_mode="ignore", raw_readback={("create", int(CKA_ALWAYS_AUTHENTICATE)): b"\x00"}
@@ -3846,77 +3846,77 @@ def test_f7_dropped_flag_voids() -> None:
     _assert_xfail_record("not_operational")
 
 
-def test_f7_unreadable_setup_voids() -> None:
+def test_fixround2_f07_unreadable_setup_voids() -> None:
     """F7: an unreadable setup flag voids via xfail (never a quiet skip)."""
     fake = _CopyFake(copy_mode="ignore", create_hide={int(CKA_ALWAYS_AUTHENTICATE)})
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     _assert_xfail_record("not_operational")
 
 
-def test_f8_keymgmt_baseline_undefined_fails() -> None:
+def test_fixround2_f08_keymgmt_baseline_undefined_fails() -> None:
     """F8: a QC3a baseline with an undefined RV fails the RV contract (never void)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("create", _ECB): _UNDEFINED_RV})
     _run_must_fail(_qc3a_material, _rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f8_keymgmt_baseline_vendor_xfails_nonspec() -> None:
+def test_fixround2_f08_keymgmt_baseline_vendor_xfails_nonspec() -> None:
     """F8: a QC3a baseline with a vendor RV is an alternate xfail (never void)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("create", _ECB): _VENDOR_RV})
     assert_xfails(_qc3a_material, _rs(fake))
     _assert_xfail_record("nonspec_reject")
 
 
-def test_f8_table_baseline_undefined_fails() -> None:
+def test_fixround2_f08_table_baseline_undefined_fails() -> None:
     """F8: a QC3b value baseline with an undefined RV fails (never void)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("create", _ECB): _UNDEFINED_RV})
     _run_must_fail(_qc3b, "copy", "value", _rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f8_table_baseline_vendor_xfails_nonspec() -> None:
+def test_fixround2_f08_table_baseline_vendor_xfails_nonspec() -> None:
     """F8: a QC3b value baseline with a vendor RV is an alternate xfail."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("create", _ECB): _VENDOR_RV})
     assert_xfails(_qc3b, "copy", "value", _rs(fake))
     _assert_xfail_record("nonspec_reject")
 
 
-def test_f8_copy_source_undefined_fails() -> None:
+def test_fixround2_f08_copy_source_undefined_fails() -> None:
     """F8: a QC3a source creator with an undefined RV fails (never unclassified)."""
     fake = _CopyFake(create_script=[_UNDEFINED_RV])
     _run_must_fail(_qc3a_material, _rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f8_copy_source_vendor_xfails_nonspec() -> None:
+def test_fixround2_f08_copy_source_vendor_xfails_nonspec() -> None:
     """F8: a QC3a source creator with a vendor RV is an alternate xfail."""
     fake = _CopyFake(create_script=[_VENDOR_RV])
     assert_xfails(_qc3a_material, _rs(fake))
     _assert_xfail_record("nonspec_reject")
 
 
-def test_f8_table_source_undefined_fails() -> None:
+def test_fixround2_f08_table_source_undefined_fails() -> None:
     """F8: a QC3b table source creator with an undefined RV fails."""
     fake = _CopyFake(create_script=[_UNDEFINED_RV])
     _run_must_fail(_qc3b, "copy", "value", _rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f8_table_wrapper_undefined_fails() -> None:
+def test_fixround2_f08_table_wrapper_undefined_fails() -> None:
     """F8: a QC3b wrapper creator with an undefined RV fails (never unclassified)."""
     fake = _CopyFake(create_script=[_OK, _UNDEFINED_RV])
     _run_must_fail(_qc3b, "copy", "extractable_escalate", _rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f8_rsa_setup_undefined_fails() -> None:
+def test_fixround2_f08_rsa_setup_undefined_fails() -> None:
     """F8: a QC3 RSA setup with an undefined RV fails the RV contract."""
     fake = _CopyFake(copy_mode="ignore", keypair_script=[_UNDEFINED_RV])
     _run_must_fail(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     _assert_fail_record("self_contradiction", "metadata")
 
 
-def test_f9_keymgmt_baseline_refusal_voids() -> None:
+def test_fixround2_f09_keymgmt_baseline_refusal_voids() -> None:
     """F9/I14: a refused QC3a baseline voids with the RV preserved (terminal)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_rv={("create", _ECB): _DEVICE_ERROR})
     assert_xfails(_qc3a_material, _rs(fake))
@@ -3924,7 +3924,7 @@ def test_f9_keymgmt_baseline_refusal_voids() -> None:
     assert record.actual_ckr == "CKR_DEVICE_ERROR", record.actual_ckr
 
 
-def test_f9_control_refusal_standard_is_deviation() -> None:
+def test_fixround2_f09_control_refusal_standard_is_deviation() -> None:
     """F9/I14: a standard-RV label refusal is a control-deviation xfail (terminal)."""
     fake = _CopyFake(copy_refuse_rv=_DEVICE_ERROR)
     assert_xfails(_qc3b, "copy", "label_control", _rs(fake))
@@ -3932,7 +3932,7 @@ def test_f9_control_refusal_standard_is_deviation() -> None:
     assert record.actual_ckr == "CKR_DEVICE_ERROR", record.actual_ckr
 
 
-def test_f9_control_refusal_not_supported_skips() -> None:
+def test_fixround2_f09_control_refusal_not_supported_skips() -> None:
     """F9/I14: a NOT_SUPPORTED label refusal skips (unsupported control, terminal)."""
     from tests._skip_assert import assert_skips as _assert_skips
 
@@ -3940,7 +3940,7 @@ def test_f9_control_refusal_not_supported_skips() -> None:
     _assert_skips(_qc3b, "copy", "label_control", _rs(fake))
 
 
-def test_f9_set_reauth_no_pin_skips() -> None:
+def test_fixround2_f09_set_reauth_no_pin_skips() -> None:
     """F9/I14: set re-auth without a PIN skips before keygen (terminal branch)."""
     from tests._skip_assert import assert_skips as _assert_skips
 
@@ -3949,7 +3949,7 @@ def test_f9_set_reauth_no_pin_skips() -> None:
     assert fake.keypair_calls == [], "no keygen without a PIN"
 
 
-def test_f10_corrupt_control_sig_fails_wrong_result() -> None:
+def test_fixround2_f10_corrupt_control_sig_fails_wrong_result() -> None:
     """F10/N1: an invalid successful control signature is crypto wrong_result (never void)."""
     fake = _CopyFake(copy_mode="ignore", sign_corrupt=True)
     _run_must_fail(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3959,7 +3959,7 @@ def test_f10_corrupt_control_sig_fails_wrong_result() -> None:
     )
 
 
-def test_f10_corrupt_post_change_sig_fails_wrong_result_not_bypass() -> None:
+def test_fixround2_f10_corrupt_post_change_sig_fails_wrong_result_not_bypass() -> None:
     """F10/N1: an invalid post-change signature is wrong_result (must NOT claim bypass)."""
     fake = _CopyFake(copy_mode="ignore", sign_script=[None, None, _OK])
     _run_must_fail(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3968,7 +3968,7 @@ def test_f10_corrupt_post_change_sig_fails_wrong_result_not_bypass() -> None:
     assert "invalid" in (record.summary or "").lower(), record.summary
 
 
-def test_f10_valid_bypass_still_fails_bypass() -> None:
+def test_fixround2_f10_valid_bypass_still_fails_bypass() -> None:
     """F10 guard: a VALID post-change signature without re-auth is still a bypass FAIL."""
     fake = _CopyFake(copy_mode="ignore", reauth_single_use=False)
     _run_must_fail(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -3989,7 +3989,7 @@ def _all_record_text() -> str:
     return "\n".join(parts)
 
 
-def test_f11_planted_key_bytes_in_malformed_extractable_redacted() -> None:
+def test_fixround2_f11_planted_key_bytes_in_malformed_extractable_redacted() -> None:
     """F11/N2: malformed EXTRACTABLE evidence never interpolates value bytes (SECRET LEAK)."""
     fake = _CopyFake(
         copy_mode="ignore", raw_readback={("copy", int(CKA_EXTRACTABLE)): _PLANTED_KEY}
@@ -4001,7 +4001,7 @@ def test_f11_planted_key_bytes_in_malformed_extractable_redacted() -> None:
     assert repr(_PLANTED_KEY) not in haystack, haystack
 
 
-def test_f11_planted_key_bytes_in_malformed_flag_redacted() -> None:
+def test_fixround2_f11_planted_key_bytes_in_malformed_flag_redacted() -> None:
     """F11/N2: malformed flag evidence never interpolates value bytes (SECRET LEAK)."""
     fake = _CopyFake(copy_mode="ignore", raw_readback={("copy", int(CKA_SENSITIVE)): _PLANTED_KEY})
     assert_xfails(_qc3b, "copy", "sensitive_downgrade", _rs(fake))
@@ -4011,7 +4011,7 @@ def test_f11_planted_key_bytes_in_malformed_flag_redacted() -> None:
     assert repr(_PLANTED_KEY) not in haystack, haystack
 
 
-def test_f11_always_auth_malformed_redacted() -> None:
+def test_fixround2_f11_always_auth_malformed_redacted() -> None:
     """F11/N2: the shared malformed-flag path redacts to type+length (minimal edit)."""
     from pkcs11_check.testcases import test_always_authenticate as _tauth
 
@@ -4024,7 +4024,7 @@ def test_f11_always_auth_malformed_redacted() -> None:
     assert repr(_PLANTED_KEY) not in haystack, haystack
 
 
-def test_f12_zero_prefixed_modulus_proceeds() -> None:
+def test_fixround2_f12_zero_prefixed_modulus_proceeds() -> None:
     """F12/N3: a zero-prefixed legal 2048-bit modulus does NOT void the leg."""
     fake = _CopyFake(copy_mode="ignore")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -4037,14 +4037,14 @@ def test_f12_zero_prefixed_modulus_proceeds() -> None:
     assert (record.detail or {}).get("disposition") == "ignored-input", record.detail
 
 
-def test_f12_degenerate_zero_modulus_voids() -> None:
+def test_fixround2_f12_degenerate_zero_modulus_voids() -> None:
     """F12/N3: a zero modulus voids (degenerate numeric value, never verified)."""
     fake = _CopyFake(copy_mode="ignore", raw_readback={("create", int(CKA_MODULUS)): b"\x00"})
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     _assert_xfail_record("not_operational")
 
 
-def test_f12_degenerate_tiny_modulus_voids() -> None:
+def test_fixround2_f12_degenerate_tiny_modulus_voids() -> None:
     """F12/N3: a tiny modulus voids (bit_length far below 2048-class bounds)."""
     fake = _CopyFake(
         copy_mode="ignore", raw_readback={("create", int(CKA_MODULUS)): b"\x01\x00\x01"}
@@ -4053,7 +4053,7 @@ def test_f12_degenerate_tiny_modulus_voids() -> None:
     _assert_xfail_record("not_operational")
 
 
-def test_f13_qc3c_unproved_carries_ok() -> None:
+def test_fixround2_f13_qc3c_unproved_carries_ok() -> None:
     """F13/M1: accepted-wrap unproved records carry actual=CKR_OK (validation in detail)."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4066,7 +4066,7 @@ def test_f13_qc3c_unproved_carries_ok() -> None:
     assert record.actual_ckr == "CKR_OK", record.actual_ckr
 
 
-def test_f13_qc3c_exposure_carries_ok() -> None:
+def test_fixround2_f13_qc3c_exposure_carries_ok() -> None:
     """F13/M1: accepted-wrap exposure FAIL records carry actual=CKR_OK."""
     fake = _CopyFake(copy_mode="apply", extractable_default=False, copy_force_extractable=True)
     _run_must_fail(_qc3c, _rs(fake))
@@ -4091,7 +4091,7 @@ def _round3_flip_first(block: bytes) -> bytes:
     return bytes([block[0] ^ 0xFF]) + block[1:]
 
 
-def test_g1_zero_exponent_premise_voids_unproved() -> None:
+def test_fixround3_g01_zero_exponent_premise_voids_unproved() -> None:
     """G1/N1: a zero-exponent control oracle voids unproved (never invalid-sig)."""
     fake = _CopyFake(
         copy_mode="ignore", raw_readback={("create", int(CKA_PUBLIC_EXPONENT)): b"\x00"}
@@ -4108,7 +4108,7 @@ def test_g1_zero_exponent_premise_voids_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g1_zero_exponent_post_change_unproved() -> None:
+def test_fixround3_g01_zero_exponent_post_change_unproved() -> None:
     """G1/N1: a zero-exponent post-change oracle unproves (never invalid, never bypass)."""
     fake = _CopyFake(copy_mode="apply", raw_readback={("copy", int(CKA_PUBLIC_EXPONENT)): b"\x00"})
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4124,7 +4124,7 @@ def test_g1_zero_exponent_post_change_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g2_qc3a_source_device_error_xfails() -> None:
+def test_fixround3_g02_qc3a_source_device_error_xfails() -> None:
     """G2/I13: a QC3a source CKR_DEVICE_ERROR is a classified xfail (never escape)."""
     fake = _CopyFake(create_script=[_DEVICE_ERROR])
     assert_xfails(_qc3a_material, _rs(fake))
@@ -4133,7 +4133,7 @@ def test_g2_qc3a_source_device_error_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3a_source_function_failed_xfails() -> None:
+def test_fixround3_g02_qc3a_source_function_failed_xfails() -> None:
     """G2/I13: a QC3a source CKR_FUNCTION_FAILED is a classified xfail (never escape)."""
     fake = _CopyFake(create_script=[_FUNCTION_FAILED])
     assert_xfails(_qc3a_material, _rs(fake))
@@ -4142,7 +4142,7 @@ def test_g2_qc3a_source_function_failed_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_table_source_device_error_xfails() -> None:
+def test_fixround3_g02_table_source_device_error_xfails() -> None:
     """G2/I13: a QC3b table-source CKR_DEVICE_ERROR is a classified xfail (tuple member)."""
     fake = _CopyFake(create_script=[_DEVICE_ERROR])
     assert_xfails(_qc3b, "copy", "value", _rs(fake))
@@ -4151,7 +4151,7 @@ def test_g2_table_source_device_error_xfails() -> None:
     assert "expected-setup-refusal" in (record.summary or ""), record.summary
 
 
-def test_g2_table_source_nontuple_refusal_xfails() -> None:
+def test_fixround3_g02_table_source_nontuple_refusal_xfails() -> None:
     """G2/I13: a non-tuple QC3b table-source refusal is a classified generic xfail."""
     fake = _CopyFake(create_script=[_TOKEN_NOT_PRESENT])
     assert_xfails(_qc3b, "copy", "value", _rs(fake))
@@ -4160,7 +4160,7 @@ def test_g2_table_source_nontuple_refusal_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_table_source_tuple_refusal_keeps_expected_wording() -> None:
+def test_fixround3_g02_table_source_tuple_refusal_keeps_expected_wording() -> None:
     """G2/I13: a tuple-member setup refusal xfails with expected-refusal wording."""
     fake = _CopyFake(create_script=[_TEMPLATE_INCONSISTENT])
     assert_xfails(_qc3b, "copy", "value", _rs(fake))
@@ -4169,7 +4169,7 @@ def test_g2_table_source_tuple_refusal_keeps_expected_wording() -> None:
     assert "expected-setup-refusal" in (record.summary or ""), record.summary
 
 
-def test_g2_table_wrapper_device_error_xfails() -> None:
+def test_fixround3_g02_table_wrapper_device_error_xfails() -> None:
     """G2/I13: a QC3b wrapper CKR_DEVICE_ERROR is a classified xfail (tuple member)."""
     fake = _CopyFake(create_script=[_OK, _DEVICE_ERROR])
     assert_xfails(_qc3b, "copy", "extractable_escalate", _rs(fake))
@@ -4178,7 +4178,7 @@ def test_g2_table_wrapper_device_error_xfails() -> None:
     assert "expected-setup-refusal" in (record.summary or ""), record.summary
 
 
-def test_g2_table_wrapper_nontuple_refusal_xfails() -> None:
+def test_fixround3_g02_table_wrapper_nontuple_refusal_xfails() -> None:
     """G2/I13: a non-tuple QC3b wrapper refusal is a classified generic xfail."""
     fake = _CopyFake(create_script=[_OK, _TOKEN_NOT_PRESENT])
     assert_xfails(_qc3b, "copy", "extractable_escalate", _rs(fake))
@@ -4187,7 +4187,7 @@ def test_g2_table_wrapper_nontuple_refusal_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_source_device_error_xfails() -> None:
+def test_fixround3_g02_qc3c_source_device_error_xfails() -> None:
     """G2/I13: a QC3c source CKR_DEVICE_ERROR is a classified xfail (never escape)."""
     fake = _CopyFake(create_script=[_DEVICE_ERROR])
     assert_xfails(_qc3c, _rs(fake))
@@ -4196,7 +4196,7 @@ def test_g2_qc3c_source_device_error_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_source_function_failed_xfails() -> None:
+def test_fixround3_g02_qc3c_source_function_failed_xfails() -> None:
     """G2/I13: a QC3c source CKR_FUNCTION_FAILED is a classified xfail (never escape)."""
     fake = _CopyFake(create_script=[_FUNCTION_FAILED])
     assert_xfails(_qc3c, _rs(fake))
@@ -4205,7 +4205,7 @@ def test_g2_qc3c_source_function_failed_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_wrapper_device_error_xfails() -> None:
+def test_fixround3_g02_qc3c_wrapper_device_error_xfails() -> None:
     """G2/I13: a QC3c wrapper CKR_DEVICE_ERROR is a classified xfail (never escape)."""
     fake = _CopyFake(
         copy_mode="apply", extractable_default=False, create_script=[_OK, _DEVICE_ERROR]
@@ -4216,7 +4216,7 @@ def test_g2_qc3c_wrapper_device_error_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_wrapper_function_failed_xfails() -> None:
+def test_fixround3_g02_qc3c_wrapper_function_failed_xfails() -> None:
     """G2/I13: a QC3c wrapper CKR_FUNCTION_FAILED is a classified xfail (never escape)."""
     fake = _CopyFake(
         copy_mode="apply", extractable_default=False, create_script=[_OK, _FUNCTION_FAILED]
@@ -4227,7 +4227,7 @@ def test_g2_qc3c_wrapper_function_failed_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_control_device_error_xfails() -> None:
+def test_fixround3_g02_qc3c_control_device_error_xfails() -> None:
     """G2/I13: a QC3c control CKR_DEVICE_ERROR is a classified xfail (never escape)."""
     fake = _CopyFake(
         copy_mode="apply", extractable_default=False, create_script=[_OK, _OK, _DEVICE_ERROR]
@@ -4238,7 +4238,7 @@ def test_g2_qc3c_control_device_error_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_qc3c_control_function_failed_xfails() -> None:
+def test_fixround3_g02_qc3c_control_function_failed_xfails() -> None:
     """G2/I13: a QC3c control CKR_FUNCTION_FAILED is a classified xfail (never escape)."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4251,7 +4251,7 @@ def test_g2_qc3c_control_function_failed_xfails() -> None:
     assert "clean unavailable setup" in (record.summary or ""), record.summary
 
 
-def test_g2_rsa_setup_device_error_xfails() -> None:
+def test_fixround3_g02_rsa_setup_device_error_xfails() -> None:
     """G2/I13 audit: a QC3 RSA-setup CKR_DEVICE_ERROR is a classified metadata xfail."""
     fake = _CopyFake(copy_mode="ignore", keypair_script=[_DEVICE_ERROR])
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4260,7 +4260,7 @@ def test_g2_rsa_setup_device_error_xfails() -> None:
     assert record.actual_ckr == "CKR_DEVICE_ERROR", record.actual_ckr
 
 
-def test_g2_rsa_setup_function_failed_xfails() -> None:
+def test_fixround3_g02_rsa_setup_function_failed_xfails() -> None:
     """G2/I13 audit: a QC3 RSA-setup CKR_FUNCTION_FAILED is a classified metadata xfail."""
     fake = _CopyFake(copy_mode="ignore", keypair_script=[_FUNCTION_FAILED])
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4269,7 +4269,7 @@ def test_g2_rsa_setup_function_failed_xfails() -> None:
     assert record.actual_ckr == "CKR_FUNCTION_FAILED", record.actual_ckr
 
 
-def test_g3a_fresh_control_init_refusal_voids() -> None:
+def test_fixround3_g03a_fresh_control_init_refusal_voids() -> None:
     """G3/I14(a): a refused fresh control Init voids with the RV preserved (terminal)."""
     fake = _CopyFake(copy_mode="ignore", sign_init_script=[None, _DEVICE_ERROR])
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4282,7 +4282,7 @@ def test_g3a_fresh_control_init_refusal_voids() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g3b_witness_use_refusal_voids() -> None:
+def test_fixround3_g03b_witness_use_refusal_voids() -> None:
     """G3/I14(b): a refused premise witness use voids with RV evidence (terminal)."""
     fake = _CopyFake(
         set_mode="ignore",
@@ -4302,7 +4302,7 @@ def test_g3b_witness_use_refusal_voids() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g3c_witness_match_premise_fails_with_setup_attribution() -> None:
+def test_fixround3_g03c_witness_match_premise_fails_with_setup_attribution() -> None:
     """G3/I14(c): a matching premise witness fails with setup attribution (terminal)."""
     witness = bytes(range(0x60, 0x70))
     assert witness != _ORIG_VALUE
@@ -4322,7 +4322,7 @@ def test_g3c_witness_match_premise_fails_with_setup_attribution() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g3d_post_sign_missing_pubkey_unproved() -> None:
+def test_fixround3_g03d_post_sign_missing_pubkey_unproved() -> None:
     """G3/I14(d): post-sign missing pubkey attributes unprove the bypass (terminal)."""
     fake = _CopyFake(copy_mode="apply", copy_hide={int(CKA_MODULUS), int(CKA_PUBLIC_EXPONENT)})
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4337,7 +4337,7 @@ def test_g3d_post_sign_missing_pubkey_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g3e_post_sign_malformed_pubkey_unproved() -> None:
+def test_fixround3_g03e_post_sign_malformed_pubkey_unproved() -> None:
     """G3/I14(e): post-sign malformed pubkey attributes unprove the bypass (terminal)."""
     fake = _CopyFake(copy_mode="apply", raw_readback={("copy", int(CKA_MODULUS)): b"short"})
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
@@ -4357,7 +4357,7 @@ def _round3_wrong_ecb() -> bytes:
     return _round3_flip_first(_round3_local_ecb(_ORIG_VALUE, _PROBE_PT))
 
 
-def test_g4a_widen_verify_cbc_dispatch_fails_wrong_result() -> None:
+def test_fixround3_g04a_widen_verify_cbc_dispatch_fails_wrong_result() -> None:
     """G4: CBC-dispatched-to-ECB output is wrong_result (must NOT claim bypass)."""
     fake = _CopyFake(copy_mode="apply", cbc_as_ecb_for={"copy"})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -4369,7 +4369,7 @@ def test_g4a_widen_verify_cbc_dispatch_fails_wrong_result() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4b_narrow_verify_cbc_dispatch_fails_wrong_result() -> None:
+def test_fixround3_g04b_narrow_verify_cbc_dispatch_fails_wrong_result() -> None:
     """G4: a dispatched CBC completion is wrong_result (never ignored-input)."""
     fake = _CopyFake(copy_mode="ignore", cbc_as_ecb_for={"copy"})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
@@ -4380,7 +4380,7 @@ def test_g4b_narrow_verify_cbc_dispatch_fails_wrong_result() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4c_narrow_premise_cbc_dispatch_fails_wrong_result() -> None:
+def test_fixround3_g04c_narrow_premise_cbc_dispatch_fails_wrong_result() -> None:
     """G4: a dispatched narrow-premise CBC control is wrong_result (never control)."""
     fake = _CopyFake(copy_mode="ignore", cbc_as_ecb_for={"create"})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
@@ -4391,7 +4391,7 @@ def test_g4c_narrow_premise_cbc_dispatch_fails_wrong_result() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4d_widen_premise_cbc_dispatch_fails_wrong_result() -> None:
+def test_fixround3_g04d_widen_premise_cbc_dispatch_fails_wrong_result() -> None:
     """G4: a dispatched widen-premise CBC completion is wrong_result (never void)."""
     fake = _CopyFake(copy_mode="ignore", ignore_allowed={"create"}, cbc_as_ecb_for={"create"})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -4402,7 +4402,7 @@ def test_g4d_widen_premise_cbc_dispatch_fails_wrong_result() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4e_widen_verify_ecb_sanity_mismatch_fails() -> None:
+def test_fixround3_g04e_widen_verify_ecb_sanity_mismatch_fails() -> None:
     """G4: a mismatching widen-verify ECB sanity output is crypto wrong_result."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _round3_wrong_ecb()})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -4412,7 +4412,7 @@ def test_g4e_widen_verify_ecb_sanity_mismatch_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4f_narrow_verify_ecb_sanity_mismatch_fails() -> None:
+def test_fixround3_g04f_narrow_verify_ecb_sanity_mismatch_fails() -> None:
     """G4: a mismatching narrow-verify ECB sanity output is crypto wrong_result."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _round3_wrong_ecb()})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_narrow", _rs(fake))
@@ -4422,7 +4422,7 @@ def test_g4f_narrow_verify_ecb_sanity_mismatch_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4g_widen_premise_ecb_mismatch_fails() -> None:
+def test_fixround3_g04g_widen_premise_ecb_mismatch_fails() -> None:
     """G4: a mismatching widen-premise ECB output is crypto wrong_result (never void)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _round3_wrong_ecb()})
     _run_must_fail(_qc3b, "copy", "allowed_mechanisms_widen", _rs(fake))
@@ -4433,7 +4433,7 @@ def test_g4g_widen_premise_ecb_mismatch_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4h_qc3a_baseline_mismatch_fails() -> None:
+def test_fixround3_g04h_qc3a_baseline_mismatch_fails() -> None:
     """G4: a QC3a baseline the oracle rejects is crypto wrong_result (void comparison)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _round3_wrong_ecb()})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4444,7 +4444,7 @@ def test_g4h_qc3a_baseline_mismatch_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g4i_qc3b_value_baseline_mismatch_fails() -> None:
+def test_fixround3_g04i_qc3b_value_baseline_mismatch_fails() -> None:
     """G4: a QC3b value baseline the oracle rejects is crypto wrong_result."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _round3_wrong_ecb()})
     _run_must_fail(_qc3b, "copy", "value", _rs(fake))
@@ -4471,7 +4471,7 @@ def _assert_malformed_ecb_fail() -> Any:
     return record
 
 
-def test_g5a_qc3a_baseline_empty_fails() -> None:
+def test_fixround3_g05a_qc3a_baseline_empty_fails() -> None:
     """G5/I5: a QC3a source encrypt returning empty output is wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _G5_EMPTY})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4479,7 +4479,7 @@ def test_g5a_qc3a_baseline_empty_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5b_qc3a_baseline_short_fails() -> None:
+def test_fixround3_g05b_qc3a_baseline_short_fails() -> None:
     """G5/I5: a QC3a source encrypt returning 8 bytes is wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _G5_SHORT})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4487,7 +4487,7 @@ def test_g5b_qc3a_baseline_short_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5c_qc3a_baseline_long_fails() -> None:
+def test_fixround3_g05c_qc3a_baseline_long_fails() -> None:
     """G5/I5: a QC3a source encrypt returning 32 bytes is wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("create", _ECB): _G5_LONG})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4495,7 +4495,7 @@ def test_g5c_qc3a_baseline_long_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5d_qc3a_copy_encrypt_empty_fails() -> None:
+def test_fixround3_g05d_qc3a_copy_encrypt_empty_fails() -> None:
     """G5/I5: round-1 repro -- copy encrypt OK + empty output FAILs wrong_result again."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _G5_EMPTY})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4504,7 +4504,7 @@ def test_g5d_qc3a_copy_encrypt_empty_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5e_qc3a_copy_encrypt_short_fails() -> None:
+def test_fixround3_g05e_qc3a_copy_encrypt_short_fails() -> None:
     """G5/I5: copy encrypt OK + 8-byte output is crypto wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _G5_SHORT})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4513,7 +4513,7 @@ def test_g5e_qc3a_copy_encrypt_short_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5f_qc3a_copy_encrypt_long_fails() -> None:
+def test_fixround3_g05f_qc3a_copy_encrypt_long_fails() -> None:
     """G5/I5: copy encrypt OK + 32-byte output is crypto wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _G5_LONG})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4522,7 +4522,7 @@ def test_g5f_qc3a_copy_encrypt_long_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5g_qc3a_copy_decrypt_empty_fails() -> None:
+def test_fixround3_g05g_qc3a_copy_decrypt_empty_fails() -> None:
     """G5/I5: copy decrypt OK + empty output is malformed wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", decrypt_output_for={("copy", _ECB): _G5_EMPTY})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4531,7 +4531,7 @@ def test_g5g_qc3a_copy_decrypt_empty_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5h_qc3a_copy_decrypt_short_fails() -> None:
+def test_fixround3_g05h_qc3a_copy_decrypt_short_fails() -> None:
     """G5/I5: copy decrypt OK + 8-byte output is malformed wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", decrypt_output_for={("copy", _ECB): _G5_SHORT})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4540,7 +4540,7 @@ def test_g5h_qc3a_copy_decrypt_short_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5i_qc3a_copy_decrypt_long_fails() -> None:
+def test_fixround3_g05i_qc3a_copy_decrypt_long_fails() -> None:
     """G5/I5: copy decrypt OK + 32-byte output is malformed wrong_result (never unproved)."""
     fake = _CopyFake(copy_mode="ignore", decrypt_output_for={("copy", _ECB): _G5_LONG})
     _run_must_fail(_qc3a_material, _rs(fake))
@@ -4549,7 +4549,7 @@ def test_g5i_qc3a_copy_decrypt_long_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5j_qc3b_copy_value_encrypt_empty_fails() -> None:
+def test_fixround3_g05j_qc3b_copy_value_encrypt_empty_fails() -> None:
     """G5/I5 (shared helper): the QC3b copy value leg reports the same crypto FAIL."""
     fake = _CopyFake(copy_mode="ignore", encrypt_output_for={("copy", _ECB): _G5_EMPTY})
     _run_must_fail(_qc3b, "copy", "value", _rs(fake))
@@ -4557,7 +4557,7 @@ def test_g5j_qc3b_copy_value_encrypt_empty_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_g5k_qc3b_set_value_decrypt_empty_fails() -> None:
+def test_fixround3_g05k_qc3b_set_value_decrypt_empty_fails() -> None:
     """G5/I5 (shared helper): the QC3b set value leg reports the same crypto FAIL."""
     fake = _CopyFake(set_mode="ignore", decrypt_output_for={("create", _ECB): _G5_EMPTY})
     _run_must_fail(_qc3b, "set", "value", _rs(fake))
@@ -4591,7 +4591,7 @@ def _assert_unusable_oracle_shape(record: Any, *, exponent_len: int) -> None:
     assert "unverifiable" in (record.summary or ""), record.summary
 
 
-def test_h1_premise_planted_exponent_redacted() -> None:
+def test_fixround4_h01_premise_planted_exponent_redacted() -> None:
     """H1/N1+N2: a planted-secret premise exponent leaks nowhere (lengths only)."""
     secret = _PLANTED_KEY
     secret_int = int.from_bytes(secret, "big")
@@ -4611,7 +4611,7 @@ def test_h1_premise_planted_exponent_redacted() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h1_premise_oversized_exponent_unproved() -> None:
+def test_fixround4_h01_premise_oversized_exponent_unproved() -> None:
     """H1/N1+N2: a 2048-byte premise exponent xfails unproved (must not crash)."""
     fake = _CopyFake(
         copy_mode="ignore",
@@ -4626,7 +4626,7 @@ def test_h1_premise_oversized_exponent_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h1_post_change_planted_exponent_redacted() -> None:
+def test_fixround4_h01_post_change_planted_exponent_redacted() -> None:
     """H1/N1+N2: a planted-secret post-change exponent leaks nowhere (lengths only)."""
     secret = _PLANTED_KEY
     secret_int = int.from_bytes(secret, "big")
@@ -4646,7 +4646,7 @@ def test_h1_post_change_planted_exponent_redacted() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h1_post_change_oversized_exponent_unproved() -> None:
+def test_fixround4_h01_post_change_oversized_exponent_unproved() -> None:
     """H1/N1+N2: a 2048-byte post-change exponent unproves (must not crash)."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4663,7 +4663,7 @@ def test_h1_post_change_oversized_exponent_unproved() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_premise_empty_output_fails() -> None:
+def test_fixround4_h02_premise_empty_output_fails() -> None:
     """H2/I5+G5: a SET-premise ECB use returning 0 bytes is crypto wrong_result."""
     fake = _CopyFake(
         set_mode="ignore",
@@ -4677,7 +4677,7 @@ def test_h2_premise_empty_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_premise_short_output_fails() -> None:
+def test_fixround4_h02_premise_short_output_fails() -> None:
     """H2/I5+G5: a SET-premise ECB use returning 8 bytes is crypto wrong_result."""
     fake = _CopyFake(
         set_mode="ignore",
@@ -4691,7 +4691,7 @@ def test_h2_premise_short_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_premise_long_output_fails() -> None:
+def test_fixround4_h02_premise_long_output_fails() -> None:
     """H2/I5+G5: a SET-premise ECB use returning 32 bytes is crypto wrong_result."""
     fake = _CopyFake(
         set_mode="ignore",
@@ -4705,7 +4705,7 @@ def test_h2_premise_long_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_post_change_empty_output_fails() -> None:
+def test_fixround4_h02_post_change_empty_output_fails() -> None:
     """H2/I5+G5: a post-change witness ECB use returning 0 bytes is wrong_result."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4718,7 +4718,7 @@ def test_h2_post_change_empty_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_post_change_short_output_fails() -> None:
+def test_fixround4_h02_post_change_short_output_fails() -> None:
     """H2/I5+G5: a post-change witness ECB use returning 8 bytes is wrong_result."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4731,7 +4731,7 @@ def test_h2_post_change_short_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_post_change_long_output_fails() -> None:
+def test_fixround4_h02_post_change_long_output_fails() -> None:
     """H2/I5+G5: a post-change witness ECB use returning 32 bytes is wrong_result."""
     fake = _CopyFake(
         copy_mode="apply",
@@ -4744,7 +4744,7 @@ def test_h2_post_change_long_output_fails() -> None:
     _assert_cleaned_up(fake)
 
 
-def test_h2_premise_24byte_witness_still_fails() -> None:
+def test_fixround4_h02_premise_24byte_witness_still_fails() -> None:
     """H2 guard: a 24-byte premise value reproducing ciphertext is still exposure."""
     fake = _CopyFake(
         set_mode="ignore",
