@@ -8,7 +8,7 @@ party-key setup head in the six two-party derive tests in
 
 Characterization record (frozen): occurrences at 2409, 2599, 2710, 2908, 3101, 3214;
 fp ``ffc94c4045aa9a36``; all IN-PLACE. The pins share the x942 pin driver
-(``tests/_m4_x942_pin_drive.py``) and pin per-occurrence gate/purpose/key
+(``tests/_x942_pin_drive.py``) and pin per-occurrence gate/purpose/key
 constants plus the setup-failure -> xfail routing the ``_x942_setup_or_xfail``
 wrapper provides.
 """
