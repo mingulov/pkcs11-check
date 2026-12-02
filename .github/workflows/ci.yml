@@ -147,6 +147,7 @@ jobs:
       - name: NSS smoke (known findings deselected)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
+          dpkg -l libnss3 | tail -n 1
           cat > /tmp/nss-smoke-disabled.txt <<'EOF'
           # NSS softoken known findings in the smoke subset (full-matrix
           # coverage tracks them there, not in this per-push gate):
@@ -155,6 +156,9 @@ jobs:
           src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_digest_buffer_too_small
           src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_encrypt_buffer_too_small
           src/pkcs11_check/testcases/test_buffers.py::TestOutputBufferEdgeCases::test_sign_final_buffer_too_small_then_correct
+          # ARM64-only SIGSEGV (C_SignInit RC2_MAC bare mechanism, no params):
+          # deterministic on aarch64, clean on x86_64. Upstream TBD.
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[RC2_MAC]
           EOF
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
