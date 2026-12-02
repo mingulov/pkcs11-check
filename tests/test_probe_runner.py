@@ -227,10 +227,6 @@ def test_run_probe_preserves_unflushed_output_before_abrupt_exit() -> None:
     assert result.stdout == "ABRUPT_MARKER\n"
 
 
-def _fake_completed(returncode: int) -> subprocess.CompletedProcess[str]:
-    return subprocess.CompletedProcess([], returncode, "", "")
-
-
 def _assert_probe_observation(result: ProbeResult, *, returncode: int, kind: str) -> None:
     observation = result.observation
     assert observation is not None
