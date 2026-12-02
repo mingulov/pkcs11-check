@@ -212,7 +212,7 @@ def test_m4_r09_preflight_stub(
 def test_m4_r09_argv_comparison_is_separator_native() -> None:
     """$T-entries expand to NATIVE form so Windows backslash argv matches.
 
-    Full-track F1: the old strip-prefix compare left ``$T\\dummy.so`` on
+    Regression: the old strip-prefix compare left ``$T\\dummy.so`` on
     Windows while the frozen table holds ``$T/dummy.so``, failing all
     eight pins. The expansion must match a simulated native pair exactly
     while leaving non-$T entries byte-identical.

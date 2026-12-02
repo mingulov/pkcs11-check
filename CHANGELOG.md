@@ -3,9 +3,11 @@
 ## [0.3.3] - 2026-12-02
 
 Internal restructuring release (not published): the test framework was
-reorganized for maintainability with no behavior change. The full
-comparison runs produce results identical to 0.3.2. Bug fixes and new
-checks land in the release that follows on top of this one.
+reorganized for maintainability with intended no behavior change.
+Every pre-existing test of the project's own suite keeps its 0.3.2
+verdict; no complete provider round was run (see Known limitations).
+Bug fixes
+and new checks land in the release that follows on top of this one.
 
 ### Changed
 
