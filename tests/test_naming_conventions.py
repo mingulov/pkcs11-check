@@ -15,6 +15,15 @@ alphabetically suffixed revival such as ``cx11`` or ``batch12`` must
 not slip through). Genuine domain terms are allowlisted with rationale
 on arrival, same precedent as the v3 prefix below.
 
+Threat model: the retired corpus is snake_case codes in any letter
+case, plus zero-padded F-codes and letter-tailed R44 helpers.
+camelCase revivals (``test_f7Probe``), lowercase run-ons
+(``test_f7probe``, uncoverable without breaking the F2M carve-out),
+and digit- or end-terminated ``_r44`` are out of model: camelCase
+functions already violate ruff N802, and the rest have no retired
+instance. Pre-existing odd shapes (``TestForwardTask<N>``) stay
+clean and are a local follow-up, not this guard's target.
+
 Each allowlist entry names a site the rename deliberately left behind;
 see the v0.3.4 rename report. Every other match fails.
 """
@@ -44,7 +53,8 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "R-round test infix stripped to the slug",
     ),
     # Bare F-code test prefix (test_f1_..test_f13_, underscore right
-    # after the digits). Namespaced test_fixround2_f01_ /
+    # after the digits). Zero padding accepted (test_f07_), matching
+    # the filename pattern. Namespaced test_fixround2_f01_ /
     # test_v022fix_f2_ / test_importaudit_f1_ are clean, and so is
     # domain language like test_f2m_curve_parameters (binary-field F2M).
     # Known gap, accepted: a future RSA-exponent test_f4_* matches this
@@ -52,7 +62,7 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # pattern. Allowlist it with rationale when that day comes (same
     # silence-beats-revival precedent as the v3 prefix below).
     (
-        re.compile(r"^test_f(1[0-3]|[1-9])_", re.IGNORECASE),
+        re.compile(r"^test_f0*(1[0-3]|[1-9])_", re.IGNORECASE),
         "F-code test prefix namespaced per file",
     ),
     # Bare G-code test prefix. Known gap, accepted: a future BLS test
@@ -61,13 +71,14 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^test_g\d", re.IGNORECASE), "G-code test prefix namespaced"),
     # Bare A-audit test prefix. No legit test_a<digit>_ shape exists.
     (re.compile(r"^test_a\d", re.IGNORECASE), "A-audit test prefix namespaced"),
-    # Bare F-code test class prefix (TestF2*, TestF12*). Namespaced
-    # TestV022Fix* / TestP11C0198_013* are clean, and so is TestF2m*
-    # (binary-field F2M, either case) via the m-lookahead. Lowercase
-    # tails such as TestF2foo still flag: only the F2m domain family
-    # is exempt, not every lowercase continuation.
+    # Bare F-code test class prefix (TestF2*, TestF12*), any case.
+    # Exactly the TestF2m* domain family (binary-field F2M, either
+    # case) is exempt; every other TestF<digit> spelling flags,
+    # including lowercase tails (TestF2foo) and other-digit m-tails
+    # (TestF3mOther). Namespaced TestV022Fix* / TestP11C0198_013*
+    # are clean.
     (
-        re.compile(r"^TestF\d(?![mM])"),
+        re.compile(r"^TestF(?!2m)\d", re.IGNORECASE),
         "F-code test class prefix namespaced",
     ),
     # F2 helper infix. The v022fix_f2_ and task22fix3_f2_ namespaces are
@@ -79,11 +90,13 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"(?<!v022fix)(?<!task22fix3)_f2_", re.IGNORECASE),
         "F2 helper infix moved to _probeid_",
     ),
-    # R44 helper infix, underscore or camel tail (_r44_g* -> _g*,
-    # _R44FlakyCloseFile -> _FlakyCloseFile). Other rounds' helpers
-    # were out of rename scope. Case is explicit ([rR], [A-Z]) rather
-    # than IGNORECASE so the camel-tail class keeps its meaning.
-    (re.compile(r"_[rR]44(_|[A-Z])"), "R44 helper infix stripped"),
+    # R44 helper infix: underscore or any letter tail (_r44_g* -> _g*,
+    # _R44FlakyCloseFile -> _FlakyCloseFile, lowercase-camel too).
+    # Other rounds' helpers were out of rename scope. Case is explicit
+    # ([rR], [A-Za-z]) rather than IGNORECASE so the tail classes keep
+    # their meaning. Digit- or end-terminated _r44 has no retired
+    # instance and is out of model.
+    (re.compile(r"_[rR]44(_|[A-Za-z])"), "R44 helper infix stripped"),
     # M4 rank infix in case tables.
     (
         re.compile(r"CASES_R\d", re.IGNORECASE),
@@ -107,6 +120,9 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Batch/task file-era codes. task\d+_ requires digits-before-underscore
     # so the mandated test_task22fix3_f1_ namespace stays clean (verified:
     # "task22f" has no underscore after the digits, both cases).
+    # Pre-existing TestForwardTask<N> classes stay clean under this
+    # anchor and are a local follow-up (ledger adjudication pending),
+    # not this guard's target.
     (re.compile(r"batch\d", re.IGNORECASE), "batch file-era code"),
     (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
 )
@@ -135,7 +151,8 @@ FILENAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"^test_r\d", re.IGNORECASE),
         "R-round file infix stripped",
     ),
-    (re.compile(r"_[rR]44(_|[A-Z])"), "R44 file infix stripped"),
+    # Letter tail like the ident pattern (digit/end out of model).
+    (re.compile(r"_[rR]44(_|[A-Za-z])"), "R44 file infix stripped"),
     (re.compile(r"batch\d", re.IGNORECASE), "batch file-era code"),
     (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
     (
@@ -332,13 +349,19 @@ _DEAD_IDENTS = (
     "test_r44_g1_probe",
     "test_f7_probe",
     "test_f12_probe",
+    "test_f07_probe",
+    "test_F07_probe",
     "test_g2_checks_cleanup",
     "test_a9_probe",
     "TestF2Foo",
     "TestF12Bar",
     "TestF2foo",
+    "Testf2foo",
+    "TestF3mOther",
     "helper_f2_probe",
     "_R44FlakyCloseFile",
+    "_r44flakyCloseFile",
+    "_R44flakyCloseFile",
     "_r44_flaky_close_open",
     "CASES_R7",
     "IDS_R8",
@@ -385,6 +408,7 @@ _DEAD_FILES = (
     "test_audit_f17_f20_goldens.py",
     "test_r19_probe.py",
     "test_r44_probe.py",
+    "test_r44flaky_pins.py",
     "test_import_skip_xfail_batch9.py",
     "test_task8_probe.py",
     "test_v3_probe.py",
