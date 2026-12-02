@@ -638,22 +638,6 @@ class _PolicyFake:
         self.created.append(handle)
         return handle
 
-    def _store_claimed(self, handle: int, attrs: dict[int, Any], *, role: str) -> None:
-        """File a test-scripted output handle as a live object (R3F2).
-
-        A scripted output claims the provider created this object, so
-        the fake files it and later destroys/reads behave. Never
-        overwrites an existing object (aliased halves share one;
-        planted collisions keep the plant) and never joins
-        ``created`` (only fake-minted handles are cleanup-asserted).
-        """
-        if handle in self.objects:
-            return
-        value = attrs.get(int(CKA_VALUE))
-        if isinstance(value, bytes):
-            _register_minted_blob(value)
-        self.objects[handle] = _StoredObject(attrs, role=role)
-
     def plant_litter(self, label: bytes, count: int) -> None:
         """Pre-existing objects carrying *label* (F12 inventory baseline)."""
         for _ in range(count):
