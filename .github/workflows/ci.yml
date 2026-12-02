@@ -175,7 +175,7 @@ jobs:
         if: failure()
         continue-on-error: true
         run: |
-          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\\.so$' | head -n 1)"
+          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
             --slot 1 \
