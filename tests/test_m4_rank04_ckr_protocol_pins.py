@@ -15,6 +15,7 @@ copies differ only in a docstring line and a loop-hoisting inside the
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -188,8 +189,14 @@ def test_m4_r04_engine_fail(
 @pytest.mark.parametrize("module", ["v30", "v32"])
 def test_m4_r04_engine_crash_after_prefix_fails(module: str) -> None:
     """A valid prefix followed by a signal death is a crash fail, kept loud."""
-    with pytest.raises(pytest.fail.Exception, match="crashed with signal 11"):
-        _call(module, _result("F.a", _MECH), phases=("F.a", "F.b"), rc=-11)
+    if sys.platform == "win32":
+        # No signal deaths on Windows: feed the native AV code and expect
+        # the native exception text (same crash-fail verdict path).
+        rc, match = 0xC0000005, "crashed with Windows exception EXCEPTION_ACCESS_VIOLATION"
+    else:
+        rc, match = -11, "crashed with signal 11"
+    with pytest.raises(pytest.fail.Exception, match=match):
+        _call(module, _result("F.a", _MECH), phases=("F.a", "F.b"), rc=rc)
 
 
 _XFAIL_CASES: tuple[tuple[str, str], ...] = (
