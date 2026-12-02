@@ -146,16 +146,6 @@ class EmitterFinding:
         return tuple(sorted({state.mechanism for state in self.states}))
 
     @property
-    def inherit_mechanisms(self) -> tuple[str, ...]:
-        """Sorted inheritance projection of the relational states."""
-        return tuple(sorted({state.inherit_mechanism for state in self.states}))
-
-    @property
-    def caller_coordinates(self) -> tuple[CallerCoordinate, ...]:
-        """Sorted immediate helper-call coordinates for this emitter."""
-        return tuple(sorted({state.caller for state in self.states}))
-
-    @property
     def status(self) -> str:
         """Return the status when uniform, otherwise fail closed as unresolved."""
         if self.uncertain:
