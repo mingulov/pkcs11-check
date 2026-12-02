@@ -82,10 +82,6 @@ def _operational_probe(*_args: Any, **_kwargs: Any) -> OperabilityResult:
     return OperabilityResult(Operability.OPERATIONAL, "stubbed operational probe")
 
 
-def _not_operational_probe(*_args: Any, **_kwargs: Any) -> OperabilityResult:
-    return OperabilityResult(Operability.NOT_OPERATIONAL, "stubbed dead probe")
-
-
 @pytest.mark.parametrize(
     "rv",
     [
