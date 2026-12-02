@@ -110,13 +110,6 @@ def _unknown_buckets(snap: dict[str, Any]) -> dict[str, Any]:
     return snap["by_module"][""]["buckets"]
 
 
-def _prop(report: Any) -> dict[str, Any] | None:
-    for name, value in report.user_properties:
-        if name == CALL_COUNTERS_PROPERTY:
-            return dict(value)
-    return None
-
-
 # --------------------------------------------------------------------------
 # Session record shape
 # --------------------------------------------------------------------------
