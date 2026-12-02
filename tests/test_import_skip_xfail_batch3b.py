@@ -357,7 +357,7 @@ def _kat_ec_entry() -> MechEntry:
     )
 
 
-def test_a9ec_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a9ec_helper_xfails_on_broad_ckr() -> None:
     """A9 EC: the EC KAT import helper xfails 'advertised but not operational'.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -373,7 +373,7 @@ def test_a9ec_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a9ec_helper_xfail_carries_probe_key() -> None:
+def test_importaudit_a9ec_helper_xfail_carries_probe_key() -> None:
     """A9 EC: the xfail wording is the shared {mech}:key-import probe key."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -383,7 +383,7 @@ def test_a9ec_helper_xfail_carries_probe_key() -> None:
         )
 
 
-def test_a9ec_helper_curve_unsupported_skips() -> None:
+def test_importaudit_a9ec_helper_curve_unsupported_skips() -> None:
     """A9 EC: a curve-absence CKR keeps the genuine-absence skip (split preserved)."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -396,7 +396,7 @@ def test_a9ec_helper_curve_unsupported_skips() -> None:
     )
 
 
-def test_a9ec_helper_domain_params_skips() -> None:
+def test_importaudit_a9ec_helper_domain_params_skips() -> None:
     """A9 EC: CKR_DOMAIN_PARAMS_INVALID also keeps the genuine-absence skip."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -409,7 +409,7 @@ def test_a9ec_helper_domain_params_skips() -> None:
     )
 
 
-def test_a9ec_helper_propagates_non_ckr() -> None:
+def test_importaudit_a9ec_helper_propagates_non_ckr() -> None:
     """A9 EC negative pin: a non-CKR AssertionError must not be xfailed or skipped."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -417,7 +417,7 @@ def test_a9ec_helper_propagates_non_ckr() -> None:
         tms._xfail_ec_kat_import_not_operational(_NON_CKR, _kat_ec_entry(), "EC private key")
 
 
-def test_a9ec_helper_removed_old_skip_helper() -> None:
+def test_importaudit_a9ec_helper_removed_old_skip_helper() -> None:
     """A9 EC: the old skip-only helper was removed (no remaining users after the split)."""
     from pkcs11_check.testcases import test_mech_sign as tms
 

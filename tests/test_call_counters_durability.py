@@ -34824,7 +34824,7 @@ def test_winner_path_marks_competing_candidates(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
+def test_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
     """#88R44-G1G2 (G1): a checkpoint the route never publishes proves nothing.
 
     2-return checkpoint (+B/0 receipt) + matching 2-return orphan vs a
@@ -34890,7 +34890,7 @@ def test_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
 @pytest.mark.parametrize("receipts", ["B1", "C1"])
-def test_g2_unwitnessed_claim_or_fold_holds(tmp_path: Path, route: str, receipts: str) -> None:
+def test_unwitnessed_claim_or_fold_holds(tmp_path: Path, route: str, receipts: str) -> None:
     """#88R44-G1G2 (G2): aggregate cover without version proof holds.
 
     Empty checkpoint + 3-return (B, 1) orphan + 3-return session, no

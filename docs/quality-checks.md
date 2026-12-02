@@ -24,6 +24,9 @@ parents grouping their lettered children.
   `tests/test_protected_component_contract.py`.
 - **QC1b** (`#54.2`): find-by-sealed-component probes. Production:
   `testcases/test_sensitivity.py`.
+- **QC1d** (under `#54.1`): alternate-material second key imported for
+  the differential read matrix (`p11chk-qc1d-*` labels). Production:
+  `testcases/test_sensitivity.py`.
 
 ## QC2 - KDF protection inheritance ([#52](https://github.com/mingulov/pkcs11-check/issues/52), normative part of [#54](https://github.com/mingulov/pkcs11-check/issues/54) `.3`)
 
@@ -101,28 +104,28 @@ parents grouping their lettered children.
 - **QC6b** (`#58.3`): DH public-value empty/restated compare;
   `C_CopyObject` compares against read-back values, never stored
   encodings. Production: `testcases/test_dh_key_agreement.py`.
-- **QC6c** (`#58`, no finer sub-item cited in-tree): search-lifecycle
-  oracles - stale handles after close, active-search invalidation
-  across `C_CloseSession`/`C_CloseAllSessions`, handle-reuse temporal
+- **QC6c** (`#58.4`): search-lifecycle oracles - stale handles
+  after close, active-search invalidation across
+  `C_CloseSession`/`C_CloseAllSessions`, handle-reuse temporal
   identity. Production: `testcases/test_session_edge_cases.py`.
   Contracts: `tests/test_search_lifecycle_contract.py`.
 
 ## QC7 - attribute truthfulness ([#59](https://github.com/mingulov/pkcs11-check/issues/59))
 
 - **QC7**: family.
-- **QC7a** (`#59`, sub-items `.1/.2/.3/.5` shared with QC7b/QC7d):
-  attribute value encodings. Contracts:
+- **QC7a** (`#59.1`): attribute value encodings (DER containers
+  vs raw values). Contracts:
   `tests/test_attribute_encoding_contract.py`.
-- **QC7b** (`#59`, shared sub-items): modulus bits. Contracts:
+- **QC7b** (`#59.2/.3`): modulus bits (missing reports, accepted
+  caller-supplied values). Contracts:
   `tests/test_attribute_encoding_contract.py`.
-- **QC7c** (`#59.4`): `CKA_UNIQUE_ID` per §4.4.1 - generated at
-  creation, unique among simultaneously visible objects, fresh on
-  copy, template-specified reads fail `CKR_ATTRIBUTE_READ_ONLY`.
-  Skips below cryptokiVersion 3.0. Production:
-  `testcases/test_object_identity.py`. Contracts:
+- **QC7c** (`#59.4`): caller-supplied `CKA_UNIQUE_ID` is forbidden -
+  rejected on `C_CreateObject`; reads fail
+  `CKR_ATTRIBUTE_READ_ONLY`. Skips below cryptokiVersion 3.0.
+  Production: `testcases/test_object_identity.py`. Contracts:
   `tests/test_object_identity_contract.py`.
-- **QC7d** (`#59`, shared sub-items): omitted-flag defaults plus the
-  raw `CK_BBOOL` reader. Contracts:
+- **QC7d** (`#59.5`): omitted-flag defaults plus the raw `CK_BBOOL`
+  reader. Contracts:
   `tests/test_attribute_encoding_contract.py`.
 
 ## QC8 - wrap/KEM handles and derived formats ([#61](https://github.com/mingulov/pkcs11-check/issues/61))
