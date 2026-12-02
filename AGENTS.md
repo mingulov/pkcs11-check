@@ -128,6 +128,8 @@ A module that terminates the calling process (a C `exit()` from inside a PKCS#11
 - Use `pytest.xfail()` for known module bugs with an explanatory message - but see the Test-outcome classification model above: crypto-correctness and self-contradiction (policy/lifecycle/metadata) classes `fail`, they are NOT `xfail`ed
 - NSS uses slot 1 (Certificate DB), not slot 0. Pass `--slot=1`
 
+### Naming - no internal planning/review codes in identifiers
+- Test filenames, class names, function names, and module constants use domain terms (mechanism, operation, attribute, verdict) plus stable public references (the `QC#` families in [docs/quality-checks.md](docs/quality-checks.md), public issue keys like `P11C-0198-013`). Internal planning/review codes — round numbers (`r44`), finding batches (`m4`, `f7`, `f11`), fix-round letters (`f1`, `g2`), batch/task numbers, one-off reviewer tags — are forbidden there; new names must resolve in-repo (a reader greps the name and lands on its definition or its public reference, never on a dead plan). Historical codes already embedded in comments, docstrings, and finding-key tags stay untouched. Enforced by `tests/test_naming_conventions.py`.
 ### Conventions
 - Type annotations on all public functions (mypy strict)
 - `ruff` for formatting and linting - no other formatters
