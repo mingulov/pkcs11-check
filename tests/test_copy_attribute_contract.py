@@ -2481,25 +2481,6 @@ def test_qc3b_narrow_copy_undefined_post_refusal_fails() -> None:
 _PROBE_PT = b"qc3probe-block16"
 
 
-def _wrap_pair(
-    fake: _CopyFake, *, target_value: bytes = _ORIG_VALUE, target_extractable: bool = True
-) -> tuple[Any, int, int]:
-    """Create (rs, wrapper, target) handles on the fake for wrap-chain contracts."""
-    rs = _rs(fake)
-    # F5: validation wrappers carry both WRAP and UNWRAP (operable chain).
-    wrapper = gen_aes_key(
-        rs.raw, rs.sh, 128, attrs={CKA_WRAP: True, CKA_UNWRAP: True, CKA_EXTRACTABLE: True}
-    )
-    target = import_secret_key(
-        rs.raw,
-        rs.sh,
-        CKK_AES,
-        target_value,
-        attrs={CKA_EXTRACTABLE: target_extractable, CKA_ENCRYPT: True, CKA_DECRYPT: True},
-    )
-    return rs, wrapper, target
-
-
 def test_qc3b_sensitive_set_exposed_setup_fails_with_setup_attribution() -> None:
     """I7: a pre-exposed sensitive source fails at the premise (change never attempted)."""
     fake = _CopyFake(set_mode="ignore", raw_readback={("create", int(CKA_VALUE)): _ORIG_VALUE})
