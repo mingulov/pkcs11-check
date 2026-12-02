@@ -16,7 +16,7 @@ The call-counter durability meta-tests are grouped by theme, one file per theme,
 - `test_call_counters_durability_sweep_identity.py` - `TestSweepAndFence` spawn records, identity, incarnation
 - `test_call_counters_durability_sweep_faults.py` - `TestSweepAndFence` fault tolerance + malformed-input refusal
 - `test_call_counters_durability_sweep_holds.py` - `TestSweepAndFence` marker holds + loss binders + cross routes
-- `tests/_durability_fakes.py` - shared fakes, builders, fixtures, and constants for the family, plus `patch_durability_object` (the only sanctioned way to patch durability in tests) and the shared facade/leaf discovery
+- `tests/_durability_fakes.py` - shared fakes, builders, fixtures, and constants for the family, plus the `patch_durability` pair (monkeypatch form + context-manager twin `patch_durability_object`; the only sanctioned ways to patch durability in tests) and the shared facade/leaf discovery
 
 ### Shared test helpers
 
@@ -47,7 +47,7 @@ Helpers used from more than one test file live in private modules next to their 
 - `core/_durability_proc.py` - durability process leaf: birth tokens, pid liveness and death proofs, incarnation-verified termination, spawn-filename validation. Imports the IO leaf plus schema; never the facade.
 - `core/_durability_staging.py` - durability barrier leaf: seal/unseal, barrier locks, staging snapshots, attestations, heal ledgers. Imports the IO and process leaves plus the shared schema, report-log, and file-lock helpers; never the facade. Sole owner of its barrier/snapshot globals (never re-exported).
 - `core/_durability_wal.py` - durability journal leaf: WAL segment read/merge/fold, checkpoint recording, sidecar census. Imports the IO and barrier leaves plus schema; never the facade.
-- Durability patching in tests goes only through `patch_durability_object` (`tests/_durability_fakes.py`, with the shared facade/leaf discovery), enforced by `tests/test_durability_facade_guard.py`.
+- Durability patching in tests goes only through the `patch_durability` pair (`tests/_durability_fakes.py`: monkeypatch form and `mock.patch.object`-twin sharing the facade/leaf discovery), enforced by `tests/test_durability_facade_guard.py`.
 - `config.py` - four-layer config: CLI > env > TOML > defaults (some keys CLI-only, a few dead - see `configuration.md`)
 - `plugin.py` - pytest11 entry point, registers markers, fixtures, collection hooks
 - `fixtures.py` - p11_raw_session / p11_session (function-scoped, fresh session per test), p11_module_session (module-scoped, self-healing for fast verification tests), p11_module, p11_config, p11_interface_version
