@@ -13,7 +13,7 @@ sub-items (`#52.6`) are checklist items inside those issues, cited exactly
 as written in the headers. Bare codes (`QC3`, `QC6`, ...) are family
 parents grouping their lettered children.
 
-## QC1 — sealed material reads ([#54](https://github.com/mingulov/pkcs11-check/issues/54))
+## QC1 - sealed material reads ([#54](https://github.com/mingulov/pkcs11-check/issues/54))
 
 - **QC1** (`#54.1`): protected-component read matrix. Every sealed member
   is unavailable via `C_GetAttributeValue` (`CK_UNAVAILABLE_INFORMATION`,
@@ -25,7 +25,7 @@ parents grouping their lettered children.
 - **QC1b** (`#54.2`): find-by-sealed-component probes. Production:
   `testcases/test_sensitivity.py`.
 
-## QC2 — KDF protection inheritance ([#52](https://github.com/mingulov/pkcs11-check/issues/52), normative part of [#54](https://github.com/mingulov/pkcs11-check/issues/54) `.3`)
+## QC2 - KDF protection inheritance ([#52](https://github.com/mingulov/pkcs11-check/issues/52), normative part of [#54](https://github.com/mingulov/pkcs11-check/issues/54) `.3`)
 
 - **QC2** (`#52.2`): §6.43 byte-operation inheritance. Downgrade
   requests refuse with `CKR_TEMPLATE_INCONSISTENT` and create no object;
@@ -34,7 +34,7 @@ parents grouping their lettered children.
   Production: `testcases/test_misc_kdf.py`. Contracts:
   `tests/test_byte_kdf_protection_contract.py`.
 
-## QC3 — copy/set mutability ([#55](https://github.com/mingulov/pkcs11-check/issues/55))
+## QC3 - copy/set mutability ([#55](https://github.com/mingulov/pkcs11-check/issues/55))
 
 - **QC3**: family. Per-attribute table (forbidden / tightening-only /
   allowed, each with a normative citation) in
@@ -54,10 +54,10 @@ parents grouping their lettered children.
   source requires the copy to preserve non-extractability, with a
   passing extractable wrap control in the same run. Production:
   `testcases/security/test_tookan.py`.
-- **QC3-local**: NOT a family — file-local RSA setup helpers inside
+- **QC3-local**: NOT a family - file-local RSA setup helpers inside
   `testcases/security/test_api_security.py` used by the QC3 legs.
 
-## QC4 — policy effect and malformed objects ([#56](https://github.com/mingulov/pkcs11-check/issues/56))
+## QC4 - policy effect and malformed objects ([#56](https://github.com/mingulov/pkcs11-check/issues/56))
 
 - **QC4**: family. Tables and shared legs in
   `testcases/ckr/_object_policy.py`. Contracts:
@@ -76,7 +76,7 @@ parents grouping their lettered children.
   keys run the RSA-sign path with independent local verification.
   Production: `ckr/test_ckr_wrong_key_type_hardening.py`.
 
-## QC5 — signature width and subgroup order ([#57](https://github.com/mingulov/pkcs11-check/issues/57))
+## QC5 - signature width and subgroup order ([#57](https://github.com/mingulov/pkcs11-check/issues/57))
 
 - **QC5**: family (Task 14 legs W1/W2/W3). Contracts:
   `tests/test_signature_width_contract.py`.
@@ -90,7 +90,7 @@ parents grouping their lettered children.
   independent ECDSA verification. Production legs also in
   `testcases/test_ec_curves.py`.
 
-## QC6 — search and compare truthfulness ([#58](https://github.com/mingulov/pkcs11-check/issues/58))
+## QC6 - search and compare truthfulness ([#58](https://github.com/mingulov/pkcs11-check/issues/58))
 
 - **QC6**: family.
 - **QC6a** (`#58.1/.2`): exact public-value search. One paging
@@ -102,12 +102,12 @@ parents grouping their lettered children.
   `C_CopyObject` compares against read-back values, never stored
   encodings. Production: `testcases/test_dh_key_agreement.py`.
 - **QC6c** (`#58`, no finer sub-item cited in-tree): search-lifecycle
-  oracles — stale handles after close, active-search invalidation
+  oracles - stale handles after close, active-search invalidation
   across `C_CloseSession`/`C_CloseAllSessions`, handle-reuse temporal
   identity. Production: `testcases/test_session_edge_cases.py`.
   Contracts: `tests/test_search_lifecycle_contract.py`.
 
-## QC7 — attribute truthfulness ([#59](https://github.com/mingulov/pkcs11-check/issues/59))
+## QC7 - attribute truthfulness ([#59](https://github.com/mingulov/pkcs11-check/issues/59))
 
 - **QC7**: family.
 - **QC7a** (`#59`, sub-items `.1/.2/.3/.5` shared with QC7b/QC7d):
@@ -115,7 +115,7 @@ parents grouping their lettered children.
   `tests/test_attribute_encoding_contract.py`.
 - **QC7b** (`#59`, shared sub-items): modulus bits. Contracts:
   `tests/test_attribute_encoding_contract.py`.
-- **QC7c** (`#59.4`): `CKA_UNIQUE_ID` per §4.4.1 — generated at
+- **QC7c** (`#59.4`): `CKA_UNIQUE_ID` per §4.4.1 - generated at
   creation, unique among simultaneously visible objects, fresh on
   copy, template-specified reads fail `CKR_ATTRIBUTE_READ_ONLY`.
   Skips below cryptokiVersion 3.0. Production:
@@ -125,7 +125,7 @@ parents grouping their lettered children.
   raw `CK_BBOOL` reader. Contracts:
   `tests/test_attribute_encoding_contract.py`.
 
-## QC8 — wrap/KEM handles and derived formats ([#61](https://github.com/mingulov/pkcs11-check/issues/61))
+## QC8 - wrap/KEM handles and derived formats ([#61](https://github.com/mingulov/pkcs11-check/issues/61))
 
 - **QC8a** (`#61.1`): wrap/KEM handle roles. Contracts:
   `tests/test_wrap_kem_handle_contract.py`.
@@ -134,7 +134,7 @@ parents grouping their lettered children.
 - **QC8c** (`#61.3`): DES-family parity on byte/digest derives.
   Contracts: `tests/test_derived_key_format_contract.py`.
 
-## QC9 — agreement peers and logout ([#52](https://github.com/mingulov/pkcs11-check/issues/52))
+## QC9 - agreement peers and logout ([#52](https://github.com/mingulov/pkcs11-check/issues/52))
 
 - **QC9**: family.
 - **QC9a** (`#52.1`): DH peer encoding matrix (ordinary /
@@ -142,14 +142,14 @@ parents grouping their lettered children.
   `pow()` oracle) plus the malformed slice. Production:
   `testcases/test_dh_key_agreement.py` (`TestDHPeerEncoding`).
   Contracts: `tests/test_dh_peer_encoding_contract.py`.
-- **QC9b** (`#52.3`): logout object lifetime — surviving explicitly
+- **QC9b** (`#52.3`): logout object lifetime - surviving explicitly
   private session objects FAIL; public-session objects remain,
   private-token objects persist and are reacquirable; logout on one
   token leaves another token's login usable. Production:
   `testcases/test_session_state_machine.py`. Contracts:
   `tests/test_logout_object_lifetime_contract.py`.
 
-## QC10 — auth-scoped creation ([#52](https://github.com/mingulov/pkcs11-check/issues/52))
+## QC10 - auth-scoped creation ([#52](https://github.com/mingulov/pkcs11-check/issues/52))
 
 - **QC10**: family.
 - **QC10a** (`#52.4`): SO private-creation negatives (Create/Copy/
@@ -161,12 +161,12 @@ parents grouping their lettered children.
   Contracts: `tests/test_so_private_creation_contract.py`,
   `tests/test_unwrap_setup_pins.py`.
 - **QC10b** (`#52.5`): context-auth (always-authenticate) grant
-  transitions — terminal consumption succeeds, stale/cross-session/
+  transitions - terminal consumption succeeds, stale/cross-session/
   second-use grants reject, length queries and multipart Update
   preserve. Production: `testcases/test_always_authenticate.py`.
   Contracts: `tests/test_context_auth_transition_contract.py`.
 
-## QC11 — sacrificial-token administration ([#52](https://github.com/mingulov/pkcs11-check/issues/52) `.6`–`.8`)
+## QC11 - sacrificial-token administration ([#52](https://github.com/mingulov/pkcs11-check/issues/52) `.6`-`.8`)
 
 - **QC11**: family. Destructive administration runs ONLY on
   sacrificial tokens behind an explicit capability plus the
@@ -185,7 +185,7 @@ parents grouping their lettered children.
   (fresh InitToken destroys exactly the resettable data). Production:
   `testcases/test_so_pin.py`, `ckr/test_ckr_destructive.py`.
 
-## QC12 — recovery composition ([#54](https://github.com/mingulov/pkcs11-check/issues/54))
+## QC12 - recovery composition ([#54](https://github.com/mingulov/pkcs11-check/issues/54))
 
 - **QC12b** (`#54.3`, the recovery half; Task 23): composed 1-byte
   recovery must fail or be refused. Production:
