@@ -166,10 +166,6 @@ class TestPluginRegistersKeyInjectOption:
         """
         registered: list[str] = []
 
-        class FakeOption:
-            def __init__(self, *option_strings: str, **_kw: object) -> None:
-                registered.extend(option_strings)
-
         class FakeGroup:
             def addoption(self, *option_strings: str, **kw: object) -> None:
                 registered.extend(option_strings)
