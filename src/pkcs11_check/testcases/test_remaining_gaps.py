@@ -383,37 +383,6 @@ def _parse_gap_ckr_marker(
     )
 
 
-def _probe_ckr(
-    stdout: str,
-    prefix: str,
-    *,
-    context: str,
-) -> int:
-    """Parse one dual-function CKR marker, treating a missing line as incomplete."""
-    marker = f"{prefix}:"
-    lines = [line for line in stdout.splitlines() if line.startswith(marker)]
-    if not lines:
-        fail_as(
-            "probe_incomplete",
-            label=context,
-            summary=f"{context}: missing {prefix} result",
-            detail={"probe_incomplete": True, "protocol": "missing_result"},
-        )
-    line = lines[0]
-    raw_rv = line.removeprefix(marker).strip()
-    try:
-        rv = int(raw_rv, 0)
-    except ValueError:
-        fail_as(
-            "harness_error",
-            label=context,
-            summary=f"{context}: malformed {prefix} CKR {raw_rv!r}",
-            detail={"probe_incomplete": True, "protocol": "malformed_result"},
-        )
-    _validate_defined_ckr(rv, context)
-    return rv
-
-
 def _classify_dual_ckr(
     rv: int,
     *,

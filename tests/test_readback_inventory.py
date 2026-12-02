@@ -1891,8 +1891,8 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2469, characterization.total),
-        ("candidate_total", 1947, characterization.candidate_total),
+        ("total", 2467, characterization.total),
+        ("candidate_total", 1945, characterization.candidate_total),
         ("file_total", 261, characterization.file_total),
         (
             "statuses",
@@ -1901,18 +1901,18 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 58),
                 ("non_readback", 522),
                 ("safe_mechanism_free_readback", 305),
-                ("unresolved", 800),
+                ("unresolved", 798),
             ),
             characterization.statuses,
         ),
         (
             "digest",
-            "97b79808182feee1591e508cf608fb2f159a2104e7a59c1b22855b731277310f",
+            "e41c626bcbb6ea7997dd79f9bfed455721db9fe40b87c048229a52601e775056",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "a8d7987b398e826c0cfff54416748d1d6068862167e577f621ea1080e443bef1",
+            "af01b2183a73d62c8f93f2d902693947e371df5154fa6230ab8ba741e39d4044",
             characterization.candidate_digest,
         ),
         (
@@ -1922,7 +1922,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 326),
                 ("non_readback", 1680),
                 ("safe_mechanism_free_readback", 3320),
-                ("unresolved", 2952),
+                ("unresolved", 2949),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,
@@ -1937,7 +1937,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("assert_correct", 283),
                 ("classify", 600),
-                ("fail_as", 490),
+                ("fail_as", 488),
                 ("record_as", 484),
                 ("xfail_as", 398),
             ),
