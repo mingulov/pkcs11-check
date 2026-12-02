@@ -33,8 +33,8 @@ import pytest
 from tests import test_call_counters_durability as mod
 
 NAMES = [
-    "test_r44_ar53_prefix_hit_redirect_never_names_substitute",
-    "test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute",
+    "test_prefix_hit_redirect_never_names_substitute",
+    "test_prefix_hit_quarantined_redirect_never_names_substitute",
 ]
 
 HIT = {

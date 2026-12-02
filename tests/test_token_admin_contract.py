@@ -4838,7 +4838,7 @@ def _r19_ph2_snapshot(role: str, snapshot_rv: int, correct_rv: int) -> token_adm
     )
 
 
-def test_r19_01_so_burn_provisions_user_for_other_role_check(capsys: Any) -> None:
+def test_so_burn_provisions_user_for_other_role_check(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     out = _run_probe("qc11a_burn", fake, _burn_extra("so", 2, then_other_role_correct=True), capsys)
     trace = token_admin.parse_admin_trace(out)
@@ -4847,7 +4847,7 @@ def test_r19_01_so_burn_provisions_user_for_other_role_check(capsys: Any) -> Non
     assert ("login:user:correct", _OK) in [(s.name, s.rv) for s in trace.steps]
 
 
-def test_r19_01_so_independence_genuine_measurement(capsys: Any) -> None:
+def test_so_independence_genuine_measurement(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     out = _run_probe("qc11a_burn", fake, _burn_extra("so", 2, then_other_role_correct=True), capsys)
     trace = token_admin.parse_admin_trace(out)
@@ -4858,7 +4858,7 @@ def test_r19_01_so_independence_genuine_measurement(capsys: Any) -> None:
     assert classification.get_records() == []
 
 
-def test_r19_01_so_burn_init_pin_refusal_is_explicit_skip(capsys: Any) -> None:
+def test_so_burn_init_pin_refusal_is_explicit_skip(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_pin_always = _GENERAL_ERROR
     out = _run_probe("qc11a_burn", fake, _burn_extra("so", 2, then_other_role_correct=True), capsys)
@@ -4872,7 +4872,7 @@ def test_r19_01_so_burn_init_pin_refusal_is_explicit_skip(capsys: Any) -> None:
 
 
 @pytest.mark.parametrize("role", _LOGIN_ROLES)
-def test_r19_02_persistence_phase1_acceptance_preempts_phase2_skip(role: str) -> None:
+def test_persistence_phase1_acceptance_preempts_phase2_skip(role: str) -> None:
     first = _lockout_trace(role, [_GENERAL_ERROR, _OK], correct_rv=None, final_rank=1)
     launch = _FakeLaunch(
         [
@@ -4893,7 +4893,7 @@ def test_r19_02_persistence_phase1_acceptance_preempts_phase2_skip(role: str) ->
 
 
 @pytest.mark.parametrize("role", _LOGIN_ROLES)
-def test_r19_02_persistence_phase1_undefined_preempts_phase2_skip(role: str) -> None:
+def test_persistence_phase1_undefined_preempts_phase2_skip(role: str) -> None:
     first = _lockout_trace(role, [_GENERAL_ERROR, _UNDEFINED_RV], correct_rv=None, final_rank=1)
     launch = _FakeLaunch(
         [
@@ -4913,7 +4913,7 @@ def test_r19_02_persistence_phase1_undefined_preempts_phase2_skip(role: str) -> 
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
 
-def test_r19_02_journey_phase1_fail_preempts_phase2_skip() -> None:
+def test_journey_phase1_fail_preempts_phase2_skip() -> None:
     phase1 = _reached_trace(old_rejected=_OK)
     phase2 = _verify_trace([("setup:open", _GENERAL_ERROR)])
     launch = _FakeLaunch(
@@ -4930,7 +4930,7 @@ def test_r19_02_journey_phase1_fail_preempts_phase2_skip() -> None:
     assert "old PIN" in rec.summary
 
 
-def test_r19_02_reset_phase1_fail_preempts_phase2_skip() -> None:
+def test_reset_phase1_fail_preempts_phase2_skip() -> None:
     phase1 = _reached_trace(old_rejected=_OK)
     phase2 = _reset_trace([("reset_init_token", _OK), ("setup:open", _GENERAL_ERROR)])
     launch = _FakeLaunch(
@@ -4947,7 +4947,7 @@ def test_r19_02_reset_phase1_fail_preempts_phase2_skip() -> None:
     assert "old PIN" in rec.summary
 
 
-def test_r19_02_persistence_phase1_xfail_still_skips_on_phase2_setup_refusal() -> None:
+def test_persistence_phase1_xfail_still_skips_on_phase2_setup_refusal() -> None:
     first = _lockout_trace("user", [_GENERAL_ERROR], correct_rv=None, final_rank=1)
     launch = _FakeLaunch(
         [
@@ -4966,7 +4966,7 @@ def test_r19_02_persistence_phase1_xfail_still_skips_on_phase2_setup_refusal() -
     assert classification.get_records() == []
 
 
-def test_r19_02_journey_reached_clean_still_skips_on_phase2_setup_refusal() -> None:
+def test_journey_reached_clean_still_skips_on_phase2_setup_refusal() -> None:
     phase2 = _verify_trace([("setup:open", _GENERAL_ERROR)])
     launch = _FakeLaunch(
         [
@@ -4984,7 +4984,7 @@ def test_r19_02_journey_reached_clean_still_skips_on_phase2_setup_refusal() -> N
     assert classification.get_records() == []
 
 
-def test_r19_02_reset_reached_clean_still_skips_on_phase2_setup_refusal() -> None:
+def test_reset_reached_clean_still_skips_on_phase2_setup_refusal() -> None:
     phase2 = _reset_trace([("reset_init_token", _OK), ("setup:open", _GENERAL_ERROR)])
     launch = _FakeLaunch(
         [
@@ -5002,7 +5002,7 @@ def test_r19_02_reset_reached_clean_still_skips_on_phase2_setup_refusal() -> Non
     assert classification.get_records() == []
 
 
-def test_r19_03_burn_init_token_undefined_fails(capsys: Any) -> None:
+def test_burn_init_token_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5013,7 +5013,7 @@ def test_r19_03_burn_init_token_undefined_fails(capsys: Any) -> None:
 
 
 @pytest.mark.parametrize("op", ("init_pin", "set_pin"))
-def test_r19_03_pin_lengths_init_token_undefined_fails(op: str, capsys: Any) -> None:
+def test_pin_lengths_init_token_undefined_fails(op: str, capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _UNDEFINED_RV
     out = _run_probe("qc11b_pin_lengths", fake, {"op": op}, capsys)
@@ -5023,7 +5023,7 @@ def test_r19_03_pin_lengths_init_token_undefined_fails(op: str, capsys: Any) -> 
     assert "undefined" in rec.summary.lower()
 
 
-def test_r19_03_setup_init_pin_undefined_fails(capsys: Any) -> None:
+def test_setup_init_pin_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_pin_always = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5032,7 +5032,7 @@ def test_r19_03_setup_init_pin_undefined_fails(capsys: Any) -> None:
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
 
-def test_r19_03_setup_open_undefined_fails(capsys: Any) -> None:
+def test_setup_open_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.open_script = [_UNDEFINED_RV]
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5041,7 +5041,7 @@ def test_r19_03_setup_open_undefined_fails(capsys: Any) -> None:
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
 
-def test_r19_03_tokeninfo_undefined_fails(capsys: Any) -> None:
+def test_tokeninfo_undefined_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5050,7 +5050,7 @@ def test_r19_03_tokeninfo_undefined_fails(capsys: Any) -> None:
     assert rec.actual_ckr == ckr_name(_UNDEFINED_RV)
 
 
-def test_r19_03_vendor_init_token_refusal_still_skips(capsys: Any) -> None:
+def test_vendor_init_token_refusal_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.init_token_always = _VENDOR_RV
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5059,7 +5059,7 @@ def test_r19_03_vendor_init_token_refusal_still_skips(capsys: Any) -> None:
     assert classification.get_records() == []
 
 
-def test_r19_04_read_preserves_undefined_snapshot_rv(capsys: Any) -> None:
+def test_read_preserves_undefined_snapshot_rv(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11a_read", fake, {"role": "user"}, capsys)
@@ -5069,7 +5069,7 @@ def test_r19_04_read_preserves_undefined_snapshot_rv(capsys: Any) -> None:
     assert ("snapshot:final", _UNDEFINED_RV) in [(s.name, s.rv) for s in trace.steps]
 
 
-def test_r19_04_persistence_undefined_snapshot_fails() -> None:
+def test_persistence_undefined_snapshot_fails() -> None:
     first = _lockout_trace("user", [_PIN_INCORRECT] * 2, correct_rv=None, final_rank=1)
     second = _r19_ph2_snapshot("user", _UNDEFINED_RV, _OK)
     try:
@@ -5081,7 +5081,7 @@ def test_r19_04_persistence_undefined_snapshot_fails() -> None:
         pytest.fail("undefined phase-two snapshot RV passed with zero records")
 
 
-def test_r19_04_persistence_node_undefined_snapshot_fails() -> None:
+def test_persistence_node_undefined_snapshot_fails() -> None:
     first = _lockout_trace("user", [_PIN_INCORRECT] * 2, correct_rv=None, final_rank=1)
     second = _r19_ph2_snapshot("user", _UNDEFINED_RV, _OK)
     launch = _FakeLaunch(
@@ -5102,14 +5102,14 @@ def test_r19_04_persistence_node_undefined_snapshot_fails() -> None:
         pytest.fail("undefined phase-two snapshot RV passed with zero records")
 
 
-def test_r19_04_defined_snapshot_failure_still_passes() -> None:
+def test_defined_snapshot_failure_still_passes() -> None:
     first = _lockout_trace("user", [_PIN_INCORRECT] * 2, correct_rv=None, final_rank=1)
     second = _r19_ph2_snapshot("user", _GENERAL_ERROR, _OK)
     pin_case._judge_restart_persistence(first, second, role="user")
     assert classification.get_records() == []
 
 
-def test_r19_04_snapshot_undefined_preempts_phase2_setup_skip() -> None:
+def test_snapshot_undefined_preempts_phase2_setup_skip() -> None:
     first = _lockout_trace("user", [_PIN_INCORRECT] * 2, correct_rv=None, final_rank=1)
     second = token_admin.AdminTrace(
         steps=(
@@ -5401,7 +5401,7 @@ def _assert_r20_snapshot_fail_record() -> Any:
     return rec
 
 
-def test_r20_01a_journey_own_setup_failure_undefined_snapshot_fails(capsys: Any) -> None:
+def test_journey_own_setup_failure_undefined_snapshot_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_R20_UNDEFINED_RV]
     fake.open_script = [_GENERAL_ERROR]
@@ -5424,7 +5424,7 @@ def test_r20_01a_journey_own_setup_failure_undefined_snapshot_fails(capsys: Any)
     assert "after_init_token" in rec.label
 
 
-def test_r20_01b_reset_own_setup_failure_undefined_snapshot_fails(capsys: Any) -> None:
+def test_reset_own_setup_failure_undefined_snapshot_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_R20_UNDEFINED_RV]
     fake.open_script = [_GENERAL_ERROR]
@@ -5452,7 +5452,7 @@ def test_r20_01b_reset_own_setup_failure_undefined_snapshot_fails(capsys: Any) -
     assert "after_reset_init_token" in rec.label
 
 
-def test_r20_01a_journey_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None:
+def test_journey_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_GENERAL_ERROR]
     fake.open_script = [_GENERAL_ERROR]
@@ -5472,7 +5472,7 @@ def test_r20_01a_journey_defined_snapshot_setup_failure_still_skips(capsys: Any)
     assert classification.get_records() == []
 
 
-def test_r20_01b_reset_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None:
+def test_reset_defined_snapshot_setup_failure_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_GENERAL_ERROR]
     fake.open_script = [_GENERAL_ERROR]
@@ -5497,7 +5497,7 @@ def test_r20_01b_reset_defined_snapshot_setup_failure_still_skips(capsys: Any) -
     assert classification.get_records() == []
 
 
-def test_r20_01a_journey_setup_failure_without_snapshots_still_skips(capsys: Any) -> None:
+def test_journey_setup_failure_without_snapshots_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.open_script = [_GENERAL_ERROR]
     out = _run_probe("qc11c_journey", fake, {}, capsys)
@@ -5518,7 +5518,7 @@ def test_r20_01a_journey_setup_failure_without_snapshots_still_skips(capsys: Any
     assert classification.get_records() == []
 
 
-def test_r20_01b_reset_setup_failure_without_snapshots_still_skips(capsys: Any) -> None:
+def test_reset_setup_failure_without_snapshots_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.open_script = [_GENERAL_ERROR]
     out = _run_probe("qc11c_reset", fake, {}, capsys)
@@ -5544,7 +5544,7 @@ def test_r20_01b_reset_setup_failure_without_snapshots_still_skips(capsys: Any) 
     assert classification.get_records() == []
 
 
-def test_r20_01a_no_double_judge_clean_gating_journey_uses_record_path() -> None:
+def test_no_double_judge_clean_gating_journey_uses_record_path() -> None:
     phase1 = _with_snapshot(
         _reached_trace(old_rejected=_OK), "snapshot:after_so_login", _R20_UNDEFINED_RV
     )
@@ -5565,7 +5565,7 @@ def test_r20_01a_no_double_judge_clean_gating_journey_uses_record_path() -> None
     assert {rec.reason for rec in records} == {"self_contradiction", "accepted_invalid"}
 
 
-def test_r20_01b_no_double_judge_clean_gating_reset_uses_record_path() -> None:
+def test_no_double_judge_clean_gating_reset_uses_record_path() -> None:
     phase2 = _with_snapshot(
         _reset_trace(
             [
@@ -5601,7 +5601,7 @@ def test_r20_01b_no_double_judge_clean_gating_reset_uses_record_path() -> None:
 # --- Part 9: Task 22 fix round 5 (R21-01/F-R20-01c reset-provision prescan) ---
 
 
-def test_r21_01_reset_provision_own_setup_failure_undefined_snapshot_fails(
+def test_reset_provision_own_setup_failure_undefined_snapshot_fails(
     capsys: Any,
 ) -> None:
     fake = _FakeAdminRaw()
@@ -5626,7 +5626,7 @@ def test_r21_01_reset_provision_own_setup_failure_undefined_snapshot_fails(
     assert "after_init_token" in rec.label
 
 
-def test_r21_01_reset_provision_defined_snapshot_setup_failure_still_skips(
+def test_reset_provision_defined_snapshot_setup_failure_still_skips(
     capsys: Any,
 ) -> None:
     fake = _FakeAdminRaw()
@@ -5648,7 +5648,7 @@ def test_r21_01_reset_provision_defined_snapshot_setup_failure_still_skips(
     assert classification.get_records() == []
 
 
-def test_r21_01_reset_provision_setup_failure_without_snapshots_still_skips(
+def test_reset_provision_setup_failure_without_snapshots_still_skips(
     capsys: Any,
 ) -> None:
     fake = _FakeAdminRaw()
@@ -5671,7 +5671,7 @@ def test_r21_01_reset_provision_setup_failure_without_snapshots_still_skips(
     assert classification.get_records() == []
 
 
-def test_r21_01_reset_provision_no_slots_still_skips() -> None:
+def test_reset_provision_no_slots_still_skips() -> None:
     launch = _FakeLaunch([_ScriptedChild("NO_SLOTS\n")])
     skipped = assert_skips(
         ckr_case._run_qc11c_reset_node,
@@ -5684,7 +5684,7 @@ def test_r21_01_reset_provision_no_slots_still_skips() -> None:
     assert classification.get_records() == []
 
 
-def test_r21_01_reset_provision_healthy_reaches_reset_leg(capsys: Any) -> None:
+def test_reset_provision_healthy_reaches_reset_leg(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.open_script = [_GENERAL_ERROR]
     reset_out = _run_probe("qc11c_reset", fake, {}, capsys)
@@ -5711,7 +5711,7 @@ def test_r21_01_reset_provision_healthy_reaches_reset_leg(capsys: Any) -> None:
     assert classification.get_records() == []
 
 
-def test_r21_01_no_double_judge_clean_gating_provision_uses_record_path() -> None:
+def test_no_double_judge_clean_gating_provision_uses_record_path() -> None:
     provision = _with_snapshot(
         _reached_trace(old_rejected=_OK), "snapshot:after_so_login", _R20_UNDEFINED_RV
     )
