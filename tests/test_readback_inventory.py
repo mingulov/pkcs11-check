@@ -1892,27 +1892,27 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     """
     pins: list[tuple[str, object, object]] = [
         ("total", 2467, characterization.total),
-        ("candidate_total", 1945, characterization.candidate_total),
+        ("candidate_total", 1942, characterization.candidate_total),
         ("file_total", 261, characterization.file_total),
         (
             "statuses",
             (
                 ("explicit_mechanism_grouping", 784),
                 ("explicit_mechanism_readback", 58),
-                ("non_readback", 522),
+                ("non_readback", 525),
                 ("safe_mechanism_free_readback", 305),
-                ("unresolved", 798),
+                ("unresolved", 795),
             ),
             characterization.statuses,
         ),
         (
             "digest",
-            "e41c626bcbb6ea7997dd79f9bfed455721db9fe40b87c048229a52601e775056",
+            "1f75d27db925576f7531d3fd483e6afd0c63840c9c5f2421afd8365c05377303",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "af01b2183a73d62c8f93f2d902693947e371df5154fa6230ab8ba741e39d4044",
+            "9f5d6eba55e5d0616c679135a4034510e5765cf79be59f4c734f36a8b02e896a",
             characterization.candidate_digest,
         ),
         (
@@ -1921,8 +1921,8 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_grouping", 2058),
                 ("explicit_mechanism_readback", 326),
                 ("non_readback", 1680),
-                ("safe_mechanism_free_readback", 3320),
-                ("unresolved", 2949),
+                ("safe_mechanism_free_readback", 3317),
+                ("unresolved", 2938),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,

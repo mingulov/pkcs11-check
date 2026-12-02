@@ -419,23 +419,6 @@ def _collect_permission_observations(
     return semantic
 
 
-def _classify_permission_flag(
-    out: str,
-    *,
-    label: str,
-    operation: str,
-    attribute: int,
-) -> None:
-    _raise_strongest(
-        _collect_permission_observations(
-            out,
-            label=label,
-            operation=operation,
-            attribute=attribute,
-        )
-    )
-
-
 def _check_permission_probe(
     rc: int,
     out: str,
