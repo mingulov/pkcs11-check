@@ -22,8 +22,8 @@ from typing import Any
 import pytest
 
 from tests import test_call_counters_durability as mod
+from tests._absent_leg_pin_drive import CASES_R8, IDS_R8, SOLO, _Case, drive, parse, posix_only
 from tests._durability_fakes import _RUN
-from tests._m4_r44_pin_drive import CASES_R8, IDS_R8, SOLO, _Case, drive, parse, posix_only
 
 
 @pytest.mark.parametrize("case", CASES_R8, ids=IDS_R8)

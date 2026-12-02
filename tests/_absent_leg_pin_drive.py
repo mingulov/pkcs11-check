@@ -1,8 +1,8 @@
 """Shared driver for the R44 orphan-plant tails + whole setup spans characterization pins.
 
 Lifetime: PERMANENT (lives as long as the tails + whole-span pin files).
-Consumer: ``tests/test_m4_rank07_r44_tails_pins.py`` and
-``tests/test_m4_rank08_r44_whole_span_pins.py`` only.
+Consumer: ``tests/test_r44_tails_pins.py`` and
+``tests/test_r44_wholespan_pins.py`` only.
 
 Drives the nine R44 absent-leg durability tests against recording wrappers
 (all delegates are REAL): the dead-pid/birth draw, the counts block, the
