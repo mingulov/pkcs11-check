@@ -1462,7 +1462,7 @@ def _latest_fork_note_text(before: int) -> str:
     return notes[0].description
 
 
-def test_f13_fork_child_signal_is_observation_skip_not_crash(
+def test_p11c0198_017_fork_child_signal_is_observation_skip_not_crash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1480,7 +1480,7 @@ def test_f13_fork_child_signal_is_observation_skip_not_crash(
     assert "signal 11" in _latest_fork_note_text(before)
 
 
-def test_f13_fork_child_exception_is_observation_skip(
+def test_p11c0198_017_fork_child_exception_is_observation_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1527,7 +1527,7 @@ def _assert_fork_fails_missing_child_status() -> None:
     assert records[0].detail.get("protocol") == "missing_child_status"
 
 
-def test_f13_fork_bare_child_fatal_is_probe_incomplete(
+def test_p11c0198_017_fork_bare_child_fatal_is_probe_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1542,7 +1542,7 @@ def test_f13_fork_bare_child_fatal_is_probe_incomplete(
     _assert_fork_fails_missing_child_status()
 
 
-def test_f13_fork_bare_child_exception_is_probe_incomplete(
+def test_p11c0198_017_fork_bare_child_exception_is_probe_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1557,7 +1557,7 @@ def test_f13_fork_bare_child_exception_is_probe_incomplete(
     _assert_fork_fails_missing_child_status()
 
 
-def test_f13_fork_child_timeout_is_phase_aware_observation_skip(
+def test_p11c0198_017_fork_child_timeout_is_phase_aware_observation_skip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1579,7 +1579,7 @@ def test_f13_fork_child_timeout_is_phase_aware_observation_skip(
     assert "Init" in _latest_fork_note_text(before)
 
 
-def test_f13_fork_clean_child_is_observation_skip_not_pass(
+def test_p11c0198_017_fork_clean_child_is_observation_skip_not_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1597,7 +1597,7 @@ def test_f13_fork_clean_child_is_observation_skip_not_pass(
     assert "survived" in _latest_fork_note_text(before)
 
 
-def test_f13_fork_timeout_with_exit_status_is_harness(
+def test_p11c0198_017_fork_timeout_with_exit_status_is_harness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1614,11 +1614,11 @@ def test_f13_fork_timeout_with_exit_status_is_harness(
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_f13_fork_keeps_posix_only_gate() -> None:
+def test_p11c0198_017_fork_keeps_posix_only_gate() -> None:
     assert _posix_fork_gates(test_subprocess_safety.TestForkSafety.test_fork_after_initialize) != []
 
 
-def test_f13_isolation_child_timeout_is_probe_incomplete(
+def test_p11c0198_017_isolation_child_timeout_is_probe_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1637,7 +1637,7 @@ def test_f13_isolation_child_timeout_is_probe_incomplete(
     assert [item.reason for item in get_records()] == ["probe_incomplete"]
 
 
-def test_f13_isolation_found_then_timeout_preserves_policy_and_incomplete(
+def test_p11c0198_017_isolation_found_then_timeout_preserves_policy_and_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1656,7 +1656,7 @@ def test_f13_isolation_found_then_timeout_preserves_policy_and_incomplete(
     assert [item.reason for item in get_records()] == ["self_contradiction", "probe_incomplete"]
 
 
-def test_f13_isolation_no_longer_requires_fork() -> None:
+def test_p11c0198_017_isolation_no_longer_requires_fork() -> None:
     assert (
         _posix_fork_gates(
             test_subprocess_safety.TestSessionObjectProcessIsolation.test_session_object_not_visible_to_other_process
@@ -1665,7 +1665,7 @@ def test_f13_isolation_no_longer_requires_fork() -> None:
     )
 
 
-def test_f13_isolation_timeout_with_exit_status_is_harness(
+def test_p11c0198_017_isolation_timeout_with_exit_status_is_harness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -1684,7 +1684,7 @@ def test_f13_isolation_timeout_with_exit_status_is_harness(
     assert [item.reason for item in get_records()] == ["harness_error"]
 
 
-def test_f13_isolation_child_params_carry_label_slot_interface_without_pin() -> None:
+def test_p11c0198_017_isolation_child_params_carry_label_slot_interface_without_pin() -> None:
     params = subprocess_safety_probe._isolation_child_params(
         "/tmp/provider.so", "pkcs11-3.0", 2, "crossproc-abc"
     )
@@ -1696,7 +1696,7 @@ def test_f13_isolation_child_params_carry_label_slot_interface_without_pin() -> 
     ProbeParams.dump(params)
 
 
-def test_f13_isolation_child_argv_executes_probe_module_without_shell() -> None:
+def test_p11c0198_017_isolation_child_argv_executes_probe_module_without_shell() -> None:
     argv = subprocess_safety_probe._isolation_child_argv("/tmp/p11probe-child.json")
     assert argv == [
         sys.executable,
@@ -1707,7 +1707,7 @@ def test_f13_isolation_child_argv_executes_probe_module_without_shell() -> None:
     ]
 
 
-def test_f13_isolation_child_env_inherits_pin_drops_coverage_sentinel(
+def test_p11c0198_017_isolation_child_env_inherits_pin_drops_coverage_sentinel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("_P11CHECK_PIN", "s3cret-pin")
@@ -1717,7 +1717,7 @@ def test_f13_isolation_child_env_inherits_pin_drops_coverage_sentinel(
     assert "_P11CHECK_SUBPROCESS_COVERAGE" not in env
 
 
-def test_cx1_isolation_child_env_scrubs_sidecar_slot_but_keeps_seq(
+def test_isolation_child_env_scrubs_sidecar_slot_but_keeps_seq(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # Codex CX1: the grandchild runs probe_main, so an inherited sidecar
@@ -1771,12 +1771,12 @@ def test_fork_child_isolate_counters_drops_channels_keeps_seq(
     assert os.environ["_P11CHECK_PROBE_SEQ"] == "3"
 
 
-def test_f13_isolation_child_probe_registered() -> None:
+def test_p11c0198_017_isolation_child_probe_registered() -> None:
     assert "session_object_isolation_child" in subprocess_safety_probe._PROBES
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX waitpid semantics")
-def test_f13_fork_probe_kills_hung_child_with_timeout_marker(
+def test_p11c0198_017_fork_probe_kills_hung_child_with_timeout_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[str] = []
@@ -1829,7 +1829,7 @@ def test_f13_fork_probe_kills_hung_child_with_timeout_marker(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX waitpid semantics")
-def test_f13_wait_child_bounded_keeps_race_exit_disposition(
+def test_p11c0198_017_wait_child_bounded_keeps_race_exit_disposition(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A child that exits between the last poll and SIGKILL keeps its real exit."""
@@ -1851,7 +1851,7 @@ def test_f13_wait_child_bounded_keeps_race_exit_disposition(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="no os.fork on Windows")
-def test_f13_fork_probe_child_reports_phases(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_p11c0198_017_fork_probe_child_reports_phases(monkeypatch: pytest.MonkeyPatch) -> None:
     events: list[str] = []
 
     class _Raw:
@@ -2215,7 +2215,7 @@ def test_fork_parent_notes_missing_gcov(monkeypatch: pytest.MonkeyPatch) -> None
         call_counters.reset_for_tests()
 
 
-def test_f13_isolation_child_handler_reports_not_found(
+def test_p11c0198_017_isolation_child_handler_reports_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[str] = []
@@ -2270,7 +2270,7 @@ def test_f13_isolation_child_handler_reports_not_found(
     assert "CHILD_PHASE:Find" in events
 
 
-def test_f13_isolation_child_handler_init_refusal_exit_pair(
+def test_p11c0198_017_isolation_child_handler_init_refusal_exit_pair(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[str] = []
@@ -2307,7 +2307,7 @@ def test_f13_isolation_child_handler_init_refusal_exit_pair(
     assert "CHILD_FATAL:Init:0x00000005" in events
 
 
-def test_f13_isolation_parent_relays_spawned_child_transcript(
+def test_p11c0198_017_isolation_parent_relays_spawned_child_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[tuple[str, str]] = []
@@ -2415,7 +2415,7 @@ def test_f13_isolation_parent_relays_spawned_child_transcript(
     assert cleaned == ["destroy", "close", "finalize"]
 
 
-def test_f13_isolation_parent_kills_timed_out_child(
+def test_p11c0198_017_isolation_parent_kills_timed_out_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[str] = []
@@ -2499,7 +2499,7 @@ def test_f13_isolation_parent_kills_timed_out_child(
     assert finalized == [True]
 
 
-def test_f13_isolation_parent_omits_terminal_marker_for_unrepresentable_exit(
+def test_p11c0198_017_isolation_parent_omits_terminal_marker_for_unrepresentable_exit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A Windows AV exit code (>255) emits no terminal marker (loud missing status)."""

@@ -5155,7 +5155,7 @@ def _assert_snapshot_fail_record() -> Any:
     return rec
 
 
-def test_f1_journey_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
+def test_task22fix3_f1_journey_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11c_journey", fake, {}, capsys)
@@ -5176,7 +5176,7 @@ def test_f1_journey_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
     assert [value for _, value in trace.flags] == [None] * len(trace.flags)
 
 
-def test_f1_journey_undefined_snapshot_fails() -> None:
+def test_task22fix3_f1_journey_undefined_snapshot_fails() -> None:
     trace = _with_snapshot(_journey_trace(), "snapshot:after_so_login", _UNDEFINED_RV)
     records, reached = sopin_case._assess_provision_journey(trace)
     assert reached is True
@@ -5186,7 +5186,7 @@ def test_f1_journey_undefined_snapshot_fails() -> None:
     assert "undefined" in records[0].summary.lower()
 
 
-def test_f1_journey_node_undefined_snapshot_fails() -> None:
+def test_task22fix3_f1_journey_node_undefined_snapshot_fails() -> None:
     phase1 = _with_snapshot(_journey_trace(), "snapshot:after_so_login", _UNDEFINED_RV)
     launch = _FakeLaunch(
         [_ScriptedChild(_render_trace(phase1)), _ScriptedChild(_render_trace(_verify_trace()))]
@@ -5201,7 +5201,7 @@ def test_f1_journey_node_undefined_snapshot_fails() -> None:
     _assert_snapshot_fail_record()
 
 
-def test_f1_verify_child_preserves_undefined_snapshot_rv(capsys: Any) -> None:
+def test_task22fix3_f1_verify_child_preserves_undefined_snapshot_rv(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     _run_probe("qc11c_journey", fake, {}, capsys)
     fake.gettokeninfo_rv = _UNDEFINED_RV
@@ -5211,7 +5211,7 @@ def test_f1_verify_child_preserves_undefined_snapshot_rv(capsys: Any) -> None:
     assert ("snapshot:verify", _UNDEFINED_RV) in [(s.name, s.rv) for s in trace.steps]
 
 
-def test_f1_verify_undefined_snapshot_fails() -> None:
+def test_task22fix3_f1_verify_undefined_snapshot_fails() -> None:
     trace = _with_snapshot(_verify_trace(), "snapshot:verify", _UNDEFINED_RV)
     records = sopin_case._assess_provision_persistence(trace, canary_established=True)
     assert [(rec.reason, rec.kind) for rec in records] == [("self_contradiction", "metadata")]
@@ -5220,7 +5220,7 @@ def test_f1_verify_undefined_snapshot_fails() -> None:
     assert "undefined" in records[0].summary.lower()
 
 
-def test_f1_reset_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
+def test_task22fix3_f1_reset_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     _run_probe("qc11c_journey", fake, {}, capsys)
     fake.gettokeninfo_rv = _UNDEFINED_RV
@@ -5232,7 +5232,7 @@ def test_f1_reset_child_preserves_undefined_snapshot_rvs(capsys: Any) -> None:
     assert ("snapshot:end", _UNDEFINED_RV) in by_name
 
 
-def test_f1_reset_undefined_snapshot_fails() -> None:
+def test_task22fix3_f1_reset_undefined_snapshot_fails() -> None:
     trace = _with_snapshot(_reset_trace(), "snapshot:end", _UNDEFINED_RV)
     records = ckr_case._assess_sacrificial_reset(trace)
     assert [(rec.reason, rec.kind) for rec in records] == [("self_contradiction", "metadata")]
@@ -5241,7 +5241,7 @@ def test_f1_reset_undefined_snapshot_fails() -> None:
     assert "undefined" in records[0].summary.lower()
 
 
-def test_f1_journey_snapshot_fail_preempts_phase2_skip() -> None:
+def test_task22fix3_f1_journey_snapshot_fail_preempts_phase2_skip() -> None:
     phase1 = _with_snapshot(_journey_trace(), "snapshot:after_so_login", _UNDEFINED_RV)
     phase2 = _verify_trace([("setup:open", _GENERAL_ERROR)])
     launch = _FakeLaunch(
@@ -5257,7 +5257,7 @@ def test_f1_journey_snapshot_fail_preempts_phase2_skip() -> None:
     _assert_snapshot_fail_record()
 
 
-def test_f1_defined_snapshot_failures_tolerated() -> None:
+def test_task22fix3_f1_defined_snapshot_failures_tolerated() -> None:
     journey = _with_snapshot(_journey_trace(), "snapshot:after_so_login", _GENERAL_ERROR)
     records, reached = sopin_case._assess_provision_journey(journey)
     assert reached is True
