@@ -425,7 +425,7 @@ def _kat_hmac_entry() -> MechEntry:
     )
 
 
-def test_f1_secret_key_import_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_f1_secret_key_import_helper_xfails_on_broad_ckr() -> None:
     """F1: _xfail_kat_import_not_operational xfails on a broad import-reject CKR.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -441,7 +441,7 @@ def test_f1_secret_key_import_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_f1_secret_key_import_helper_propagates_non_ckr() -> None:
+def test_importaudit_f1_secret_key_import_helper_propagates_non_ckr() -> None:
     """F1 negative pin: a non-CKR AssertionError must not be xfailed or skipped."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -449,7 +449,9 @@ def test_f1_secret_key_import_helper_propagates_non_ckr() -> None:
         tms._xfail_kat_import_not_operational(_NON_CKR, _kat_hmac_entry(), "AES secret key")
 
 
-def test_f1_kat_vector_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_f1_kat_vector_site_xfails_on_broad_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """F1: the test_kat_vector symmetric-MAC site xfails when import is rejected.
 
     Drives the production class method (not just the helper) so the swap to
@@ -496,7 +498,7 @@ def test_f1_kat_vector_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch)
 # priv_key regardless of whether the xfail fires.
 
 
-def test_f5_priv_key_destroyed_before_pub_import_xfail(
+def test_importaudit_f5_priv_key_destroyed_before_pub_import_xfail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """F5: destroy_quietly is called for priv_key before pub-import xfail raises.
