@@ -196,7 +196,7 @@ def test_malformed_present_hw_type_remains_a_hard_failure(
         hw.TestHwFeatureClock()._get_clock_features(SimpleNamespace(raw=object(), sh=1))
 
 
-def test_f7_hw_feature_attribute_access_scoped_analyzer_is_clean() -> None:
+def test_hw_feature_attribute_access_scoped_analyzer_is_clean() -> None:
     source = (
         Path(__file__).resolve().parents[1]
         / "src"

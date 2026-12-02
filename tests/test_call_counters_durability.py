@@ -29815,7 +29815,7 @@ def test_newly_canceled_nested_key_holds_next_pass(
     assert not side_b.exists(), "only the stale nested claim holds"
 
 
-def test_r43_f6a_hold_clears_after_correction(
+def test_hold_clears_after_recovery_correction(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6a: correcting the recovery converges the held tmp (no deadlock)."""
@@ -32431,7 +32431,7 @@ def test_proven_retry_converges_without_recovery(engaged: Path, tmp_path: Path) 
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def test_r43_f6b_hold_clears_after_correction(
+def test_hold_clears_after_recovery_removal(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6b: removing the recovery lets the held shortcut converge (no deadlock)."""

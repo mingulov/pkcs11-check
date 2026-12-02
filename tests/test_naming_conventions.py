@@ -35,9 +35,13 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Bare F-code test class prefix (TestF2*, TestF12*). Namespaced
     # TestV022Fix* / TestP11C0198_013* are clean.
     (re.compile(r"^TestF\d"), "F-code test class prefix namespaced"),
-    # F2 helper infix. The v022fix_f2_ namespace is the mandated home for
-    # finding-2 tests, so only a bare (non-namespaced) _f2_ is dead.
-    (re.compile(r"(?<!v022fix)_f2_"), "F2 helper infix moved to _probeid_"),
+    # F2 helper infix. The v022fix_f2_ and task22fix3_f2_ namespaces are
+    # the mandated homes for finding-2 tests, so only a bare
+    # (non-namespaced) _f2_ is dead.
+    (
+        re.compile(r"(?<!v022fix)(?<!task22fix3)_f2_"),
+        "F2 helper infix moved to _probeid_",
+    ),
     # R44 helper infix (case-insensitive: _r44_g* -> _g*, _R44FlakyCloseFile
     # -> _FlakyCloseFile). Other rounds' helpers were out of rename scope.
     (re.compile(r"_r44_", re.IGNORECASE), "R44 helper infix stripped"),
@@ -76,145 +80,86 @@ FILENAME_ALLOWLIST: dict[str, str] = {
     # orphan-plant tails + whole spans, so r44 still describes content.
     "test_r44_tails_pins.py": "R1-mandated strip; r44 names the pinned content",
     "test_r44_wholespan_pins.py": "R1-mandated strip; r44 names the pinned content",
-    # R1 STOP+report: F11 stem ambiguous (quality_audit vs observability).
-    "test_f11_evidence_extraction.py": "deferred: F11 target unconfirmed",
-    "test_f11_quality_audit.py": "deferred: F11 target unconfirmed",
-    "test_f11_quality_extract_wiring.py": "deferred: F11 target unconfirmed",
-    "test_f11_quality_merge.py": "deferred: F11 target unconfirmed",
-    "test_f11_quality_render.py": "deferred: F11 target unconfirmed",
-    # R1 STOP+report: batch file targets unknown (no table row); stripping
-    # the batch infix collides 5 files onto one name.
-    "test_import_skip_xfail_batch1.py": "deferred: batch target unknown",
-    "test_import_skip_xfail_batch2.py": "deferred: batch target unknown",
-    "test_import_skip_xfail_batch3a.py": "deferred: batch target unknown",
-    "test_import_skip_xfail_batch3b.py": "deferred: batch target unknown",
-    "test_import_skip_xfail_batch4.py": "deferred: batch target unknown",
-    # R1 STOP+report: singles with no table row.
-    "test_f14_timeout_unresolved_routing.py": "deferred: single, target unknown",
-    "test_audit_f17_f20_goldens.py": "deferred: single, target unknown",
+    # Controller decision: batchN is the import-skip-audit §4 structure
+    # (audit-structural key, not process jargon); the central audit doc
+    # is unrecoverable, conftest keys match these stems. Kept.
+    "test_import_skip_xfail_batch1.py": "kept: audit-structural batch key",
+    "test_import_skip_xfail_batch2.py": "kept: audit-structural batch key",
+    "test_import_skip_xfail_batch3a.py": "kept: audit-structural batch key",
+    "test_import_skip_xfail_batch3b.py": "kept: audit-structural batch key",
+    "test_import_skip_xfail_batch4.py": "kept: audit-structural batch key",
 }
 
 # (relative file, ident) -> why the dead code legitimately remains.
 IDENT_ALLOWLIST: dict[tuple[str, str], str] = {
-    # R0 STOP: f6a/f6b slugs coincide; stripping both collides.
-    (
-        "tests/test_call_counters_durability.py",
-        "test_r43_f6a_hold_clears_after_correction",
-    ): "deferred: strip collides with the f6b twin",
-    (
-        "tests/test_call_counters_durability.py",
-        "test_r43_f6b_hold_clears_after_correction",
-    ): "deferred: strip collides with the f6a twin",
-    # R4 STOP: token_admin rule names F1 only; F2/F3 unruled.
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f2_trace_skip_reason_reports_setup_failure_regardless_of_definedness",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_burn_child_preserves_midrun_undefined_tokeninfo",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_burn_midrun_undefined_tokeninfo_fails",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_burn_undefined_snapshot_preempts_phase2_setup_skip",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_burn_defined_snapshot_failure_tolerated",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_pin_lengths_child_preserves_undefined_bounds_rv",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_pin_lengths_undefined_bounds_fails",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    (
-        "tests/test_token_admin_contract.py",
-        "test_f3_pin_lengths_defined_bounds_failure_still_skips",
-    ): "deferred: token_admin F2/F3 namespace unconfirmed",
-    # R4 STOP: file-scoped F7 analyzers with no namespace rule.
-    (
-        "tests/test_key_usage_policy_attribute_runtime_classification.py",
-        "test_f7_policy_attribute_access_scoped_analyzer_is_clean",
-    ): "deferred: analyzer F7 namespace unconfirmed",
-    (
-        "tests/test_metadata_object_exception_routing.py",
-        "test_f7_hw_feature_attribute_access_scoped_analyzer_is_clean",
-    ): "deferred: analyzer F7 namespace unconfirmed",
-    # R2 STOP: non-g R44 helpers unruled (rule covers _r44_g* only).
+    # Controller decision: non-test R-helpers keep their codes pending
+    # per-site adjudication (a mechanical strip fails: 1 illegal ident
+    # + 13 collision groups, prechecked). Follow-up, not this unit.
     (
         "tests/test_call_counters_durability.py",
         "_r44_flaky_close_open",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_f4b_staging_v1",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_f4b_expected",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_c2_staging_v2",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_c2_plant_consumable",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_f3r7_landed_batch",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_f7_strip_orphan_keys",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_ar7_registry_only_content",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_ar7_lost_for",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_ar7_colliders",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_ar16_collision_pair",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_r44_ar17_renamed_sidecar_pair",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_plant_r44_absent_setup",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
     (
         "tests/test_call_counters_durability.py",
         "_plant_r44_absent_orphan",
-    ): "deferred: non-g R44 helper, rule unconfirmed",
-    # R4 STOP: _set_f2_env is not a ^_f2_ helper; rule unconfirmed.
+    ): "deferred: private-helper rename needs per-site adjudication (follow-up)",
+    # Same deferral: helper-shape codes outside the test-func rules.
     (
         "tests/test_call_counters_child.py",
         "_set_f2_env",
-    ): "deferred: _set_f2_env shape outside the _f2_ rule",
-    # R2 STOP: round-43 helper kept (test-func rule only); its f2 is a
-    # round-43 finding code, not the probe-identity F2 infix.
+    ): "deferred: helper-shape code, per-site adjudication pending",
     (
         "tests/test_call_counters_durability.py",
         "_r43_f2_rewrite_live_unit",
-    ): "deferred: R-round helper, rule unconfirmed",
+    ): "deferred: R-round helper, per-site adjudication pending",
     # R4-mandated slug keeps its batch-3b milestone reference; trimming it
     # would exceed the mechanical aN rule.
     (

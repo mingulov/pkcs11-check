@@ -7,7 +7,7 @@ against the binding contract in
 These construct :class:`QualityReportEvidence`/:class:`UnclassifiedEvidence` directly (the
 serializer's whole job is turning one of those into the artifact shape) rather than going
 through JSONL fixtures -- that raw-extraction behaviour is slice A's, already covered by
-``tests/test_f11_evidence_extraction.py``; this file is about the serialization contract only.
+``tests/test_evidence_extraction.py``; this file is about the serialization contract only.
 """
 
 from __future__ import annotations

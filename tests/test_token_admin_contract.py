@@ -5269,7 +5269,7 @@ def test_task22fix3_f1_defined_snapshot_failures_tolerated() -> None:
     assert classification.get_records() == []
 
 
-def test_f2_trace_skip_reason_reports_setup_failure_regardless_of_definedness() -> None:
+def test_task22fix3_f2_trace_skip_reason_reports_setup_failure_regardless_of_definedness() -> None:
     failed = token_admin.AdminTrace(
         steps=(token_admin.AdminStep("setup:open", _UNDEFINED_RV),),
         flags=(),
@@ -5294,7 +5294,7 @@ def test_f2_trace_skip_reason_reports_setup_failure_regardless_of_definedness() 
     assert token_admin.trace_skip_reason(clean) is None
 
 
-def test_f3_burn_child_preserves_midrun_undefined_tokeninfo(capsys: Any) -> None:
+def test_task22fix3_f3_burn_child_preserves_midrun_undefined_tokeninfo(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     # Call 1 (initial read) succeeds with a zeroed struct so the pristine gate
     # holds; call 2 (attempt-1 read) goes undefined mid-run; later reads are
@@ -5307,7 +5307,7 @@ def test_f3_burn_child_preserves_midrun_undefined_tokeninfo(capsys: Any) -> None
     assert dict(trace.flags).get("attempt-1") is None
 
 
-def test_f3_burn_midrun_undefined_tokeninfo_fails(capsys: Any) -> None:
+def test_task22fix3_f3_burn_midrun_undefined_tokeninfo_fails(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_OK, _UNDEFINED_RV]
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2), capsys)
@@ -5316,7 +5316,7 @@ def test_f3_burn_midrun_undefined_tokeninfo_fails(capsys: Any) -> None:
     _assert_snapshot_fail_record()
 
 
-def test_f3_burn_undefined_snapshot_preempts_phase2_setup_skip(capsys: Any) -> None:
+def test_task22fix3_f3_burn_undefined_snapshot_preempts_phase2_setup_skip(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_script = [_OK, _UNDEFINED_RV]
     out = _run_probe("qc11a_burn", fake, _burn_extra("user", 2, then_correct=False), capsys)
@@ -5334,7 +5334,7 @@ def test_f3_burn_undefined_snapshot_preempts_phase2_setup_skip(capsys: Any) -> N
     _assert_snapshot_fail_record()
 
 
-def test_f3_burn_defined_snapshot_failure_tolerated() -> None:
+def test_task22fix3_f3_burn_defined_snapshot_failure_tolerated() -> None:
     trace = _with_snapshot(
         _lockout_trace("user", [_PIN_INCORRECT] * 3, final_rank=0),
         "snapshot:attempt-1",
@@ -5344,7 +5344,7 @@ def test_f3_burn_defined_snapshot_failure_tolerated() -> None:
     assert classification.get_records() == []
 
 
-def test_f3_pin_lengths_child_preserves_undefined_bounds_rv(capsys: Any) -> None:
+def test_task22fix3_f3_pin_lengths_child_preserves_undefined_bounds_rv(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11b_pin_lengths", fake, {"op": "init_pin"}, capsys)
@@ -5355,7 +5355,7 @@ def test_f3_pin_lengths_child_preserves_undefined_bounds_rv(capsys: Any) -> None
 
 
 @pytest.mark.parametrize("op", ("init_pin", "set_pin"))
-def test_f3_pin_lengths_undefined_bounds_fails(op: str, capsys: Any) -> None:
+def test_task22fix3_f3_pin_lengths_undefined_bounds_fails(op: str, capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _UNDEFINED_RV
     out = _run_probe("qc11b_pin_lengths", fake, {"op": op}, capsys)
@@ -5364,7 +5364,7 @@ def test_f3_pin_lengths_undefined_bounds_fails(op: str, capsys: Any) -> None:
     _assert_snapshot_fail_record()
 
 
-def test_f3_pin_lengths_defined_bounds_failure_still_skips(capsys: Any) -> None:
+def test_task22fix3_f3_pin_lengths_defined_bounds_failure_still_skips(capsys: Any) -> None:
     fake = _FakeAdminRaw()
     fake.gettokeninfo_rv = _GENERAL_ERROR
     out = _run_probe("qc11b_pin_lengths", fake, {"op": "set_pin"}, capsys)
