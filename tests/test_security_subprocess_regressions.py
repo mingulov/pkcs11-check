@@ -2961,7 +2961,7 @@ def test_ffi_length_reject_rv_tuples_are_canonical_and_correct() -> None:
 # F2 (v0.2.2 correction release): honest-region contract for huge-length
 # probes (P11C-0198-010).
 #
-# New tests only, in clearly named TestF2* classes. F11 appends its own
+# New tests only, in clearly named TestV022Fix* classes. F11 appends its own
 # section to this file later, so these hunks stay separable: nothing above
 # this line is modified for F2 (function-local imports throughout).
 # ---------------------------------------------------------------------------
