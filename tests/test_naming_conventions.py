@@ -8,6 +8,13 @@ Scope is identifiers + filenames ONLY (AST defs + tracked basenames).
 Prose (comments, docstrings, finding-key tags such as ``#88R44-*``) keeps
 its historical codes and is never inspected here.
 
+Matching is case-insensitive: a revival pasted in any case still flags.
+Substring matches are deliberate, not overbroad: any identifier
+containing a retired code is suspect until justified (a numerically or
+alphabetically suffixed revival such as ``cx11`` or ``batch12`` must
+not slip through). Genuine domain terms are allowlisted with rationale
+on arrival, same precedent as the v3 prefix below.
+
 Each allowlist entry names a site the rename deliberately left behind;
 see the v0.3.4 rename report. Every other match fails.
 """
@@ -29,10 +36,13 @@ ROOT = Path(__file__).resolve().parents[1]
 # product testcases); filename patterns against tracked basenames.
 IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # M4 finding-batch infix (files + test_m4_rNN_ funcs + _m4_ drivers).
-    (re.compile(r"_m4_"), "M4 batch infix removed by the 0.3.4 rename"),
+    (re.compile(r"_m4_", re.IGNORECASE), "M4 batch infix removed by the 0.3.4 rename"),
     # Bare R-round test prefix (test_r19_..test_r44_, test_r2b3_, ...).
-    # Anchored: test_reporting_v3_ / test_rereview1-holding names are clean.
-    (re.compile(r"^test_r\d"), "R-round test infix stripped to the slug"),
+    # Anchored: test_reporting_v3_ / *_rereview1_nN-suffixed names are clean.
+    (
+        re.compile(r"^test_r\d", re.IGNORECASE),
+        "R-round test infix stripped to the slug",
+    ),
     # Bare F-code test prefix (test_f1_..test_f13_, underscore right
     # after the digits). Namespaced test_fixround2_f01_ /
     # test_v022fix_f2_ / test_importaudit_f1_ are clean, and so is
@@ -42,47 +52,62 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # pattern. Allowlist it with rationale when that day comes (same
     # silence-beats-revival precedent as the v3 prefix below).
     (
-        re.compile(r"^test_f(1[0-3]|[1-9])_"),
+        re.compile(r"^test_f(1[0-3]|[1-9])_", re.IGNORECASE),
         "F-code test prefix namespaced per file",
     ),
     # Bare G-code test prefix. Known gap, accepted: a future BLS test
     # test_g1_* matches too and is undecidable by pattern; allowlist on
     # arrival (v3 precedent).
-    (re.compile(r"^test_g\d"), "G-code test prefix namespaced"),
+    (re.compile(r"^test_g\d", re.IGNORECASE), "G-code test prefix namespaced"),
     # Bare A-audit test prefix. No legit test_a<digit>_ shape exists.
-    (re.compile(r"^test_a\d"), "A-audit test prefix namespaced"),
+    (re.compile(r"^test_a\d", re.IGNORECASE), "A-audit test prefix namespaced"),
     # Bare F-code test class prefix (TestF2*, TestF12*). Namespaced
     # TestV022Fix* / TestP11C0198_013* are clean, and so is TestF2m*
-    # (binary-field F2M) via the lowercase lookahead.
-    (re.compile(r"^TestF\d(?![a-z])"), "F-code test class prefix namespaced"),
+    # (binary-field F2M, either case) via the m-lookahead. Lowercase
+    # tails such as TestF2foo still flag: only the F2m domain family
+    # is exempt, not every lowercase continuation.
+    (
+        re.compile(r"^TestF\d(?![mM])"),
+        "F-code test class prefix namespaced",
+    ),
     # F2 helper infix. The v022fix_f2_ and task22fix3_f2_ namespaces are
     # the mandated homes for finding-2 tests, so only a bare
     # (non-namespaced) _f2_ is dead. Known gap, accepted: GF(2^m)
     # domain spellings such as test_gf2m_f2_field match too and are
     # undecidable by pattern; allowlist on arrival (v3 precedent).
     (
-        re.compile(r"(?<!v022fix)(?<!task22fix3)_f2_"),
+        re.compile(r"(?<!v022fix)(?<!task22fix3)_f2_", re.IGNORECASE),
         "F2 helper infix moved to _probeid_",
     ),
     # R44 helper infix, underscore or camel tail (_r44_g* -> _g*,
     # _R44FlakyCloseFile -> _FlakyCloseFile). Other rounds' helpers
-    # were out of rename scope.
+    # were out of rename scope. Case is explicit ([rR], [A-Z]) rather
+    # than IGNORECASE so the camel-tail class keeps its meaning.
     (re.compile(r"_[rR]44(_|[A-Z])"), "R44 helper infix stripped"),
     # M4 rank infix in case tables.
-    (re.compile(r"CASES_R\d"), "M4 rank case tables renamed to TAILS/etc"),
-    (re.compile(r"IDS_R\d"), "M4 rank case ids renamed to TAILS/etc"),
+    (
+        re.compile(r"CASES_R\d", re.IGNORECASE),
+        "M4 rank case tables renamed to TAILS/etc",
+    ),
+    (
+        re.compile(r"IDS_R\d", re.IGNORECASE),
+        "M4 rank case ids renamed to TAILS/etc",
+    ),
     # Reporting-v3 probe prefix. Known ambiguity, kept deliberately:
     # a future PKCS#11-v3-domain test (e.g. test_v3_get_interface)
     # matches this shape too; allowlist it with rationale when that
     # day comes (silence beats a missed revival).
-    (re.compile(r"^test_v3_"), "v3 probe prefix moved to reporting_v3"),
+    (
+        re.compile(r"^test_v3_", re.IGNORECASE),
+        "v3 probe prefix moved to reporting_v3",
+    ),
     # WAL outage code + CX1 reviewer code (case-insensitive).
     (re.compile(r"^test_o1_", re.IGNORECASE), "WAL O1 code dropped"),
     (re.compile(r"cx1", re.IGNORECASE), "CX1 reviewer code dropped"),
     # Batch/task file-era codes. task\d+_ requires digits-before-underscore
     # so the mandated test_task22fix3_f1_ namespace stays clean (verified:
     # "task22f" has no underscore after the digits, both cases).
-    (re.compile(r"batch\d"), "batch file-era code"),
+    (re.compile(r"batch\d", re.IGNORECASE), "batch file-era code"),
     (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
 )
 # Known gap, documented, not enforced: *_nN (re-review), *_pN (PR64
@@ -91,20 +116,32 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 # they are review-enforced (see the AGENTS.md naming rule).
 
 FILENAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"m4_rank"), "M4 pin files renamed to behavioral names"),
-    (re.compile(r"_m4_"), "M4 drivers renamed"),
-    (re.compile(r"rank\d\d"), "M4 rank infix removed from filenames"),
+    (
+        re.compile(r"m4_rank", re.IGNORECASE),
+        "M4 pin files renamed to behavioral names",
+    ),
+    (re.compile(r"_m4_", re.IGNORECASE), "M4 drivers renamed"),
+    (
+        re.compile(r"rank\d\d", re.IGNORECASE),
+        "M4 rank infix removed from filenames",
+    ),
     # Unanchored F-code: catches test_f7_/test_f11_/test_f14_ and the
     # _audit_f17_f20_ infix alike. Mandated test_fixround* / test_v022fix*
     # / test_importaudit_* filenames carry no bare _fNN_ infix.
     # Known gap, accepted: GF-domain spellings such as test_gf2_f2_field
     # match too and are undecidable by pattern; allowlist on arrival.
-    (re.compile(r"_f\d\d?_"), "F-batch file infix renamed"),
-    (re.compile(r"^test_r\d"), "R-round file infix stripped"),
+    (re.compile(r"_f\d\d?_", re.IGNORECASE), "F-batch file infix renamed"),
+    (
+        re.compile(r"^test_r\d", re.IGNORECASE),
+        "R-round file infix stripped",
+    ),
     (re.compile(r"_[rR]44(_|[A-Z])"), "R44 file infix stripped"),
-    (re.compile(r"batch\d"), "batch file-era code"),
-    (re.compile(r"task\d+_"), "task file-era code"),
-    (re.compile(r"^test_v3_"), "v3 file prefix moved to reporting_v3"),
+    (re.compile(r"batch\d", re.IGNORECASE), "batch file-era code"),
+    (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
+    (
+        re.compile(r"^test_v3_", re.IGNORECASE),
+        "v3 file prefix moved to reporting_v3",
+    ),
 )
 
 # Basename -> why the dead code above legitimately remains.
@@ -299,6 +336,7 @@ _DEAD_IDENTS = (
     "test_a9_probe",
     "TestF2Foo",
     "TestF12Bar",
+    "TestF2foo",
     "helper_f2_probe",
     "_R44FlakyCloseFile",
     "_r44_flaky_close_open",
@@ -307,9 +345,19 @@ _DEAD_IDENTS = (
     "test_v3_probe",
     "test_o1_probe",
     "test_cx1_probe",
+    "test_cx11_probe",
     "batch3_probe",
+    "batch12_probe",
     "task8_probe",
+    "task88_probe",
     "TASK8_SPEC_FIX_PATTERNS",
+    "test_F7_probe",
+    "test_G2_probe",
+    "test_A9_probe",
+    "helper_F2_probe",
+    "_M4_x942_pin_drive",
+    "test_V3_probe",
+    "Batch3_probe",
 )
 _CLEAN_IDENTS = (
     "test_fixround2_f01_probe",
@@ -321,10 +369,11 @@ _CLEAN_IDENTS = (
     "TestV022FixProbe",
     "TestP11C0198_013Probe",
     "TestF2mCurves",
+    "TestF2MFields",
     "_probeid_probe",
     "_g6b_earn_sidecar_digest",
     "_FlakyCloseFile",
-    "test_rereview1_n3_probe",
+    "test_pqc_sig_shape_family_keyed_lengths_rereview1_n3",
     "v022fix_f2_probe",
     "task22fix3_f2_probe",
     "test_importaudit_a9_probe",
@@ -339,6 +388,11 @@ _DEAD_FILES = (
     "test_import_skip_xfail_batch9.py",
     "test_task8_probe.py",
     "test_v3_probe.py",
+    "test_F7_probe.py",
+    "test_R19_probe.py",
+    "test_Task8_probe.py",
+    "test_V3_probe.py",
+    "test_audit_F17_F20_goldens.py",
 )
 _CLEAN_FILES = (
     "test_attribute_access_probe.py",
@@ -349,7 +403,7 @@ _CLEAN_FILES = (
     "test_task22fix3_probe.py",
     "test_probeid_probe.py",
     "_x942_pin_drive.py",
-    "test_rereview1_probe.py",
+    "test_object_policy_effect_contract.py",
 )
 
 

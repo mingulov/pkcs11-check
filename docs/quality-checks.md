@@ -43,20 +43,20 @@ parents grouping their lettered children.
   allowed, each with a normative citation) in
   `testcases/_copy_mutability.py`; every verdict cites its own row.
   Contracts: `tests/test_copy_attribute_contract.py`.
-- **QC3a**: copy with a different `CKA_VALUE` refuses cleanly, else the
-  copy is read back AND independently used (must behave as the ORIGINAL
-  material); class/type overrides likewise. Unchanged-value and empty
-  templates are compatibility observations. Production:
+- **QC3a** (`#55.1/.2`): copy with a different `CKA_VALUE` refuses cleanly,
+  else the copy is read back AND independently used (must behave as the
+  ORIGINAL material); class/type overrides likewise. Unchanged-value and
+  empty templates are compatibility observations. Production:
   `testcases/test_keymgmt.py`.
-- **QC3b**: table-driven forbidden rows attempted via Copy and via Set;
-  clean refusal passes, ignored input xfails, actual forbidden mutation
-  fails proved by an independent functional leg. Includes the
+- **QC3b** (`#55.3`): table-driven forbidden rows attempted via Copy and
+  via Set; clean refusal passes, ignored input xfails, actual forbidden
+  mutation fails proved by an independent functional leg. Includes the
   private-exponent verify legs (readback by integer identity).
   Production: `testcases/security/test_api_security.py`.
-- **QC3c**: `CKA_EXTRACTABLE` default through copy: a false-claiming
-  source requires the copy to preserve non-extractability, with a
-  passing extractable wrap control in the same run. Production:
-  `testcases/security/test_tookan.py`.
+- **QC3c** (`#55.4`): `CKA_EXTRACTABLE` default through copy: a
+  false-claiming source requires the copy to preserve
+  non-extractability, with a passing extractable wrap control in the
+  same run. Production: `testcases/security/test_tookan.py`.
 - **QC3-local**: NOT a family - file-local RSA setup helpers inside
   `testcases/security/test_api_security.py` used by the QC3 legs.
 
@@ -75,23 +75,23 @@ parents grouping their lettered children.
   class/type matrix. Rejection proves zero inventory delta; acceptance
   inspects the readback identity and uses the material; FAIL only on a
   proved contradiction. Production: `ckr/test_ckr_object.py`.
-- **QC4c**: one QC4b RSA malformation re-attempted per node; admitted
-  keys run the RSA-sign path with independent local verification.
-  Production: `ckr/test_ckr_wrong_key_type_hardening.py`.
+- **QC4c** (`#56.3`): one QC4b RSA malformation re-attempted per node;
+  admitted keys run the RSA-sign path with independent local
+  verification. Production: `ckr/test_ckr_wrong_key_type_hardening.py`.
 
 ## QC5 - signature width and subgroup order ([#57](https://github.com/mingulov/pkcs11-check/issues/57))
 
 - **QC5**: family (ECDSA overlong halves, DSA padded halves,
   subgroup-order separation). Contracts:
   `tests/test_signature_width_contract.py`.
-- **QC5a**: ECDSA overlong zero-padded halves (1/2/100 bytes per
-  half, `LEN_RANGE` expectation); Verify permits shorter even
+- **QC5a** (`#57.1`): ECDSA overlong zero-padded halves (1/2/100 bytes
+  per half, `LEN_RANGE` expectation); Verify permits shorter even
   encodings, Sign must return exactly `2*nLen`.
-- **QC5b**: even padded-half DSA in the ordinary profile via a
-  bounded fixed-vector fixture (RFC 6979 A.2.2 DSA-2048).
-- **QC5c**: trusted subgroup orders stored separately from field
-  sizes (SEC 2 citations), `ceil(order.bit_length()/8)` crosscheck,
-  independent ECDSA verification. Production legs also in
+- **QC5b** (`#57.2`): even padded-half DSA in the ordinary profile via
+  a bounded fixed-vector fixture (RFC 6979 A.2.2 DSA-2048).
+- **QC5c** (`#57.3`): trusted subgroup orders stored separately from
+  field sizes (SEC 2 citations), `ceil(order.bit_length()/8)`
+  crosscheck, independent ECDSA verification. Production legs also in
   `testcases/test_ec_curves.py`.
 
 ## QC6 - search and compare truthfulness ([#58](https://github.com/mingulov/pkcs11-check/issues/58))
@@ -216,9 +216,11 @@ and land on its tests, plus this entry for the meaning.
 - `test_importaudit_a<n>_*`: import-skip audit Category-A row `<n>`
   (converted rows: A1, A4-A15, A18, A19; A2/A3 were swap-only with
   no row legs; A16 resolved in D3; A17 deferred DSA).
-- `test_rereview1_n<n>_*`, `test_reporting_v3_*`: re-review round-1
-  codes and reporting-v3 probes from the raw-CKR subprocess
-  reporting sweep. File: `tests/test_ckr_raw_subprocess_reporting.py`.
+- `*_rereview1_n<n>` (suffix): re-review round-1 codes (e.g.
+  `test_qc4b_create_pqc_witnessed_aes_use_fails_before_verify_rereview1_n1`).
+  File: `tests/test_object_policy_effect_contract.py`.
+- `test_reporting_v3_*`: reporting-v3 probes (ex-`test_v3_`).
+  File: `tests/test_ckr_raw_subprocess_reporting.py`.
 - `test_p11c0198_017_*`, `TestP11C0198_013*`: public finding keys
   P11C-0198-017 (ex-F13) and P11C-0198-013 (ex-F12). Files:
   `tests/test_subprocess_safety_runtime_classification.py`,
@@ -227,7 +229,7 @@ and land on its tests, plus this entry for the meaning.
   key for the orphan-plant pin files (`tests/test_r44_*_pins.py`)
   and the `#88R44-*` prose tags.
 - `batch1`..`batch4` stems: import-skip audit execution-plan
-  batches. `batch1`: Batch-1 mechanical swaps (A1-A6; row legs
+  batches. `batch1`: Batch-1 mechanical swaps (A1-A4, A6; row legs
   a1/a4/a6a-c; A2/A3 swap-only). `batch2`: Batch-2
   split-preserving swaps (A5/A7/A8/A14). `batch3a`: Batch-3
   RSA/secret legs (A9-RSA/secret, A10, A11). `batch3b`: Batch-3 EC
@@ -242,13 +244,15 @@ and land on its tests, plus this entry for the meaning.
 - Durability-loop row codes (`test_d1a_*`, `test_d1b_*`,
   `test_d2a_redelivery_*`, `test_d2b_fresh_*`, `test_e1_*`,
   `test_e4_*`, `test_e5a_*`, `test_e5b_*`, `test_e7_*`,
-  `test_o2_*`, `test_c2_*`): R2-strip outputs retaining the
+  `test_o2_*`, `test_c1_*`): R2-strip outputs retaining the
   #88-loop row code as the finding key (the round infix is fully
-  stripped; the row code is the slug's key). Note the two `d2`
-  families: `test_d2a_redelivery_*` here is the durability-loop
-  row, while `test_d2a_xdh_*` in the D2 file above is the audit
-  row. `_gNN_` helpers (ex-`_r44_g*`) plus `_f3r2`/`_f6r2` are
-  the kept helper finding keys.
+  stripped; the row code is the slug's key). The `test_c2_*` pair
+  lives only in `tests/test_call_counters_contracts.py` as an
+  older R6-kept counters row. Note the two `d2` families:
+  `test_d2a_redelivery_*` here is the durability-loop row, while
+  `test_d2a_xdh_*` in the D2 file above is the audit row. `_gNN_`
+  helpers (ex-`_r44_g*`) plus `_f3r2`/`_f6r2` are the kept helper
+  finding keys.
 - `_nN` / `_pN` / `_rN` suffixes: review-enforced, pattern-
   indistinguishable from legitimate numeric suffixes (see the
   known-gap note in `tests/test_naming_conventions.py`); not
