@@ -848,7 +848,7 @@ def test_legacy_state_harness_exit_is_unverified_without_field(
     assert loaded.results[0].completion_verified is False
 
 
-def test_r44_c6r6_runner_stops_when_fresh_reset_refuses(
+def test_runner_stops_when_fresh_reset_refuses(
     tmp_path: Path,
 ) -> None:
     """#88R44-[C]r6: the runner fails fast when reset refuses, state intact.
@@ -888,7 +888,7 @@ def test_r44_c6r6_runner_stops_when_fresh_reset_refuses(
     assert any("fresh reset refused" in text for text in texts), texts
 
 
-def test_r44_c6r6_runner_fault_refusal_verdict_is_cause_neutral(
+def test_runner_fault_refusal_verdict_is_cause_neutral(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r6 (Claude-1): the refusal verdict never blames a phantom barrier.
@@ -928,7 +928,7 @@ def test_r44_c6r6_runner_fault_refusal_verdict_is_cause_neutral(
     assert "live barrier" not in stream.getvalue(), "no phantom barrier blamed"
 
 
-def test_r44_c11r11_barrier_gate_carries_lock_fault(tmp_path: Path) -> None:
+def test_barrier_gate_carries_lock_fault(tmp_path: Path) -> None:
     """#88R44-[C]r11: the gate distinguishes fault from contention.
 
     Codex R11: the gate swallowed the lock OSError into a bare
@@ -946,7 +946,7 @@ def test_r44_c11r11_barrier_gate_carries_lock_fault(tmp_path: Path) -> None:
     assert "counters.lock" in str(fault), "the path is named"
 
 
-def test_r44_c11r11_retire_voice_names_lock_fault(tmp_path: Path) -> None:
+def test_retire_voice_names_lock_fault(tmp_path: Path) -> None:
     """#88R44-[C]r11: retirement blames the fault, not a phantom rival."""
     import warnings
 
@@ -971,7 +971,7 @@ def test_r44_c11r11_retire_voice_names_lock_fault(tmp_path: Path) -> None:
     assert staging.read_text(encoding="utf-8") == '{"staged": true}', "staging survives"
 
 
-def test_r44_c11r11_engage_voice_names_lock_fault(tmp_path: Path) -> None:
+def test_engage_voice_names_lock_fault(tmp_path: Path) -> None:
     """#88R44-[C]r11: fresh engage blames the fault, not a phantom barrier."""
     import warnings
 

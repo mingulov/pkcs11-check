@@ -138,7 +138,7 @@ def test_refusal_unreadable_voids_no_change() -> None:
     assert record.actual_ckr == "CKR_DEVICE_ERROR", record.summary
 
 
-def test_r3f7_undefined_producer_beats_unreadable_void() -> None:
+def test_undefined_producer_beats_unreadable_void() -> None:
     """R3F7: an undefined producer RV fails even when the post-read voids."""
     with pytest.raises(Failed):
         _refused(
@@ -150,7 +150,7 @@ def test_r3f7_undefined_producer_beats_unreadable_void() -> None:
     assert record.kind == "metadata", record.summary
 
 
-def test_r3f7_vendor_producer_journaled_beside_void() -> None:
+def test_vendor_producer_journaled_beside_void() -> None:
     """R3F7: a vendor producer RV is retained while the void surfaces."""
     with pytest.raises(XFailed):
         _refused(
@@ -163,7 +163,7 @@ def test_r3f7_vendor_producer_journaled_beside_void() -> None:
     ]
 
 
-def test_r3f7_missing_readback_names_producer_operation(
+def test_missing_readback_names_producer_operation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R3F7: the absent-attribute void carries the producer operation + RV."""
@@ -188,7 +188,7 @@ def test_r3f7_missing_readback_names_producer_operation(
     assert voids[0].actual_ckr == "CKR_ATTRIBUTE_READ_ONLY", voids[0].summary
 
 
-def test_r2b3_empty_original_rejected() -> None:
+def test_empty_original_rejected() -> None:
     """R2B3: the integer-identity proof needs a nonempty original."""
     with pytest.raises(AssertionError, match="nonempty original"):
         sec._verify_private_exponent_accept(
@@ -206,7 +206,7 @@ def test_r2b3_empty_original_rejected() -> None:
         )
 
 
-def test_r2b3_copy_runner_proved_change_beats_vendor_refusal(
+def test_copy_runner_proved_change_beats_vendor_refusal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """R2B3: the copy runner reads before classifying.
@@ -241,7 +241,7 @@ def test_r2b3_copy_runner_proved_change_beats_vendor_refusal(
     assert record.actual_ckr == "CKR_VENDOR_DEFINED", record.summary
 
 
-def test_r2b3_empty_current_voids_accept() -> None:
+def test_empty_current_voids_accept() -> None:
     """Pre-review 2: a zero-length post-change read proves no integer."""
     with pytest.raises(XFailed):
         _accept(_rs(b""))
@@ -249,7 +249,7 @@ def test_r2b3_empty_current_voids_accept() -> None:
     assert "unproved-effect" in (record.summary or ""), record.summary
 
 
-def test_r2b3_empty_current_voids_refusal() -> None:
+def test_empty_current_voids_refusal() -> None:
     """Pre-review 2: a zero-length post-refusal read proves no mutation."""
     with pytest.raises(XFailed):
         _refused(_rs(b""))

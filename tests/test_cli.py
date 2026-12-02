@@ -106,7 +106,7 @@ def _persist_failure(
     )
 
 
-def test_r44_c6r6_persist_collection_failure_reset_refusal_writes_nothing(
+def test_persist_collection_failure_reset_refusal_writes_nothing(
     tmp_path: Path,
 ) -> None:
     """#88R44-[C]r6: collection-failure persist stops when reset refuses.
@@ -604,7 +604,7 @@ class TestTestCommand:
         assert "pkcs11-check doctor" in result.output
         assert called == []
 
-    def test_r44_c6r6_fresh_reset_refusal_exits_2_everything_intact(
+    def test_fresh_reset_refusal_exits_2_everything_intact(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r6: fresh CLI stops on reset refusal; state+evidence intact.
@@ -664,7 +664,7 @@ class TestTestCommand:
         assert state_file.read_text(encoding="utf-8") == '{"old": true}', "state intact"
         assert evidence.read_text(encoding="utf-8") == "stale-round", "evidence intact"
 
-    def test_r44_c6r6_fresh_reset_admission_clears_preflight_evidence(
+    def test_fresh_reset_admission_clears_preflight_evidence(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r6 control: admitted reset still clears stale evidence.
@@ -709,7 +709,7 @@ class TestTestCommand:
         assert called == ["run"], "the runner proceeds"
         assert not evidence.exists(), "stale evidence cleared after admission"
 
-    def test_r44_c6r6_resume_without_state_still_clears_preflight_evidence(
+    def test_resume_without_state_still_clears_preflight_evidence(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r6: resume-without-state keeps its evidence clearing.
@@ -7427,7 +7427,7 @@ def test_recorded_counters_dir_refuses_symlink_escape(tmp_path: Path) -> None:
         test_cmd._validated_recorded_counters_dir(state, str(link))
 
 
-def test_r44_c11r11_recorded_dir_loop_refuses_as_value_error(
+def test_recorded_dir_loop_refuses_as_value_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r11: a looping recorded dir refuses (no raw escape).
@@ -7463,7 +7463,7 @@ def test_r44_c11r11_recorded_dir_loop_refuses_as_value_error(
 # product question -- deliberately unpinned until adjudicated.
 
 
-def test_r44_c12r12_recorded_dir_state_resolve_fault_refuses(
+def test_recorded_dir_state_resolve_fault_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r12: the state-file resolve is covered too (R12 Minor).
@@ -7489,7 +7489,7 @@ def test_r44_c12r12_recorded_dir_state_resolve_fault_refuses(
     assert "Symlink loop" in str(exc_info.value), "the cause is preserved"
 
 
-def test_r44_c12r12_cli_resume_looped_recorded_dir_exits_2_before_preflight(
+def test_cli_resume_looped_recorded_dir_exits_2_before_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r12: CLI resume with a looping recorded dir exits 2 early.

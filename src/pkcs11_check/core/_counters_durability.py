@@ -5158,7 +5158,7 @@ def _adopt_probe_orphans(
             # replay, and the fold; marker-slotted and cross-run copies
             # still hold downstream under their specific voices --
             # ambiguous linkage never consumes (#88R44-F4 adjudication,
-            # pinned by test_r44_f4_ambiguous_covered_probe_holds).
+            # pinned by test_ambiguous_covered_probe_holds).
             if ambiguous_reporter:
                 warnings.warn(
                     f"ambiguous probe orphan {path.name} retained {ambiguity_detail}",

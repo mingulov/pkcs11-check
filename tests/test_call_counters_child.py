@@ -2332,7 +2332,7 @@ def test_own_spawn_write_failure_raises(tmp_path: Path, monkeypatch: pytest.Monk
 # --------------------------------------------------------------------------
 
 
-def test_f5ar2_session_exit_writer_samples_loss_once(
+def test_session_exit_writer_samples_loss_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F5ar2: the legacy exit writer samples the loss scalar once.
@@ -2355,9 +2355,7 @@ def test_f5ar2_session_exit_writer_samples_loss_once(
     assert calls["n"] == 1, "one contribution captured for both writes"
 
 
-def test_f5ar2_raw_exit_writer_samples_loss_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_raw_exit_writer_samples_loss_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F5ar2: the raw exit writer samples the loss scalar once."""
     calls = {"n": 0}
 

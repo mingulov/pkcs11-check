@@ -66,9 +66,7 @@ needs_posix = pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO sem
 # --------------------------------------------------------------------------
 
 
-def test_r44_g7_coverage_carries_sidecar_digest(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_coverage_carries_sidecar_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G7: exit coverage carries the flushed sidecar's digest.
 
     #88R44-F5: the digest comes from the flush's own serialization,
@@ -88,7 +86,7 @@ def test_r44_g7_coverage_carries_sidecar_digest(
     assert data["sidecar_digest"] == hashlib.sha256(sidecar.read_bytes()).hexdigest()
 
 
-def test_r44_g7_coverage_omits_digest_without_sidecar(
+def test_coverage_omits_digest_without_sidecar(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: sidecarless coverage omits the digest (legacy shape)."""
@@ -102,7 +100,7 @@ def test_r44_g7_coverage_omits_digest_without_sidecar(
     assert "sidecar_digest" not in data
 
 
-def test_r44_g7_folded_probe_digest_admitted(engaged: Path, tmp_path: Path) -> None:
+def test_folded_probe_digest_admitted(engaged: Path, tmp_path: Path) -> None:
     """#88R44-G7: a folded digest is admitted under the validated receipt."""
     from pkcs11_check.testcases._probes.runner import ingest_probe_payload
 
@@ -117,7 +115,7 @@ def test_r44_g7_folded_probe_digest_admitted(engaged: Path, tmp_path: Path) -> N
     assert call_counters.folded_probe_digests() == {(_UUID_B, seq): "d" * 64}
 
 
-def test_r44_g7_malformed_digest_skipped_silently(
+def test_malformed_digest_skipped_silently(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R44-G7: a malformed digest admits nothing, silently (hostile input)."""
@@ -135,7 +133,7 @@ def test_r44_g7_malformed_digest_skipped_silently(
     assert not any("digest" in str(found.message) for found in recwarn.list)
 
 
-def test_r44_g7_absent_digest_skips_silently(
+def test_absent_digest_skips_silently(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R44-G7: legacy coverage without a digest admits nothing, silently."""
@@ -157,7 +155,7 @@ def test_r44_g7_absent_digest_skips_silently(
     assert not any("digest" in str(found.message) for found in recwarn.list)
 
 
-def test_r44_f5_deduped_reingest_skips_admission(engaged: Path, tmp_path: Path) -> None:
+def test_deduped_reingest_skips_admission(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5: a deduplicated re-ingest advances neither counts nor proof."""
     from pkcs11_check.testcases._probes.runner import ingest_probe_payload
 
@@ -180,7 +178,7 @@ def test_r44_f5_deduped_reingest_skips_admission(engaged: Path, tmp_path: Path) 
     assert call_counters.flatten_current() == before, "counts fold exactly once"
 
 
-def test_r44_g7_folded_digests_reset_for_tests() -> None:
+def test_folded_digests_reset_for_tests() -> None:
     """#88R44-G7: the admitted-digest map resets with counter state."""
     call_counters.note_folded_probe_digest(child_uuid=_UUID_B, probe_seq=9, digest="e" * 64)
     assert call_counters.folded_probe_digests() == {(_UUID_B, 9): "e" * 64}
@@ -188,7 +186,7 @@ def test_r44_g7_folded_digests_reset_for_tests() -> None:
     assert call_counters.folded_probe_digests() == {}
 
 
-def test_r44_g7_attestation_loader_roundtrip(tmp_path: Path) -> None:
+def test_attestation_loader_roundtrip(tmp_path: Path) -> None:
     """#88R44-G7: loader indexes attestations by (run, uuid, publication).
 
     #88R44-F6b: identical re-emissions stay harmless, but same-key
@@ -267,9 +265,7 @@ def test_r44_g7_attestation_loader_roundtrip(tmp_path: Path) -> None:
     assert any("alias publication" in text for text in texts), texts
 
 
-def test_r44_g7_attestation_loader_tolerant(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_attestation_loader_tolerant(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R44-G7: loader skips malformed lines, misfiles, bad items (loud count)."""
     root = tmp_path / "counters"
     root.mkdir()
@@ -376,8 +372,8 @@ def _assert_no_nested_probe_plants(scan_files: tuple[Path, ...]) -> None:
     for scan_file in scan_files:
         Visitor(scan_file.name).visit(ast.parse(scan_file.read_text(encoding="utf-8")))
     allowed = {
-        "test_r44_ar35_sole_hold_reverifies_stale_classifications::_scan_then_flip",
-        "test_r44_ar36_membership_stable_flip_keeps_archival::_scan_then_rewrite",
+        "test_sole_hold_reverifies_stale_classifications::_scan_then_flip",
+        "test_membership_stable_flip_keeps_archival::_scan_then_rewrite",
         "test_mid_pass_orphan_excluded_from_this_pass::_planting_parse",
     }
     found = {key for _, key, _ in offenders}
@@ -6380,7 +6376,7 @@ class TestCliBarrierPlan:
         assert not state_file.exists()
 
 
-def test_r44_c6r6_reset_two_aliases_of_one_root_proceeds(tmp_path: Path) -> None:
+def test_reset_two_aliases_of_one_root_proceeds(tmp_path: Path) -> None:
     """#88R44-[C]r6: two retired-root aliases of one dir do not self-contend.
 
     Codex R6: two allocated names pointing at the same directory
@@ -6409,7 +6405,7 @@ def test_r44_c6r6_reset_two_aliases_of_one_root_proceeds(tmp_path: Path) -> None
     assert not any("refused" in text for text in texts), texts
 
 
-def test_r44_c6r6_reset_lock_fault_refuses_with_named_exit(
+def test_reset_lock_fault_refuses_with_named_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r6 (Claude-1): a lock fault refuses with a usable exit.
@@ -6445,7 +6441,7 @@ def test_r44_c6r6_reset_lock_fault_refuses_with_named_exit(
     )
 
 
-def test_r44_c7r7_reset_resolve_fault_refuses_with_exit(
+def test_reset_resolve_fault_refuses_with_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r7: a canonical-resolution fault refuses like a lock fault.
@@ -6484,7 +6480,7 @@ def test_r44_c7r7_reset_resolve_fault_refuses_with_exit(
     )
 
 
-def test_r44_f3r6_reconcile_without_framing_generation_withholds(
+def test_reconcile_without_framing_generation_withholds(
     tmp_path: Path,
 ) -> None:
     """#88R44-F3r6 (Claude-2): no framing generation withholds (fail closed).
@@ -6679,7 +6675,7 @@ class TestBarrierStaging:
         assert b_cache.exists()
         assert not (root / durability.BARRIER_STAGING_FILENAME).exists()
 
-    def test_r44_cr3_concurrent_barriers_serialize_staging(
+    def test_concurrent_barriers_serialize_staging(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r3: two racing barriers never lose a staging generation.
@@ -6756,7 +6752,7 @@ class TestBarrierStaging:
         assert staging["cache_records"] == results["a"]["cache_records"]
         assert staging["consumed"] == results["a"]["consumed"] == 1
 
-    def test_r44_cr3_barrier_lock_nesting_fails_and_releases(self, tmp_path: Path) -> None:
+    def test_barrier_lock_nesting_fails_and_releases(self, tmp_path: Path) -> None:
         """#88R44-[C]r3: the per-root lock is non-reentrant and idempotent to release."""
         root = tmp_path / "counters"
         root.mkdir()
@@ -6779,7 +6775,7 @@ class TestBarrierStaging:
         durability.release_barrier_lock(token)
         durability.release_barrier_lock(token)
 
-    def test_r44_cr3_discard_if_binds_generation(self, tmp_path: Path) -> None:
+    def test_discard_if_binds_generation(self, tmp_path: Path) -> None:
         """#88R44-[C]r3: retirement removes only a still-matching generation."""
         import os
 
@@ -6806,7 +6802,7 @@ class TestBarrierStaging:
         assert durability.discard_barrier_staging_if(root, _gen()) is True
         assert not staging.exists()
 
-    def test_r44_cr3_apply_keeps_rival_restage(self, tmp_path: Path) -> None:
+    def test_apply_keeps_rival_restage(self, tmp_path: Path) -> None:
         """#88R44-[C]r3: application retires only its own barrier's generation.
 
         A rival restage between barrier and application survives the
@@ -6851,7 +6847,7 @@ class TestBarrierStaging:
             "the plan's records still land from memory"
         )
 
-    def test_r44_cr3_fresh_engage_skips_under_live_barrier(self, tmp_path: Path) -> None:
+    def test_fresh_engage_skips_under_live_barrier(self, tmp_path: Path) -> None:
         """#88R44-[C]r3: fresh engage keeps seal+staging while a barrier holds the root."""
         import warnings
         from io import StringIO
@@ -6895,7 +6891,7 @@ class TestBarrierStaging:
         texts = [str(found.message) for found in seen]
         assert any("holds" in text and "keeps" in text for text in texts), texts
 
-    def test_r44_cr3_fresh_engage_clears_without_live_barrier(self, tmp_path: Path) -> None:
+    def test_fresh_engage_clears_without_live_barrier(self, tmp_path: Path) -> None:
         """#88R44-[C]r3 control: uncontended fresh engage still lifts seal+staging."""
         import warnings
         from io import StringIO
@@ -6936,7 +6932,7 @@ class TestBarrierStaging:
         texts = [str(found.message) for found in seen]
         assert not any("holds" in text for text in texts), texts
 
-    def test_r44_cr4_plan_without_staging_gen_keeps_staging(self, tmp_path: Path) -> None:
+    def test_plan_without_staging_gen_keeps_staging(self, tmp_path: Path) -> None:
         """#88R44-[C]r4-directive: a plan without generation proof never retires staging."""
         import warnings
         from io import StringIO
@@ -6967,7 +6963,7 @@ class TestBarrierStaging:
         texts = [str(found.message) for found in seen]
         assert any("no generation proof" in text for text in texts), texts
 
-    def test_r44_cr4_interrupt_at_snapshot_releases_seal_and_lock(
+    def test_interrupt_at_snapshot_releases_seal_and_lock(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r4: an interrupt during snapshot load still releases seal and lock."""
@@ -6988,7 +6984,7 @@ class TestBarrierStaging:
         assert token is not None, "the interrupt releases the lock"
         durability.release_barrier_lock(token)
 
-    def test_r44_cr4_lock_survives_root_deletion(self, tmp_path: Path) -> None:
+    def test_lock_survives_root_deletion(self, tmp_path: Path) -> None:
         """#88R44-[C]r4: the barrier lock inode survives its root's deletion.
 
         The lock lives beside the root (never inside it), so deleting
@@ -7015,7 +7011,7 @@ class TestBarrierStaging:
         assert token is not None
         durability.release_barrier_lock(token)
 
-    def test_r44_cr5_lock_release_survives_symlink_removal(self, tmp_path: Path) -> None:
+    def test_lock_release_survives_symlink_removal(self, tmp_path: Path) -> None:
         """#88R44-[C]r5: release uses the captured token, never a re-resolution.
 
         Acquire through a relocated symlink, unlink the symlink
@@ -7036,7 +7032,7 @@ class TestBarrierStaging:
         assert token2 is not None, "the hold freed despite the unlinked name"
         durability.release_barrier_lock(token2)
 
-    def test_r44_cr4_reset_refuses_contested_root(
+    def test_reset_refuses_contested_root(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r4: fresh reset refuses a root a live barrier holds.
@@ -7097,7 +7093,7 @@ class TestBarrierStaging:
         )
         assert staging["cache_records"] == results["a"]["cache_records"]
 
-    def test_r44_cr5_reset_refuses_wholesale_on_contention(
+    def test_reset_refuses_wholesale_on_contention(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """#88R44-[C]r5: a contested reset refuses before touching anything.
@@ -14333,7 +14329,7 @@ def test_dual_form_producer_sidecar_holds_barrier(engaged: Path) -> None:
     assert "C_Digest" not in dumped, "the counters arm never publishes"
 
 
-def test_r39_f1_sidecar_appears_mid_sweep_holds_family(
+def test_sidecar_appears_mid_sweep_holds_family(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R39-F1: a sidecar planted mid-sweep is held, never deleted unchecked."""
@@ -14376,7 +14372,7 @@ def test_r39_f1_sidecar_appears_mid_sweep_holds_family(
     assert registry.exists(), "the family holds behind it"
 
 
-def test_r39_f1_journal_appears_mid_sweep_holds_family(
+def test_journal_appears_mid_sweep_holds_family(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R39-F1: a journal planted mid-sweep is held (existence drift)."""
@@ -14409,7 +14405,7 @@ def test_r39_f1_journal_appears_mid_sweep_holds_family(
     assert sidecar.exists() and registry.exists(), "the family holds behind it"
 
 
-def test_r39_f2_collected_run_swapped_sidecar_holds_registry(
+def test_collected_run_swapped_sidecar_holds_registry(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R39-F2: the collected arm re-verifies primaries like the committed arm."""
@@ -14462,7 +14458,7 @@ def _r39_f3_orphan_only_staged() -> dict[str, Any]:
     return {"a.py": [record]}
 
 
-def test_r39_f3_staged_orphan_keys_cover_despite_session() -> None:
+def test_staged_orphan_keys_cover_despite_session() -> None:
     """#88R39-F3: staged orphan_keys cover even under an authoritative session."""
     staged_lost, staged_receipts = durability._effective_staged_loss_cover(
         _r39_f3_orphan_only_staged(), _UUID_A, {(_RUN, _UUID_A)}
@@ -14471,7 +14467,7 @@ def test_r39_f3_staged_orphan_keys_cover_despite_session() -> None:
     assert staged_receipts == set()
 
 
-def test_r39_f3_orphan_covered_tmp_binds_committed(tmp_path: Path) -> None:
+def test_orphan_covered_tmp_binds_committed(tmp_path: Path) -> None:
     """#88R39-F3: orphan-only staged cover binds a committed tmp (no forever-hold)."""
     staged_lost, staged_receipts = durability._effective_staged_loss_cover(
         _r39_f3_orphan_only_staged(), _UUID_A, {(_RUN, _UUID_A)}
@@ -14503,7 +14499,7 @@ def test_r39_f3_orphan_covered_tmp_binds_committed(tmp_path: Path) -> None:
     assert bound == [Path(report["path"])]
 
 
-def test_r39_a1_reunion_delta_holds_entries_novelty(engaged: Path) -> None:
+def test_reunion_delta_holds_entries_novelty(engaged: Path) -> None:
     """#88R39-A1: a reunion delta holds entries-only novelty, not just returns."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14552,7 +14548,7 @@ def test_r39_a1_reunion_delta_holds_entries_novelty(engaged: Path) -> None:
     assert Path(planted["registry"]).exists(), "the registry is preserved"
 
 
-def test_r39_a1_staged_cover_carries_entries() -> None:
+def test_staged_cover_carries_entries() -> None:
     """#88R39-A1: the staged cover carries per-leaf entries volume."""
     record = durability._partial_record(
         worker_uuid=_UUID_A,
@@ -14567,7 +14563,7 @@ def test_r39_a1_staged_cover_carries_entries() -> None:
     assert cover[_UUID_A]["entries"] == {("m", "test", "C_Digest"): 2}
 
 
-def test_r39_a1_session_cover_carries_entries(tmp_path: Path) -> None:
+def test_session_cover_carries_entries(tmp_path: Path) -> None:
     """#88R39-A1: the session entries ledger carries per-leaf calls volume."""
     pid, _ = _dead_pid_with_birth()
     session = _session_record(
@@ -14589,7 +14585,7 @@ def test_r39_a1_session_cover_carries_entries(tmp_path: Path) -> None:
     }
 
 
-def test_r39_a1_fresh_block_entries_verdict() -> None:
+def test_fresh_block_entries_verdict() -> None:
     """#88R39-A1: the cover verdict spots novel entries precisely."""
     block = {"by_module": _counts_block(5, fn="C_Digest")["by_module"]}
     returns_cover = {("m", "test", "C_Digest", "0"): 5}
@@ -14604,7 +14600,7 @@ def test_r39_a1_fresh_block_entries_verdict() -> None:
     assert durability._fresh_block_uncovered([block], returns_cover) is False
 
 
-def test_r39_a1_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: Path) -> None:
+def test_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: Path) -> None:
     """#88R39-A1: committed deltas hold entries-only novelty too."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14662,7 +14658,7 @@ def test_r39_a1_committed_delta_holds_entries_novelty(engaged: Path, tmp_path: P
     assert Path(planted["sidecar"]).exists(), "the association is preserved"
 
 
-def test_r40_single_null_tmp_holds_on_sweep(engaged: Path) -> None:
+def test_single_null_tmp_holds_on_sweep(engaged: Path) -> None:
     """#88R40-1: a present-but-null in_progress arm holds, never deletes as debris."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14686,7 +14682,7 @@ def test_r40_single_null_tmp_holds_on_sweep(engaged: Path) -> None:
     assert swept["removed"] == 0
 
 
-def test_r40_dual_null_tmp_holds_on_sweep(engaged: Path) -> None:
+def test_dual_null_tmp_holds_on_sweep(engaged: Path) -> None:
     """#88R40-1: null/empty dual-form keys hold as malformed, never as debris."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14711,7 +14707,7 @@ def test_r40_dual_null_tmp_holds_on_sweep(engaged: Path) -> None:
     assert swept["removed"] == 0
 
 
-def test_r40_null_shapes_hold_on_parentless_scan(tmp_path: Path) -> None:
+def test_null_shapes_hold_on_parentless_scan(tmp_path: Path) -> None:
     """#88R40-1: the parentless scan flags null arms malformed, honest shapes clean."""
     bodies = {
         "single-null": {"in_progress": None},
@@ -14740,7 +14736,7 @@ def test_r40_null_shapes_hold_on_parentless_scan(tmp_path: Path) -> None:
     assert by_nonce["honest-rows"]["malformed"] is False
 
 
-def test_r40_honest_empty_shapes_still_converge(engaged: Path) -> None:
+def test_honest_empty_shapes_still_converge(engaged: Path) -> None:
     """#88R40-1: honest empty-but-valid shapes still prove empty and sweep clean."""
     assert durability._tmp_body_proves_empty({"in_progress": {"total_calls": 0}}) is False
     assert (
@@ -14779,7 +14775,7 @@ def test_r40_honest_empty_shapes_still_converge(engaged: Path) -> None:
     ],
     ids=["bool-attempt", "empty-target", "mistyped-attempt"],
 )
-def test_r40_invalid_marker_collect_registry_route_holds(
+def test_invalid_marker_collect_registry_route_holds(
     engaged: Path, tmp_path: Path, marker: dict[str, Any]
 ) -> None:
     """#88R40-2: an INVALID marker never takes the markerless (unit, 0) default."""
@@ -14815,7 +14811,7 @@ def test_r40_invalid_marker_collect_registry_route_holds(
     assert Path(planted["sidecar"]).exists(), "nothing consumes on an invalid hold"
 
 
-def test_r40_invalid_marker_collect_orphan_route_holds(engaged: Path, tmp_path: Path) -> None:
+def test_invalid_marker_collect_orphan_route_holds(engaged: Path, tmp_path: Path) -> None:
     """#88R40-2: the orphan route holds on INVALID markers too (no default)."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14848,7 +14844,7 @@ def test_r40_invalid_marker_collect_orphan_route_holds(engaged: Path, tmp_path: 
     assert sidecar.exists(), "nothing consumes on an invalid hold"
 
 
-def test_r40_invalid_marker_barrier_holds(engaged: Path, tmp_path: Path) -> None:
+def test_invalid_marker_barrier_holds(engaged: Path, tmp_path: Path) -> None:
     """#88R40-2: the barrier holds on INVALID markers (no default there either)."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -14881,7 +14877,7 @@ def test_r40_invalid_marker_barrier_holds(engaged: Path, tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize("route", ["run", "committed"], ids=["run-credit", "committed"])
-def test_r40_sweep_unreadable_primary_stops_family(
+def test_sweep_unreadable_primary_stops_family(
     engaged: Path, route: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R40-8: an unreadable primary at its unlink boundary stops the family."""
@@ -14924,7 +14920,7 @@ def test_r40_sweep_unreadable_primary_stops_family(
     assert sidecar.exists()
 
 
-def test_r40_sweep_failed_primary_unlink_stops_family(
+def test_sweep_failed_primary_unlink_stops_family(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R40-8: a failed primary unlink stops the family like a mismatch."""
@@ -14960,7 +14956,7 @@ def test_r40_sweep_failed_primary_unlink_stops_family(
     assert sidecar.exists()
 
 
-def test_r40_sweep_torn_registry_replacement_survives(
+def test_sweep_torn_registry_replacement_survives(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R40-8: a registry that heals during the sidecar search survives."""
@@ -14993,7 +14989,7 @@ def test_r40_sweep_torn_registry_replacement_survives(
     assert swept["removed"] == 0
 
 
-def test_r40_sweep_stable_family_converges(engaged: Path) -> None:
+def test_sweep_stable_family_converges(engaged: Path) -> None:
     """#88R40-8 control: a stable collected family still sweeps clean (no over-hold)."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -15069,7 +15065,7 @@ def _r40_plant_loss_duplicate(engaged: Path, pid: int, birth: int | None) -> dic
     return {"sidecar": sidecar, "tmp": tmp, "registry": Path(planted["registry"])}
 
 
-def test_r40_duplicate_loss_first_wins_unit_route(engaged: Path, tmp_path: Path) -> None:
+def test_duplicate_loss_first_wins_unit_route(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: a duplicate's loss key authorizes no deletion on collect."""
     pid, birth = _dead_pid_with_birth()
     files = _r40_plant_loss_duplicate(engaged, pid, birth)
@@ -15086,7 +15082,7 @@ def test_r40_duplicate_loss_first_wins_unit_route(engaged: Path, tmp_path: Path)
     assert files["sidecar"].exists(), "the held duplicate pins its baseline"
 
 
-def test_r40_duplicate_loss_first_wins_barrier_route(engaged: Path, tmp_path: Path) -> None:
+def test_duplicate_loss_first_wins_barrier_route(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: a duplicate's loss key authorizes no deletion on the barrier."""
     pid, birth = _dead_pid_with_birth()
     files = _r40_plant_loss_duplicate(engaged, pid, birth)
@@ -15123,7 +15119,7 @@ def _r40_duplicate_scope_log(tmp_path: Path, pid: int, *, name: str = "prior.jso
     )
 
 
-def test_r40_duplicate_scope_second_ignored(engaged: Path, tmp_path: Path) -> None:
+def test_duplicate_scope_second_ignored(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: a duplicate's scope authorizes no wrong-scope publish."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -15160,7 +15156,7 @@ def test_r40_duplicate_scope_second_ignored(engaged: Path, tmp_path: Path) -> No
         assert not [r for r in per_unit if r.get("unit") == "b.py" and r.get("orphan_keys")]
 
 
-def test_r40_duplicate_scope_first_authorizes(engaged: Path, tmp_path: Path) -> None:
+def test_duplicate_scope_first_authorizes(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: the first scope still authorizes agreeing evidence (no over-hold)."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -15191,7 +15187,7 @@ def test_r40_duplicate_scope_first_authorizes(engaged: Path, tmp_path: Path) -> 
     assert any(r.get("unit") == "a.py" and r.get("orphan_keys") for r in published)
 
 
-def test_r40_first_rejected_second_wins(engaged: Path, tmp_path: Path) -> None:
+def test_first_rejected_second_wins(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: a malformed first session cedes to an accepted second (converges)."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -15239,7 +15235,7 @@ def test_r40_first_rejected_second_wins(engaged: Path, tmp_path: Path) -> None:
     assert not sidecar.exists(), "the baseline converges with it"
 
 
-def test_r40_strict_failing_winner_grants_no_authority(engaged: Path, tmp_path: Path) -> None:
+def test_strict_failing_winner_grants_no_authority(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3: a later strict duplicate grants nothing when the winner fails strict."""
     pid, birth = _dead_pid_with_birth()
     planted = _plant_producer(
@@ -15346,7 +15342,7 @@ def _r40_3b_plant_lenient_gap(engaged: Path, tmp_path: Path) -> tuple[Path, int]
     return child, pid
 
 
-def test_r40_3b_lenient_without_strict_gap_loss_survives(
+def test_lenient_without_strict_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-3b: strict-failing winner + uncovered loss republishes honored, not silent.
@@ -15377,7 +15373,7 @@ def test_r40_3b_lenient_without_strict_gap_loss_survives(
     assert [w for w in recwarn.list if "orphan_keys" in str(w.message)] != [], "warn loud"
 
 
-def test_r40_3b_lenient_without_strict_loss_counted_once(engaged: Path, tmp_path: Path) -> None:
+def test_lenient_without_strict_loss_counted_once(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3b: the honored carry counts once across every merged field."""
     child, pid = _r40_3b_plant_lenient_gap(engaged, tmp_path)
     durability.collect_unit(engaged, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -15392,7 +15388,7 @@ def test_r40_3b_lenient_without_strict_loss_counted_once(engaged: Path, tmp_path
     assert pid_rows and all(row.get("probes_lost") == 1 for row in pid_rows)
 
 
-def test_r40_3b_no_session_republish_keeps_gap_in_lost_keys(
+def test_no_session_republish_keeps_gap_in_lost_keys(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-3b pin: with no winner the dead path emits exactly the old shape."""
@@ -15467,7 +15463,7 @@ def _r40_3c_plant_lenient_orphan(
     return child, pid, registry
 
 
-def test_r40_3c_orphan_inline_lenient_gap_loss_survives(
+def test_orphan_inline_lenient_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-3c: registryless republish under a strict-failing winner stays honored.
@@ -15498,7 +15494,7 @@ def test_r40_3c_orphan_inline_lenient_gap_loss_survives(
     assert [w for w in recwarn.list if "orphan_keys" in str(w.message)] != [], "warn loud"
 
 
-def test_r40_3c_torn_registry_lenient_gap_loss_survives(
+def test_torn_registry_lenient_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-3c: a present-but-torn registry routes the same honored orphan republish."""
@@ -15521,7 +15517,7 @@ def test_r40_3c_torn_registry_lenient_gap_loss_survives(
     assert [w for w in recwarn.list if "orphan_keys" in str(w.message)] != [], "warn loud"
 
 
-def test_r40_3c_lenient_honored_carry_counted_once(engaged: Path, tmp_path: Path) -> None:
+def test_lenient_honored_carry_counted_once(engaged: Path, tmp_path: Path) -> None:
     """#88R40-3c: the honored carry counts once across every merged field."""
     child, pid, _registry = _r40_3c_plant_lenient_orphan(engaged, tmp_path, torn_registry=False)
     durability.collect_unit(engaged, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -15536,7 +15532,7 @@ def test_r40_3c_lenient_honored_carry_counted_once(engaged: Path, tmp_path: Path
     assert pid_rows and all(row.get("probes_lost") == 1 for row in pid_rows)
 
 
-def test_r40_3c_no_session_orphan_republish_keeps_old_shape(
+def test_no_session_orphan_republish_keeps_old_shape(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-3c pin: with no winner the orphan-inline path emits exactly the old shape."""
@@ -15655,7 +15651,7 @@ def _r40_4_key_carriers(plan: dict[str, Any], field: str) -> list[dict[str, Any]
     ]
 
 
-def test_r40_4_delta_loss_key_survives_honored(engaged: Path, tmp_path: Path) -> None:
+def test_delta_loss_key_survives_honored(engaged: Path, tmp_path: Path) -> None:
     """#88R40-4: a loss-only gap delta publishes via orphan_keys, never lost_keys."""
     import warnings
 
@@ -15677,7 +15673,7 @@ def test_r40_4_delta_loss_key_survives_honored(engaged: Path, tmp_path: Path) ->
     assert merged["probes_lost"] == 1, "the honored key counts"
 
 
-def test_r40_4_delta_loss_counted_once(engaged: Path, tmp_path: Path) -> None:
+def test_delta_loss_counted_once(engaged: Path, tmp_path: Path) -> None:
     """#88R40-4 pin: the carried key counts exactly once, keyed, no unkeyed."""
     import warnings
 
@@ -15694,7 +15690,7 @@ def test_r40_4_delta_loss_counted_once(engaged: Path, tmp_path: Path) -> None:
     assert merged["by_round"][_RUN]["probes_lost"] == 1
 
 
-def test_r40_4_delta_retry_idempotent(engaged: Path, tmp_path: Path) -> None:
+def test_delta_retry_idempotent(engaged: Path, tmp_path: Path) -> None:
     """#88R40-4: a repeated delta pass republishes nothing and still counts one."""
     import unittest.mock as mock
     import warnings
@@ -15730,7 +15726,7 @@ def test_r40_4_delta_retry_idempotent(engaged: Path, tmp_path: Path) -> None:
     assert merged["probes_lost"] == 1, "no double count"
 
 
-def test_r40_4_scope_blocked_delta_withholds_key(engaged: Path, tmp_path: Path) -> None:
+def test_scope_blocked_delta_withholds_key(engaged: Path, tmp_path: Path) -> None:
     """#88R40-4: out-of-scope proposals withhold (warned) instead of publishing."""
     del engaged, tmp_path
     proposal = _partial_record(lost_keys=[_lost_key(_UUID_B, 3)])
@@ -15750,7 +15746,7 @@ def test_r40_4_scope_blocked_delta_withholds_key(engaged: Path, tmp_path: Path) 
         assert withheld == {(_UUID_B, 3)}, f"the {stamp} key withholds"
 
 
-def test_r40_4_proposed_keys_never_bind() -> None:
+def test_proposed_keys_never_bind() -> None:
     """#88R40-4: proposed-but-unwritten keys grant no deletion authority."""
     key = (_UUID_B, 3)
     report = {
@@ -15859,7 +15855,7 @@ def _r40_5_cached_twos(plan: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def test_r40_5_scope_disagree_holds_registered(engaged: Path, tmp_path: Path) -> None:
+def test_scope_disagree_holds_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R40-5: a wrong-scope session holds the staged family (registry route)."""
     import warnings
 
@@ -15879,7 +15875,7 @@ def test_r40_5_scope_disagree_holds_registered(engaged: Path, tmp_path: Path) ->
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r40_5_scope_disagree_holds_registryless(engaged: Path, tmp_path: Path) -> None:
+def test_scope_disagree_holds_registryless(engaged: Path, tmp_path: Path) -> None:
     """#88R40-5: a wrong-scope session holds the staged family (orphan route)."""
     import warnings
 
@@ -15898,7 +15894,7 @@ def test_r40_5_scope_disagree_holds_registryless(engaged: Path, tmp_path: Path) 
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r40_5_coverage_holds_same_scope(engaged: Path, tmp_path: Path) -> None:
+def test_coverage_holds_same_scope(engaged: Path, tmp_path: Path) -> None:
     """#88R40-5: a same-scope session with fewer calls holds for coverage."""
     import warnings
 
@@ -15917,7 +15913,7 @@ def test_r40_5_coverage_holds_same_scope(engaged: Path, tmp_path: Path) -> None:
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r40_5_agreeing_retry_converges_registered(engaged: Path, tmp_path: Path) -> None:
+def test_agreeing_retry_converges_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R40-5 pin: an agreeing session that covers still converges (registry)."""
     import warnings
 
@@ -15935,7 +15931,7 @@ def test_r40_5_agreeing_retry_converges_registered(engaged: Path, tmp_path: Path
     assert _r40_5_cached_twos(plan), "the staged evidence publishes"
 
 
-def test_r40_5_agreeing_retry_converges_registryless(engaged: Path, tmp_path: Path) -> None:
+def test_agreeing_retry_converges_registryless(engaged: Path, tmp_path: Path) -> None:
     """#88R40-5 pin: an agreeing session that covers still converges (orphan)."""
     import warnings
 
@@ -16083,7 +16079,7 @@ def _r40_7_delta_recovered(plan: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def test_r40_7_same_volume_different_receipt_held(engaged: Path, tmp_path: Path) -> None:
+def test_same_volume_different_receipt_held(engaged: Path, tmp_path: Path) -> None:
     """#88R40-7: equal aggregate volumes from a different probe hold loud."""
     import warnings
 
@@ -16130,9 +16126,7 @@ def test_r40_7_same_volume_different_receipt_held(engaged: Path, tmp_path: Path)
     assert rvs["9"]["count"] == 3, "extraction shows only the staged probe"
 
 
-def test_r40_7_same_receipt_advance_beyond_proved_version_held(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_same_receipt_advance_beyond_proved_version_held(engaged: Path, tmp_path: Path) -> None:
     """#88R40-7: returns beyond a probe's own proved version hold on cover."""
     import warnings
 
@@ -16176,7 +16170,7 @@ def test_r40_7_same_receipt_advance_beyond_proved_version_held(
     assert _lost_key(_UUID_A, 0) in recovered, "the marker heal still publishes"
 
 
-def test_r40_6_uncovered_adoption_heal_withheld(engaged: Path, tmp_path: Path) -> None:
+def test_uncovered_adoption_heal_withheld(engaged: Path, tmp_path: Path) -> None:
     """#88R40-6: an uncovered probe's key stays lost; the marker heal lands."""
     import warnings
 
@@ -16223,7 +16217,7 @@ def test_r40_6_uncovered_adoption_heal_withheld(engaged: Path, tmp_path: Path) -
     assert "9" not in rvs
 
 
-def test_r40_7_same_version_retry_converges(engaged: Path, tmp_path: Path) -> None:
+def test_same_version_retry_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R40-7 pin: a redelivered identical probe version still converges."""
     import warnings
 
@@ -16266,7 +16260,7 @@ def test_r40_7_same_version_retry_converges(engaged: Path, tmp_path: Path) -> No
     assert not redelivered.exists(), "the proved version consumes on retry"
 
 
-def test_r40_7_snapshot_wire_round_trip() -> None:
+def test_snapshot_wire_round_trip() -> None:
     """#88R40-7 pin: the persisted proof snapshot round-trips its volumes."""
     volumes = {
         ("c" * 32, 1): {
@@ -16304,7 +16298,7 @@ def test_r40_7_snapshot_wire_round_trip() -> None:
     assert durability._is_authoritative_staged_record(record) is True
 
 
-def test_r40_7_snapshot_parse_rejects_malformed() -> None:
+def test_snapshot_parse_rejects_malformed() -> None:
     """#88R40-7 pin: torn snapshot shapes prove nothing, never raise."""
     parse = durability._wire_probe_snapshots
     assert parse(None) == {}
@@ -16330,7 +16324,7 @@ def test_r40_7_snapshot_parse_rejects_malformed() -> None:
     }
 
 
-def test_r40_7_staged_snapshots_first_wins_and_scope(tmp_path: Path) -> None:
+def test_staged_snapshots_first_wins_and_scope(tmp_path: Path) -> None:
     """#88R40-7 pin: only the first folded in-scope winner proves a version."""
     harvest = durability._staged_probe_snapshots
     volumes = {
@@ -16398,7 +16392,7 @@ def test_r40_7_staged_snapshots_first_wins_and_scope(tmp_path: Path) -> None:
     )
 
 
-def test_r40_7_verdict_covers_versions() -> None:
+def test_verdict_covers_versions() -> None:
     """#88R40-7 pin: the shared verdict compares per-probe volumes exactly."""
     verdict = durability._delta_probe_volumes_verdict
     staged_volumes = {
@@ -16537,7 +16531,7 @@ def _r40_f1_partials(plan: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def test_r40_f1_barrier_dead_registry_gap_loss_survives(
+def test_barrier_dead_registry_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-F1: barrier dead-registry republish under a strict-failing winner stays honored.
@@ -16563,7 +16557,7 @@ def test_r40_f1_barrier_dead_registry_gap_loss_survives(
     assert merged["complete"] is False
 
 
-def test_r40_f1_barrier_orphan_gap_loss_survives(
+def test_barrier_orphan_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-F1: barrier orphan-sidecar republish under a strict-failing winner stays honored.
@@ -16586,7 +16580,7 @@ def test_r40_f1_barrier_orphan_gap_loss_survives(
     assert merged["complete"] is False
 
 
-def test_r40_f1_barrier_fenced_gap_loss_survives(
+def test_barrier_fenced_gap_loss_survives(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R40-F1: barrier fenced republish under a strict-failing winner stays honored.
@@ -16646,7 +16640,7 @@ def test_r40_f1_barrier_fenced_gap_loss_survives(
         proc.wait(timeout=15)
 
 
-def test_r40_f1_o2_lenient_winner_barrier_heal_withheld(engaged: Path, tmp_path: Path) -> None:
+def test_o2_lenient_winner_barrier_heal_withheld(engaged: Path, tmp_path: Path) -> None:
     """#88R40-F1/O2: a barrier adoption heal never pierces a lenient supersede.
 
     The strict-failing winner claims (A,5) lost; the barrier folds an
@@ -16721,7 +16715,7 @@ def _r40_b7_2_strip_snapshots(engaged: Path) -> int:
     return stripped
 
 
-def test_r40_b7_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> None:
+def test_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R40-B7-2: benign same-orphan redelivery vs legacy staging converges.
 
     Pre-R40 this converged via aggregate cover; the per-probe verdict
@@ -16789,7 +16783,7 @@ def test_r40_b7_2_legacy_staged_redelivery_converges(engaged: Path, tmp_path: Pa
     assert any("legacy" in text for text in texts), texts
 
 
-def test_r40_b7_2_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder) -> None:
+def test_2_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder) -> None:
     """#88R40-B7-2, hardened by #88R41-FIX F4-1: no proofs, no fallback.
 
     Staging holds a legacy winner (receipts, no snapshots) plus a
@@ -16844,7 +16838,7 @@ def test_r40_b7_2_mixed_staging_per_probe_rule(recwarn: pytest.WarningsRecorder)
     )
 
 
-def test_r40_b7_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> None:
+def test_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Path) -> None:
     """#88R40-B7-2 residual, REVERSED by #88R41-4: a C1-shaped package holds loud.
 
     Equal aggregate volumes from a DIFFERENT probe no longer
@@ -16904,7 +16898,7 @@ def test_r40_b7_2_c1_different_probe_consumes_loudly(engaged: Path, tmp_path: Pa
     assert rvs["9"]["count"] == 3, "extraction shows only the staged probe"
 
 
-def test_r40_b4_1_bool_attempt_withholds(recwarn: pytest.WarningsRecorder) -> None:
+def test_1_bool_attempt_withholds(recwarn: pytest.WarningsRecorder) -> None:
     """#88R40-B4-1: a bool attempt never matches the delta scope (True != 1).
 
     The scope split promises "missing or mistyped never matches": a
@@ -16994,9 +16988,7 @@ def _r41_6_prior(tmp_path: Path, name: str, *, pid: int) -> Path:
     )
 
 
-def test_r41_6_buckets_first_covering_session_converges_registered(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_buckets_first_covering_session_converges_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R41-6: a covering buckets-first session converges first pass (registry)."""
     import warnings
 
@@ -17012,7 +17004,7 @@ def test_r41_6_buckets_first_covering_session_converges_registered(
     assert _r40_5_cached_twos(plan), "the staged evidence publishes"
 
 
-def test_r41_6_buckets_first_covering_session_converges_registryless(
+def test_buckets_first_covering_session_converges_registryless(
     engaged: Path, tmp_path: Path
 ) -> None:
     """#88R41-6: a covering buckets-first session converges first pass (orphan)."""
@@ -17030,7 +17022,7 @@ def test_r41_6_buckets_first_covering_session_converges_registryless(
     assert _r40_5_cached_twos(plan), "the staged evidence publishes"
 
 
-def test_r41_6_ledger_parity_buckets_vs_module_first(tmp_path: Path) -> None:
+def test_ledger_parity_buckets_vs_module_first(tmp_path: Path) -> None:
     """#88R41-6: buckets-first and empty-module sessions build identical ledgers."""
     extra = {"worker_uuid": _UUID_A, "run_id": _RUN, "probes_lost": 0, "lost_keys": []}
     buckets = _session_record(4242, _r41_6_buckets_block(2, fn="C_Digest"), extra=dict(extra))
@@ -17157,7 +17149,7 @@ def _r41_3_skip_held(engaged: Path) -> list[str]:
     return held
 
 
-def test_r41_3_cross_run_volume_holds_registered(engaged: Path, tmp_path: Path) -> None:
+def test_cross_run_volume_holds_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 D3a: an R2 session's volume never covers staged R1 evidence (registry)."""
     import warnings
 
@@ -17185,7 +17177,7 @@ def test_r41_3_cross_run_volume_holds_registered(engaged: Path, tmp_path: Path) 
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_cross_run_volume_holds_registryless(engaged: Path, tmp_path: Path) -> None:
+def test_cross_run_volume_holds_registryless(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 D3a: an R2 session's volume never covers staged R1 evidence (orphan)."""
     import warnings
 
@@ -17211,7 +17203,7 @@ def test_r41_3_cross_run_volume_holds_registryless(engaged: Path, tmp_path: Path
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_unkeyed_loss_holds_registered(engaged: Path, tmp_path: Path) -> None:
+def test_unkeyed_loss_holds_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 D3b: a zero-loss session never covers a staged unkeyed loss (registry)."""
     import warnings
 
@@ -17230,7 +17222,7 @@ def test_r41_3_unkeyed_loss_holds_registered(engaged: Path, tmp_path: Path) -> N
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_unkeyed_loss_holds_registryless(engaged: Path, tmp_path: Path) -> None:
+def test_unkeyed_loss_holds_registryless(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 D3b: a zero-loss session never covers a staged unkeyed loss (orphan)."""
     import warnings
 
@@ -17248,7 +17240,7 @@ def test_r41_3_unkeyed_loss_holds_registryless(engaged: Path, tmp_path: Path) ->
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_malformed_keys_leave_remainder_intact(engaged: Path, tmp_path: Path) -> None:
+def test_malformed_keys_leave_remainder_intact(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3: malformed staged keys never decrement the remainder (validator, not len)."""
     import warnings
 
@@ -17268,7 +17260,7 @@ def test_r41_3_malformed_keys_leave_remainder_intact(engaged: Path, tmp_path: Pa
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_duplicate_keys_deduped_in_remainder(engaged: Path, tmp_path: Path) -> None:
+def test_duplicate_keys_deduped_in_remainder(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3: a duplicated staged key counts once against the scalar (dedup, not len)."""
     import warnings
 
@@ -17298,7 +17290,7 @@ def test_r41_3_duplicate_keys_deduped_in_remainder(engaged: Path, tmp_path: Path
     assert _r40_5_cached_twos(plan), "staged records survive"
 
 
-def test_r41_3_same_session_full_cover_converges_registered(engaged: Path, tmp_path: Path) -> None:
+def test_same_session_full_cover_converges_registered(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 pin: a session covering counts, keys, and remainder converges (registry)."""
     import warnings
 
@@ -17323,9 +17315,7 @@ def test_r41_3_same_session_full_cover_converges_registered(engaged: Path, tmp_p
     assert _r40_5_cached_twos(plan), "the staged evidence publishes"
 
 
-def test_r41_3_same_session_full_cover_converges_registryless(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_same_session_full_cover_converges_registryless(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3 pin: a session covering counts, keys, and remainder converges (orphan)."""
     import warnings
 
@@ -17350,7 +17340,7 @@ def test_r41_3_same_session_full_cover_converges_registryless(
     assert _r40_5_cached_twos(plan), "the staged evidence publishes"
 
 
-def test_r41_3_zero_loss_remainder_converges(engaged: Path, tmp_path: Path) -> None:
+def test_zero_loss_remainder_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R41-3: remainder 0 = 0 passes coverage; the merged stream stays exact."""
     import warnings
 
@@ -17377,7 +17367,7 @@ def test_r41_3_zero_loss_remainder_converges(engaged: Path, tmp_path: Path) -> N
     assert out["complete"] is True
 
 
-def test_r41_3_unkeyed_remainder_pins_extractor_formula() -> None:
+def test_unkeyed_remainder_pins_extractor_formula() -> None:
     """#88R41-3: the remainder is exactly max(0, scalar minus valid-unique keys)."""
     key = _lost_key(_UUID_B, 3)
     assert durability._unkeyed_remainder({"probes_lost": 0}) == 0
@@ -17427,9 +17417,7 @@ def _r41_1_cached_totals(plan: dict[str, Any], uuid: str, total: int) -> list[di
 
 
 @pytest.mark.parametrize("with_registry", [True, False])
-def test_r41_1_d1a_wrong_scope_holds_family(
-    engaged: Path, tmp_path: Path, with_registry: bool
-) -> None:
+def test_d1a_wrong_scope_holds_family(engaged: Path, tmp_path: Path, with_registry: bool) -> None:
     """#88R41-1: a wrong-scope retry holds parent + probe + spawn (D1a, both routes)."""
     import unittest.mock as mock
     import warnings
@@ -17501,7 +17489,7 @@ def test_r41_1_d1a_wrong_scope_holds_family(
 
 
 @pytest.mark.parametrize("with_registry", [True, False])
-def test_r41_1_d1b_second_identical_resume_holds(
+def test_d1b_second_identical_resume_holds(
     engaged: Path, tmp_path: Path, with_registry: bool
 ) -> None:
     """#88R41-1: a skip-held veto re-fires on the next identical resume (D1b)."""
@@ -17568,7 +17556,7 @@ def test_r41_1_d1b_second_identical_resume_holds(
 
 
 @pytest.mark.parametrize("keep", ["probe", "spawn"])
-def test_r41_1_parentless_holdout_veto_holds(engaged: Path, tmp_path: Path, keep: str) -> None:
+def test_parentless_holdout_veto_holds(engaged: Path, tmp_path: Path, keep: str) -> None:
     """#88R41-1: the veto fires parentless (registry + sidecar gone, one holdout)."""
     import unittest.mock as mock
     import warnings
@@ -17644,7 +17632,7 @@ def test_r41_1_parentless_holdout_veto_holds(engaged: Path, tmp_path: Path, keep
     assert holdout.exists(), "the sweep credits around the vetoed holdout"
 
 
-def test_r41_1_three_pass_holds_twice_then_converges(engaged: Path, tmp_path: Path) -> None:
+def test_three_pass_holds_twice_then_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R41-1: the veto persists across identical retries, then clears on cover."""
     import unittest.mock as mock
     import warnings
@@ -17711,7 +17699,7 @@ def test_r41_1_three_pass_holds_twice_then_converges(engaged: Path, tmp_path: Pa
     assert _UUID_A not in covered["retained_uuids"]
 
 
-def test_r41_1_census_vetoed_prefix_stays_ambiguous(engaged: Path, tmp_path: Path) -> None:
+def test_census_vetoed_prefix_stays_ambiguous(engaged: Path, tmp_path: Path) -> None:
     """#88R41-1: a vetoed producer stays in the ownership census (no false unique)."""
     import unittest.mock as mock
     import warnings
@@ -17803,7 +17791,7 @@ def test_r41_1_census_vetoed_prefix_stays_ambiguous(engaged: Path, tmp_path: Pat
     assert any("matches several staged parents" in text for text in texts), texts
 
 
-def test_r41_1_sweep_spawn_honors_retain(engaged: Path) -> None:
+def test_sweep_spawn_honors_retain(engaged: Path) -> None:
     """#88R41-1: the sweep credits around a retained (vetoed) settled spawn."""
     import warnings
 
@@ -17830,7 +17818,7 @@ def test_r41_1_sweep_spawn_honors_retain(engaged: Path) -> None:
     assert control["removed"] >= 1
 
 
-def test_r41_1_veto_views_coincide_without_void_runs(tmp_path: Path) -> None:
+def test_veto_views_coincide_without_void_runs(tmp_path: Path) -> None:
     """#88R41-1: staged + effective veto views coincide without void runs."""
     record = durability._partial_record(
         worker_uuid=_UUID_A,
@@ -17906,7 +17894,7 @@ class _R41D2UnlinkBlocker:
 
 
 @pytest.mark.parametrize("with_registry", [True, False])
-def test_r41_2_d2a_redelivery_under_strict_failing_winner_holds(
+def test_d2a_redelivery_under_strict_failing_winner_holds(
     engaged: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -17978,7 +17966,7 @@ def test_r41_2_d2a_redelivery_under_strict_failing_winner_holds(
 
 @pytest.mark.parametrize("with_registry", [True, False])
 @pytest.mark.parametrize("collector", ["collect_unit", "barrier"])
-def test_r41_2_d2b_fresh_novel_rv9_holds(
+def test_d2b_fresh_novel_rv9_holds(
     engaged: Path,
     tmp_path: Path,
     recwarn: pytest.WarningsRecorder,
@@ -18040,7 +18028,7 @@ def test_r41_2_d2b_fresh_novel_rv9_holds(
 
 
 @pytest.mark.parametrize("with_registry", [True, False])
-def test_r41_2_strict_winner_covered_redelivery_converges(
+def test_strict_winner_covered_redelivery_converges(
     engaged: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -18107,7 +18095,7 @@ def test_r41_2_strict_winner_covered_redelivery_converges(
     assert leaf["by_rv"]["9"]["count"] == 3
 
 
-def test_r41_2_later_strict_duplicate_cannot_clear_hold(
+def test_later_strict_duplicate_cannot_clear_hold(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R41-2 pin: a later strict duplicate holds while the winner fails strict."""
@@ -18173,7 +18161,7 @@ def test_r41_2_later_strict_duplicate_cannot_clear_hold(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (10, 1, False)
 
 
-def test_r41_2_skipped_partial_mints_no_cleanup_proof(
+def test_skipped_partial_mints_no_cleanup_proof(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R41-2: a skipped fresh partial mints no checkpoint proof or binding."""
@@ -18224,7 +18212,7 @@ def test_r41_2_skipped_partial_mints_no_cleanup_proof(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (10, 1, False)
 
 
-def test_r41_2_skipped_partial_collect_authorizes_nothing(
+def test_skipped_partial_collect_authorizes_nothing(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R41-2: collect appends the skipped partial but deletes nothing."""
@@ -18287,7 +18275,7 @@ def _r41_2_staged_partial(run_id: str, **over: Any) -> dict[str, Any]:
     return record
 
 
-def test_r41_2_effective_view_voids_lenient_runs() -> None:
+def test_effective_view_voids_lenient_runs() -> None:
     """#88R41-2: the effective view drops lenient-superseded runs only."""
     staged = {"a.py": [_r41_2_staged_partial(_RUN), _r41_2_staged_partial("R2")]}
     staged_view = durability._veto_staged_view(staged)
@@ -18298,7 +18286,7 @@ def test_r41_2_effective_view_voids_lenient_runs() -> None:
     assert set(staged_view[_UUID_A]) == {_RUN, "R2"}, "staged stays pre-supersession"
 
 
-def test_r41_2_staged_cover_voids_lenient_runs() -> None:
+def test_staged_cover_voids_lenient_runs() -> None:
     """#88R41-2: staged counts, scalar, and receipts void under a lenient winner."""
     record = _r41_2_staged_partial(
         _RUN,
@@ -18314,7 +18302,7 @@ def test_r41_2_staged_cover_voids_lenient_runs() -> None:
     assert durability._staged_durable_cover(staged, void_runs={(_RUN, _UUID_A)}) == {}
 
 
-def test_r41_2_staged_loss_cover_voids_lenient_runs_keeps_orphans() -> None:
+def test_staged_loss_cover_voids_lenient_runs_keeps_orphans() -> None:
     """#88R41-2: staged lost_keys/receipts void; orphan_keys still pierce."""
     record = _r41_2_staged_partial(
         _RUN,
@@ -18333,7 +18321,7 @@ def test_r41_2_staged_loss_cover_voids_lenient_runs_keeps_orphans() -> None:
     assert receipts == set()
 
 
-def test_r41_2_staged_snapshots_void_lenient_winner() -> None:
+def test_staged_snapshots_void_lenient_winner() -> None:
     """#88R41-2: staged snapshots void under a lenient winner (B7-1 reversed)."""
     harvest = durability._staged_probe_snapshots
     volumes = {
@@ -18363,7 +18351,7 @@ def test_r41_2_staged_snapshots_void_lenient_winner() -> None:
     assert harvest(staged, _UUID_A, set(), void_runs={(_RUN, _UUID_A)}, **scope) == {}
 
 
-def test_r41_2_checkpoint_proofs_void_lenient_runs() -> None:
+def test_checkpoint_proofs_void_lenient_runs() -> None:
     """#88R41-2: checkpoint proofs void for lenient-superseded runs only."""
     published = {_UUID_A: {"/x/sidecar.partial.json": "d1"}}
     voided = durability._published_for_scope(published, _UUID_A, _RUN, {(_RUN, _UUID_A)})
@@ -18374,7 +18362,7 @@ def test_r41_2_checkpoint_proofs_void_lenient_runs() -> None:
     assert other_run == {"/x/sidecar.partial.json": "d1"}
 
 
-def test_r41_2_refused_tmp_exemption_voided_for_voided_owner(tmp_path: Path) -> None:
+def test_refused_tmp_exemption_voided_for_voided_owner(tmp_path: Path) -> None:
     """#88R41-2: staged digest authority exempts nothing for a voided owner."""
     path = str(tmp_path / f"probe-{_UUID_A[:8]}-0-feedface.json.tmp-1-x")
     report = {
@@ -18388,7 +18376,7 @@ def test_r41_2_refused_tmp_exemption_voided_for_voided_owner(tmp_path: Path) -> 
     assert durability._delta_tmp_refused([report], staged, voided_owners={_UUID_A}) is True
 
 
-def test_r41_2_winner_cover_reads_first_accepted_not_later_strict(tmp_path: Path) -> None:
+def test_winner_cover_reads_first_accepted_not_later_strict(tmp_path: Path) -> None:
     """#88R41-2: winner cover reads the first-accepted record, never a later duplicate."""
     pid, _ = _dead_pid_with_birth()
     winner = _session_record(
@@ -18459,7 +18447,7 @@ def _r41_5_duplicate() -> dict[str, Any]:
     return record
 
 
-def test_r41_5_skipped_duplicate_lost_keys_uncovered() -> None:
+def test_skipped_duplicate_lost_keys_uncovered() -> None:
     """#88R41-5: lost cover reads the first-accepted winner only.
 
     The skipped duplicate's ``lost_keys`` authorize nothing, while its
@@ -18470,7 +18458,7 @@ def test_r41_5_skipped_duplicate_lost_keys_uncovered() -> None:
     assert lost == {(_UUID_B, 3), (_UUID_B, 9)}, lost
 
 
-def test_r41_5_lost_record_cannot_take_winner_slot() -> None:
+def test_lost_record_cannot_take_winner_slot() -> None:
     """#88R41-5: a CallCountersLost never displaces the first partial."""
     lost_record = durability._lost_record(
         end_state="unknown",
@@ -18487,7 +18475,7 @@ def test_r41_5_lost_record_cannot_take_winner_slot() -> None:
     assert lost == {(_UUID_B, 3), (_UUID_B, 9)}, lost
 
 
-def test_r41_5_strict_validator_cannot_promote_skipped_partial(tmp_path: Path) -> None:
+def test_strict_validator_cannot_promote_skipped_partial(tmp_path: Path) -> None:
     """#88R41-5: the extractor-accepted first partial wins for cleanup too.
 
     An unknown key fails the strict durability gate but the extractor
@@ -18545,7 +18533,7 @@ def _r41_5_empty_staged() -> dict[str, set[tuple[str, int]]]:
     return {"recovered": set(), "orphan": set(), "lost": set()}
 
 
-def test_r41_5_emitted_orphan_alone_binds_loss_tmp() -> None:
+def test_emitted_orphan_alone_binds_loss_tmp() -> None:
     """#88R41-5: an emitted orphan key covers a tmp's loss (binds)."""
     digests: dict[str, str] = {}
     bound: set[str] = set()
@@ -18564,7 +18552,7 @@ def test_r41_5_emitted_orphan_alone_binds_loss_tmp() -> None:
     assert "/x/sidecar.partial.json.tmp-1" in bound
 
 
-def test_r41_5_emitted_recovery_alone_holds_loss_tmp() -> None:
+def test_emitted_recovery_alone_holds_loss_tmp() -> None:
     """#88R41-5: an emitted recovery records a heal, never loss cover."""
     digests: dict[str, str] = {}
     bound: set[str] = set()
@@ -18590,7 +18578,7 @@ def _r41_5_target(path: Path) -> dict[str, str]:
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def test_r41_5_historical_duplicate_lost_keys_never_silently_delete(
+def test_historical_duplicate_lost_keys_never_silently_delete(
     engaged: Path, tmp_path: Path
 ) -> None:
     """#88R41-5: base-shaped staging (duplicate lost_keys) + tip retry.
@@ -18739,21 +18727,21 @@ def test_r41_5_historical_duplicate_lost_keys_never_silently_delete(
     assert out["probes_lost"] == 1, out
 
 
-def test_r41_5_voided_runs_contribute_no_lost_cover() -> None:
+def test_voided_runs_contribute_no_lost_cover() -> None:
     """#88R41-5: the shared view preserves the R41-2 lenient void."""
     staged = {"a.py": [_r41_5_winner(), _r41_5_duplicate()]}
     lost, _ = durability._effective_staged_loss_cover(staged, _UUID_A, set(), {(_RUN, _UUID_A)})
     assert lost == {(_UUID_B, 9)}, lost
 
 
-def test_r41_5_session_runs_contribute_no_lost_cover() -> None:
+def test_session_runs_contribute_no_lost_cover() -> None:
     """#88R41-5: the shared view preserves session supersede."""
     staged = {"a.py": [_r41_5_winner(), _r41_5_duplicate()]}
     lost, _ = durability._effective_staged_loss_cover(staged, _UUID_A, {(_RUN, _UUID_A)})
     assert lost == {(_UUID_B, 9)}, lost
 
 
-def test_r41_5_outgrown_gap_reemits_uncovered_key(engaged: Path, tmp_path: Path) -> None:
+def test_outgrown_gap_reemits_uncovered_key(engaged: Path, tmp_path: Path) -> None:
     """#88R41-5: dedup shares the effective view (no silent suppression).
 
     Base-shaped staging (duplicate ``lost_keys``, no session) plus a
@@ -18876,7 +18864,7 @@ def _r41_4_d4_block5() -> dict[str, Any]:
     return block
 
 
-def test_r41_4_fresh_empty_staging_holds_different_receipt(engaged: Path, tmp_path: Path) -> None:
+def test_fresh_empty_staging_holds_different_receipt(engaged: Path, tmp_path: Path) -> None:
     """#88R41-4: fresh snapshot-less-looking staging holds a different receipt.
 
     The D4 repro as a real test: pass 1 absorbs a (C,1) checkpoint with no
@@ -18966,7 +18954,7 @@ def test_r41_4_fresh_empty_staging_holds_different_receipt(engaged: Path, tmp_pa
     assert rvs["9"]["count"] == 3, "extraction keeps only the original returns"
 
 
-def test_r41_4_same_receipt_advance_vs_genuine_legacy_holds(engaged: Path, tmp_path: Path) -> None:
+def test_same_receipt_advance_vs_genuine_legacy_holds(engaged: Path, tmp_path: Path) -> None:
     """#88R41-4: a same-receipt advance vs genuine legacy holds loud.
 
     Receipt-claimed + aggregate-matching is insufficient even for genuine
@@ -19028,7 +19016,7 @@ def test_r41_4_same_receipt_advance_vs_genuine_legacy_holds(engaged: Path, tmp_p
     assert _lost_key(_UUID_A, 1) not in recovered, "the advanced heal withholds"
 
 
-def test_r41_4_byte_identical_legacy_redelivery_converges_via_digest(
+def test_byte_identical_legacy_redelivery_converges_via_digest(
     engaged: Path, tmp_path: Path
 ) -> None:
     """#88R41-4: benign legacy redelivery converges via exact-digest match.
@@ -19094,7 +19082,7 @@ def test_r41_4_byte_identical_legacy_redelivery_converges_via_digest(
     assert not any("aggregate cover" in text for text in texts), texts
 
 
-def test_r41_4_writer_always_persists_snapshots(tmp_path: Path) -> None:
+def test_writer_always_persists_snapshots(tmp_path: Path) -> None:
     """#88R41-4: every new partial carries ``probe_snapshots`` (possibly empty).
 
     Present-but-empty is proved-empty (vacuous proof); only ABSENT reads
@@ -19145,7 +19133,7 @@ def test_r41_4_writer_always_persists_snapshots(tmp_path: Path) -> None:
     assert out is not None and out["total_calls"] == 2, "the extractor ignores the key"
 
 
-def test_r41_4_omitted_vs_empty_vs_malformed_snapshot_pins(
+def test_omitted_vs_empty_vs_malformed_snapshot_pins(
     recwarn: pytest.WarningsRecorder,
 ) -> None:
     """#88R41-4: legacy reads ABSENT-key-only; present reads proved or unproved.
@@ -19196,7 +19184,7 @@ def _r41_4_receipt_winner_and_dup() -> dict[str, Any]:
     return {"a.py": [winner, dup]}
 
 
-def test_r41_4_staged_receipts_scope_to_first_winner() -> None:
+def test_staged_receipts_scope_to_first_winner() -> None:
     """#88R41-4: staged receipts read the first-accepted winner, never a union.
 
     A skipped duplicate's receipts prove nothing (same rule as loss
@@ -19214,7 +19202,7 @@ def test_r41_4_staged_receipts_scope_to_first_winner() -> None:
     assert receipts == set()
 
 
-def test_r41_4_duplicate_only_receipt_binds_nothing() -> None:
+def test_duplicate_only_receipt_binds_nothing() -> None:
     """#88R41-4: a suppression claim covered only by a duplicate holds.
 
     The binder's staged-receipt cover reads the scoped harvest: a tmp
@@ -19270,7 +19258,7 @@ def _r41_4_checkpoint_dup_report() -> dict[str, Any]:
 
 
 @needs_posix_quarantine
-def test_r41_4_checkpoint_for_voided_publication_authorizes_nothing() -> None:
+def test_checkpoint_for_voided_publication_authorizes_nothing() -> None:
     """#88R41-4 pin: the checkpoint route needs proof AND effectiveness.
 
     Composition pin over R38-3 (byte-exact proof binds the duplicate) and
@@ -19324,7 +19312,7 @@ def test_r41_4_checkpoint_for_voided_publication_authorizes_nothing() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_r41fix_f44_preflight_partial_carries_snapshots() -> None:
+def test_preflight_partial_carries_snapshots() -> None:
     """#88R41-FIX F4-4: the preflight partial carries ``probe_snapshots`` (empty)."""
     import pkcs11_check.core.preflight as preflight
 
@@ -19341,7 +19329,7 @@ def test_r41fix_f44_preflight_partial_carries_snapshots() -> None:
     assert durability._staged_winner_is_legacy({"a.py": [record]}, _UUID_A, _RUN) is False
 
 
-def test_r41fix_f41_no_proofs_read_unproved(recwarn: pytest.WarningsRecorder) -> None:
+def test_no_proofs_read_unproved(recwarn: pytest.WarningsRecorder) -> None:
     """#88R41-FIX F4-1: a legacy winner with NO proof material proves nothing."""
     winner = _partial_record(receipts=[{"worker_uuid": "c" * 32, "probe_seq": 1}])
     assert "probe_snapshots" not in winner
@@ -19392,7 +19380,7 @@ def _r41fix_veto_inputs(
     return sessions, scopes, winners
 
 
-def test_r41fix_f2_attemptless_lost_converges_under_covering_session(
+def test_attemptless_lost_converges_under_covering_session(
     tmp_path: Path,
 ) -> None:
     """#88R41-FIX F2: a scope-less Lost never vetoes a covering session."""
@@ -19411,7 +19399,7 @@ def test_r41fix_f2_attemptless_lost_converges_under_covering_session(
     assert vetoes == {}, "a Lost carries no volume: only the partial gates scope"
 
 
-def test_r41fix_f2_wrong_scope_partial_still_holds(tmp_path: Path) -> None:
+def test_wrong_scope_partial_still_holds(tmp_path: Path) -> None:
     """#88R41-FIX F2 guard: genuine partial scope disagreement still holds."""
     partial = _partial_record(unit="b.py", attempt=2, receipts=[])
     lost = _lost_record()
@@ -19427,9 +19415,7 @@ def test_r41fix_f2_wrong_scope_partial_still_holds(tmp_path: Path) -> None:
     assert "scope" in vetoes[_UUID_A], vetoes
 
 
-def test_r41fix_f2_parentless_probe_converges_under_covering_session(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_parentless_probe_converges_under_covering_session(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F2 E2E: a parentless staged probe converges, no Lost veto."""
     import unittest.mock as mock
     import warnings
@@ -19497,7 +19483,7 @@ def test_r41fix_f2_parentless_probe_converges_under_covering_session(
     assert not any("strict retry held" in text for text in texts), texts
 
 
-def test_r41fix_f42_receipt_harvests_agree_on_forged_first() -> None:
+def test_receipt_harvests_agree_on_forged_first() -> None:
     """#88R41-FIX F4-2: claimed receipts read the first-ACCEPTED winner."""
     forged = _r41_2_staged_partial(_RUN, receipts=[{"worker_uuid": _UUID_B, "probe_seq": 7}])
     forged["note"] = "forged-but-folded"
@@ -19512,7 +19498,7 @@ def test_r41fix_f42_receipt_harvests_agree_on_forged_first() -> None:
     assert claimed == scoped, "both receipt harvests agree"
 
 
-def test_r41fix_f43_snapshot_and_loss_views_agree_across_units() -> None:
+def test_snapshot_and_loss_views_agree_across_units() -> None:
     """#88R41-FIX F4-3: publication order is one order (sorted units)."""
     rec_b = _r41_2_staged_partial(_RUN, unit="b.py", lost_keys=[_lost_key(_UUID_B, 1)])
     rec_a = _r41_2_staged_partial(_RUN, unit="a.py", lost_keys=[_lost_key(_UUID_B, 2)])
@@ -19584,7 +19570,7 @@ def _r41fix_void_orphan(engaged: Path, pid: int) -> Path:
     )
 
 
-def test_r41fix_f1_orphan_beyond_void_cover_holds_barrier(engaged: Path, tmp_path: Path) -> None:
+def test_orphan_beyond_void_cover_holds_barrier(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F1: an adopted orphan beyond the void cover holds (barrier)."""
     import warnings
 
@@ -19606,7 +19592,7 @@ def test_r41fix_f1_orphan_beyond_void_cover_holds_barrier(engaged: Path, tmp_pat
     assert orphan.exists(), "the orphan's counts die to the supersede: hold the source"
 
 
-def test_r41fix_f1_orphan_beyond_void_cover_holds_collect(engaged: Path, tmp_path: Path) -> None:
+def test_orphan_beyond_void_cover_holds_collect(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F1: an adopted orphan beyond the void cover holds (collect)."""
     import warnings
 
@@ -19630,7 +19616,7 @@ def test_r41fix_f1_orphan_beyond_void_cover_holds_collect(engaged: Path, tmp_pat
     assert Path(planted["sidecar"]).exists(), "the uncovered gap holds its parents"
 
 
-def test_r41fix_f1_countless_gap_orphan_holds(engaged: Path, tmp_path: Path) -> None:
+def test_countless_gap_orphan_holds(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F1: a count-less gap never vacuously covers orphan counts."""
     import warnings
 
@@ -19652,7 +19638,7 @@ def test_r41fix_f1_countless_gap_orphan_holds(engaged: Path, tmp_path: Path) -> 
     assert orphan.exists(), "all counts ride the orphan: hold the source"
 
 
-def test_r41fix_f1_gap_hold_retains_orphans_warning_truthful(engaged: Path, tmp_path: Path) -> None:
+def test_gap_hold_retains_orphans_warning_truthful(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F1: when gap_hold fires, NOTHING fresh consumes (truthful warn)."""
     import warnings
 
@@ -19677,7 +19663,7 @@ def test_r41fix_f1_gap_hold_retains_orphans_warning_truthful(engaged: Path, tmp_
     assert orphan.exists(), "the orphan holds with its family: the warn tells the truth"
 
 
-def test_r41fix_f1_orphan_route_beyond_void_cover_holds(engaged: Path, tmp_path: Path) -> None:
+def test_orphan_route_beyond_void_cover_holds(engaged: Path, tmp_path: Path) -> None:
     """#88R41-FIX F1: an adopted orphan beyond the void cover holds (orphan route)."""
     import warnings
 
@@ -19737,7 +19723,7 @@ def _r41fix_bind_delta(
     return bound
 
 
-def test_r41fix_f51_live_claimant_binds_on_retry() -> None:
+def test_live_claimant_binds_on_retry() -> None:
     """Live-claimant pin, premise replaced by #88R42-5: survival-verified bind.
 
     The R41-FIX shape (recovery-named + live-claimed, neither proved
@@ -19779,7 +19765,7 @@ def test_r41fix_f51_live_claimant_binds_on_retry() -> None:
     assert any("live-claimant release refused" in text for text in texts), texts
 
 
-def test_r41fix_f51_sole_bearer_holds_on_retry() -> None:
+def test_sole_bearer_holds_on_retry() -> None:
     """#88R41-FIX F5-1 guard: recovery-named but unclaimed loss holds (fail closed)."""
     key = (_UUID_B, 3)
     report = _r41fix_loss_tmp_report("/x/sidecar.partial.json.tmp-K", {key})
@@ -19794,7 +19780,7 @@ def test_r41fix_f51_sole_bearer_holds_on_retry() -> None:
     assert _r41fix_bind_delta(bare, staged=staged) == set()
 
 
-def test_r41fix_f51_first_sight_split_holds_despite_live_claim() -> None:
+def test_first_sight_split_holds_despite_live_claim() -> None:
     """#88R41-FIX F5-1 guard: first-sight full keeps the split (P1 holds)."""
     key = (_UUID_B, 3)
     report = _r41fix_loss_tmp_report("/x/sidecar.partial.json.tmp-K", {key})
@@ -19834,7 +19820,7 @@ def _r41fix_staging_targets(engaged: Path) -> set[str]:
     }
 
 
-def test_r41fix_f51_live_claimant_retry_converges(
+def test_live_claimant_retry_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R41-FIX F5-1: healed-tmp coincidence holds at P1, converges at P2."""
@@ -19924,7 +19910,7 @@ def test_r41fix_f51_live_claimant_retry_converges(
     )
 
 
-def test_r41fix_f51_sole_bearer_retry_holds_loudly(
+def test_sole_bearer_retry_holds_loudly(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R41-FIX F5-1 guard: an unreplayable sole-bearer tmp holds loudly.
@@ -20012,7 +19998,7 @@ def test_r41fix_f51_sole_bearer_retry_holds_loudly(
     ), "the stale tmp never reports as a bindable candidate"
 
 
-def test_r41fix_f51_authorized_tmp_keeps_the_shortcut(
+def test_authorized_tmp_keeps_the_shortcut(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R41-FIX F5-1 guard: an adjudicated tmp never punches through."""
@@ -20060,7 +20046,7 @@ def test_r41fix_f51_authorized_tmp_keeps_the_shortcut(
     assert not any("unadjudicated tmp" in text for text in texts), texts
 
 
-def test_r41fix_veto_view_unified_forged_first(tmp_path: Path) -> None:
+def test_veto_view_unified_forged_first(tmp_path: Path) -> None:
     """#88R41-FIX veto unification: the veto reads the first-ACCEPTED winner.
 
     The shared R41-5 selection (same fix shape as F4-2): a forged
@@ -20088,7 +20074,7 @@ def test_r41fix_veto_view_unified_forged_first(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("payload", [None, 0, []])
-def test_r42_8_malformed_staged_entry_skipped(engaged: Path, payload: Any) -> None:
+def test_malformed_staged_entry_skipped(engaged: Path, payload: Any) -> None:
     """#88R42-8: non-object staged entries skip loudly; the barrier returns + unseals."""
     import warnings
 
@@ -20107,7 +20093,7 @@ def test_r42_8_malformed_staged_entry_skipped(engaged: Path, payload: Any) -> No
     assert any("malformed cache record" in text for text in texts), texts
 
 
-def test_r42_8_mixed_valid_and_null_sibling(engaged: Path) -> None:
+def test_mixed_valid_and_null_sibling(engaged: Path) -> None:
     """#88R42-8: a valid staged sibling still publishes when a null sibling skips."""
     import warnings
 
@@ -20127,9 +20113,7 @@ def test_r42_8_mixed_valid_and_null_sibling(engaged: Path) -> None:
     assert any("malformed cache record" in text for text in texts), texts
 
 
-def test_r42_8_post_seal_exception_releases_seal(
-    engaged: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_post_seal_exception_releases_seal(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R42-8: an unexpected post-seal failure still releases the seal (finally)."""
     engaged.mkdir(parents=True, exist_ok=True)
 
@@ -20142,7 +20126,7 @@ def test_r42_8_post_seal_exception_releases_seal(
     assert not (engaged / durability.SEAL_FILENAME).exists(), "the finally releases the seal"
 
 
-def test_r42_8_failed_seal_acquisition_refuses(tmp_path: Path) -> None:
+def test_failed_seal_acquisition_refuses(tmp_path: Path) -> None:
     """#88R42-8 control: failed seal acquisition keeps refusal semantics (no seal held)."""
     import warnings
 
@@ -20290,7 +20274,7 @@ def _sweep_retained(root: Path, plan: dict[str, Any]) -> dict[str, int]:
 
 
 @needs_posix_quarantine
-def test_r42_q1_quarantine_failure_retains_originals(
+def test_quarantine_failure_retains_originals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-Q1: a failed quarantine defers; originals survive resume+sweep."""
@@ -20332,7 +20316,7 @@ def test_r42_q1_quarantine_failure_retains_originals(
 
 
 @needs_posix_quarantine
-def test_r42_q1_partial_quarantine_holds_both_sides(
+def test_partial_quarantine_holds_both_sides(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-Q1: a crash between renames keeps the archive AND the original."""
@@ -20368,7 +20352,7 @@ def test_r42_q1_partial_quarantine_holds_both_sides(
 
 
 @needs_posix_quarantine
-def test_r42_q1_quarantine_never_overwrites_archive(tmp_path: Path) -> None:
+def test_quarantine_never_overwrites_archive(tmp_path: Path) -> None:
     """#88R42-Q1: a quarantined copy is never replaced; both copies survive."""
     root = tmp_path / "counters"
     root.mkdir()
@@ -20392,9 +20376,7 @@ def test_r42_q1_quarantine_never_overwrites_archive(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r43_f9_midflight_arrival_never_replaces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_midflight_arrival_never_replaces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F9: a destination arriving mid-call is never replaced; fallback wins."""
     import warnings
 
@@ -20427,7 +20409,7 @@ def test_r43_f9_midflight_arrival_never_replaces(
 
 
 @needs_posix_quarantine
-def test_r43_f9_crash_between_link_and_unlink_completes(
+def test_crash_between_link_and_unlink_completes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F9: link-then-crash retries finish only the verified original's unlink."""
@@ -20468,9 +20450,7 @@ def test_r43_f9_crash_between_link_and_unlink_completes(
     assert any("same-source" in text for text in texts2), texts2
 
 
-def test_r43_f9_unlink_failure_retains_both(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unlink_failure_retains_both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F9: a persistent unlink failure retains both names loudly."""
     import warnings
 
@@ -20501,7 +20481,7 @@ def test_r43_f9_unlink_failure_retains_both(
 
 
 @needs_posix_quarantine
-def test_r43_f9_one_source_concurrent_finishes_or_holds(tmp_path: Path) -> None:
+def test_one_source_concurrent_finishes_or_holds(tmp_path: Path) -> None:
     """#88R43-F9: a same-source twin either completes together or holds apart."""
     import warnings
 
@@ -20535,7 +20515,7 @@ def test_r43_f9_one_source_concurrent_finishes_or_holds(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r43_f9_two_sources_one_destination_falls_back(tmp_path: Path) -> None:
+def test_two_sources_one_destination_falls_back(tmp_path: Path) -> None:
     """#88R43-F9: a second generation under one archive name lands beside it."""
     import warnings
 
@@ -20562,7 +20542,7 @@ def test_r43_f9_two_sources_one_destination_falls_back(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r43_f9_collision_policy_success_at_new_archive_path(tmp_path: Path) -> None:
+def test_collision_policy_success_at_new_archive_path(tmp_path: Path) -> None:
     """#88R43-F9 pin: an occupied archive diverts, never blocks or replaces."""
     import warnings
 
@@ -20585,9 +20565,7 @@ def test_r43_f9_collision_policy_success_at_new_archive_path(tmp_path: Path) -> 
     assert any("new archive path" in text for text in texts), texts
 
 
-def test_r43_f9_link_unavailable_holds_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_link_unavailable_holds_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F9: no atomic primitive holds the source; nothing replaces blindly."""
     import warnings
 
@@ -20614,7 +20592,7 @@ def test_r43_f9_link_unavailable_holds_source(
 
 
 @needs_posix_quarantine
-def test_r42_q2_covered_conflict_retries_identically(tmp_path: Path) -> None:
+def test_covered_conflict_retries_identically(tmp_path: Path) -> None:
     """#88R42-Q2: a covered conflict holds the same disposition every pass."""
     import warnings
 
@@ -20651,7 +20629,7 @@ def test_r42_q2_covered_conflict_retries_identically(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r42_q2_sibling_converges_while_conflict_held(tmp_path: Path) -> None:
+def test_sibling_converges_while_conflict_held(tmp_path: Path) -> None:
     """#88R42-Q2: an unaffected sibling publishes while the conflict holds."""
     root = tmp_path / "counters"
     root.mkdir()
@@ -20722,7 +20700,7 @@ def _r43_f10_adjudicated(
 
 
 @needs_posix_quarantine
-def test_r43_f10_marker_only_edit_holds_unpublished_rows(tmp_path: Path) -> None:
+def test_marker_only_edit_holds_unpublished_rows(tmp_path: Path) -> None:
     """#88R43-F10: a marker-only edit holds; the selected rows stay unpublished."""
     import warnings
 
@@ -20748,7 +20726,7 @@ def test_r43_f10_marker_only_edit_holds_unpublished_rows(tmp_path: Path) -> None
 
 
 @needs_posix_quarantine
-def test_r43_f10_effective_publication_converges_once(tmp_path: Path) -> None:
+def test_effective_publication_converges_once(tmp_path: Path) -> None:
     """#88R43-F10: a same-scope publication accounting for the rows converges exactly once."""
     root = tmp_path / "counters"
     root.mkdir()
@@ -20788,7 +20766,7 @@ def test_r43_f10_effective_publication_converges_once(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r42_q2_archive_outside_holds(tmp_path: Path) -> None:
+def test_archive_outside_holds(tmp_path: Path) -> None:
     """#88R42-Q2 as amended by #88R43-F10: archiving out still holds the retry."""
     import warnings
 
@@ -20907,7 +20885,7 @@ def _r42_6_emitted_identities(records: list[dict[str, Any]]) -> set[tuple[Any, A
     return found
 
 
-def test_r42_6_malformed_staged_cover_holds_tmp_loss(
+def test_malformed_staged_cover_holds_tmp_loss(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-6: malformed staged keys grant no cover; the valid tmp loss survives + warns."""
@@ -20938,7 +20916,7 @@ def test_r42_6_malformed_staged_cover_holds_tmp_loss(
     )
 
 
-def test_r42_6_valid_tmp_converges(
+def test_valid_tmp_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-6: valid tmp + valid cover publishes 1 loss and converges (no over-hold)."""
@@ -20960,7 +20938,7 @@ def test_r42_6_valid_tmp_converges(
     assert not any("malformed" in text for text in texts), texts
 
 
-def test_r42_6_malformed_raw_tmp_retained_valid_publishes(engaged: Path, tmp_path: Path) -> None:
+def test_malformed_raw_tmp_retained_valid_publishes(engaged: Path, tmp_path: Path) -> None:
     """#88R42-6: a malformed-keyed tmp retains + warns; its valid keys still publish."""
     import warnings
 
@@ -20998,7 +20976,7 @@ def test_r42_6_malformed_raw_tmp_retained_valid_publishes(engaged: Path, tmp_pat
                 assert schema.is_lost_key(entry), (field, entry)
 
 
-def test_r42_6_malformed_absorbed_under_positive_scalar(engaged: Path, tmp_path: Path) -> None:
+def test_malformed_absorbed_under_positive_scalar(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F8: malformed keys absorb only under the dual condition (R42-6 premise).
 
     The R42-6 shape (scalar 1, one valid key, one malformed key) no
@@ -21054,7 +21032,7 @@ def test_r42_6_malformed_absorbed_under_positive_scalar(engaged: Path, tmp_path:
         )
 
 
-def test_r42_6_recovered_self_owner_matches_extraction(tmp_path: Path) -> None:
+def test_recovered_self_owner_matches_extraction(tmp_path: Path) -> None:
     """#88R42-6: staged recovered honor self-owned keys only, exactly like extraction."""
     import warnings
 
@@ -21094,7 +21072,7 @@ def test_r42_6_recovered_self_owner_matches_extraction(tmp_path: Path) -> None:
     assert (out["total_calls"], out["probes_lost"]) == (2, 1), out
 
 
-def test_r42_6_wire_parser_matches_extractor_validator() -> None:
+def test_wire_parser_matches_extractor_validator() -> None:
     """#88R42-6: raw key parsing accepts exactly the extractor's valid keys."""
     good = {"parent_uuid": _UUID_A, "probe_seq": 3}
     assert durability._wire_loss_key(good) == (_UUID_A, 3)
@@ -21119,7 +21097,7 @@ def test_r42_6_wire_parser_matches_extractor_validator() -> None:
     assert durability._loss_keyset({}) == set()
 
 
-def test_r42_6_recovery_keyset_honors_self_owner_only() -> None:
+def test_recovery_keyset_honors_self_owner_only() -> None:
     """#88R42-6: recovery harvest matches extraction's self-owner rule exactly."""
     payload = {
         "recovered_keys": [
@@ -21197,7 +21175,7 @@ def _r42_2_read_staging(engaged: Path) -> tuple[Path, dict[str, Any]]:
 
 
 @pytest.mark.parametrize("append_duplicate", [False, True])
-def test_r42_2_skipped_duplicate_grants_no_aggregate_cover(
+def test_skipped_duplicate_grants_no_aggregate_cover(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, append_duplicate: bool
 ) -> None:
     """#88R42-2: a skipped 5-call duplicate grants no returns/entries cover; the retry holds."""
@@ -21228,7 +21206,7 @@ def test_r42_2_skipped_duplicate_grants_no_aggregate_cover(
     assert triple == (3, 0, False), (triple, texts)
 
 
-def test_r42_2_authority_failing_winner_blocks_later_duplicate(
+def test_authority_failing_winner_blocks_later_duplicate(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-2: a later strict-valid duplicate can never replace an authority-failing winner."""
@@ -21264,7 +21242,7 @@ def test_r42_2_authority_failing_winner_blocks_later_duplicate(
     assert triple == (3, 0, False), (triple, texts)
 
 
-def test_r42_2_sibling_run_excess_grants_no_cover(
+def test_sibling_run_excess_grants_no_cover(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-2: a sibling run's excess volume never covers this run's retry."""
@@ -21299,7 +21277,7 @@ def test_r42_2_sibling_run_excess_grants_no_cover(
     assert total == 8, "both real publications fold; the hold is cover-scoping, not a skip"
 
 
-def test_r42_2_skipped_duplicate_remainder_excess_holds(
+def test_skipped_duplicate_remainder_excess_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-2: a duplicate whose only excess is loss remainder leaves the retry uncovered."""
@@ -21331,7 +21309,7 @@ def test_r42_2_skipped_duplicate_remainder_excess_holds(
 
 
 @pytest.mark.parametrize("carry_remainder", [False, True])
-def test_r42_2_covered_redelivery_converges(
+def test_covered_redelivery_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carry_remainder: bool
 ) -> None:
     """#88R42-2: a redelivery inside its own first-winner cover converges (no over-hold)."""
@@ -21377,7 +21355,7 @@ def _r42_2_staged(run_id: str, n: int, **over: Any) -> dict[str, Any]:
     return record
 
 
-def test_r42_2_effective_aggregate_cover_selection() -> None:
+def test_effective_aggregate_cover_selection() -> None:
     """#88R42-2: per-(run,uuid) first-winner aggregate; session XOR staged; void empties."""
     winner = _r42_2_staged(_RUN, 3)
     dup = _r42_2_staged(_RUN, 5, pid=1000)
@@ -21460,7 +21438,7 @@ def _r42_3_winner_log(tmp_path: Path, session: dict[str, Any], name: str) -> Pat
         "resume-fenced",
     ],
 )
-def test_r42_3_unkeyed_remainder_holds_fresh_gap(
+def test_unkeyed_remainder_holds_fresh_gap(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R42-3: fresh 1-unkeyed-loss gap vs a call-covering strict-failing winner holds.
@@ -21526,7 +21504,7 @@ def test_r42_3_unkeyed_remainder_holds_fresh_gap(
             proc.wait(timeout=30)
 
 
-def test_r42_3_sessionless_retry_remainder_advance_holds(
+def test_sessionless_retry_remainder_advance_holds(
     engaged: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -21575,7 +21553,7 @@ def test_r42_3_sessionless_retry_remainder_advance_holds(
     assert triple == (2, 0, False), (triple, texts)
 
 
-def test_r42_3_adopted_orphan_remainder_holds_covered_gap(
+def test_adopted_orphan_remainder_holds_covered_gap(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-3: the check reads the merged proposal, not the gap alone.
@@ -21596,7 +21574,7 @@ def test_r42_3_adopted_orphan_remainder_holds_covered_gap(
     _require_dead_producer(planted)
     # NOTE: this orphan is keyless, so it cannot catch a double
     # subtraction of adopted keys (F-A3-1); the keyed-orphan shape is
-    # pinned by test_r42_3_keyed_adopted_orphan_remainder_holds.
+    # pinned by test_keyed_adopted_orphan_remainder_holds.
     orphan = _plant_probe_orphan(
         engaged,
         parent_uuid=_UUID_A,
@@ -21619,7 +21597,7 @@ def test_r42_3_adopted_orphan_remainder_holds_covered_gap(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (2, 0, True)
 
 
-def test_r42_3_keyed_adopted_orphan_remainder_holds(
+def test_keyed_adopted_orphan_remainder_holds(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-3 (F-A3-1): adopted keys must not subtract twice.
@@ -21666,7 +21644,7 @@ def test_r42_3_keyed_adopted_orphan_remainder_holds(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (2, 2, False)
 
 
-def test_r42_3_gap_key_surplus_cannot_absorb_adopted_remainder(
+def test_gap_key_surplus_cannot_absorb_adopted_remainder(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-3 (F-A3-1): gap-key surplus must not absorb adopted remainder.
@@ -21712,7 +21690,7 @@ def test_r42_3_gap_key_surplus_cannot_absorb_adopted_remainder(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (2, 1, False)
 
 
-def test_r42_3_merged_remainder_two_term_arithmetic() -> None:
+def test_merged_remainder_two_term_arithmetic() -> None:
     """#88R42-3 (F-A3-1): the merged remainder is gap-term + adopted-term.
 
     The adopted remainder is already net of the adopted keys, so the
@@ -21734,7 +21712,7 @@ def test_r42_3_merged_remainder_two_term_arithmetic() -> None:
     assert durability._merged_gap_remainder({"probes_lost": 2}, 0, {key_a}, set()) == 1
 
 
-def test_r42_3_invalid_scalar_remainder_unproved_holds(
+def test_invalid_scalar_remainder_unproved_holds(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-3: a present-but-invalid loss scalar reads UNPROVED (holds, never covers)."""
@@ -21762,7 +21740,7 @@ def test_r42_3_invalid_scalar_remainder_unproved_holds(
 
 
 @pytest.mark.parametrize("collector", ["collect_unit", "barrier"])
-def test_r42_3_covered_remainder_converges(
+def test_covered_remainder_converges(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder, collector: str
 ) -> None:
     """#88R42-3: counts + remainder inside the winner converge (no over-hold)."""
@@ -21802,9 +21780,7 @@ def test_r42_3_covered_remainder_converges(
     assert (merged["total_calls"], merged["probes_lost"], merged["complete"]) == (2, 1, False)
 
 
-def test_r42_3_version_verdict_holds_despite_covered_remainder(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_version_verdict_holds_despite_covered_remainder(engaged: Path, tmp_path: Path) -> None:
     """#88R42-3: covered counts+remainder never prove a detached probe version.
 
     R40-7 still applies: the retry's counts (5) and remainder (0) sit
@@ -21863,7 +21839,7 @@ def test_r42_3_version_verdict_holds_despite_covered_remainder(
     assert rvs["9"]["count"] == 3, "extraction shows only the staged probe"
 
 
-def test_r42_3_voided_cover_holds_despite_covered_remainder(
+def test_voided_cover_holds_despite_covered_remainder(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-3: covered counts+remainder never mint proof from a voided partial.
@@ -21948,7 +21924,7 @@ def _r42_4_legacy_winner(child: str = "c" * 32, seq: int = 1) -> dict[str, Any]:
     return winner
 
 
-def test_r42_4_e4_suppressed_digest_holds_redelivery(
+def test_e4_suppressed_digest_holds_redelivery(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-4: the E4 repro — a suppressed probe's digest proves nothing.
@@ -22033,7 +22009,7 @@ def test_r42_4_e4_suppressed_digest_holds_redelivery(
     assert (total, lost, complete) == (5, 1, False), "the loss stays visible, never healed"
 
 
-def test_r42_4_folded_witness_converges_redelivery(
+def test_folded_witness_converges_redelivery(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-4: a folded contributor's redelivery converges via its witness.
@@ -22103,7 +22079,7 @@ def test_r42_4_folded_witness_converges_redelivery(
     assert not any("unproved probe version" in text for text in texts), texts
 
 
-def test_r42_4_genuine_old_format_holds_with_documented_exit(
+def test_genuine_old_format_holds_with_documented_exit(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-4: B7-2 split — genuine-old (cleanup digests only) holds + exit.
@@ -22172,7 +22148,7 @@ def test_r42_4_genuine_old_format_holds_with_documented_exit(
     assert not any("exact-digest" in text for text in texts), texts
 
 
-def test_r42_4_witness_verdict_split_at_unit_level(recwarn: pytest.WarningsRecorder) -> None:
+def test_witness_verdict_split_at_unit_level(recwarn: pytest.WarningsRecorder) -> None:
     """#88R42-4: snapshot-free WITH witness converges; without holds (unit pin).
 
     The verdict honors an explicit witness bound to the effective
@@ -22220,7 +22196,7 @@ def test_r42_4_witness_verdict_split_at_unit_level(recwarn: pytest.WarningsRecor
     assert proved == {("c" * 32, 1)}, "a folded subset of witnessed bytes proves"
 
 
-def test_r42_4_replayed_contributor_mismatch_holds(
+def test_replayed_contributor_mismatch_holds(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-4: redelivered bytes differing from the witness hold (mismatch).
@@ -22283,7 +22259,7 @@ def test_r42_4_replayed_contributor_mismatch_holds(
     assert _lost_key(_UUID_A, 1) not in recovered, "the advanced heal withholds"
 
 
-def test_r42_4_skipped_and_superseded_witnesses_authorize_nothing(
+def test_skipped_and_superseded_witnesses_authorize_nothing(
     recwarn: pytest.WarningsRecorder,
 ) -> None:
     """#88R42-4: a witness for a skipped/superseded publication proves nothing.
@@ -22340,7 +22316,7 @@ def test_r42_4_skipped_and_superseded_witnesses_authorize_nothing(
     assert proved == {("c" * 32, 1)} and unproved == set(), "the effective control proves"
 
 
-def test_r42_4_checkpoint_proof_voided_publication_holds_duplicate(
+def test_checkpoint_proof_voided_publication_holds_duplicate(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R42-4: the checkpoint route needs proof AND an effective publication.
@@ -22517,7 +22493,7 @@ def _r42_1_recordless_pass1(
 
 
 @pytest.mark.parametrize("parentless", [False, True])
-def test_r42_1_e1_void_winner_holds_probe(
+def test_e1_void_winner_holds_probe(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parentless: bool
 ) -> None:
     """#88R42-1: a void winner holds the recordless probe (never adopts it away)."""
@@ -22569,7 +22545,7 @@ def test_r42_1_e1_void_winner_holds_probe(
     assert probe.exists(), "the sweep credits around the held probe"
 
 
-def test_r42_1_case_a_unchanged_publication_converges(
+def test_case_a_unchanged_publication_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-1: the unchanged authorizing publication converges (no over-hold)."""
@@ -22587,7 +22563,7 @@ def test_r42_1_case_a_unchanged_publication_converges(
     assert not any("re-collect as fresh" in text for text in texts), texts
 
 
-def test_r42_1_case_b_strict_replacement_lower_cover_holds(
+def test_case_b_strict_replacement_lower_cover_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-1: a strict replacement with lower coverage holds the cleanup."""
@@ -22618,7 +22594,7 @@ def test_r42_1_case_b_strict_replacement_lower_cover_holds(
     assert (engaged / durability.BARRIER_STAGING_FILENAME).exists(), "staging survives"
 
 
-def test_r42_1_case_b_strict_replacement_scope_holds(
+def test_case_b_strict_replacement_scope_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-1: a strict replacement with a different scope holds the cleanup."""
@@ -22649,7 +22625,7 @@ def test_r42_1_case_b_strict_replacement_scope_holds(
     assert (engaged / durability.BARRIER_STAGING_FILENAME).exists(), "staging survives"
 
 
-def test_r42_1_case_c_legacy_unprovable_holds_with_exit(engaged: Path, tmp_path: Path) -> None:
+def test_case_c_legacy_unprovable_holds_with_exit(engaged: Path, tmp_path: Path) -> None:
     """#88R42-1: legacy staging with no provable authority holds + names the exit."""
     import hashlib
     import warnings
@@ -22706,7 +22682,7 @@ def test_r42_1_case_c_legacy_unprovable_holds_with_exit(engaged: Path, tmp_path:
     assert staging.exists(), "staging survives"
 
 
-def test_r42_1_durable_authority_reestablished_from_report(
+def test_durable_authority_reestablished_from_report(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-1: the retry re-establishes authority via the persisted identity."""
@@ -22767,7 +22743,7 @@ def test_r42_1_durable_authority_reestablished_from_report(
 # --------------------------------------------------------------------------
 
 
-def test_r43_f1a_missing_report_holds_cleanup(
+def test_missing_report_holds_cleanup(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: a missing committed report holds recordless cleanup (never releases)."""
@@ -22799,7 +22775,7 @@ def test_r43_f1a_missing_report_holds_cleanup(
     assert probe.exists(), "the sweep credits around the held probe"
 
 
-def test_r43_f1b_receipt_dropping_replacement_holds(
+def test_receipt_dropping_replacement_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: a replacement dropping the authorizing receipt holds the cleanup."""
@@ -22823,7 +22799,7 @@ def test_r43_f1b_receipt_dropping_replacement_holds(
     assert staging.exists(), "staging survives"
 
 
-def test_r43_f1c_legacy_unit_move_holds(
+def test_legacy_unit_move_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: legacy staging plus a unit move holds (ownership alone releases nothing)."""
@@ -22858,7 +22834,7 @@ def test_r43_f1c_legacy_unit_move_holds(
     assert staging.exists(), "staging survives"
 
 
-def test_r44_f6r5_legacy_parent_targets_hold(
+def test_legacy_parent_targets_hold(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F6r5: legacy grouping keeps exact-owner parent targets judged.
@@ -22899,7 +22875,7 @@ def test_r44_f6r5_legacy_parent_targets_hold(
     assert any("recordless cleanup" in text and "ownership alone" in text for text in texts), texts
 
 
-def test_r43_f1_unchanged_publication_with_parents_converges(
+def test_unchanged_publication_with_parents_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: the unchanged authorizing publication releases probe and parents."""
@@ -22921,7 +22897,7 @@ def test_r43_f1_unchanged_publication_with_parents_converges(
     assert not any("recordless cleanup" in text for text in texts), texts
 
 
-def test_r43_f1_receipt_swap_replacement_holds(
+def test_receipt_swap_replacement_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: a replacement swapping the authorizing claim holds (covers less)."""
@@ -22943,7 +22919,7 @@ def test_r43_f1_receipt_swap_replacement_holds(
     assert plan["cache_records"] == {}
 
 
-def test_r43_f1_attempt_scope_replacement_holds(
+def test_attempt_scope_replacement_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: a replacement scoping the session to another attempt holds."""
@@ -22965,7 +22941,7 @@ def test_r43_f1_attempt_scope_replacement_holds(
     assert plan["cache_records"] == {}
 
 
-def test_r43_f1_legacy_targeted_matching_scope_holds(
+def test_legacy_targeted_matching_scope_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: legacy targeted cleanup holds even when the scope still matches."""
@@ -22996,7 +22972,7 @@ def test_r43_f1_legacy_targeted_matching_scope_holds(
     assert staging.exists(), "staging survives"
 
 
-def test_r43_f1_omitted_report_disposition_warns_and_converges(
+def test_omitted_report_disposition_warns_and_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: an omitted report converges on staged authority, loudly (named)."""
@@ -23017,7 +22993,7 @@ def test_r43_f1_omitted_report_disposition_warns_and_converges(
     assert plan["cache_records"] == {}, "the retry suppresses, never re-emits"
 
 
-def test_r44_f6r4_omitted_cover_links_hint_owner(
+def test_omitted_cover_links_hint_owner(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F6r4: omitted cover uses the adoption census (no unbound delete).
@@ -23064,7 +23040,7 @@ def test_r44_f6r4_omitted_cover_links_hint_owner(
     ), texts
 
 
-def test_r44_f6r4_omitted_cover_routes_body_owner(
+def test_omitted_cover_routes_body_owner(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F6r4: targets group by resolved owner, not filename hint.
@@ -23120,7 +23096,7 @@ def test_r44_f6r4_omitted_cover_routes_body_owner(
     ), texts
 
 
-def test_r43_f1_durable_authority_shape_and_receipt_tamper(
+def test_durable_authority_shape_and_receipt_tamper(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: the entry carries receipts+identity; tampered claims hold the retry."""
@@ -23158,7 +23134,7 @@ def test_r43_f1_durable_authority_shape_and_receipt_tamper(
     assert not any("recordless cleanup" in text for text in free_texts), free_texts
 
 
-def test_r44_f6a_dropped_receipts_hold_replacement(
+def test_dropped_receipts_hold_replacement(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F6a pin: a winner dropping the staged receipts holds (dropped arm).
@@ -23185,7 +23161,7 @@ def test_r44_f6a_dropped_receipts_hold_replacement(
     assert any("recordless cleanup" in text for text in texts), texts
 
 
-def test_r43_f1_receipt_superset_replacement_holds(
+def test_receipt_superset_replacement_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1 as REVERSED by #88R44-G7: an unproved superset holds.
@@ -23216,7 +23192,7 @@ def test_r43_f1_receipt_superset_replacement_holds(
     assert plan["cache_records"] == {}
 
 
-def test_r44_g7_unchanged_continuation_converges(
+def test_unchanged_continuation_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7 control: an identical report still converges (no over-hold)."""
@@ -23234,7 +23210,7 @@ def test_r44_g7_unchanged_continuation_converges(
     assert not any("recordless cleanup" in text for text in texts), texts
 
 
-def test_r44_g7_evolved_target_holds(
+def test_evolved_target_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: a target evolved since staging holds for re-adjudication."""
@@ -23252,7 +23228,7 @@ def test_r44_g7_evolved_target_holds(
     assert probe.exists(), "the evolved target retains for re-adjudication"
 
 
-def test_r44_g7_entry_binds_adopted_probes(
+def test_entry_binds_adopted_probes(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: staged recordless entries bind adopted probes (proof routing).
@@ -23278,7 +23254,7 @@ def test_r44_g7_entry_binds_adopted_probes(
     assert pspec["probes"] == [{"worker_uuid": _UUID_B, "probe_seq": 1}]
 
 
-def test_r44_g7_witnessed_replacement_withholds(
+def test_witnessed_replacement_withholds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7 as adjudicated in R44-R4: an attested replacement withholds.
@@ -23377,7 +23353,7 @@ def test_r44_g7_witnessed_replacement_withholds(
     ), texts
 
 
-def test_r44_g7_two_producers_split_on_proof(
+def test_two_producers_split_on_proof(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: attested and unproved uuids split (both hold).
@@ -23549,7 +23525,7 @@ def test_r44_g7_two_producers_split_on_proof(
     assert any(uuid_d in text and "unproved probe version" in text for text in texts), texts
 
 
-def test_r44_g7_partial_proof_holds_whole_uuid(
+def test_partial_proof_holds_whole_uuid(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: one unproved probe holds its uuid's whole family.
@@ -23710,7 +23686,7 @@ def test_r44_g7_partial_proof_holds_whole_uuid(
     assert any(f"({_UUID_B}, 1)" in text for text in texts), texts
 
 
-def test_r44_g7_hold_retains_baseline_tmps(
+def test_hold_retains_baseline_tmps(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: a vetoed baseline's tmps retain with it (nothing prunes blind)."""
@@ -23739,10 +23715,10 @@ def test_r44_g7_hold_retains_baseline_tmps(
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
 @pytest.mark.parametrize("order", ["A-tmp-B-rec", "B-tmp-A-rec"])
-def test_r44_g6a_sidecar_carried_recovery_holds(tmp_path: Path, route: str, order: str) -> None:
+def test_sidecar_carried_recovery_holds(tmp_path: Path, route: str, order: str) -> None:
     """#88R44-G6a: sidecar-carried keys cancel like tmp-carried ones.
 
-    Mirror of test_r43_f6a_route_order_identical with the carried key
+    Mirror of test_route_order_identical with the carried key
     moved from the tmp into the sidecar baseline itself: the finalized
     run-wide recovery set must reach every carried-digest decision,
     not just tmp ones, before anything becomes consumable.
@@ -23783,7 +23759,7 @@ def test_r44_g6a_sidecar_carried_recovery_holds(tmp_path: Path, route: str, orde
 
 
 @pytest.mark.parametrize("carrier", ["sidecar", "probe"])
-def test_r44_g6b_carried_recovery_holds(
+def test_carried_recovery_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, carrier: str
 ) -> None:
     """#88R44-G6b: same-pass cancellation reaches carried baselines + probes.
@@ -23874,9 +23850,7 @@ def test_r44_g6b_carried_recovery_holds(
     assert any("cancelled by" in text and "this-pass recovery" in text for text in texts), texts
 
 
-def test_r44_g6b_probe_hold_converges_next_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_probe_hold_converges_next_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G6b: a revoked probe's hold converges after correction.
 
     Pass 3 replants nothing and feeds pass 2's emitted records back
@@ -23977,7 +23951,7 @@ def test_r44_g6b_probe_hold_converges_next_pass(
     assert not any("cancelled by" in text for text in texts4), texts4
 
 
-class _R44FlakyCloseFile:
+class _FlakyCloseFile:
     """A file wrapper whose close flushes then fails (close-after-flush fault)."""
 
     def __init__(self, fh: Any) -> None:
@@ -23995,7 +23969,7 @@ class _R44FlakyCloseFile:
         finally:
             self._fh.close()
 
-    def __enter__(self) -> _R44FlakyCloseFile:
+    def __enter__(self) -> _FlakyCloseFile:
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -24012,13 +23986,13 @@ def _r44_flaky_close_open(monkeypatch: pytest.MonkeyPatch, child: Path) -> None:
     def flaky_open(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
         fh = real_open(file, mode, *args, **kwargs)
         if str(file) == str(child) and "a" in str(mode):
-            return _R44FlakyCloseFile(fh)
+            return _FlakyCloseFile(fh)
         return fh
 
     patch_durability(monkeypatch, "open", flaky_open)
 
 
-def test_r44_g6b_append_close_after_flush_reconciles(
+def test_append_close_after_flush_reconciles(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G6b: close-after-flush with complete bytes counts the append done."""
@@ -24038,9 +24012,7 @@ def test_r44_g6b_append_close_after_flush_reconciles(
     assert any("already present" in text and "reconciled" in text for text in texts), texts
 
 
-def test_r44_g6b_append_partial_holds_loudly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_append_partial_holds_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G6b: a partially appended report holds (retry would duplicate)."""
     import warnings
 
@@ -24061,7 +24033,7 @@ def test_r44_g6b_append_partial_holds_loudly(
     assert any("partially appended" in text and "duplicate" in text for text in texts), texts
 
 
-def test_r44_g6b_append_unreadable_report_holds(tmp_path: Path) -> None:
+def test_append_unreadable_report_holds(tmp_path: Path) -> None:
     """#88R44-G6b: an undeterminable publication holds (never consumes blind)."""
     import warnings
 
@@ -24075,7 +24047,7 @@ def test_r44_g6b_append_unreadable_report_holds(tmp_path: Path) -> None:
     assert any("undeterminable" in text for text in texts), texts
 
 
-def test_r44_f3_torn_tail_holds_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_torn_tail_holds_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3: a torn tail never reads clean-absent (it would swallow a retry)."""
     import warnings
 
@@ -24094,9 +24066,7 @@ def test_r44_f3_torn_tail_holds_loudly(tmp_path: Path, monkeypatch: pytest.Monke
     assert any("torn report tail" in text and "glue" in text for text in texts), texts
 
 
-def test_r44_f3_buried_torn_line_reads_clean(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_buried_torn_line_reads_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3 control: torn under complete lines is inert (only the tail glues)."""
     import warnings
 
@@ -24115,7 +24085,7 @@ def test_r44_f3_buried_torn_line_reads_clean(
     assert not any("torn report tail" in text for text in texts), texts
 
 
-def test_r44_f3_partial_append_holds_other_producers(
+def test_partial_append_holds_other_producers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3: an uncertain publication holds ALL consumption, not just its own.
@@ -24204,7 +24174,7 @@ def test_r44_f3_partial_append_holds_other_producers(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_f4a_unstamped_probe_revokes_attributed_run(tmp_path: Path, route: str) -> None:
+def test_unstamped_probe_revokes_attributed_run(tmp_path: Path, route: str) -> None:
     """#88R44-F4: reunion's attributed run governs revocation, not the probe bytes.
 
     An unstamped legacy probe (no F2 identity) carries B/1; reunion
@@ -24276,9 +24246,7 @@ def test_r44_f4a_unstamped_probe_revokes_attributed_run(tmp_path: Path, route: s
     ), texts
 
 
-def test_r44_f4a_staged_run_revokes_adopted_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_staged_run_revokes_adopted_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F4: the adjudicated run persists with the staged target.
 
     Pass 1 holds an unstamped probe's delete (blocked unlink) while
@@ -24457,7 +24425,7 @@ def _r44_f4b_expected() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("view", ["witnesses", "recordless", "ledger", "honored", "target_runs"])
-def test_r44_f4b_alongside_loaders_share_staging_snapshot(
+def test_alongside_loaders_share_staging_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str
 ) -> None:
     """#88R44-F4: every same-file alongside view derives from one snapshot.
@@ -24528,9 +24496,7 @@ def _r44_c2_plant_consumable(root: Path) -> Path:
     return Path(fix["sidecar"])
 
 
-def test_r44_c2_rewrite_during_loads_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rewrite_during_loads_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-C: a staging rewrite between loads refuses, never pairs.
 
     The barrier snapshots staging once; a rewrite landing while the
@@ -24567,9 +24533,7 @@ def test_r44_c2_rewrite_during_loads_refuses(
     assert any("changed during load" in text for text in texts), texts
 
 
-def test_r44_c2_rewrite_during_routing_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_rewrite_during_routing_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-C: a staging rewrite during routing refuses before destruction.
 
     All views load consistently, then another pass restages mid-pass:
@@ -24608,9 +24572,7 @@ def test_r44_c2_rewrite_during_routing_refuses(
     assert any("changed mid-pass" in text for text in texts), texts
 
 
-def test_r44_c2_created_during_routing_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_created_during_routing_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-C: staging created mid-pass refuses (missing is a generation too)."""
     import warnings
 
@@ -24640,7 +24602,7 @@ def test_r44_c2_created_during_routing_refuses(
     assert any("changed mid-pass" in text for text in texts), texts
 
 
-def test_r44_f4_ambiguous_covered_probe_holds(tmp_path: Path) -> None:
+def test_ambiguous_covered_probe_holds(tmp_path: Path) -> None:
     """#88R44-F4: ambiguous legacy linkage never consumes, covered or not.
 
     Two producers share one filename prefix and a legacy probe's
@@ -24651,7 +24613,7 @@ def test_r44_f4_ambiguous_covered_probe_holds(tmp_path: Path) -> None:
     covering producer converging without it. The checkpoint-volume
     voice stays silent here (ownership precedes the volume gate);
     owned orphans still hear it (see
-    test_r43_f4r2_checkpoint_covered_advance_holds). Uncovered-
+    test_checkpoint_covered_advance_holds). Uncovered-
     ambiguous holds at the routing gate, marker-covered under the
     R43-F10 voice, cross-run under its own: every ambiguous shape
     holds somewhere specific.
@@ -24721,7 +24683,7 @@ def test_r44_f4_ambiguous_covered_probe_holds(tmp_path: Path) -> None:
     )
 
 
-def test_r44_g6b_append_clean_miss_retains_quietly(tmp_path: Path) -> None:
+def test_append_clean_miss_retains_quietly(tmp_path: Path) -> None:
     """#88R44-G6b control: nothing appended → clean retain-voice, no hold."""
     import warnings
 
@@ -24736,7 +24698,7 @@ def test_r44_g6b_append_clean_miss_retains_quietly(tmp_path: Path) -> None:
     assert not any("undeterminable" in text or "partially" in text for text in texts), texts
 
 
-def test_r44_g6b_collect_close_after_flush_consumes_once(
+def test_collect_close_after_flush_consumes_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G6b: a reconciled collect consumes its evidence and publishes once."""
@@ -24774,7 +24736,7 @@ def test_r44_g6b_collect_close_after_flush_consumes_once(
     assert any("reconciled" in text for text in texts), texts
 
 
-def _r44_g6b_earn_sidecar_digest(
+def _g6b_earn_sidecar_digest(
     engaged: Path, monkeypatch: pytest.MonkeyPatch, key: tuple[str, int]
 ) -> tuple[dict[str, Path], Path]:
     """#88R44-G6b: pass 1 earns a staged digest for a sidecar-only carrier (held).
@@ -24809,14 +24771,14 @@ def _r44_g6b_earn_sidecar_digest(
     return planted, side
 
 
-def test_r44_g6b_sidecar_shortcut_holds_newly_cancelled_key(
+def test_sidecar_shortcut_holds_newly_cancelled_key(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G6b: sidecar-only carrier + new same-run recovery → shortcut holds."""
     import warnings
 
     key = (_UUID_B, 1)
-    planted, side = _r44_g6b_earn_sidecar_digest(engaged, monkeypatch, key)
+    planted, side = _g6b_earn_sidecar_digest(engaged, monkeypatch, key)
     prior = _r43_f6b_heal_prior(tmp_path, key)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
@@ -24832,14 +24794,14 @@ def test_r44_g6b_sidecar_shortcut_holds_newly_cancelled_key(
     ), texts
 
 
-def test_r44_g6b_sidecar_shortcut_converges_without_recovery(
+def test_sidecar_shortcut_converges_without_recovery(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G6b control: no new recovery → the sidecar shortcut converges silently."""
     import warnings
 
     key = (_UUID_B, 1)
-    planted, side = _r44_g6b_earn_sidecar_digest(engaged, monkeypatch, key)
+    planted, side = _g6b_earn_sidecar_digest(engaged, monkeypatch, key)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(engaged, prior_merged_jsonl=None)
@@ -24850,14 +24812,14 @@ def test_r44_g6b_sidecar_shortcut_converges_without_recovery(
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def test_r44_g6b_sidecar_hold_converges_after_correction(
+def test_sidecar_hold_converges_after_correction(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G6b: a sidecar shortcut hold converges after recovery-wins correction."""
     import warnings
 
     key = (_UUID_B, 1)
-    planted, side = _r44_g6b_earn_sidecar_digest(engaged, monkeypatch, key)
+    planted, side = _g6b_earn_sidecar_digest(engaged, monkeypatch, key)
     prior = _r43_f6b_heal_prior(tmp_path, key)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -24879,7 +24841,7 @@ def test_r44_g6b_sidecar_hold_converges_after_correction(
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def _r44_g10_plant_undecided_slot(
+def _g10_plant_undecided_slot(
     engaged: Path, *, pid: int | None, birth: int | None
 ) -> tuple[Path, Path, Path]:
     """#88R44-G10: a consumed marker + torn baseline + spawn record on one slot.
@@ -24917,7 +24879,7 @@ def _r44_g10_plant_undecided_slot(
     return marker, baseline, spawn
 
 
-def _r44_g10_run_texts(
+def _g10_run_texts(
     engaged: Path, tmp_path: Path, pid: int, route: str
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """#88R44-G10: one pass on ``route``, returning (records, warning texts)."""
@@ -24945,9 +24907,7 @@ def _r44_g10_run_texts(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g10_undecided_slot_voices_name_hold_reason(
-    engaged: Path, tmp_path: Path, route: str
-) -> None:
+def test_undecided_slot_voices_name_hold_reason(engaged: Path, tmp_path: Path, route: str) -> None:
     """#88R44-G10: undecided-slot baseline + spawn warnings name the hold reason.
 
     A PID-less marker with no matching launch holds its slot as
@@ -24963,9 +24923,9 @@ def test_r44_g10_undecided_slot_voices_name_hold_reason(
         birth=424243,
         in_progress=_counts_block(2, fn="C_Digest"),
     )
-    marker, baseline, spawn = _r44_g10_plant_undecided_slot(engaged, pid=None, birth=424243)
-    first_recs, first_texts = _r44_g10_run_texts(engaged, tmp_path, pid, route)
-    second_recs, second_texts = _r44_g10_run_texts(engaged, tmp_path, pid, route)
+    marker, baseline, spawn = _g10_plant_undecided_slot(engaged, pid=None, birth=424243)
+    first_recs, first_texts = _g10_run_texts(engaged, tmp_path, pid, route)
+    second_recs, second_texts = _g10_run_texts(engaged, tmp_path, pid, route)
     assert first_recs == [], "nothing publishes through an undecided slot"
     assert second_recs == []
     assert marker.exists() and baseline.exists() and spawn.exists()
@@ -24993,9 +24953,7 @@ def test_r44_g10_undecided_slot_voices_name_hold_reason(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g10_live_slot_voices_keep_retry_promise(
-    engaged: Path, tmp_path: Path, route: str
-) -> None:
+def test_live_slot_voices_keep_retry_promise(engaged: Path, tmp_path: Path, route: str) -> None:
     """#88R44-G10 control: genuinely live slots keep the later-pass promise."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -25010,8 +24968,8 @@ def test_r44_g10_live_slot_voices_keep_retry_promise(
         birth = durability.birth_token_for_pid(proc.pid)
         if birth is None:
             pytest.skip("birth tokens unavailable on this platform")
-        marker, baseline, spawn = _r44_g10_plant_undecided_slot(engaged, pid=proc.pid, birth=birth)
-        first_recs, first_texts = _r44_g10_run_texts(engaged, tmp_path, pid, route)
+        marker, baseline, spawn = _g10_plant_undecided_slot(engaged, pid=proc.pid, birth=birth)
+        first_recs, first_texts = _g10_run_texts(engaged, tmp_path, pid, route)
         assert first_recs == [], "nothing publishes through a live slot"
         assert marker.exists() and baseline.exists() and spawn.exists()
         holds = [text for text in first_texts if f"probe baseline {baseline.name}" in text]
@@ -25026,7 +24984,7 @@ def test_r44_g10_live_slot_voices_keep_retry_promise(
             proc.wait(timeout=30)
 
 
-def test_r44_g10_ledger_reasons_name_exits() -> None:
+def test_ledger_reasons_name_exits() -> None:
     """#88R44-G10: poisoned + disputed ledger withholds name their resolution."""
     adjudicate = durability._heal_ledger_adjudicate
     pool = ("p" * 64, _RUN, _UUID_A, "a.py", 0)
@@ -25066,7 +25024,7 @@ def test_r44_g10_ledger_reasons_name_exits() -> None:
         assert "archive the superseded rival" in reason
 
 
-def test_r44_g10_collect_count_bearing_never_voices_ledger(
+def test_collect_count_bearing_never_voices_ledger(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G10 pin: count-bearing collect heals withhold at proof (no ledger voice).
@@ -25125,7 +25083,7 @@ def test_r44_g10_collect_count_bearing_never_voices_ledger(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r44_g3r2_collect_vacuous_marker_hits_poisoned_ledger(
+def test_collect_vacuous_marker_hits_poisoned_ledger(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G3r2: a proof-waived vacuous marker reaches collect's poisoned ledger.
@@ -25149,7 +25107,7 @@ def test_r44_g3r2_collect_vacuous_marker_hits_poisoned_ledger(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     # Well-formed metadata (every writer stages both fields): the test
     # varies the ledger field alone (#88R44-F8r6).
     (engaged / durability.BARRIER_STAGING_FILENAME).write_text(
@@ -25181,7 +25139,7 @@ def test_r44_g3r2_collect_vacuous_marker_hits_poisoned_ledger(
     ), texts
 
 
-def test_r44_f8r3_collect_vacuous_marker_holds_unreadable_ledger(
+def test_collect_vacuous_marker_holds_unreadable_ledger(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F8r3: an unreadable staged ledger poisons (never an empty budget).
@@ -25207,7 +25165,7 @@ def test_r44_f8r3_collect_vacuous_marker_holds_unreadable_ledger(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     # Well-formed metadata (every writer stages both fields): the test
     # varies the ledger field alone (#88R44-F8r6).
@@ -25250,7 +25208,7 @@ def test_r44_f8r3_collect_vacuous_marker_holds_unreadable_ledger(
     ), texts
 
 
-def test_r44_f8r4_collect_vacuous_marker_holds_torn_ledger(engaged: Path, tmp_path: Path) -> None:
+def test_collect_vacuous_marker_holds_torn_ledger(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r4: torn staging bytes cannot establish an empty ledger budget.
 
     The G3r2 poison shape with the staging file truncated inside the
@@ -25273,7 +25231,7 @@ def test_r44_f8r4_collect_vacuous_marker_holds_torn_ledger(engaged: Path, tmp_pa
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     staging.write_text(
         '{"cache_records": {}, "consumed": 0, "heal_ledger": [{"public', encoding="utf-8"
@@ -25306,9 +25264,7 @@ def test_r44_f8r4_collect_vacuous_marker_holds_torn_ledger(engaged: Path, tmp_pa
     ), texts
 
 
-def test_r44_f8r5_barrier_holds_torn_ledger_until_adjudicated(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_barrier_holds_torn_ledger_until_adjudicated(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r5: the barrier refuses torn staging on every pass until adjudicated.
 
     Reversal of the R4 once-then-forgives rule (Codex R5 Critical):
@@ -25335,7 +25291,7 @@ def test_r44_f8r5_barrier_holds_torn_ledger_until_adjudicated(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     torn_bytes = '{"cache_records": {}, "consumed": 0, "heal_ledger": [{"public'
     staging.write_text(torn_bytes, encoding="utf-8")
@@ -25380,7 +25336,7 @@ def test_r44_f8r5_barrier_holds_torn_ledger_until_adjudicated(
     assert _r42_7_all_recovered(recs3) != [], "the adjudicated retry heals"
 
 
-def test_r44_f8r5_collect_non_object_staging_holds_loudly(engaged: Path, tmp_path: Path) -> None:
+def test_collect_non_object_staging_holds_loudly(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r5: a non-object staging file is corruption, not an empty budget.
 
     Codex R5 Critical repro 2: with staging holding ``[]`` (valid
@@ -25404,7 +25360,7 @@ def test_r44_f8r5_collect_non_object_staging_holds_loudly(engaged: Path, tmp_pat
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     staging.write_text("[]", encoding="utf-8")
     child = _r42_7_prior(
@@ -25431,9 +25387,7 @@ def test_r44_f8r5_collect_non_object_staging_holds_loudly(engaged: Path, tmp_pat
     assert any("is not an object" in text and "without a budget" in text for text in texts), texts
 
 
-def test_r44_f8r6_collect_malformed_records_list_holds_loudly(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_collect_malformed_records_list_holds_loudly(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r6: malformed enclosing metadata is corruption, not legacy absence.
 
     Codex R6: with staging holding ``{"cache_records": [],
@@ -25457,7 +25411,7 @@ def test_r44_f8r6_collect_malformed_records_list_holds_loudly(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     staging.write_text('{"cache_records": [], "consumed": 0}', encoding="utf-8")
     child = _r42_7_prior(
@@ -25486,7 +25440,7 @@ def test_r44_f8r6_collect_malformed_records_list_holds_loudly(
     ), texts
 
 
-def test_r44_f8r6_collect_malformed_consumed_holds_loudly(engaged: Path, tmp_path: Path) -> None:
+def test_collect_malformed_consumed_holds_loudly(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r6: a mistyped consumed count is corruption, not legacy absence.
 
     The second Codex R6 shape: ``{"cache_records": {},
@@ -25507,7 +25461,7 @@ def test_r44_f8r6_collect_malformed_consumed_holds_loudly(engaged: Path, tmp_pat
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     staging.write_text('{"cache_records": {}, "consumed": "bad"}', encoding="utf-8")
     child = _r42_7_prior(
@@ -25536,9 +25490,7 @@ def test_r44_f8r6_collect_malformed_consumed_holds_loudly(engaged: Path, tmp_pat
     ), texts
 
 
-def test_r44_f8r6_collect_wellformed_absent_ledger_still_heals(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_collect_wellformed_absent_ledger_still_heals(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r6 control: valid legacy absence still heals (no over-hold).
 
     Well-formed staging WITHOUT the heal-ledger field is genuine
@@ -25560,7 +25512,7 @@ def test_r44_f8r6_collect_wellformed_absent_ledger_still_heals(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     staging = engaged / durability.BARRIER_STAGING_FILENAME
     staging.write_text('{"cache_records": {}, "consumed": 0}', encoding="utf-8")
     child = _r42_7_prior(
@@ -25582,7 +25534,7 @@ def test_r44_f8r6_collect_wellformed_absent_ledger_still_heals(
     assert _r42_7_all_recovered(records) != [], "legacy absence heals"
 
 
-def test_r44_f8r6_barrier_refuses_malformed_records_shape(
+def test_barrier_refuses_malformed_records_shape(
     engaged: Path,
 ) -> None:
     """#88R44-F8r6 guard: the barrier refuses malformed records metadata.
@@ -25607,7 +25559,7 @@ def test_r44_f8r6_barrier_refuses_malformed_records_shape(
     assert any("malformed staged records" in text for text in texts), texts
 
 
-def test_r44_f8r5_torn_staged_only_copy_refuses_without_prefix_recovery(
+def test_torn_staged_only_copy_refuses_without_prefix_recovery(
     engaged: Path, tmp_path: Path
 ) -> None:
     """#88R44-F8r5: a torn staged-only copy refuses; no prefix recovery.
@@ -25681,7 +25633,7 @@ def test_r44_f8r5_torn_staged_only_copy_refuses_without_prefix_recovery(
     assert resumed["cache_records"] == {}, "the lost records stay lost (no phantom)"
 
 
-def test_r44_g3r2_collect_vacuous_marker_heals_clean_ledger(
+def test_collect_vacuous_marker_heals_clean_ledger(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G3r2 control: the same vacuous marker heals on a clean ledger."""
@@ -25699,7 +25651,7 @@ def test_r44_g3r2_collect_vacuous_marker_heals_clean_ledger(
         lost_keys=keys,
     )
     _require_dead_producer(planted)
-    markers = [_r44_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
+    markers = [_g10_vacuous_marker(engaged, seq=n, pid=pid, birth=birth) for n in (0, 1)]
     child = _r42_7_prior(
         tmp_path,
         pid,
@@ -25729,7 +25681,7 @@ def test_r44_g3r2_collect_vacuous_marker_heals_clean_ledger(
 # --------------------------------------------------------------------------
 
 
-def test_r44_f3r3_clean_tail_all_present_consumes_without_write(tmp_path: Path) -> None:
+def test_clean_tail_all_present_consumes_without_write(tmp_path: Path) -> None:
     """#88R44-F3r3: a clean tail with all records landed consumes, writing nothing."""
     import warnings
 
@@ -25751,7 +25703,7 @@ def test_r44_f3r3_clean_tail_all_present_consumes_without_write(tmp_path: Path) 
 # --------------------------------------------------------------------------
 
 
-def test_r44_f4r3_legacy_unstamped_target_holds_without_run(
+def test_legacy_unstamped_target_holds_without_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F4r3: a keyed, unstamped staged target without a run holds.
@@ -25831,7 +25783,7 @@ def test_r44_f4r3_legacy_unstamped_target_holds_without_run(
     )
 
 
-def test_r44_f3r3_clean_tail_partial_present_holds(tmp_path: Path) -> None:
+def test_clean_tail_partial_present_holds(tmp_path: Path) -> None:
     """#88R44-F3r3: a clean tail with a partial landing holds (never completes it)."""
     import warnings
 
@@ -25848,7 +25800,7 @@ def test_r44_f3r3_clean_tail_partial_present_holds(tmp_path: Path) -> None:
     assert any("partially appended" in text for text in texts), texts
 
 
-def test_r44_f3r4_evolved_batch_holds_on_published_version(
+def test_evolved_batch_holds_on_published_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r4: an evolved batch holds when its scope already published.
@@ -25927,9 +25879,7 @@ def test_r44_f3r4_evolved_batch_holds_on_published_version(
     )
 
 
-def test_r44_f3r5_shadowed_exact_retry_holds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shadowed_exact_retry_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r5: exact presence still holds when an earlier version won.
 
     A child holding a two-call partial followed by its seven-call
@@ -26028,7 +25978,7 @@ def test_r44_f3r5_shadowed_exact_retry_holds(
     assert any("shadows this batch" in text and "first-wins" in text for text in texts), texts
 
 
-def test_r44_f3r5_implicit_run_scopes_conflict(tmp_path: Path) -> None:
+def test_implicit_run_scopes_conflict(tmp_path: Path) -> None:
     """#88R44-F3r5: run-less records scope to the implicit run (no silent append).
 
     Records without a run_id key (the direct-pytest shape) scope to
@@ -26076,7 +26026,7 @@ def test_r44_f3r5_implicit_run_scopes_conflict(tmp_path: Path) -> None:
     assert any("already-published version" in text for text in texts), texts
 
 
-def test_r44_f3r5_extractor_ignored_records_never_conflict(tmp_path: Path) -> None:
+def test_extractor_ignored_records_never_conflict(tmp_path: Path) -> None:
     """#88R44-F3r5: records the extractor skips never block an append.
 
     A landed partial missing total_calls is extractor-invisible, so
@@ -26116,7 +26066,7 @@ def test_r44_f3r5_extractor_ignored_records_never_conflict(tmp_path: Path) -> No
     assert not any("already-published version" in text for text in texts), texts
 
 
-def test_r44_f3r6_exact_presence_withholds_when_report_vanishes(
+def test_exact_presence_withholds_when_report_vanishes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r6: exact presence withholds when the report vanishes mid-pass.
@@ -26171,7 +26121,7 @@ def test_r44_f3r6_exact_presence_withholds_when_report_vanishes(
     assert any("before acknowledgment" in text and "rerun" in text for text in texts), texts
 
 
-def test_r44_f3r6_exact_presence_withholds_when_report_changes(
+def test_exact_presence_withholds_when_report_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r6: exact presence withholds when the report changes mid-pass.
@@ -26221,7 +26171,7 @@ def test_r44_f3r6_exact_presence_withholds_when_report_changes(
     assert any("before acknowledgment" in text and "rerun" in text for text in texts), texts
 
 
-def test_r44_f3r6_exact_presence_reconciles_stable_report(
+def test_exact_presence_reconciles_stable_report(
     tmp_path: Path,
 ) -> None:
     """#88R44-F3r6 control: a stable report still reconciles (no over-hold).
@@ -26297,9 +26247,7 @@ def _r44_f3r7_landed_batch(base: Path) -> tuple[Path, list[dict[str, Any]]]:
     return child, batch
 
 
-def test_r44_f3r7_preappend_gate_holds_torn_tail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preappend_gate_holds_torn_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r7: the pre-append gate rechecks framing, not just scope.
 
     Codex R7: a clean report grew an unterminated JSON fragment
@@ -26333,9 +26281,7 @@ def test_r44_f3r7_preappend_gate_holds_torn_tail(
     assert any("torn" in text and "rerun" in text for text in texts), texts
 
 
-def test_r44_f3r7_preappend_gate_holds_landed_batch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preappend_gate_holds_landed_batch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r7: the pre-append gate rechecks presence on its fresh read.
 
     The changed-report twin: the wanted records land between the
@@ -26368,9 +26314,7 @@ def test_r44_f3r7_preappend_gate_holds_landed_batch(
     assert any("rerun" in text for text in texts), texts
 
 
-def test_r44_f3r3_hold_all_retry_never_duplicates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hold_all_retry_never_duplicates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r3: a hold-all retry neither duplicates nor completes a partial."""
     import warnings
 
@@ -26455,7 +26399,7 @@ def test_r44_f3r3_hold_all_retry_never_duplicates(
 
 
 @needs_posix_quarantine
-def test_r44_f3r3_voice_hold_all_names_quarantined_originals(
+def test_voice_hold_all_names_quarantined_originals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r3-voice: the hold-all voice names already-moved originals.
@@ -26558,7 +26502,7 @@ def test_r44_f3r3_voice_hold_all_names_quarantined_originals(
 
 
 @needs_posix_quarantine
-def test_r44_f3r4_voice_hold_all_names_fallback_pair(
+def test_voice_hold_all_names_fallback_pair(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r4-voice: the hold-all voice keeps the true pair under a fallback archive.
@@ -26666,7 +26610,7 @@ def test_r44_f3r4_voice_hold_all_names_fallback_pair(
 
 
 @needs_posix_quarantine
-def test_r44_f3r4_voice_hold_all_names_sidecar_tmp_pairs(
+def test_voice_hold_all_names_sidecar_tmp_pairs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r4-voice: the hold-all voice also names producer-tmp moves.
@@ -26751,7 +26695,7 @@ def test_r44_f3r4_voice_hold_all_names_sidecar_tmp_pairs(
     ), texts
 
 
-def _r44_g10_vacuous_marker(engaged: Path, *, seq: int, pid: int, birth: int | None) -> Path:
+def _g10_vacuous_marker(engaged: Path, *, seq: int, pid: int, birth: int | None) -> Path:
     """#88R44-G10: a late consumed marker for probe ``(_UUID_B, seq)`` with no volumes."""
     marker = _plant_probe_orphan(
         engaged,
@@ -26769,7 +26713,7 @@ def _r44_g10_vacuous_marker(engaged: Path, *, seq: int, pid: int, birth: int | N
     return renamed
 
 
-def test_r44_g10_poisoned_barrier_resolves_intended_heal(engaged: Path, tmp_path: Path) -> None:
+def test_poisoned_barrier_resolves_intended_heal(engaged: Path, tmp_path: Path) -> None:
     """#88R44-G10: a poisoned hold names its exit; restoring verified spends heals only intended.
 
     A vacuous marker heal (proof-waived, ledger-gated) plus a
@@ -26794,7 +26738,7 @@ def test_r44_g10_poisoned_barrier_resolves_intended_heal(engaged: Path, tmp_path
         lost_keys=[intended, rival],
     )
     _require_dead_producer(planted)
-    marker_ok = _r44_g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
+    marker_ok = _g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
     marker_bad = _r42_7_late_marker(engaged, seq=1, rv=9, pid=pid, birth=birth)
     staging_path = engaged / durability.BARRIER_STAGING_FILENAME
     staging_path.write_text(
@@ -26888,7 +26832,7 @@ def test_r44_g10_poisoned_barrier_resolves_intended_heal(engaged: Path, tmp_path
     assert verified[0] in applied, "application preserves the restored spend"
 
 
-def test_r44_g10_poisoned_loader_keeps_valid_spends(tmp_path: Path) -> None:
+def test_poisoned_loader_keeps_valid_spends(tmp_path: Path) -> None:
     """#88R44-G10 pin: corruption poisons the pass but never clears spent capacity."""
     import warnings
 
@@ -26945,9 +26889,7 @@ def test_r44_g10_poisoned_loader_keeps_valid_spends(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r44_f1a_live_writer_late_swap_retained(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_live_writer_late_swap_retained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F1a: the dead-writer gate precedes the unlink (no late-swap window).
 
     A swap armed at unlink entry never fires for a live writer: the
@@ -26997,7 +26939,7 @@ def test_r44_f1a_live_writer_late_swap_retained(
     assert not source.exists()
 
 
-def test_r44_f1r3_voice_unknown_writer_names_quiescence_exit(tmp_path: Path) -> None:
+def test_voice_unknown_writer_names_quiescence_exit(tmp_path: Path) -> None:
     """#88R44-F1r3-voice: an unknown writer hears quiescence-or-archival, not retry-after-death."""
     import warnings
 
@@ -27022,7 +26964,7 @@ def test_r44_f1r3_voice_unknown_writer_names_quiescence_exit(tmp_path: Path) -> 
     assert not any("retry after death" in text for text in texts), texts
 
 
-def test_r44_f1b_outside_root_quarantine_refused(tmp_path: Path) -> None:
+def test_outside_root_quarantine_refused(tmp_path: Path) -> None:
     """#88R44-F1b: quarantine never moves evidence outside the counters root."""
     import warnings
 
@@ -27043,7 +26985,7 @@ def test_r44_f1b_outside_root_quarantine_refused(tmp_path: Path) -> None:
     assert any("not inside the counters root" in text for text in texts), texts
 
 
-def test_r44_f1b_replay_outside_root_quarantine_refused(tmp_path: Path) -> None:
+def test_replay_outside_root_quarantine_refused(tmp_path: Path) -> None:
     """#88R44-F1b route: replay quarantine threads containment from the root."""
     import warnings
 
@@ -27091,7 +27033,7 @@ def test_r44_f1b_replay_outside_root_quarantine_refused(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r44_f9a_stranded_fallback_recognized_without_primary(tmp_path: Path) -> None:
+def test_stranded_fallback_recognized_without_primary(tmp_path: Path) -> None:
     """#88R44-F9a: a stranded fallback matches even with the primary removed."""
     import warnings
 
@@ -27115,7 +27057,7 @@ def test_r44_f9a_stranded_fallback_recognized_without_primary(tmp_path: Path) ->
 
 
 @needs_posix_quarantine
-def test_r44_f1r2_symlink_destination_retains_source(tmp_path: Path) -> None:
+def test_symlink_destination_retains_source(tmp_path: Path) -> None:
     """#88R44-F1r2: a symlinked archive name never authorizes the unlink.
 
     A quarantine destination symlinking the source passes
@@ -27143,7 +27085,7 @@ def test_r44_f1r2_symlink_destination_retains_source(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r44_f1r2_symlink_source_retained(tmp_path: Path) -> None:
+def test_symlink_source_retained(tmp_path: Path) -> None:
     """#88R44-F1r2: a symlinked source retains (never verified, never deleted)."""
     import warnings
 
@@ -27164,7 +27106,7 @@ def test_r44_f1r2_symlink_source_retained(tmp_path: Path) -> None:
     assert any("symlink" in text for text in texts), texts
 
 
-def test_r44_f1r2_disengaged_slot_refuses_parent_quarantine(
+def test_disengaged_slot_refuses_parent_quarantine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F1r2: slotted ingest without durability never quarantines by parent.
@@ -27224,7 +27166,7 @@ def test_r44_f1r2_disengaged_slot_refuses_parent_quarantine(
     assert any("quarantine" in text for text in texts), texts
 
 
-def test_r44_f1r2_replay_uses_spawn_resolved_writer(tmp_path: Path) -> None:
+def test_replay_uses_spawn_resolved_writer(tmp_path: Path) -> None:
     """#88R44-F1r2: tmp replay binds the launch-record writer, not the blank stamp.
 
     A pid-less orphan's spawn record resolves its writer; a rewrite
@@ -27291,7 +27233,7 @@ def test_r44_f1r2_replay_uses_spawn_resolved_writer(tmp_path: Path) -> None:
     )
 
 
-def test_r44_f6e_vetoed_baseline_retains_listed_tmps(tmp_path: Path) -> None:
+def test_vetoed_baseline_retains_listed_tmps(tmp_path: Path) -> None:
     """#88R44-F6e: a vetoed baseline's listed tmps retain with it (no blind prune)."""
     import hashlib
     import warnings
@@ -27315,7 +27257,7 @@ def test_r44_f6e_vetoed_baseline_retains_listed_tmps(tmp_path: Path) -> None:
     assert baseline in held
 
 
-def test_r44_f2_sessions_void_staged_proof() -> None:
+def test_sessions_void_staged_proof() -> None:
     """#88R44-F2 pin: a session-superseded staged snapshot proves nothing.
 
     Same staged snapshot, two verdicts: with no session it witnesses
@@ -27361,7 +27303,7 @@ def test_r44_f2_sessions_void_staged_proof() -> None:
     assert witnessed == set()
 
 
-def test_r44_g7_omitted_legacy_staging_holds(
+def test_omitted_legacy_staging_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G7: omitted report + legacy (target-less) entry holds."""
@@ -27384,7 +27326,7 @@ def test_r44_g7_omitted_legacy_staging_holds(
     assert any("recordless cleanup" in text for text in texts), texts
 
 
-def test_r43_f1_winnerless_report_holds_cleanup(
+def test_winnerless_report_holds_cleanup(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F1: a present report naming no session for the run holds the cleanup."""
@@ -27535,7 +27477,7 @@ def _r42_7_all_recovered(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return found
 
 
-def test_r42_7_e7_marker_heal_withheld_under_veto(
+def test_e7_marker_heal_withheld_under_veto(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-7: a late marker with winner-absent returns heals nothing.
@@ -27576,7 +27518,7 @@ def test_r42_7_e7_marker_heal_withheld_under_veto(
     ), texts
 
 
-def test_r42_7_disputed_and_proved_heals_split(
+def test_disputed_and_proved_heals_split(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-7: one family publishes its proved heal and withholds its disputed one.
@@ -27636,7 +27578,7 @@ def test_r42_7_disputed_and_proved_heals_split(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r42_7_disputed_heal_repeat_withholds(
+def test_disputed_heal_repeat_withholds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-7: a repeat pass withholds the same disputed heal (no drift)."""
@@ -27670,7 +27612,7 @@ def test_r42_7_disputed_heal_repeat_withholds(
     assert marker.exists(), "the marker survives both passes"
 
 
-def test_r42_7_undisputed_marker_heal_converges(
+def test_undisputed_marker_heal_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-7: a marker the winner fully accounts for still heals (no over-hold).
@@ -27719,7 +27661,7 @@ def test_r42_7_undisputed_marker_heal_converges(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r42_7_proved_adoption_heal_publishes_without_veto(engaged: Path, tmp_path: Path) -> None:
+def test_proved_adoption_heal_publishes_without_veto(engaged: Path, tmp_path: Path) -> None:
     """#88R42-7: a proved adoption heal publishes (the verdict's publish arm).
 
     No existing test pins a verdict-proved ADOPTION heal reaching
@@ -27841,7 +27783,7 @@ def _r42_5_names_key(records: list[dict[str, Any]], key: tuple[str, int]) -> boo
     )
 
 
-def test_r42_5_e5a_false_recovery_holds_tmp(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_e5a_false_recovery_holds_tmp(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R42-5 E5a: false recovery + live-claimed K holds the tmp.
 
     The staged recovery cancels K at extraction, so the sidecar's
@@ -27870,7 +27812,7 @@ def test_r42_5_e5a_false_recovery_holds_tmp(engaged: Path, monkeypatch: pytest.M
     assert _r42_5_names_key(recs, key), "K stays audit-visible"
 
 
-def test_r42_5_e5b_reemit_cancelled_source_survives(
+def test_e5b_reemit_cancelled_source_survives(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-5 E5b: sole-bearer re-emit cancelled by a staged recovery.
@@ -27904,7 +27846,7 @@ def test_r42_5_e5b_reemit_cancelled_source_survives(
 
 
 @pytest.mark.parametrize("live_claims", [True, False])
-def test_r42_5_repeated_application_stable(
+def test_repeated_application_stable(
     engaged: Path, monkeypatch: pytest.MonkeyPatch, live_claims: bool
 ) -> None:
     """#88R42-5: both E5 shapes hold identically through a third pass."""
@@ -27935,7 +27877,7 @@ def test_r42_5_repeated_application_stable(
     assert len(orphan_pubs) <= 1, "K publishes at most once"
 
 
-def test_r42_5_cross_run_recovery_does_not_cancel(engaged: Path) -> None:
+def test_cross_run_recovery_does_not_cancel(engaged: Path) -> None:
     """#88R42-5: a recovery in another run never cancels this run's K."""
     import warnings
 
@@ -27976,7 +27918,7 @@ def test_r42_5_cross_run_recovery_does_not_cancel(engaged: Path) -> None:
     assert _r42_5_names_key(recs, key), "K publishes normally"
 
 
-def test_r42_5_proved_heal_converges(
+def test_proved_heal_converges(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-5: an independently verified recovery still converges the tmp."""
@@ -28032,7 +27974,7 @@ def test_r42_5_proved_heal_converges(
     ), "the standing recovery stays while the redundant tmp converges"
 
 
-def test_r42_5_staging_removal_without_report_correction_still_holds(
+def test_staging_removal_without_report_correction_still_holds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R42-5: removing the staging entry alone never releases the tmp.
@@ -28172,7 +28114,7 @@ def _r42_h5_refused_pass2(
     return planted, sidecar, replay, second
 
 
-def test_r42_h5_refused_hold_names_missing_proof(engaged: Path) -> None:
+def test_refused_hold_names_missing_proof(engaged: Path) -> None:
     """#88R42-H5: the refused-returns hold names its leaves, proof, and exit."""
     import warnings
 
@@ -28198,7 +28140,7 @@ def test_r42_h5_refused_hold_names_missing_proof(engaged: Path) -> None:
     assert "later pass" not in hold, "no unattainable promise survives"
 
 
-def test_r42_h5_refused_hold_text_non_list_input_graceful() -> None:
+def test_refused_hold_text_non_list_input_graceful() -> None:
     """#88R42-H5: the refused-hold text helper never raises on non-list input.
 
     Mirrors the ``_uncovered_delta_counts_text`` guard shape: a tuple
@@ -28217,7 +28159,7 @@ def test_r42_h5_refused_hold_text_non_list_input_graceful() -> None:
         assert durability._refused_delta_hold_text(bad, {}, None) == "unlisted refused leaves"
 
 
-def test_r42_h5_hold_bytes_stable_across_passes(engaged: Path) -> None:
+def test_hold_bytes_stable_across_passes(engaged: Path) -> None:
     """#88R42-H5: unchanged input retains the same bytes (and voice) pass to pass."""
     import warnings
 
@@ -28243,7 +28185,7 @@ def test_r42_h5_hold_bytes_stable_across_passes(engaged: Path) -> None:
     assert holds2 and holds2 == holds3, "the hold voice is stable across passes"
 
 
-def test_r42_h5_named_exit_clears_without_double_count(engaged: Path, tmp_path: Path) -> None:
+def test_named_exit_clears_without_double_count(engaged: Path, tmp_path: Path) -> None:
     """#88R42-H5: the named exit clears the hold; counts fold once, heals stay true."""
     import warnings
 
@@ -28270,7 +28212,7 @@ def test_r42_h5_named_exit_clears_without_double_count(engaged: Path, tmp_path: 
     assert recovered == [_lost_key(_UUID_A, 0)], "only the true marker heal publishes"
 
 
-def test_r42_h5_uncovered_hold_names_missing_proof(engaged: Path) -> None:
+def test_uncovered_hold_names_missing_proof(engaged: Path) -> None:
     """#88R42-H5: the uncovered-counts hold names its excess, proof, and exit."""
     import warnings
 
@@ -28332,7 +28274,7 @@ def test_r42_h5_uncovered_hold_names_missing_proof(engaged: Path) -> None:
     assert "later pass" not in hold, "no unattainable promise survives"
 
 
-def test_r42_h5_unproved_hold_names_missing_proof(engaged: Path, tmp_path: Path) -> None:
+def test_unproved_hold_names_missing_proof(engaged: Path, tmp_path: Path) -> None:
     """#88R42-H5: the unproved-versions hold names its versions, proof, and exit."""
     import warnings
 
@@ -28431,7 +28373,7 @@ def _r43_fresh_records(
     return [rec for unit in plan["cache_records"].values() for rec in unit], plan
 
 
-def test_r43_f3a_writer_scalar_exact_arithmetic() -> None:
+def test_writer_scalar_exact_arithmetic() -> None:
     """#88R43-F3a: the writer scalar is keyed count + merged remainder.
 
     ``orphan_keys``/``recovered_keys`` stay outside term 1 by
@@ -28446,7 +28388,7 @@ def test_r43_f3a_writer_scalar_exact_arithmetic() -> None:
     assert durability._exact_writer_scalar({(_UUID_A, 0), (_UUID_A, 1)}, 1, 0) == 2
 
 
-def test_r43_f3a_replay_scalar_cover_vs_doubt() -> None:
+def test_replay_scalar_cover_vs_doubt() -> None:
     """#88R43-F3a: replay takes covering books, sums on doubt.
 
     A covering side's (keys, scalar, remainder) wins exactly (the
@@ -28474,7 +28416,7 @@ def test_r43_f3a_replay_scalar_cover_vs_doubt() -> None:
         "resume-fenced",
     ],
 )
-def test_r43_f3a_scalarless_key_plus_keyless_orphan(
+def test_scalarless_key_plus_keyless_orphan(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-F3a: scalar-less sidecar key + keyless orphan converge as 2.
@@ -28548,7 +28490,7 @@ def test_r43_f3a_scalarless_key_plus_keyless_orphan(
             proc.wait(timeout=30)
 
 
-def test_r43_f3a_replay_masking_preserved(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+def test_replay_masking_preserved(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3a: replay carries merged remainder (no max-masking).
 
     The committed sidecar holds a scalar-less key while the
@@ -28592,7 +28534,7 @@ def test_r43_f3a_replay_masking_preserved(tmp_path: Path, recwarn: pytest.Warnin
     assert not any("unproved" in text for text in texts), texts
 
 
-def test_r43_f3a_same_identity_both_fields_wire_exact(
+def test_same_identity_both_fields_wire_exact(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F3a: orphan+recovered overlap stays outside term 1.
@@ -28650,7 +28592,7 @@ def _r43_plant_null_scalar(path: Path, scalar: Any) -> None:
 
 
 @pytest.mark.parametrize("scalar", [None, "bogus"], ids=["null", "mistyped"])
-def test_r43_f3b_null_sidecar_collect_holds(tmp_path: Path, scalar: Any) -> None:
+def test_null_sidecar_collect_holds(tmp_path: Path, scalar: Any) -> None:
     """#88R43-F3b: a present-invalid sidecar scalar holds (collect).
 
     The valid facts still publish (partial floor + conflict loss
@@ -28702,7 +28644,7 @@ def test_r43_f3b_null_sidecar_collect_holds(tmp_path: Path, scalar: Any) -> None
 
 
 @pytest.mark.parametrize("scalar", [None, "bogus"], ids=["null", "mistyped"])
-def test_r43_f3b_null_sidecar_resume_holds(tmp_path: Path, scalar: Any) -> None:
+def test_null_sidecar_resume_holds(tmp_path: Path, scalar: Any) -> None:
     """#88R43-F3b: a present-invalid sidecar scalar holds (resume).
 
     No staged cleanup may delete the held family on the retry: the
@@ -28742,7 +28684,7 @@ def test_r43_f3b_null_sidecar_resume_holds(tmp_path: Path, scalar: Any) -> None:
     assert partial.get("probes_lost", 0) == 0, "proved floor only"
 
 
-def test_r43_f3b_null_sidecar_barrier_holds(tmp_path: Path) -> None:
+def test_null_sidecar_barrier_holds(tmp_path: Path) -> None:
     """#88R43-F3b: the registryless barrier route holds too (resume).
 
     Same unproved cause through the barrier's own gap funnel: family
@@ -28777,7 +28719,7 @@ def test_r43_f3b_null_sidecar_barrier_holds(tmp_path: Path) -> None:
         assert any("holds an unproved loss remainder" in text for text in texts), texts
 
 
-def test_r43_f3b_null_sidecar_finished_prior_holds(
+def test_null_sidecar_finished_prior_holds(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F3b: the sidecar hold fires under a finished prior too.
@@ -28817,9 +28759,7 @@ def test_r43_f3b_null_sidecar_finished_prior_holds(
     assert any("holds an unproved loss remainder" in text for text in texts), texts
 
 
-def test_r43_f3b_null_sidecar_under_winner_holds(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_null_sidecar_under_winner_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3b: explicit null reads unproved under a winner (not absent).
 
     A present-but-null scalar is not a missing one: the merged
@@ -28853,7 +28793,7 @@ def test_r43_f3b_null_sidecar_under_winner_holds(
 
 @pytest.mark.parametrize("scalar", [None, "many"], ids=["null", "mistyped"])
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_f3b_null_orphan_sessionless_holds(tmp_path: Path, scalar: Any, route: str) -> None:
+def test_null_orphan_sessionless_holds(tmp_path: Path, scalar: Any, route: str) -> None:
     """#88R43-F3b: a present-invalid orphan scalar holds (sessionless).
 
     Counts and keys still publish, but the orphan retains, its heal
@@ -28912,7 +28852,7 @@ def test_r43_f3b_null_orphan_sessionless_holds(tmp_path: Path, scalar: Any, rout
     assert triple == (2, 1, False)
 
 
-def test_r43_f3b_null_orphan_under_winner_stays_loud(
+def test_null_orphan_under_winner_stays_loud(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F3b control: null orphan under a winner stays loud.
@@ -28956,7 +28896,7 @@ def test_r43_f3b_null_orphan_under_winner_stays_loud(
     assert triple == (2, 1, False), "the republished loss still reads"
 
 
-def test_r43_f3b_absence_converges(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+def test_absence_converges(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3b control: ABSENT scalars converge (absence is not invalid).
 
     Neither the sidecar nor the orphan states a scalar at all: both
@@ -29001,9 +28941,7 @@ def test_r43_f3b_absence_converges(tmp_path: Path, recwarn: pytest.WarningsRecor
     assert not any("unproved" in text or "hold" in text for text in texts), texts
 
 
-def test_r43_f3b_parentless_null_tmp_holds(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_parentless_null_tmp_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3b: a parentless rewrite with null scalar holds (rewrite).
 
     Covered keys alone never bind a rewrite whose scalar is
@@ -29063,7 +29001,7 @@ def test_r43_f3b_parentless_null_tmp_holds(
     assert any("unaccounted loss" in text for text in texts), texts
 
 
-def test_r43_f3b_sidecar_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+def test_sidecar_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3b pin: a same-window rewrite with null scalar refuses.
 
     The rewrite path already fails closed (refused + retained +
@@ -29098,7 +29036,7 @@ def test_r43_f3b_sidecar_tmp_null_holds(tmp_path: Path, recwarn: pytest.Warnings
     assert (out["total_calls"], out["probes_lost"], out["complete"]) == (2, 0, False)
 
 
-def test_r43_f3b_orphan_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
+def test_orphan_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F3b pin: a probe rewrite with null scalar refuses.
 
     The probe replay already refuses mistyped scalars loudly while
@@ -29144,7 +29082,7 @@ def test_r43_f3b_orphan_tmp_null_holds(tmp_path: Path, recwarn: pytest.WarningsR
     assert (out["total_calls"], out["probes_lost"], out["complete"]) == (2, 1, False)
 
 
-def test_r43_f3b_prune_null_scalar_holds() -> None:
+def test_prune_null_scalar_holds() -> None:
     """#88R43-F3b: the debris sweep holds explicit-null scalars.
 
     Present-but-null is mistyped (never absent): a contentless tmp
@@ -29158,7 +29096,7 @@ def test_r43_f3b_prune_null_scalar_holds() -> None:
     assert has({}) is False
 
 
-def test_r43_f3b_merged_remainder_null_unproved() -> None:
+def test_merged_remainder_null_unproved() -> None:
     """#88R43-F3b: explicit null merged remainder reads UNPROVED.
 
     Absence reads 0 (converges); explicit null reads None (holds,
@@ -29175,7 +29113,7 @@ def test_r43_f3b_merged_remainder_null_unproved() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_r43_f8_malformed_over_remainder_retains_source(engaged: Path, tmp_path: Path) -> None:
+def test_malformed_over_remainder_retains_source(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F8: scalar 1 + valid key + malformed key retains its source.
 
     The valid key uses all of the scalar (remainder 0), so the
@@ -29220,7 +29158,7 @@ def test_r43_f8_malformed_over_remainder_retains_source(engaged: Path, tmp_path:
                 assert schema.is_lost_key(entry), (field, entry)
 
 
-def test_r43_f8_one_short_remainder_retains(engaged: Path, tmp_path: Path) -> None:
+def test_one_short_remainder_retains(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F8: remainder exactly one short of the malformed count retains."""
     import warnings
 
@@ -29253,7 +29191,7 @@ def test_r43_f8_one_short_remainder_retains(engaged: Path, tmp_path: Path) -> No
     assert any("malformed" in text for text in texts), texts
 
 
-def test_r43_f8_exact_fit_converges(engaged: Path, tmp_path: Path) -> None:
+def test_exact_fit_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F8: remainder exactly fitting the malformed count converges."""
     import warnings
 
@@ -29284,7 +29222,7 @@ def test_r43_f8_exact_fit_converges(engaged: Path, tmp_path: Path) -> None:
     assert any("malformed" in text and "unexpected" in text for text in texts), texts
 
 
-def test_r43_f8_exact_fit_superseded_retains(engaged: Path, tmp_path: Path) -> None:
+def test_exact_fit_superseded_retains(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F8: local fit passes but the voided publication proves nothing."""
     import warnings
 
@@ -29323,7 +29261,7 @@ def test_r43_f8_exact_fit_superseded_retains(engaged: Path, tmp_path: Path) -> N
     ), "the same source absorbs under an effective publication"
 
 
-def test_r43_f8_committed_binder_dual_condition(tmp_path: Path) -> None:
+def test_committed_binder_dual_condition(tmp_path: Path) -> None:
     """#88R43-F8: committed binder holds positive remainders + unfitting malformed."""
     staged_lost, staged_receipts = durability._effective_staged_loss_cover(
         _r39_f3_orphan_only_staged(), _UUID_A, {(_RUN, _UUID_A)}
@@ -29370,7 +29308,7 @@ def test_r43_f8_committed_binder_dual_condition(tmp_path: Path) -> None:
     assert bound == []
 
 
-def test_r43_f8_absorption_helper_dual_condition() -> None:
+def test_absorption_helper_dual_condition() -> None:
     """#88R43-F8: the shared helper needs local fit AND durable accounting."""
     absorb = durability._malformed_loss_absorbed
     assert (
@@ -29426,7 +29364,7 @@ def test_r43_f8_absorption_helper_dual_condition() -> None:
         ), f"unusable raw scalar holds: {bad_scalar!r}"
 
 
-def test_r43_f8_replay_binder_durable_leg_decisive() -> None:
+def test_replay_binder_durable_leg_decisive() -> None:
     """#88R43-F8: the replay binder's durable leg decides under local fit."""
     key = (_UUID_B, 3)
     report = {
@@ -29482,7 +29420,7 @@ def _r43_f2_rewrite_live_unit(planted: dict[str, Path], unit: str) -> None:
 
 
 @pytest.mark.parametrize("registryless", [False, True])
-def test_r43_f2_cross_unit_retry_holds(
+def test_cross_unit_retry_holds(
     engaged: Path, monkeypatch: pytest.MonkeyPatch, registryless: bool
 ) -> None:
     """#88R43-F2: a b.py retry under an a.py staged winner holds, warned, retained."""
@@ -29508,7 +29446,7 @@ def test_r43_f2_cross_unit_retry_holds(
     assert any("holds uncovered" in text for text in texts), texts
 
 
-def test_r43_f2_same_scope_retry_converges(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_same_scope_retry_converges(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F2: a same-scope covered retry still converges (no over-hold)."""
     import warnings
 
@@ -29528,7 +29466,7 @@ def test_r43_f2_same_scope_retry_converges(engaged: Path, monkeypatch: pytest.Mo
     assert not any("holds uncovered" in text for text in texts), texts
 
 
-def test_r43_f2_scope_gate_reads_winner_first() -> None:
+def test_scope_gate_reads_winner_first() -> None:
     """#88R43-F2: select-first-then-scope-check; a skipped in-scope duplicate never promotes."""
     winner = _r42_2_staged(_RUN, 2)
     dup = _r42_2_staged(_RUN, 7, unit="b.py", pid=1000)
@@ -29545,7 +29483,7 @@ def test_r43_f2_scope_gate_reads_winner_first() -> None:
     assert same_scope["returns"] == {("m", "test", "C_Digest", "0"): 2}
 
 
-def test_r43_f2_unusable_winner_framing_grants_no_cover() -> None:
+def test_unusable_winner_framing_grants_no_cover() -> None:
     """#88R43-F2: a winner with missing/mistyped scope or a stray frame covers nothing."""
     winner = _r42_2_staged(_RUN, 2)
     unitless = dict(winner)
@@ -29576,9 +29514,7 @@ def test_r43_f2_unusable_winner_framing_grants_no_cover() -> None:
     )
 
 
-def test_r43_f2_skipped_duplicate_never_promoted(
-    engaged: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_skipped_duplicate_never_promoted(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F2: an in-scope later duplicate never replaces the out-of-scope winner."""
     import warnings
 
@@ -29611,9 +29547,7 @@ def test_r43_f2_skipped_duplicate_never_promoted(
     assert any("holds uncovered" in text for text in texts), texts
 
 
-def test_r43_f2_unusable_winner_framing_holds(
-    engaged: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unusable_winner_framing_holds(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-F2: a winner stripped of its scope framing covers no retry."""
     import warnings
 
@@ -29688,7 +29622,7 @@ def _r43_f6a_plant_pair(root: Path, tmp_uuid: str, rec_uuid: str) -> dict[str, A
     return fix
 
 
-def test_r43_f6a_prior_recovery_holds_nested_tmp(tmp_path: Path) -> None:
+def test_prior_recovery_holds_nested_tmp(tmp_path: Path) -> None:
     """#88R43-F6a: A-tmp carrying B's key + same-run B recovery in prior → hold."""
     import warnings
 
@@ -29728,7 +29662,7 @@ def test_r43_f6a_prior_recovery_holds_nested_tmp(tmp_path: Path) -> None:
     assert _r42_7_triple(base, recs, prior, "f6a-prior") == (2, 0, False)
 
 
-def test_r43_f6a_cross_run_recovery_converges(tmp_path: Path) -> None:
+def test_cross_run_recovery_converges(tmp_path: Path) -> None:
     """#88R43-F6a control: a B recovery in another run cancels nothing here."""
     import warnings
 
@@ -29767,7 +29701,7 @@ def test_r43_f6a_cross_run_recovery_converges(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("route", ["resume", "collect"])
 @pytest.mark.parametrize("order", ["A-tmp-B-rec", "B-tmp-A-rec"])
-def test_r43_f6a_route_order_identical(tmp_path: Path, route: str, order: str) -> None:
+def test_route_order_identical(tmp_path: Path, route: str, order: str) -> None:
     """#88R43-F6a: both producer orderings hold identically on a same-pass recovery.
 
     The recovery-producer's genuine adoption lands in the same pass that
@@ -29866,7 +29800,7 @@ def _r43_f6a_hold_passes(
     return tmp, side, orphan, Path(planted_b["sidecar"]), texts
 
 
-def test_r43_f6a_newly_canceled_nested_key_holds_next_pass(
+def test_newly_canceled_nested_key_holds_next_pass(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6a: a same-run recovery landing after cover re-holds the tmp."""
@@ -29909,7 +29843,7 @@ def test_r43_f6a_hold_clears_after_correction(
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def test_r43_f6a_honored_selection_is_run_wide() -> None:
+def test_honored_selection_is_run_wide() -> None:
     """#88R43-F6a: honored selection unions every producer's same-run recoveries."""
     own_key = (_UUID_A, 1)
     foreign_key = (_UUID_B, 1)
@@ -30009,7 +29943,7 @@ def _r43_f5_pair(base: Path) -> dict[bool, tuple[Any, ...]]:
     return copies
 
 
-def test_r43_f5_skipped_duplicate_witness_holds_redelivery(
+def test_skipped_duplicate_witness_holds_redelivery(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F5: a skipped duplicate's witness never deletes a redelivery.
@@ -30066,7 +30000,7 @@ def test_r43_f5_skipped_duplicate_witness_holds_redelivery(
     assert not any("exact-digest" in text for text in texts), texts
 
 
-def test_r43_f5_stripped_twin_of_same_occurrence_converges(
+def test_stripped_twin_of_same_occurrence_converges(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F5 control: snapshot omission on the SAME occurrence converges.
@@ -30143,7 +30077,7 @@ def test_r43_f5_stripped_twin_of_same_occurrence_converges(
     assert not any("unproved probe version" in text for text in texts), texts
 
 
-def test_r43_f5_occurrence_without_witness_holds_with_documented_exit(
+def test_occurrence_without_witness_holds_with_documented_exit(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F5: an occurrence-carrying winner without witnesses holds loudly.
@@ -30211,7 +30145,7 @@ def test_r43_f5_occurrence_without_witness_holds_with_documented_exit(
     assert not any("exact-digest" in text for text in texts), texts
 
 
-def test_r43_f5_cross_fold_witness_assembly_holds(recwarn: pytest.WarningsRecorder) -> None:
+def test_cross_fold_witness_assembly_holds(recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F5: contributors from different folds never assemble one proof.
 
     The contributor set stays together per occurrence: witness entries
@@ -30258,7 +30192,7 @@ def test_r43_f5_cross_fold_witness_assembly_holds(recwarn: pytest.WarningsRecord
     )
 
 
-def test_r43_f5_publication_occurrence_identity_pins(tmp_path: Path) -> None:
+def test_publication_occurrence_identity_pins(tmp_path: Path) -> None:
     """#88R43-F5: occurrence identities are distinct per publication, stable per read.
 
     Each staged publication gets a DISTINCT occurrence identity live
@@ -30301,7 +30235,7 @@ def test_r43_f5_publication_occurrence_identity_pins(tmp_path: Path) -> None:
     )
 
 
-def test_r43_f5_ambiguous_witness_binding_drops_loudly(tmp_path: Path) -> None:
+def test_ambiguous_witness_binding_drops_loudly(tmp_path: Path) -> None:
     """#88R43-F5: an unbound witness with zero or several matches drops loudly.
 
     Fail closed on ambiguous association: a fresh witness resolving to
@@ -30361,7 +30295,7 @@ def test_r43_f5_ambiguous_witness_binding_drops_loudly(tmp_path: Path) -> None:
     ), "the wire occurrence is the publication's own"
 
 
-def test_r43_f5_records_and_proofs_share_one_staging_read(
+def test_records_and_proofs_share_one_staging_read(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F5: the barrier reads staging once for records + proofs.
@@ -30437,7 +30371,7 @@ def _r43_f4_winner_prior(
         "resume-fenced",
     ],
 )
-def test_r43_f4_fresh_orphan_under_winner_holds(
+def test_fresh_orphan_under_winner_holds(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-F4: a different probe's fresh orphan never dies under a winner.
@@ -30515,7 +30449,7 @@ def test_r43_f4_fresh_orphan_under_winner_holds(
             proc.wait(timeout=30)
 
 
-def test_r43_f4_same_receipt_unwitnessed_bytes_hold(
+def test_same_receipt_unwitnessed_bytes_hold(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4: receipt-stated + aggregate-covered still needs a witness.
@@ -30627,7 +30561,7 @@ def _r43_f4_forget_collection(engaged: Path, staging: dict[str, Any]) -> None:
     staging_path.write_text(json.dumps(staging), encoding="utf-8")
 
 
-def test_r43_f4_staged_witness_mismatch_holds(
+def test_staged_witness_mismatch_holds(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4: advanced volumes beyond the staged witness hold.
@@ -30678,7 +30612,7 @@ def test_r43_f4_staged_witness_mismatch_holds(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_f4_claim_covered_advance_holds(
+def test_claim_covered_advance_holds(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-F4: a claims-only-suppressed advance never deletes silently.
@@ -30749,7 +30683,7 @@ def test_r43_f4_claim_covered_advance_holds(
     assert any(_UUID_B in text for text in texts), texts
 
 
-def test_r43_f4_witnessed_redelivery_converges(
+def test_witnessed_redelivery_converges(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4 control: a witnessed redelivery converges (no over-hold).
@@ -30796,7 +30730,7 @@ def test_r43_f4_witnessed_redelivery_converges(
     assert not any("unproved probe version" in text for text in texts), texts
 
 
-def test_r43_f4_snapshot_covered_redelivery_converges(
+def test_snapshot_covered_redelivery_converges(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4 control: staged snapshot cover converges (no over-hold).
@@ -30837,7 +30771,7 @@ def test_r43_f4_snapshot_covered_redelivery_converges(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_f4_fresh_publication_wins_without_superseder(
+def test_fresh_publication_wins_without_superseder(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-F4 control: no superseder means first-sight admission (K=1).
@@ -30886,7 +30820,7 @@ def test_r43_f4_fresh_publication_wins_without_superseder(
     assert not any("holds uncovered" in text for text in texts), texts
 
 
-def test_r43_f4_version_gate_unit_pins(recwarn: pytest.WarningsRecorder) -> None:
+def test_version_gate_unit_pins(recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F4: the skipped-partial version gate, pinned directly.
 
     (a) skipped + count-bearing + no staged proof -> the versions
@@ -31059,9 +30993,7 @@ def _r43_f4r1_advance_orphan(orphan: Path, count: int) -> None:
     orphan.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def test_r43_f4r1_retry_suppressed_advance_holds(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_retry_suppressed_advance_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F4R1: a suppressed advance redelivered on retry holds loudly.
 
     Pass 1 stages the proved (B, 1) @ 1 RV0 baseline (snapshot
@@ -31096,7 +31028,7 @@ def test_r43_f4r1_retry_suppressed_advance_holds(
     assert _r42_7_triple(base, emitted, prior2, "r43-f4r1-advance") == (1, 0, False)
 
 
-def test_r43_f4r1_retry_suppressed_exact_redelivery_converges(
+def test_retry_suppressed_exact_redelivery_converges(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4R1 control: an exact-version suppressed redelivery converges.
@@ -31120,9 +31052,7 @@ def test_r43_f4r1_retry_suppressed_exact_redelivery_converges(
     assert not any("delta holds" in text for text in texts), texts
 
 
-def test_r43_f4r2_checkpoint_covered_advance_holds(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_checkpoint_covered_advance_holds(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R43-F4R2: an advance past the checkpoint-recorded returns holds loudly.
 
     The checkpoint durably records receipt (B, 1) with 1 C_Digest RV0
@@ -31166,7 +31096,7 @@ def test_r43_f4r2_checkpoint_covered_advance_holds(
     assert emitted == [], "a deferred producer emits nothing"
 
 
-def test_r43_f4r2_checkpoint_covered_exact_suppression_converges(
+def test_checkpoint_covered_exact_suppression_converges(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F4R2 control: checkpoint suppression of the recorded version converges.
@@ -31215,7 +31145,7 @@ def test_r43_f4r2_checkpoint_covered_exact_suppression_converges(
 # ---------------------------------------------------------------------------
 
 
-def test_r43_f10g_session_covered_suppression_converges(engaged: Path, tmp_path: Path) -> None:
+def test_session_covered_suppression_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F10g: a session covering a vacuous suppression converges (no over-hold).
 
     Same shape as ``TestProbeChannel::test_covered_orphan_holds_its_keys``,
@@ -31289,7 +31219,7 @@ def test_r43_f10g_session_covered_suppression_converges(engaged: Path, tmp_path:
     assert out["total_calls"] == 6, "the session's 6 calls publish exactly once"
 
 
-def test_r43_f10g_staged_covered_suppression_converges(
+def test_staged_covered_suppression_converges(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R43-F10g: a staged publication proving the suppressed rows converges.
@@ -31425,7 +31355,7 @@ def _r43_f7_ledger_spends(engaged: Path) -> list[dict[str, Any]]:
     return pools
 
 
-def test_r43_f7_double_spend_withholds_both(
+def test_double_spend_withholds_both(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F7: two markers spending the same published call both withhold.
@@ -31471,7 +31401,7 @@ def test_r43_f7_double_spend_withholds_both(
 
 
 @pytest.mark.parametrize("first", [0, 1])
-def test_r43_f7_first_arrival_publishes_late_withholds(
+def test_first_arrival_publishes_late_withholds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: int
 ) -> None:
     """#88R43-F7: the accepted recovery identifies the incorporated version.
@@ -31531,7 +31461,7 @@ def test_r43_f7_first_arrival_publishes_late_withholds(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_f7_distinct_volumes_both_publish(
+def test_distinct_volumes_both_publish(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F7: two proved heals with distinct volumes both publish (no over-hold).
@@ -31593,7 +31523,7 @@ def test_r43_f7_distinct_volumes_both_publish(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_f7_same_recovery_twice_spends_once(
+def test_same_recovery_twice_spends_once(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F7: a re-proposed recovery spends once (dedup, no double-spend).
@@ -31643,7 +31573,7 @@ def test_r43_f7_same_recovery_twice_spends_once(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_f7_staggered_applied_retry_keeps_budget(
+def test_staggered_applied_retry_keeps_budget(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F7: superseded staged proof withholds (no cross-publication spend).
@@ -31658,7 +31588,7 @@ def test_r43_f7_staggered_applied_retry_keeps_budget(
     """
     import warnings
 
-    _planted, prior, pid, birth = _r44_g3_stage_witnessed(engaged, tmp_path, monkeypatch)
+    _planted, prior, pid, birth = _g3_stage_witnessed(engaged, tmp_path, monkeypatch)
     marker0 = _r42_7_late_marker(engaged, seq=0, rv=0, pid=pid, birth=birth)
     with warnings.catch_warnings(record=True) as seen1:
         warnings.simplefilter("always")
@@ -31697,7 +31627,7 @@ def test_r43_f7_staggered_applied_retry_keeps_budget(
         ), texts
 
 
-def test_r43_f7_ledger_adjudication_rules() -> None:
+def test_ledger_adjudication_rules() -> None:
     """#88R43-F7: the shared adjudicator's dispute/fit/dedup/accepted/poison rules."""
     adjudicate = durability._heal_ledger_adjudicate
     spend_cls = durability._HealSpend
@@ -31794,7 +31724,7 @@ def test_r43_f7_ledger_adjudication_rules() -> None:
         assert fresh == []
 
 
-def test_r43_f7_proved_adoption_heal_spends_staged_pool(engaged: Path, tmp_path: Path) -> None:
+def test_proved_adoption_heal_spends_staged_pool(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F7: a proved adoption heal spends the staged winner's pool.
 
     The ONE heal budget covers both channels: the verdict-proved
@@ -31963,9 +31893,7 @@ def _r43_f7b_disputed_marker(engaged: Path, pid: int) -> Path:
     return marker
 
 
-def test_r43_f7b_collect_registry_disputed_marker_heal_withholds(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_collect_registry_disputed_marker_heal_withholds(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F7b: collect's committed registry route withholds a disputed marker heal.
 
     The E7 shape on the collect path (the parent probe as a real test):
@@ -32014,9 +31942,7 @@ def test_r43_f7b_collect_registry_disputed_marker_heal_withholds(
     ), texts
 
 
-def test_r43_f7b_collect_orphan_disputed_marker_heal_withholds(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_collect_orphan_disputed_marker_heal_withholds(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F7b: collect's committed orphan route withholds a disputed marker heal.
 
     The registry test's shape through the registryless sidecar route (torn
@@ -32063,7 +31989,7 @@ def test_r43_f7b_collect_orphan_disputed_marker_heal_withholds(
     ), texts
 
 
-def test_r43_f7b_collect_undisputed_marker_heal_converges(engaged: Path, tmp_path: Path) -> None:
+def test_collect_undisputed_marker_heal_converges(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F7b: a collect heal the session fully accounts for publishes (no over-hold).
 
     The positive control: the same marker, but the session claims its
@@ -32119,7 +32045,7 @@ def test_r43_f7b_collect_undisputed_marker_heal_converges(engaged: Path, tmp_pat
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_f7b_collect_dedups_barrier_accepted_heal(
+def test_collect_dedups_barrier_accepted_heal(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F7b: a barrier-accepted heal re-proposed by collect spends once.
@@ -32173,7 +32099,7 @@ def test_r43_f7b_collect_dedups_barrier_accepted_heal(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_f7b_collect_ledger_dispute_withholds_both(engaged: Path, tmp_path: Path) -> None:
+def test_collect_ledger_dispute_withholds_both(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F7b: two collect heals spending one published call both withhold.
 
     The ledger-capacity rule on the collect path, mirroring the barrier's
@@ -32302,7 +32228,7 @@ def _r43_f6b_earn_verified_digest(
     return planted, side, tmp
 
 
-def test_r43_f6b_verified_retry_holds_newly_cancelled_key(
+def test_verified_retry_holds_newly_cancelled_key(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6b: earned digest + new same-run recovery → verified retry holds."""
@@ -32333,7 +32259,7 @@ def test_r43_f6b_verified_retry_holds_newly_cancelled_key(
     ), texts
 
 
-def test_r43_f6b_staged_adoption_holds_newly_cancelled_probe(
+def test_staged_adoption_holds_newly_cancelled_probe(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6b: same staleness through staged-target adoption → holds."""
@@ -32387,7 +32313,7 @@ def test_r43_f6b_staged_adoption_holds_newly_cancelled_probe(
     ), texts
 
 
-def test_r43_f6b_verified_retry_converges_without_recovery(
+def test_verified_retry_converges_without_recovery(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6b control: no new recovery → the verified shortcut converges silently."""
@@ -32406,7 +32332,7 @@ def test_r43_f6b_verified_retry_converges_without_recovery(
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def test_r43_f6b_adoption_converges_without_recovery(
+def test_adoption_converges_without_recovery(
     engaged: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-F6b control: no new recovery → staged adoption converges silently."""
@@ -32453,7 +32379,7 @@ def test_r43_f6b_adoption_converges_without_recovery(
     assert texts == [], texts
 
 
-def test_r43_f6b_proven_retry_converges_without_recovery(engaged: Path, tmp_path: Path) -> None:
+def test_proven_retry_converges_without_recovery(engaged: Path, tmp_path: Path) -> None:
     """#88R43-F6b control: no new recovery → the proven shortcut converges silently."""
     import unittest.mock as mock
     import warnings
@@ -32534,7 +32460,7 @@ def test_r43_f6b_hold_clears_after_correction(
     assert not any("cancelled by" in text for text in texts), texts
 
 
-def test_r43_f6b_recheck_shortcut_cover_unit_pins(tmp_path: Path) -> None:
+def test_recheck_shortcut_cover_unit_pins(tmp_path: Path) -> None:
     """#88R43-F6b: digest-freshness decision pins for the shortcut recheck helper."""
     key = (_UUID_A, 1)
     body = {
@@ -32620,7 +32546,7 @@ def test_r43_f6b_recheck_shortcut_cover_unit_pins(tmp_path: Path) -> None:
     )
 
 
-def test_r43_f6b_cleanup_honored_loader_pins(tmp_path: Path) -> None:
+def test_cleanup_honored_loader_pins(tmp_path: Path) -> None:
     """#88R43-F6b: the earn-time honored-cover sidecar loader reads leniently."""
     import warnings
 
@@ -32717,7 +32643,7 @@ def _h5b_tail_holds(text: str) -> None:
     assert "later pass" not in text
 
 
-def test_r43_h5b_undecided_marker_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
+def test_undecided_marker_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: a directly undecided marker requires writer/launch proof."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -32751,7 +32677,7 @@ def test_r43_h5b_undecided_marker_names_launch_proof(engaged: Path, tmp_path: Pa
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_receipt_group_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
+def test_receipt_group_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: the receipt-group undecided withhold names the same proof."""
     dead, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -32796,7 +32722,7 @@ def test_r43_h5b_receipt_group_undecided_names_launch_proof(engaged: Path, tmp_p
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_reconcile_undecided_names_launch_proof(
+def test_reconcile_undecided_names_launch_proof(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-H5b: a finalization-flipped writer names the launch proof.
@@ -32848,7 +32774,7 @@ def test_r43_h5b_reconcile_undecided_names_launch_proof(
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_direct_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
+def test_direct_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: a directly rewrite-held marker names the convergence first."""
     pid, birth = _dead_pid_with_birth()
     _plant_producer(
@@ -32884,7 +32810,7 @@ def test_r43_h5b_direct_rewrite_names_prerequisite(engaged: Path, tmp_path: Path
         _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
+def test_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: the receipt-group rewrite withhold names the prerequisite.
 
     The tmp sits on the feedface slot while the deadbeef copy sorts
@@ -32925,7 +32851,7 @@ def test_r43_h5b_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path)
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_finalize_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
+def test_finalize_group_rewrite_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: the finalization group withhold names the prerequisite.
 
     The tmp sits on the deadbeef slot: its copy warns directly and
@@ -32966,7 +32892,7 @@ def test_r43_h5b_finalize_group_rewrite_names_prerequisite(engaged: Path, tmp_pa
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_outstanding_hold_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
+def test_outstanding_hold_names_prerequisite(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: the inherited-hold withhold names the held copy first."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -33013,7 +32939,7 @@ def test_r43_h5b_outstanding_hold_names_prerequisite(engaged: Path, tmp_path: Pa
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_no_root_slot_requires_correction(engaged: Path, tmp_path: Path) -> None:
+def test_no_root_slot_requires_correction(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: a slotless spawn record requires correction/adjudication."""
     pid, birth = _dead_pid_with_birth()
     _plant_producer(
@@ -33045,7 +32971,7 @@ def test_r43_h5b_no_root_slot_requires_correction(engaged: Path, tmp_path: Path)
     assert "later pass" not in hold
 
 
-def test_r43_h5b_covered_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
+def test_covered_undecided_names_launch_proof(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: a covered orphan with no writer proof names the launch proof."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -33095,7 +33021,7 @@ def test_r43_h5b_covered_undecided_names_launch_proof(engaged: Path, tmp_path: P
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_covered_contradictory_names_forensics(engaged: Path, tmp_path: Path) -> None:
+def test_covered_contradictory_names_forensics(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: an orphan under contradictory markers names their adjudication."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -33152,7 +33078,7 @@ def test_r43_h5b_covered_contradictory_names_forensics(engaged: Path, tmp_path: 
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_covered_malformed_markers_names_forensics(engaged: Path, tmp_path: Path) -> None:
+def test_covered_malformed_markers_names_forensics(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: an orphan under malformed markers names their adjudication."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -33194,7 +33120,7 @@ def test_r43_h5b_covered_malformed_markers_names_forensics(engaged: Path, tmp_pa
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_covered_malformed_evidence_names_forensics(engaged: Path, tmp_path: Path) -> None:
+def test_covered_malformed_evidence_names_forensics(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: a corrupt covered baseline names its own adjudication."""
     pid, _ = _dead_pid_with_birth()
     _plant_producer(
@@ -33237,7 +33163,7 @@ def test_r43_h5b_covered_malformed_evidence_names_forensics(engaged: Path, tmp_p
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) -> None:
+def test_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: an orphan on an aliased slot names the freeze first."""
     child_c = "c" * 32
     pid, _ = _dead_pid_with_birth()
@@ -33294,7 +33220,7 @@ def test_r43_h5b_covered_aliased_names_forensics(engaged: Path, tmp_path: Path) 
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_staged_marker_rewrite_names_prerequisite(engaged: Path) -> None:
+def test_staged_marker_rewrite_names_prerequisite(engaged: Path) -> None:
     """#88R43-H5b: a staged marker's rewrite hold names the convergence first."""
     import hashlib
     import warnings
@@ -33358,7 +33284,7 @@ def test_r43_h5b_staged_marker_rewrite_names_prerequisite(engaged: Path) -> None
     _h5b_tail_holds(hold)
 
 
-def test_r43_h5b_staged_spawn_malformed_requires_adjudication(engaged: Path) -> None:
+def test_staged_spawn_malformed_requires_adjudication(engaged: Path) -> None:
     """#88R43-H5b: a staged spawn with no identity requires correction/adjudication."""
     import warnings
 
@@ -33410,7 +33336,7 @@ def test_r43_h5b_staged_spawn_malformed_requires_adjudication(engaged: Path) -> 
     assert "later pass" not in hold
 
 
-def test_r43_h5b_family_veto_names_exit(engaged: Path, tmp_path: Path) -> None:
+def test_family_veto_names_exit(engaged: Path, tmp_path: Path) -> None:
     """#88R43-H5b: the generic family veto names the covering-prior exit."""
     import warnings
 
@@ -33433,9 +33359,7 @@ def test_r43_h5b_family_veto_names_exit(engaged: Path, tmp_path: Path) -> None:
     assert _UUID_A in plan["retained_uuids"]
 
 
-def test_r43_h5b_honored_conflict_names_exit(
-    engaged: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_honored_conflict_names_exit(engaged: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R43-H5b: a sole-bearer cancellation names the correct-and-rerun exit."""
     import warnings
 
@@ -33459,7 +33383,7 @@ def test_r43_h5b_honored_conflict_names_exit(
     assert _r42_5_names_key(recs, key), "K stays audit-visible"
 
 
-def test_r43_h5b_committed_conflict_names_exit() -> None:
+def test_committed_conflict_names_exit() -> None:
     """#88R43-H5b: the committed binder's cancellation names the exit (voice pin)."""
     import warnings
 
@@ -33477,7 +33401,7 @@ def test_r43_h5b_committed_conflict_names_exit() -> None:
     assert "then rerun" in hold
 
 
-def test_r43_h5b_keyless_shortcut_names_exit() -> None:
+def test_keyless_shortcut_names_exit() -> None:
     """#88R43-H5b: the unverifiable-shortcut hold names the exit (voice pin)."""
     import warnings
 
@@ -33497,7 +33421,7 @@ def test_r43_h5b_keyless_shortcut_names_exit() -> None:
 # --------------------------------------------------------------------------
 
 
-def test_r43_blb1_accepted_rival_same_leaf_withholds(
+def test_accepted_rival_same_leaf_withholds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-B-LB-1: an accepted recovery reserves; the same-leaf rival disputes.
@@ -33561,7 +33485,7 @@ def test_r43_blb1_accepted_rival_same_leaf_withholds(
     assert any("operator adjudication" in text for text in texts), texts
 
 
-def test_r43_blb1_ledger_reserves_accepted_volumes() -> None:
+def test_ledger_reserves_accepted_volumes() -> None:
     """#88R43-B-LB-1: accepted parents reserve (never skip); rivals dispute."""
     leaf = ("m", "test", "C_Digest", "0")
     vols = {"returns": {leaf: 1}, "entries": {}}
@@ -33584,7 +33508,7 @@ def test_r43_blb1_ledger_reserves_accepted_volumes() -> None:
     assert fresh[0].returns == {leaf: 1}
 
 
-def test_r43_blb1_ledger_reserve_dedups_carried_spend() -> None:
+def test_ledger_reserve_dedups_carried_spend() -> None:
     """#88R43-B-LB-1: an accepted re-heal matching a carried spend reserves nothing new."""
     leaf = ("m", "test", "C_Digest", "0")
     vols = {"returns": {leaf: 1}, "entries": {}}
@@ -33600,7 +33524,7 @@ def test_r43_blb1_ledger_reserve_dedups_carried_spend() -> None:
     assert withheld == {} and fresh == []
 
 
-def test_r43_blb1_ledger_unusable_accepted_skips() -> None:
+def test_ledger_unusable_accepted_skips() -> None:
     """#88R43-B-LB-1: an accepted parent with unusable volumes keeps the legacy skip.
 
     Only shaped claims reserve; an unshaped claim reserves nothing and
@@ -33622,7 +33546,7 @@ def test_r43_blb1_ledger_unusable_accepted_skips() -> None:
     assert fresh == []
 
 
-def test_r43_blb2_collect_session_claimed_advance_holds(
+def test_collect_session_claimed_advance_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-B-LB-2: collect holds a session-claimed suppressed advance loudly.
@@ -33688,7 +33612,7 @@ def test_r43_blb2_collect_session_claimed_advance_holds(
     assert any("deferred" in text for text in texts), texts
 
 
-def test_r43_blb2_barrier_firstsight_session_claimed_advance_holds(tmp_path: Path) -> None:
+def test_barrier_firstsight_session_claimed_advance_holds(tmp_path: Path) -> None:
     """#88R43-B-LB-2: barrier first-sight holds a session-claimed advance loudly.
 
     No staging: the committed branch suppresses by claim cover with no
@@ -33750,7 +33674,7 @@ def test_r43_blb2_barrier_firstsight_session_claimed_advance_holds(tmp_path: Pat
     ), texts
 
 
-def test_r43_blb2_covered_session_claimed_suppression_holds(tmp_path: Path) -> None:
+def test_covered_session_claimed_suppression_holds(tmp_path: Path) -> None:
     """#88R43-B-LB-2 control as reversed by #88R44-G1G2: receipt+aggregate holds.
 
     The checkpoint records nothing, but the session covers the orphan's
@@ -33813,7 +33737,7 @@ def test_r43_blb2_covered_session_claimed_suppression_holds(tmp_path: Path) -> N
     assert any(_UUID_B in text for text in texts), texts
 
 
-def test_r43_blb2_barrier_claim_retry_byte_gate_pins(
+def test_barrier_claim_retry_byte_gate_pins(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R43-B-LB-2 pin: the claim-retry advance stays byte-gate-owned (kept).
@@ -33895,7 +33819,7 @@ def test_r43_blb2_barrier_claim_retry_byte_gate_pins(
     assert any("lack a covering publication" in text for text in texts), texts
 
 
-def test_r43_blb2_session_claim_attribution_pins(tmp_path: Path) -> None:
+def test_session_claim_attribution_pins(tmp_path: Path) -> None:
     """#88R43-B-LB-2: claim-source attribution splits session from entry claims."""
     session = _session_record(
         100,
@@ -33933,7 +33857,7 @@ def test_r43_blb2_session_claim_attribution_pins(tmp_path: Path) -> None:
     }
 
 
-def test_r43_blb3_collect_uncovered_absorb_lag_holds(tmp_path: Path) -> None:
+def test_collect_uncovered_absorb_lag_holds(tmp_path: Path) -> None:
     """#88R43-B-LB-3: collect holds an uncovered absorb-lag fold loudly.
 
     The honest race: the session emitted at teardown (5 logins) before
@@ -33981,7 +33905,7 @@ def test_r43_blb3_collect_uncovered_absorb_lag_holds(tmp_path: Path) -> None:
     assert not any("deferred" in text for text in texts), texts
 
 
-def test_r43_blb3_covered_duplicate_fold_converges(tmp_path: Path) -> None:
+def test_covered_duplicate_fold_converges(tmp_path: Path) -> None:
     """#88R43-B-LB-3 control: a session-covered duplicate fold converges.
 
     The orphan's volumes sit inside the session's (a genuine dup): the
@@ -34087,7 +34011,7 @@ def _r43_blb4_session_prior(
     )
 
 
-def test_r43_blb4_late_strict_session_contradiction_holds(tmp_path: Path) -> None:
+def test_late_strict_session_contradiction_holds(tmp_path: Path) -> None:
     """#88R43-B-LB-4: a late strict session contradicting staged admission holds loudly.
 
     Pass 1 (sessionless) admits 5 digests; pass 2 brings a strict
@@ -34130,7 +34054,7 @@ def test_r43_blb4_late_strict_session_contradiction_holds(tmp_path: Path) -> Non
     assert _r42_7_triple(base, recs, prior, "blb4") == (3, 0, True)
 
 
-def test_r43_blb4_claimed_undercount_contradiction_holds(tmp_path: Path) -> None:
+def test_claimed_undercount_contradiction_holds(tmp_path: Path) -> None:
     """#88R43-B-LB-4: a claimed-but-undercounting session contradicts too.
 
     Same two-pass shape, but the late session claims (B, 1) while
@@ -34163,7 +34087,7 @@ def test_r43_blb4_claimed_undercount_contradiction_holds(tmp_path: Path) -> None
     assert _r42_7_triple(base, recs, prior, "blb4-claimed") == (3, 0, True)
 
 
-def test_r43_blb4_agreeing_strict_session_converges(tmp_path: Path) -> None:
+def test_agreeing_strict_session_converges(tmp_path: Path) -> None:
     """#88R43-B-LB-4 control: an agreeing strict session converges (no over-hold).
 
     The late session covers the staged admission (5 digests, receipt
@@ -34194,7 +34118,7 @@ def test_r43_blb4_agreeing_strict_session_converges(tmp_path: Path) -> None:
     assert _r42_7_triple(base, recs, prior, "blb4-agree") == (5, 0, True)
 
 
-def test_r43_blb5_legacy_shortcut_holds_like_entry_present_twin(tmp_path: Path) -> None:
+def test_legacy_shortcut_holds_like_entry_present_twin(tmp_path: Path) -> None:
     """#88R43-B-LB-5: a legacy (entry-less) digest holds exactly like its twin.
 
     A staged recovery landing after earn newly cancels the digest's
@@ -34264,9 +34188,7 @@ def test_r43_blb5_legacy_shortcut_holds_like_entry_present_twin(tmp_path: Path) 
 
 
 @needs_posix_quarantine
-def test_r44_g5a_replacement_after_link_preserved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_replacement_after_link_preserved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G5: a source replaced after the link lands is never unlinked."""
     import warnings
 
@@ -34295,9 +34217,7 @@ def test_r44_g5a_replacement_after_link_preserved(
     assert any("quarantine" in text and "retained" in text for text in texts), texts
 
 
-def test_r44_g5a_replaced_archive_aborts_unlink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_replaced_archive_aborts_unlink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G5: an archive that no longer matches the source aborts the unlink."""
     import warnings
 
@@ -34327,7 +34247,7 @@ def test_r44_g5a_replaced_archive_aborts_unlink(
 
 
 @needs_posix_quarantine
-def test_r44_g5b_interrupted_fallback_with_gap_recognized(tmp_path: Path) -> None:
+def test_interrupted_fallback_with_gap_recognized(tmp_path: Path) -> None:
     """#88R44-G5: a same-inode fallback behind a suffix gap is recognized."""
     import warnings
 
@@ -34354,9 +34274,7 @@ def test_r44_g5b_interrupted_fallback_with_gap_recognized(tmp_path: Path) -> Non
 
 
 @needs_posix_quarantine
-def test_r44_g5b_fallback_retry_recognizes_dot_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_fallback_retry_recognizes_dot_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G5: a retry after an interrupted fallback unlink finishes .1, never mints .2."""
     import warnings
 
@@ -34395,7 +34313,7 @@ def test_r44_g5b_fallback_retry_recognizes_dot_one(
 
 
 @needs_posix_quarantine
-def test_r44_g5_normal_path_single_archive(tmp_path: Path) -> None:
+def test_normal_path_single_archive(tmp_path: Path) -> None:
     """#88R44-G5 control: a clean quarantine lands exactly one archive (no over-hold)."""
     import warnings
 
@@ -34415,7 +34333,7 @@ def test_r44_g5_normal_path_single_archive(tmp_path: Path) -> None:
 
 
 @needs_posix_quarantine
-def test_r44_g5_collect_route_replacement_retained(
+def test_collect_route_replacement_retained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-G5: collect quarantines under a live writer retain the replacement loudly."""
@@ -34457,9 +34375,7 @@ def test_r44_g5_collect_route_replacement_retained(
 
 
 @needs_posix_quarantine
-def test_r44_g5_resume_route_replacement_retained(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resume_route_replacement_retained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G5: resume quarantines under a live writer retain the replacement loudly."""
     import warnings
 
@@ -34492,9 +34408,7 @@ def test_r44_g5_resume_route_replacement_retained(
     assert any("quarantine" in text and "retained" in text for text in texts), texts
 
 
-def test_r44_g5_sweep_won_race_holds_loudly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sweep_won_race_holds_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-G5: a source unlinked by a concurrent sweep after the link lands holds loudly."""
     import warnings
 
@@ -34534,7 +34448,7 @@ def test_r44_g5_sweep_won_race_holds_loudly(
 # --------------------------------------------------------------------------
 
 
-def _r44_g4_plant(
+def _g4_plant(
     root: Path,
     books: list[tuple[list[int], int | None]],
     *,
@@ -34569,7 +34483,7 @@ def _r44_g4_plant(
     return planted, tmps
 
 
-def _r44_g4_records(root: Path, base: Path, route: str) -> list[dict[str, Any]]:
+def _g4_records(root: Path, base: Path, route: str) -> list[dict[str, Any]]:
     """Collect or resume one G4 shape; return the emitted records."""
     if route == "collect":
         return _collect_crashed88(root, base / "child.jsonl")
@@ -34579,17 +34493,17 @@ def _r44_g4_records(root: Path, base: Path, route: str) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g4_multiside_replay_preserves_remainders(
+def test_multiside_replay_preserves_remainders(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R44-G4: {A/4}+1 vs {A/5}+3 publish scalar 4 and hold both sources."""
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(root, [([4], 1), ([5], 3)])
+    planted, tmps = _g4_plant(root, [([4], 1), ([5], 3)])
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4), _lost_key(_UUID_A, 5)]
     assert partial["probes_lost"] == 4, "union keys 2 + largest remainder 2"
@@ -34600,17 +34514,17 @@ def test_r44_g4_multiside_replay_preserves_remainders(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g4_identical_redeliveries_converge(
+def test_identical_redeliveries_converge(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R44-G4: the same loss record twice merges once and converges."""
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(root, [([4], 1), ([4], 1)])
+    planted, tmps = _g4_plant(root, [([4], 1), ([4], 1)])
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4)]
     assert partial["probes_lost"] == 1, "no double count"
@@ -34621,14 +34535,14 @@ def test_r44_g4_identical_redeliveries_converge(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g4_three_siblings_count_baseline_once(
+def test_three_siblings_count_baseline_once(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R44-G4: three siblings over a nonzero baseline hold at scalar 6."""
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(
+    planted, tmps = _g4_plant(
         root,
         [([0, 1], 3), ([0, 2], 4), ([0, 3], 2)],
         committed_keys=[0],
@@ -34636,7 +34550,7 @@ def test_r44_g4_three_siblings_count_baseline_once(
     )
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, seq) for seq in (0, 1, 2, 3)]
     assert partial["probes_lost"] == 6, "union keys 4 + largest remainder 2"
@@ -34647,14 +34561,14 @@ def test_r44_g4_three_siblings_count_baseline_once(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g4_dominating_rewrite_converges(
+def test_dominating_rewrite_converges(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R44-G4: a rewrite covering every book converges with its values."""
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(
+    planted, tmps = _g4_plant(
         root,
         [([4], 1), ([4, 5], 3)],
         committed_keys=[4],
@@ -34662,7 +34576,7 @@ def test_r44_g4_dominating_rewrite_converges(
     )
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4), _lost_key(_UUID_A, 5)]
     assert partial["probes_lost"] == 3, "the dominating book wins exactly"
@@ -34672,14 +34586,12 @@ def test_r44_g4_dominating_rewrite_converges(
     assert not any("unproved loss overlap" in text for text in texts), texts
 
 
-def test_r44_g4_overlap_retains_family_in_place(
-    tmp_path: Path, recwarn: pytest.WarningsRecorder
-) -> None:
+def test_overlap_retains_family_in_place(tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
     """#88R44-G4: an overlap hold retains the family in place, unquarantined."""
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(root, [([4], 1), ([5], 3)])
+    planted, tmps = _g4_plant(root, [([4], 1), ([5], 3)])
     _require_dead_producer(planted)
     recwarn.clear()
     _collect_crashed88(root, base / "child.jsonl")
@@ -34693,14 +34605,14 @@ def test_r44_g4_overlap_retains_family_in_place(
     assert any(tmps[0].name in text and tmps[1].name in text for text in hold), hold
 
 
-def test_r44_g4_replay_marks_competing_candidates(tmp_path: Path) -> None:
+def test_replay_marks_competing_candidates(tmp_path: Path) -> None:
     """#88R44-G4: replay flags every competing candidate with its provenance."""
     import warnings
 
     base = tmp_path
     root = base / "counters"
     root.mkdir()
-    planted, tmps = _r44_g4_plant(root, [([4], 1), ([5], 3)])
+    planted, tmps = _g4_plant(root, [([4], 1), ([5], 3)])
     _require_dead_producer(planted)
     side = Path(planted["sidecar"])
     committed = json.loads(side.read_text(encoding="utf-8"))
@@ -34771,7 +34683,7 @@ def _r43_g4b_plant(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_g4b_winner_path_preserves_remainders(
+def test_winner_path_preserves_remainders(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-G4b: winner-path {A/4}+3 vs {A/5}+4 publishes 5, holds both."""
@@ -34781,7 +34693,7 @@ def test_r43_g4b_winner_path_preserves_remainders(
     planted, tmps = _r43_g4b_plant(root, [([4], 3), ([5], 4)])
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4), _lost_key(_UUID_A, 5)]
     assert partial["probes_lost"] == 5, "union keys 2 + largest remainder 3"
@@ -34792,7 +34704,7 @@ def test_r43_g4b_winner_path_preserves_remainders(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_g4b_winner_path_nested_overlap_holds(
+def test_winner_path_nested_overlap_holds(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-G4b: nested {A/4}+5 vs {A/4,A/5}+5 publishes 6, holds both."""
@@ -34802,7 +34714,7 @@ def test_r43_g4b_winner_path_nested_overlap_holds(
     planted, tmps = _r43_g4b_plant(root, [([4], 5), ([4, 5], 5)])
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4), _lost_key(_UUID_A, 5)]
     assert partial["probes_lost"] == 6, "union keys 2 + largest remainder 4"
@@ -34813,7 +34725,7 @@ def test_r43_g4b_winner_path_nested_overlap_holds(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_g4b_winner_path_identical_redeliveries_converge(
+def test_winner_path_identical_redeliveries_converge(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-G4b: the same returns-advanced loss record twice converges."""
@@ -34823,7 +34735,7 @@ def test_r43_g4b_winner_path_identical_redeliveries_converge(
     planted, tmps = _r43_g4b_plant(root, [([4], 1), ([4], 1)])
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4)]
     assert partial["probes_lost"] == 1, "no double count"
@@ -34834,7 +34746,7 @@ def test_r43_g4b_winner_path_identical_redeliveries_converge(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r43_g4b_winner_path_dominating_rewrite_converges(
+def test_winner_path_dominating_rewrite_converges(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R43-G4b: a returns-advanced rewrite covering every book converges."""
@@ -34849,7 +34761,7 @@ def test_r43_g4b_winner_path_dominating_rewrite_converges(
     )
     _require_dead_producer(planted)
     recwarn.clear()
-    records = _r44_g4_records(root, base, route)
+    records = _g4_records(root, base, route)
     partial = _r43_single_partial(records)
     assert partial["lost_keys"] == [_lost_key(_UUID_A, 4), _lost_key(_UUID_A, 5)]
     assert partial["probes_lost"] == 3, "the dominating book wins exactly"
@@ -34859,7 +34771,7 @@ def test_r43_g4b_winner_path_dominating_rewrite_converges(
     assert not any("unproved loss overlap" in text for text in texts), texts
 
 
-def test_r43_g4b_winner_path_marks_competing_candidates(tmp_path: Path) -> None:
+def test_winner_path_marks_competing_candidates(tmp_path: Path) -> None:
     """#88R43-G4b: winner-path replay flags every competing candidate."""
     import warnings
 
@@ -34912,7 +34824,7 @@ def test_r43_g4b_winner_path_marks_competing_candidates(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g1g2_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
+def test_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> None:
     """#88R44-G1G2 (G1): a checkpoint the route never publishes proves nothing.
 
     2-return checkpoint (+B/0 receipt) + matching 2-return orphan vs a
@@ -34978,9 +34890,7 @@ def test_r44_g1g2_g1_superseded_checkpoint_holds(tmp_path: Path, route: str) -> 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
 @pytest.mark.parametrize("receipts", ["B1", "C1"])
-def test_r44_g1g2_g2_unwitnessed_claim_or_fold_holds(
-    tmp_path: Path, route: str, receipts: str
-) -> None:
+def test_g2_unwitnessed_claim_or_fold_holds(tmp_path: Path, route: str, receipts: str) -> None:
     """#88R44-G1G2 (G2): aggregate cover without version proof holds.
 
     Empty checkpoint + 3-return (B, 1) orphan + 3-return session, no
@@ -35044,7 +34954,7 @@ def test_r44_g1g2_g2_unwitnessed_claim_or_fold_holds(
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g1g2_entries_only_uncovered_holds(tmp_path: Path, route: str) -> None:
+def test_entries_only_uncovered_holds(tmp_path: Path, route: str) -> None:
     """#88R44-G1G2: entries are not second-class (G1 entries arm).
 
     Entries-only (returnless) orphan + a checkpoint recording those
@@ -35117,7 +35027,7 @@ def test_r44_g1g2_entries_only_uncovered_holds(tmp_path: Path, route: str) -> No
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g1g2_split_cover_holds(tmp_path: Path, route: str) -> None:
+def test_split_cover_holds(tmp_path: Path, route: str) -> None:
     """#88R44-G1G2: split cover across two publications holds (per-leaf-max killer).
 
     C_Digest returns sit only in the checkpoint, C_Login entries only in
@@ -35187,7 +35097,7 @@ def test_r44_g1g2_split_cover_holds(tmp_path: Path, route: str) -> None:
 
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
-def test_r44_g1g2_first_sight_suppression_wins(
+def test_first_sight_suppression_wins(
     tmp_path: Path, recwarn: pytest.WarningsRecorder, route: str
 ) -> None:
     """#88R44-G1G2 control: first-sight admission stands when the publication wins.
@@ -35234,7 +35144,7 @@ def test_r44_g1g2_first_sight_suppression_wins(
     assert not any("deferred" in text for text in texts), texts
 
 
-def test_r44_g1g2_lenient_retires_without_authority(
+def test_lenient_retires_without_authority(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R44-G1G2 pin: a lenient winner retires the checkpoint, authorizes nothing.
@@ -35307,7 +35217,7 @@ def test_r44_g1g2_lenient_retires_without_authority(
 
 @pytest.mark.parametrize("route", ["collect", "resume"])
 @pytest.mark.parametrize("coverage", ["marker", "durable"])
-def test_r44_f2r2_covered_suppression_needs_publication_proof(
+def test_covered_suppression_needs_publication_proof(
     tmp_path: Path, route: str, coverage: str
 ) -> None:
     """#88R44-F2r2: covered suppressions face the version gate too.
@@ -35418,7 +35328,7 @@ def test_r44_f2r2_covered_suppression_needs_publication_proof(
     assert any("unproved probe version" in text for text in texts), texts
 
 
-def test_r44_f2r2_healing_marker_withholds_while_duplicate_holds(tmp_path: Path) -> None:
+def test_healing_marker_withholds_while_duplicate_holds(tmp_path: Path) -> None:
     """#88R44-F2r2: a healing marker withholds while its duplicate holds (resume).
 
     Same shape as the marker case above but with a finalized marker:
@@ -35497,7 +35407,7 @@ def test_r44_f2r2_healing_marker_withholds_while_duplicate_holds(tmp_path: Path)
     assert any("withholds recovery" in text for text in texts), texts
 
 
-def test_r44_g1g2_witnessed_claim_holds_when_superseded(
+def test_witnessed_claim_holds_when_superseded(
     tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R44-F2r2: attestation from a superseded publication holds, never releases.
@@ -35604,7 +35514,7 @@ def test_r44_g1g2_witnessed_claim_holds_when_superseded(
     assert any("unproved probe version" in text for text in texts), texts
 
 
-def _r44_g8a_plant(
+def _g8a_plant(
     base: Path,
     *,
     scalar: Any,
@@ -35659,9 +35569,7 @@ def _r44_g8a_plant(
     return root, prior, orphan, side
 
 
-def _r44_g8_applied(
-    base: Path, records: list[dict[str, Any]], prior: Path, tag: str
-) -> dict[str, Any]:
+def _g8_applied(base: Path, records: list[dict[str, Any]], prior: Path, tag: str) -> dict[str, Any]:
     """Full applied extraction over prior + emitted records (never None)."""
     merged = base / f"merged-r44-g8-{tag}.jsonl"
     merged.write_text(
@@ -35674,7 +35582,7 @@ def _r44_g8_applied(
     return out
 
 
-def test_r44_g8a_unclaimed_null_keys_flow_remainder_held(tmp_path: Path) -> None:
+def test_unclaimed_null_keys_flow_remainder_held(tmp_path: Path) -> None:
     """#88R44-G8a: unclaimed null orphan publishes keys, holds remainder.
 
     Choice (a) DURABLE RETENTION: the nested key reaches applied
@@ -35686,13 +35594,13 @@ def test_r44_g8a_unclaimed_null_keys_flow_remainder_held(tmp_path: Path) -> None
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=None, claim=False)
+    root, prior, orphan, side = _g8a_plant(base, scalar=None, claim=False)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
     assert _r42_7_triple(base, recs, prior, "r44-g8a") == (3, 2, False)
-    out = _r44_g8_applied(base, recs, prior, "r44-g8a")
+    out = _g8_applied(base, recs, prior, "r44-g8a")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
     assert orphan.exists(), "the held source retains"
     assert side.exists(), "the family retains with it"
@@ -35711,7 +35619,7 @@ def test_r44_g8a_unclaimed_null_keys_flow_remainder_held(tmp_path: Path) -> None
     assert any(orphan.name in text and "retained" in text for text in texts2), texts2
 
 
-def test_r44_g8b_scalar_two_extra_loss_retained_not_published(
+def test_scalar_two_extra_loss_retained_not_published(
     tmp_path: Path,
 ) -> None:
     """#88R44-G8b: scalar-2 known extra unkeyed loss retains, never drops.
@@ -35723,13 +35631,13 @@ def test_r44_g8b_scalar_two_extra_loss_retained_not_published(
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=2, claim=False)
+    root, prior, orphan, side = _g8a_plant(base, scalar=2, claim=False)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
     assert _r42_7_triple(base, recs, prior, "r44-g8b") == (3, 2, False)
-    out = _r44_g8_applied(base, recs, prior, "r44-g8b")
+    out = _g8_applied(base, recs, prior, "r44-g8b")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
     assert orphan.exists(), "the held source retains"
     assert side.exists(), "the family retains with it"
@@ -35748,7 +35656,7 @@ def test_r44_g8b_scalar_two_extra_loss_retained_not_published(
     assert any(orphan.name in text and "retained" in text for text in texts2), texts2
 
 
-def test_r44_g8_claimed_null_same_preservation_no_heal(tmp_path: Path) -> None:
+def test_claimed_null_same_preservation_no_heal(tmp_path: Path) -> None:
     """#88R44-G8: claimed-null orphan keeps keys flowing, heals nothing.
 
     Same preservation as the unclaimed shape (nested key visible, source
@@ -35758,13 +35666,13 @@ def test_r44_g8_claimed_null_same_preservation_no_heal(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=None, claim=True)
+    root, prior, orphan, side = _g8a_plant(base, scalar=None, claim=True)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
     assert _r42_7_triple(base, recs, prior, "r44-g8-claimed") == (3, 2, False)
-    out = _r44_g8_applied(base, recs, prior, "r44-g8-claimed")
+    out = _g8_applied(base, recs, prior, "r44-g8-claimed")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
     assert orphan.exists(), "the held source retains"
     assert side.exists(), "the family retains with it"
@@ -35775,7 +35683,7 @@ def test_r44_g8_claimed_null_same_preservation_no_heal(tmp_path: Path) -> None:
     )
 
 
-def test_r44_g8_count_free_orphan_scalar_gate_without_volumes(
+def test_count_free_orphan_scalar_gate_without_volumes(
     tmp_path: Path,
 ) -> None:
     """#88R44-G8: count-free orphan holds on the scalar gate alone.
@@ -35787,13 +35695,13 @@ def test_r44_g8_count_free_orphan_scalar_gate_without_volumes(
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=None, claim=False, counters=[])
+    root, prior, orphan, side = _g8a_plant(base, scalar=None, claim=False, counters=[])
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
     assert _r42_7_triple(base, recs, prior, "r44-g8-countfree") == (3, 2, False)
-    out = _r44_g8_applied(base, recs, prior, "r44-g8-countfree")
+    out = _g8_applied(base, recs, prior, "r44-g8-countfree")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
     assert orphan.exists(), "the held source retains"
     assert side.exists(), "the family retains with it"
@@ -35810,7 +35718,7 @@ def test_r44_g8_count_free_orphan_scalar_gate_without_volumes(
     assert not any("unproved probe version" in text for text in texts), texts
 
 
-def test_r44_g8_nested_keys_flow_without_receipt_heal_cleanup(
+def test_nested_keys_flow_without_receipt_heal_cleanup(
     tmp_path: Path,
 ) -> None:
     """#88R44-G8: version-held source flows keys, grants no authority.
@@ -35822,12 +35730,12 @@ def test_r44_g8_nested_keys_flow_without_receipt_heal_cleanup(
     import warnings
 
     base = tmp_path
-    root, prior, orphan, _side = _r44_g8a_plant(base, scalar=None, claim=False)
+    root, prior, orphan, _side = _g8a_plant(base, scalar=None, claim=False)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
-    out = _r44_g8_applied(base, recs, prior, "r44-g8-flow")
+    out = _g8_applied(base, recs, prior, "r44-g8-flow")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"], (
         "keys visible"
     )
@@ -35846,7 +35754,7 @@ def test_r44_g8_nested_keys_flow_without_receipt_heal_cleanup(
     assert any(orphan.name in text for text in texts), texts
 
 
-def test_r44_g8_route_parity_collect_resume(tmp_path: Path) -> None:
+def test_route_parity_collect_resume(tmp_path: Path) -> None:
     """#88R44-G8: collect and resume preserve the G8a shape identically.
 
     No route-dependent preservation semantics: both entries publish the
@@ -35860,7 +35768,7 @@ def test_r44_g8_route_parity_collect_resume(tmp_path: Path) -> None:
     for route in ("collect", "resume"):
         base = tmp_path / route
         base.mkdir()
-        root, prior, orphan, side = _r44_g8a_plant(base, scalar=None, claim=False)
+        root, prior, orphan, side = _g8a_plant(base, scalar=None, claim=False)
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             if route == "collect":
@@ -35870,7 +35778,7 @@ def test_r44_g8_route_parity_collect_resume(tmp_path: Path) -> None:
             else:
                 plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
                 recs = [rec for unit in plan["cache_records"].values() for rec in unit]
-        out = _r44_g8_applied(base, recs, prior, f"r44-g8-parity-{route}")
+        out = _g8_applied(base, recs, prior, f"r44-g8-parity-{route}")
         triple = (out["total_calls"], out["probes_lost"], out["complete"])
         key_visible = {
             "worker_uuid": _UUID_A,
@@ -35894,7 +35802,7 @@ def _r44_f7_strip_orphan_keys(orphan: Path) -> None:
     orphan.write_text(json.dumps(raw), encoding="utf-8")
 
 
-def test_r44_f7_keyless_positive_remainder_holds(tmp_path: Path) -> None:
+def test_keyless_positive_remainder_holds(tmp_path: Path) -> None:
     """#88R44-F7: a keyless positive remainder holds, never supersede-dies.
 
     Count-free, unclaimed, probes_lost=2, zero valid keys: the fold
@@ -35906,13 +35814,13 @@ def test_r44_f7_keyless_positive_remainder_holds(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=2, claim=False, counters=[])
+    root, prior, orphan, side = _g8a_plant(base, scalar=2, claim=False, counters=[])
     _r44_f7_strip_orphan_keys(orphan)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
-    out = _r44_g8_applied(base, recs, prior, "r44-f7-keyless")
+    out = _g8_applied(base, recs, prior, "r44-f7-keyless")
     assert orphan.exists(), "the remainder-bearing source retains"
     assert side.exists(), "the family retains with it"
     assert _r42_7_all_recovered(recs) == []
@@ -35926,7 +35834,7 @@ def test_r44_f7_keyless_positive_remainder_holds(tmp_path: Path) -> None:
     ), texts
 
 
-def test_r44_f7_null_keyless_holds(tmp_path: Path) -> None:
+def test_null_keyless_holds(tmp_path: Path) -> None:
     """#88R44-F7: explicit null with zero keys holds on the scalar gate.
 
     Count-free, unclaimed, explicit-null scalar, zero valid keys: an
@@ -35937,7 +35845,7 @@ def test_r44_f7_null_keyless_holds(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=None, claim=False, counters=[])
+    root, prior, orphan, side = _g8a_plant(base, scalar=None, claim=False, counters=[])
     _r44_f7_strip_orphan_keys(orphan)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
@@ -35955,7 +35863,7 @@ def test_r44_f7_null_keyless_holds(tmp_path: Path) -> None:
     ), texts
 
 
-def test_r44_f7_version_rejection_flows_keys_without_authority(tmp_path: Path) -> None:
+def test_version_rejection_flows_keys_without_authority(tmp_path: Path) -> None:
     """#88R44-F7: keys publish on an actual version rejection.
 
     Count-bearing, unclaimed, clean scalar (absent), valid nested
@@ -35968,7 +35876,7 @@ def test_r44_f7_version_rejection_flows_keys_without_authority(tmp_path: Path) -
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=1, claim=False)
+    root, prior, orphan, side = _g8a_plant(base, scalar=1, claim=False)
     raw = json.loads(orphan.read_text(encoding="utf-8"))
     del raw["probes_lost"]
     orphan.write_text(json.dumps(raw), encoding="utf-8")
@@ -35982,7 +35890,7 @@ def test_r44_f7_version_rejection_flows_keys_without_authority(tmp_path: Path) -
     assert _lost_key(_UUID_A, 7) in partials[0].get("orphan_keys", []), "keys flow"
     assert partials[0].get("receipts", []) == [], "no receipt grant"
     assert partials[0].get("recovered_keys", []) == [], "no heal grant"
-    out = _r44_g8_applied(base, recs, prior, "r44-f7-version")
+    out = _g8_applied(base, recs, prior, "r44-f7-version")
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
     assert {
         "worker_uuid": _UUID_B,
@@ -35995,7 +35903,7 @@ def test_r44_f7_version_rejection_flows_keys_without_authority(tmp_path: Path) -
     assert any("unproved probe version" in text for text in texts), texts
 
 
-def test_r44_f7_keyless_suppression_remainder_holds(tmp_path: Path) -> None:
+def test_keyless_suppression_remainder_holds(tmp_path: Path) -> None:
     """#88R44-F7: the claims-only suppression arm holds keylessly too.
 
     Claimed (session receipt), valid positive scalar, zero nested
@@ -36006,7 +35914,7 @@ def test_r44_f7_keyless_suppression_remainder_holds(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=2, claim=True)
+    root, prior, orphan, side = _g8a_plant(base, scalar=2, claim=True)
     _r44_f7_strip_orphan_keys(orphan)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
@@ -36026,7 +35934,7 @@ def test_r44_f7_keyless_suppression_remainder_holds(tmp_path: Path) -> None:
     )
 
 
-def test_r44_f7_version_hold_strips_selectively(tmp_path: Path) -> None:
+def test_version_hold_strips_selectively(tmp_path: Path) -> None:
     """#88R44-F7: the version hold strips only unproved versions.
 
     One count-bearing unproved orphan (keys flow, source retained)
@@ -36038,7 +35946,7 @@ def test_r44_f7_version_hold_strips_selectively(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, side = _r44_g8a_plant(base, scalar=1, claim=False)
+    root, prior, orphan, side = _g8a_plant(base, scalar=1, claim=False)
     raw = json.loads(orphan.read_text(encoding="utf-8"))
     del raw["probes_lost"]
     orphan.write_text(json.dumps(raw), encoding="utf-8")
@@ -36058,7 +35966,7 @@ def test_r44_f7_version_hold_strips_selectively(tmp_path: Path) -> None:
         plan = durability.prepare_resume(root, prior_merged_jsonl=prior)
     assert plan["barrier_ok"] is True
     recs = [rec for unit in plan["cache_records"].values() for rec in unit]
-    out = _r44_g8_applied(base, recs, prior, "r44-f7-mixed")
+    out = _g8_applied(base, recs, prior, "r44-f7-mixed")
     assert orphan.exists(), "the unproved source retains"
     assert not vacuous.exists(), "the vacuous sibling converges normally"
     assert {"worker_uuid": _UUID_A, "probe_seq": 7, "status": "lost"} in out["probes_detail"]
@@ -36083,7 +35991,7 @@ def test_r44_f7_version_hold_strips_selectively(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _r44_g3_collect_plant(
+def _g3_collect_plant(
     base: Path,
 ) -> tuple[Path, Path, int, int | None, dict[str, Path]]:
     """#88R44-G3: the triage collect shape (dead producer + 1-call session)."""
@@ -36113,7 +36021,7 @@ def _r44_g3_collect_plant(
 
 
 @pytest.mark.parametrize("route", ["resume", "collect"])
-def test_r44_g3_late_marker_self_witness_withholds(
+def test_late_marker_self_witness_withholds(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
 ) -> None:
     """#88R44-G3: a late marker with no incorporation witness heals nothing.
@@ -36134,7 +36042,7 @@ def test_r44_g3_late_marker_self_witness_withholds(
             root, tmp_path, monkeypatch, gap_calls=2, session_calls=1, name="g3.jsonl"
         )
     else:
-        root, prior, pid, birth, _planted = _r44_g3_collect_plant(tmp_path)
+        root, prior, pid, birth, _planted = _g3_collect_plant(tmp_path)
     marker = _r42_7_late_marker(root, seq=0, rv=0, pid=pid, birth=birth)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
@@ -36161,7 +36069,7 @@ def test_r44_g3_late_marker_self_witness_withholds(
     ), texts
 
 
-def test_r44_g3_ordinary_committed_resume_holds_loudly(tmp_path: Path) -> None:
+def test_ordinary_committed_resume_holds_loudly(tmp_path: Path) -> None:
     """#88R44-G3: ordinary committed resume (no veto, no staging) holds loudly.
 
     The Codex ordinary-route repro: producer + committed session prior +
@@ -36173,7 +36081,7 @@ def test_r44_g3_ordinary_committed_resume_holds_loudly(tmp_path: Path) -> None:
     """
     import warnings
 
-    root, prior, pid, birth, planted = _r44_g3_collect_plant(tmp_path)
+    root, prior, pid, birth, planted = _g3_collect_plant(tmp_path)
     marker = _r42_7_late_marker(root, seq=0, rv=0, pid=pid, birth=birth)
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
@@ -36191,7 +36099,7 @@ def test_r44_g3_ordinary_committed_resume_holds_loudly(tmp_path: Path) -> None:
     ), texts
 
 
-def _r44_g3_gate_inputs(
+def _g3_gate_inputs(
     *,
     digest: str,
     bound: dict[str, str] | None,
@@ -36237,7 +36145,7 @@ def _r44_g3_gate_inputs(
     }
 
 
-def test_r44_g3_marker_read_is_not_proof() -> None:
+def test_marker_read_is_not_proof() -> None:
     """#88R44-G3: read/cleanup digests, acceptance, reservation prove nothing.
 
     Unit pins at the shared gate: the marker is claimed, covered, and its
@@ -36250,13 +36158,13 @@ def test_r44_g3_marker_read_is_not_proof() -> None:
     parent = (_UUID_A, 0)
 
     # Marker digest alone (bound map = bytes read this pass): no proof.
-    inputs = _r44_g3_gate_inputs(digest=digest, bound={"marker.json": digest})
+    inputs = _g3_gate_inputs(digest=digest, bound={"marker.json": digest})
     withheld = durability._marker_heal_veto_hold(**inputs)
     assert parent in withheld and "incorporation proof" in withheld[parent], withheld
     assert inputs["ledger_spends"] == {}, "an unproved heal spends nothing"
 
     # Prior acceptance alone confers no incorporation authority.
-    inputs = _r44_g3_gate_inputs(digest=digest, bound={"marker.json": digest}, accepted={parent})
+    inputs = _g3_gate_inputs(digest=digest, bound={"marker.json": digest}, accepted={parent})
     withheld = durability._marker_heal_veto_hold(**inputs)
     assert parent in withheld and "incorporation proof" in withheld[parent], withheld
     assert inputs["ledger_spends"] == {}, "acceptance reserves nothing without proof"
@@ -36272,7 +36180,7 @@ def test_r44_g3_marker_read_is_not_proof() -> None:
         )
     ]
     spends: dict[Any, list[Any]] = {winner_pool: list(carried)}
-    inputs = _r44_g3_gate_inputs(
+    inputs = _g3_gate_inputs(
         digest=digest, bound={"marker.json": digest}, accepted={parent}, spends=spends
     )
     withheld = durability._marker_heal_veto_hold(**inputs)
@@ -36280,7 +36188,7 @@ def test_r44_g3_marker_read_is_not_proof() -> None:
     assert spends[winner_pool] == carried, "the reservation neither proves nor grows"
 
 
-def test_r44_g3_production_session_is_legacy_and_holds(
+def test_production_session_is_legacy_and_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """#88R44-G3 (choice B): the production session writer mints no proof.
@@ -36351,7 +36259,7 @@ def test_r44_g3_production_session_is_legacy_and_holds(
     assert spends == {}, "a legacy-session heal allocates nothing"
 
 
-def _r44_g3_stage_witnessed(
+def _g3_stage_witnessed(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, Path], Path, int, int | None]:
     """#88R44-G3: stage a genuine (B, 0) fold witness, then the veto prior.
@@ -36425,7 +36333,7 @@ def _r44_g3_stage_witnessed(
 
 
 @pytest.mark.parametrize("first", [0, 1])
-def test_r44_g3_witnessed_marker_publishes_both_orders(
+def test_witnessed_marker_publishes_both_orders(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: int
 ) -> None:
     """#88R44-G3: a session-superseded staged witness withholds, order-free.
@@ -36443,7 +36351,7 @@ def test_r44_g3_witnessed_marker_publishes_both_orders(
     import warnings
 
     other = 1 - first
-    _planted, prior, pid, birth = _r44_g3_stage_witnessed(engaged, tmp_path, monkeypatch)
+    _planted, prior, pid, birth = _g3_stage_witnessed(engaged, tmp_path, monkeypatch)
     markers: dict[int, Path] = {}
     rounds = []
     for seq in (first, other):
@@ -36586,7 +36494,7 @@ def _f3r2_fail_once_append_open(monkeypatch: pytest.MonkeyPatch, child: Path) ->
     return fired
 
 
-def test_r44_f3r2_torn_tail_blocks_successful_open(tmp_path: Path) -> None:
+def test_torn_tail_blocks_successful_open(tmp_path: Path) -> None:
     """#88R44-F3r2: a torn tail holds even when the open succeeds (never glues)."""
     import warnings
 
@@ -36602,7 +36510,7 @@ def test_r44_f3r2_torn_tail_blocks_successful_open(tmp_path: Path) -> None:
     assert any("torn report tail" in text and "glue" in text for text in texts), texts
 
 
-def test_r44_f3r2_torn_tail_with_landed_records_consumes(tmp_path: Path) -> None:
+def test_torn_tail_with_landed_records_consumes(tmp_path: Path) -> None:
     """#88R44-F3r2: a torn tail consumes when the records provably landed.
 
     Publication-certain (every wanted digest reads back) consumes;
@@ -36631,7 +36539,7 @@ def test_r44_f3r2_torn_tail_with_landed_records_consumes(tmp_path: Path) -> None
     assert any("torn report tail" in text for text in later_texts), later_texts
 
 
-def test_r44_f3r2_terminated_malformed_tail_reads_clean(
+def test_terminated_malformed_tail_reads_clean(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r2: a malformed but LF-terminated last line is inert (no hold)."""
@@ -36652,9 +36560,7 @@ def test_r44_f3r2_terminated_malformed_tail_reads_clean(
     assert not any("torn report tail" in text for text in texts), texts
 
 
-def test_r44_f3r2_unterminated_complete_tail_holds(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_unterminated_complete_tail_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r2: a complete but unterminated tail holds (it would glue)."""
     import warnings
 
@@ -36673,7 +36579,7 @@ def test_r44_f3r2_unterminated_complete_tail_holds(
     assert any("unterminated report tail" in text and "glue" in text for text in texts), texts
 
 
-def test_r44_f3r2_undecodable_line_does_not_blind_reconcile(
+def test_undecodable_line_does_not_blind_reconcile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r2: reconciliation reads like the production reader (per line).
@@ -36706,9 +36612,7 @@ def test_r44_f3r2_undecodable_line_does_not_blind_reconcile(
     assert any("already present" in text for text in texts), texts
 
 
-def test_r44_f3r2_hold_all_skips_later_appends(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hold_all_skips_later_appends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r2: after an uncertain publication, later producers append nothing."""
     import warnings
 
@@ -36748,9 +36652,7 @@ def test_r44_f3r2_hold_all_skips_later_appends(
     assert b"C_Sign" not in child.read_bytes(), "the later producer appends nothing"
 
 
-def test_r44_f3r2_hold_all_skips_in_loop_reaping(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hold_all_skips_in_loop_reaping(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r2: after an uncertain publication, in-loop reaping stops too."""
     import warnings
 
@@ -36781,9 +36683,7 @@ def test_r44_f3r2_hold_all_skips_in_loop_reaping(
     assert torn.exists(), "the torn registry survives the held pass"
 
 
-def test_r44_f3r2_hold_all_skips_replay_quarantine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_hold_all_skips_replay_quarantine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-F3r2: after an uncertain publication, replay quarantines nothing."""
     import warnings
 
@@ -36842,12 +36742,12 @@ def test_r44_f3r2_hold_all_skips_replay_quarantine(
 # --------------------------------------------------------------------------
 
 
-def test_r44_f4r2_staged_history_revokes_adopted_probe(
+def test_staged_history_revokes_adopted_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F4r2: earn and shortcut recheck read the adjudicated run, not bytes.
 
-    Extends test_r44_f4a_staged_run_revokes_adopted_probe by one pass:
+    Extends test_staged_run_revokes_adopted_probe by one pass:
     pass 2 revokes the unstamped probe while B's recovery is fresh;
     pass 3 faces the same recovery as staged history. The shortcut
     recheck and the earn-time cover writer must key the staged target
@@ -36932,10 +36832,10 @@ def test_r44_f4r2_staged_history_revokes_adopted_probe(
     assert any(f"({_UUID_B}, 1)" in text and "cancelled by" in text for text in texts3), texts3
 
 
-def test_r44_f4r2_ambiguous_covered_rows_hold_on_ownership(tmp_path: Path) -> None:
+def test_ambiguous_covered_rows_hold_on_ownership(tmp_path: Path) -> None:
     """#88R44-F4r2 [A]: coverage without unique ownership never consumes.
 
-    The [A] repro against test_r44_f4_ambiguous_covered_probe_holds:
+    The [A] repro against test_ambiguous_covered_probe_holds:
     same colliding producers and legacy probe, but the
     receipt-holding checkpoint ALSO covers the orphan's return rows,
     so every volume check passes. Coverage is a receipt claim, not
@@ -37010,7 +36910,7 @@ def test_r44_f4r2_ambiguous_covered_rows_hold_on_ownership(tmp_path: Path) -> No
     )
 
 
-def test_r44_ar3_ambiguous_covered_divergent_tmps_hold_before_quarantine(
+def test_ambiguous_covered_divergent_tmps_hold_before_quarantine(
     tmp_path: Path,
 ) -> None:
     """#88R44-[A]r3: ownership gates fencing/mutation/cleanup, not the fold.
@@ -37116,7 +37016,7 @@ def test_r44_ar3_ambiguous_covered_divergent_tmps_hold_before_quarantine(
     assert not any("divergent rewrites under marker coverage" in text for text in texts), texts
 
 
-def test_r44_ar4_ambiguity_survives_collider_retry(tmp_path: Path) -> None:
+def test_ambiguity_survives_collider_retry(tmp_path: Path) -> None:
     """#88R44-[A]r4: an ambiguous hold pins its colliders across retries.
 
     The R4 repro: two colliding parents in different units, unit A's
@@ -37215,7 +37115,7 @@ def test_r44_ar4_ambiguity_survives_collider_retry(tmp_path: Path) -> None:
     assert any("retained as ambiguity evidence" in text for text in texts_b), texts_b
 
 
-def test_r44_ar5_pinned_retry_emits_no_phantom_loss(tmp_path: Path) -> None:
+def test_pinned_retry_emits_no_phantom_loss(tmp_path: Path) -> None:
     """#88R44-[A]r5: a pinned registry-only retry emits nothing.
 
     After both units' sidecars consume, a third collect on a fresh
@@ -37314,7 +37214,7 @@ def test_r44_ar5_pinned_retry_emits_no_phantom_loss(tmp_path: Path) -> None:
     ), texts
 
 
-def test_r44_ar5_unpinned_registry_only_still_reports_loss(tmp_path: Path) -> None:
+def test_unpinned_registry_only_still_reports_loss(tmp_path: Path) -> None:
     """#88R44-[A]r5 control: suppression is pin-gated, not blanket.
 
     A registry-only producer with no ambiguity anywhere still emits
@@ -37359,7 +37259,7 @@ def test_r44_ar5_unpinned_registry_only_still_reports_loss(tmp_path: Path) -> No
     assert not any("ambiguity-pinned; loss withheld" in text for text in texts), texts
 
 
-def test_r44_ar5_sweep_honors_ambiguity_pins(tmp_path: Path) -> None:
+def test_sweep_honors_ambiguity_pins(tmp_path: Path) -> None:
     """#88R44-[A]r5: pinned colliders ride retained_uuids past the resume sweep.
 
     A barrier that holds ambiguously carries its pins on the plan,
@@ -37449,7 +37349,7 @@ def test_r44_ar5_sweep_honors_ambiguity_pins(tmp_path: Path) -> None:
     assert probe.exists(), "the orphan still holds after the sweep"
 
 
-def test_r44_ar6_pinned_unpublished_producer_preserves_without_claim(tmp_path: Path) -> None:
+def test_pinned_unpublished_producer_preserves_without_claim(tmp_path: Path) -> None:
     """#88R44-[A]r6: ambiguity alone never claims publication.
 
     Codex R6: a dead registry-only producer that never published
@@ -37496,7 +37396,7 @@ def test_r44_ar6_pinned_unpublished_producer_preserves_without_claim(tmp_path: P
     assert not any("already published" in text for text in texts), texts
 
 
-def test_r44_ar6_pinned_published_claim_suppresses_honestly(tmp_path: Path) -> None:
+def test_pinned_published_claim_suppresses_honestly(tmp_path: Path) -> None:
     """#88R44-[A]r6: proven publication keeps the honest suppression (white-box).
 
     The proof twin: the same pinned registry-only producer, but the
@@ -37561,7 +37461,7 @@ def _r44_ar7_lost_for(records: list[dict[str, Any]], uuid: str) -> list[dict[str
     ]
 
 
-def test_r44_ar7_foreign_run_records_prove_nothing(tmp_path: Path) -> None:
+def test_foreign_run_records_prove_nothing(tmp_path: Path) -> None:
     """#88R44-[A]r7: publication proof binds (run, uuid), not uuid alone.
 
     Codex R7: a valid R2 partial carrying an unpublished R1
@@ -37596,7 +37496,7 @@ def test_r44_ar7_foreign_run_records_prove_nothing(tmp_path: Path) -> None:
     assert not any("already published" in text for text in texts), texts
 
 
-def test_r44_ar7_receipt_claims_alone_prove_nothing(tmp_path: Path) -> None:
+def test_receipt_claims_alone_prove_nothing(tmp_path: Path) -> None:
     """#88R44-[A]r7: run-global receipt claims are not publication proof.
 
     Codex R7: the receipt map is deliberately run-global for probe
@@ -37630,7 +37530,7 @@ def test_r44_ar7_receipt_claims_alone_prove_nothing(tmp_path: Path) -> None:
     assert not any("already published" in text for text in texts), texts
 
 
-def test_r44_ar7_bare_collection_membership_proves_nothing(tmp_path: Path) -> None:
+def test_bare_collection_membership_proves_nothing(tmp_path: Path) -> None:
     """#88R44-[A]r7: uuid-only collection membership is not proof either.
 
     The barrier's collected set carries no run, so membership alone
@@ -37663,7 +37563,7 @@ def test_r44_ar7_bare_collection_membership_proves_nothing(tmp_path: Path) -> No
     assert not any("already published" in text for text in texts), texts
 
 
-def test_r44_ar7_staged_records_prove_collection(tmp_path: Path) -> None:
+def test_staged_records_prove_collection(tmp_path: Path) -> None:
     """#88R44-[A]r7: staged (run, uuid) records prove staged collection.
 
     The surviving barrier-side channel: staged records naming this
@@ -37732,7 +37632,7 @@ def test_r44_ar7_staged_records_prove_collection(tmp_path: Path) -> None:
     assert any("ownership unresolved" in text for text in foreign_texts), foreign_texts
 
 
-def test_r44_ar6_pinned_published_producer_suppresses_honestly(tmp_path: Path) -> None:
+def test_pinned_published_producer_suppresses_honestly(tmp_path: Path) -> None:
     """#88R44-[A]r6 control: proven prior publication still suppresses.
 
     The honest twin: A's sidecar publishes (child claims its
@@ -37792,7 +37692,7 @@ def test_r44_ar6_pinned_published_producer_suppresses_honestly(tmp_path: Path) -
     assert any("already published" in text for text in texts), texts
 
 
-def test_r44_ar6_standalone_sweep_retains_prefix_collision(tmp_path: Path) -> None:
+def test_standalone_sweep_retains_prefix_collision(tmp_path: Path) -> None:
     """#88R44-[A]r6: a standalone sweep never dissolves a live collision.
 
     Codex R6: a standalone sweep with explicit committed UUIDs
@@ -37836,7 +37736,7 @@ def test_r44_ar6_standalone_sweep_retains_prefix_collision(tmp_path: Path) -> No
     assert swept["retained"] >= 1, "the retention is counted"
 
 
-def test_r44_ar6_standalone_sweep_committed_without_probe_removes(tmp_path: Path) -> None:
+def test_standalone_sweep_committed_without_probe_removes(tmp_path: Path) -> None:
     """#88R44-[A]r6 control: committed sweep still removes without a live probe.
 
     The collision rule needs a probe orphan under the shared
@@ -37875,7 +37775,7 @@ def _r44_ar7_colliders(root: Path) -> tuple[str, str, dict[str, Path], dict[str,
     return first, second, planted_a, planted_b
 
 
-def test_r44_ar7_sweep_sees_sidecar_only_colliders(tmp_path: Path) -> None:
+def test_sweep_sees_sidecar_only_colliders(tmp_path: Path) -> None:
     """#88R44-[A]r7: the sweep census matches collect (sidecars count).
 
     Codex R7: with one collider's registry removed but its valid
@@ -37919,7 +37819,7 @@ def test_r44_ar7_sweep_sees_sidecar_only_colliders(tmp_path: Path) -> None:
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar7_sweep_guards_sidecar_only_removal(tmp_path: Path) -> None:
+def test_sweep_guards_sidecar_only_removal(tmp_path: Path) -> None:
     """#88R44-[A]r7: the ambiguity guard covers sidecar-only removal too.
 
     The inverse deletion: committing the sidecar-only collider's
@@ -37959,7 +37859,7 @@ def test_r44_ar7_sweep_guards_sidecar_only_removal(tmp_path: Path) -> None:
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar7_sweep_defers_when_probes_unlistable(
+def test_sweep_defers_when_probes_unlistable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r7: an unreadable probe inventory defers authority removal.
@@ -37992,7 +37892,7 @@ def test_r44_ar7_sweep_defers_when_probes_unlistable(
     assert any("ambiguity evidence" in text or "defer" in text for text in texts), texts
 
 
-def test_r44_ar7_sweep_attributed_probe_clears_hold(tmp_path: Path) -> None:
+def test_sweep_attributed_probe_clears_hold(tmp_path: Path) -> None:
     """#88R44-[A]r7: explicit parent attribution clears the sweep hold.
 
     Codex R7: with a readable probe explicitly naming A as its
@@ -38024,7 +37924,7 @@ def test_r44_ar7_sweep_attributed_probe_clears_hold(tmp_path: Path) -> None:
     assert probe.exists(), "the attributed probe itself is untouched"
 
 
-def test_r44_ar7_sweep_torn_probe_skips_census(tmp_path: Path) -> None:
+def test_sweep_torn_probe_skips_census(tmp_path: Path) -> None:
     """#88R44-[A]r7: torn probes are debris, not ambiguity evidence.
 
     A torn probe body with a parseable filename must not pin
@@ -38056,9 +37956,7 @@ def test_r44_ar7_sweep_torn_probe_skips_census(tmp_path: Path) -> None:
     assert not probe.exists(), "the debris path reaps the torn probe"
 
 
-def test_r44_ar7_sweep_unreadable_probe_preserves(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sweep_unreadable_probe_preserves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r7: unreadable probe bodies preserve (fail closed).
 
     Unlike torn bodies (proven debris), an unreadable probe body is
@@ -38097,7 +37995,7 @@ def test_r44_ar7_sweep_unreadable_probe_preserves(
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar15_torn_sidecar_only_hold_under_collision(tmp_path: Path) -> None:
+def test_torn_sidecar_only_hold_under_collision(tmp_path: Path) -> None:
     """#88R44-[A]r15: reaping a torn sole-identity file must not dissolve.
 
     Claude Q3: registry X plus torn sidecar-only U under one prefix
@@ -38141,7 +38039,7 @@ def test_r44_ar15_torn_sidecar_only_hold_under_collision(tmp_path: Path) -> None
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar15_torn_sidecar_without_collision_reaps(tmp_path: Path) -> None:
+def test_torn_sidecar_without_collision_reaps(tmp_path: Path) -> None:
     """#88R44-[A]r15 control: lonely torn sidecar debris still reaps.
 
     Precision pin: a torn sidecar-only file with no prefix-sharing
@@ -38176,7 +38074,7 @@ def test_r44_ar15_torn_sidecar_without_collision_reaps(tmp_path: Path) -> None:
     assert not Path(planted["sidecar"]).exists(), "lonely debris reaps"
 
 
-def test_r44_ar15_torn_registry_only_hold_under_collision(tmp_path: Path) -> None:
+def test_torn_registry_only_hold_under_collision(tmp_path: Path) -> None:
     """#88R44-[A]r15: a torn sole-identity registry holds under collision.
 
     The registry-side twin: a torn registry with no sidecar file is
@@ -38217,7 +38115,7 @@ def test_r44_ar15_torn_registry_only_hold_under_collision(tmp_path: Path) -> Non
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar15_torn_without_collision_reaps(tmp_path: Path) -> None:
+def test_torn_without_collision_reaps(tmp_path: Path) -> None:
     """#88R44-[A]r15 control: torn debris without a collision reaps.
 
     No other owner shares the prefix, so no ambiguity can dissolve
@@ -38265,7 +38163,7 @@ def _r44_ar16_collision_pair(root: Path) -> tuple[str, str, dict[str, Any]]:
     return first, second, planted_b
 
 
-def test_r44_ar16_torn_hold_survives_probe_fault(tmp_path: Path) -> None:
+def test_torn_hold_survives_probe_fault(tmp_path: Path) -> None:
     """#88R44-[A]r16: unknown probe inventory preserves torn identities.
 
     Codex R15: with a failed probe listing, the sweep deleted the
@@ -38307,9 +38205,7 @@ def test_r44_ar16_torn_hold_survives_probe_fault(tmp_path: Path) -> None:
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar16_torn_hold_survives_hidden_rival(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_torn_hold_survives_hidden_rival(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r16: a hidden rival blocks torn reaping.
 
     Codex R15: hiding X's registry body for one census read let the
@@ -38363,7 +38259,7 @@ def test_r44_ar16_torn_hold_survives_hidden_rival(
     assert any("unbound evidence" in text for text in texts), texts
 
 
-def test_r44_ar16_legacy_marker_counts_for_torn_hold(tmp_path: Path) -> None:
+def test_legacy_marker_counts_for_torn_hold(tmp_path: Path) -> None:
     """#88R44-[A]r16: prefix-routed legacy markers join the torn guard.
 
     Codex R15: with Uf's legacy probe replaced by its legacy
@@ -38404,7 +38300,7 @@ def test_r44_ar16_legacy_marker_counts_for_torn_hold(tmp_path: Path) -> None:
     assert any("probe or marker evidence" in text for text in texts), texts
 
 
-def test_r44_ar16_healthy_prefix_collects_despite_torn_elsewhere(tmp_path: Path) -> None:
+def test_healthy_prefix_collects_despite_torn_elsewhere(tmp_path: Path) -> None:
     """#88R44-[A]r16: per-prefix deferral keeps unrelated producers live.
 
     Codex R15: a held torn file degraded the whole census, so an
@@ -38474,7 +38370,7 @@ def test_r44_ar16_healthy_prefix_collects_despite_torn_elsewhere(tmp_path: Path)
     )
 
 
-def test_r44_ar16_healthy_prefix_sweep_proceeds(tmp_path: Path) -> None:
+def test_healthy_prefix_sweep_proceeds(tmp_path: Path) -> None:
     """#88R44-[A]r16: per-prefix deferral keeps unrelated sweeps converging.
 
     The sweep-side twin: a committed healthy producer at a clean
@@ -38511,7 +38407,7 @@ def test_r44_ar16_healthy_prefix_sweep_proceeds(tmp_path: Path) -> None:
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar16_sweep_builds_one_ambiguity_snapshot(
+def test_sweep_builds_one_ambiguity_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r16: torn reaps share one pass-level snapshot (no O(N^2)).
@@ -38562,7 +38458,7 @@ def _r44_ar17_renamed_sidecar_pair(root: Path) -> tuple[str, str, Path]:
     return first, second, renamed
 
 
-def test_r44_ar17_renamed_unreadable_sidecar_withholds(
+def test_renamed_unreadable_sidecar_withholds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r17: an unreadable renamed sidecar blocks attribution globally.
@@ -38615,7 +38511,7 @@ def test_r44_ar17_renamed_unreadable_sidecar_withholds(
     assert totals == [], f"X defers while U hides anywhere: {totals}"
 
 
-def test_r44_ar17_readable_contradicted_sidecar_withholds(tmp_path: Path) -> None:
+def test_readable_contradicted_sidecar_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r17: a readable filename/body contradiction is global too.
 
     Codex R16-F1 (same rule): a sidecar whose name claims one
@@ -38656,7 +38552,7 @@ def test_r44_ar17_readable_contradicted_sidecar_withholds(tmp_path: Path) -> Non
     assert totals == [], f"X defers while the contradiction stands: {totals}"
 
 
-def test_r44_ar17_post_consume_twin_holds_under_leftover_probe(tmp_path: Path) -> None:
+def test_post_consume_twin_holds_under_leftover_probe(tmp_path: Path) -> None:
     """#88R44-[A]r17: twin reaps distrust same-pass-consumed evidence.
 
     Codex R16-F2: collect published U's seven calls, consumed its
@@ -38737,7 +38633,7 @@ def test_r44_ar17_post_consume_twin_holds_under_leftover_probe(tmp_path: Path) -
     assert totals == [], f"X defers while the probe floats: {totals}"
 
 
-def test_r44_ar18_basename_collision_preserves_sidecar_fault(tmp_path: Path) -> None:
+def test_basename_collision_preserves_sidecar_fault(tmp_path: Path) -> None:
     """#88R44-[A]r18: reaps subtract by path, not basename.
 
     Codex R17-1: torn junk in registrations/ sharing a root
@@ -38821,7 +38717,7 @@ def test_r44_ar18_basename_collision_preserves_sidecar_fault(tmp_path: Path) -> 
     assert totals == [], f"X defers while the probe floats: {totals}"
 
 
-def test_r44_ar18_unbound_sidecar_holds_last_identity(
+def test_unbound_sidecar_holds_last_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r18: an unbound sidecar holds torn-identity deletion.
@@ -38898,7 +38794,7 @@ def test_r44_ar18_unbound_sidecar_holds_last_identity(
     assert totals == [], f"X defers while the probe floats: {totals}"
 
 
-def test_r44_ar18_torn_sidecar_scopes_distant_producer(tmp_path: Path) -> None:
+def test_torn_sidecar_scopes_distant_producer(tmp_path: Path) -> None:
     """#88R44-[A]r18: torn sidecar bytes blame only their own prefix.
 
     Codex R17-4: with a retained torn sidecar in the collision
@@ -38960,7 +38856,7 @@ def test_r44_ar18_torn_sidecar_scopes_distant_producer(tmp_path: Path) -> None:
     assert torn_sidecar.exists(), "torn debris itself still retains"
 
 
-def test_r44_ar19_journal_proves_nothing_for_opaque_sidecar(tmp_path: Path) -> None:
+def test_journal_proves_nothing_for_opaque_sidecar(tmp_path: Path) -> None:
     """#88R44-[A]r19: a same-stem journal does not scope opaque bytes.
 
     Codex R18-1 reverts the R18 corroboration rule: a rename onto
@@ -39025,7 +38921,7 @@ def test_r44_ar19_journal_proves_nothing_for_opaque_sidecar(tmp_path: Path) -> N
     assert any(sidecar.name in text for text in texts), texts
 
 
-def test_r44_ar18_renamed_sidecar_stays_global_despite_journal(tmp_path: Path) -> None:
+def test_renamed_sidecar_stays_global_despite_journal(tmp_path: Path) -> None:
     """#88R44-[A]r18: a renamed opaque sidecar stays global with a stale journal.
 
     The rename direction: the journal stays at the old stem while
@@ -39092,7 +38988,7 @@ def test_r44_ar18_renamed_sidecar_stays_global_despite_journal(tmp_path: Path) -
     assert any("together with" in text for text in texts), texts
 
 
-def test_r44_ar18_midpass_probe_arrival_invalidates_memo(tmp_path: Path) -> None:
+def test_midpass_probe_arrival_invalidates_memo(tmp_path: Path) -> None:
     """#88R44-[A]r18: a probe landing mid-pass refreshes every memo.
 
     Codex R17-3: a legacy probe landed after an earlier unrelated
@@ -39176,7 +39072,7 @@ def test_r44_ar18_midpass_probe_arrival_invalidates_memo(tmp_path: Path) -> None
     assert totals == [], f"X defers while the probe floats: {totals}"
 
 
-def test_r44_ar19_rename_onto_journal_stem_stays_global(tmp_path: Path) -> None:
+def test_rename_onto_journal_stem_stays_global(tmp_path: Path) -> None:
     """#88R44-[A]r19: a colliding journal stem scopes nothing.
 
     Codex R18-1: U's sidecar renamed once onto a stem with an
@@ -39241,7 +39137,7 @@ def test_r44_ar19_rename_onto_journal_stem_stays_global(tmp_path: Path) -> None:
     assert any(renamed.name in text for text in texts), texts
 
 
-def test_r44_ar19_same_name_replacement_invalidates_memo(tmp_path: Path) -> None:
+def test_same_name_replacement_invalidates_memo(tmp_path: Path) -> None:
     """#88R44-[A]r19: same-name content flips refresh the memo.
 
     Codex R18-2(i): a torn probe atomically replaced by a valid
@@ -39318,7 +39214,7 @@ def test_r44_ar19_same_name_replacement_invalidates_memo(tmp_path: Path) -> None
     assert any("deferred" in text or "ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar19_delete_recreate_race_invalidates_memo(tmp_path: Path) -> None:
+def test_delete_recreate_race_invalidates_memo(tmp_path: Path) -> None:
     """#88R44-[A]r19: delete+recreate with identical names still refreshes.
 
     Codex R18-2(ii): a probe that vanished during its first read
@@ -39391,7 +39287,7 @@ def test_r44_ar19_delete_recreate_race_invalidates_memo(tmp_path: Path) -> None:
     assert any("deferred" in text or "ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar19_contradicted_body_never_authorizes_deletion(tmp_path: Path) -> None:
+def test_contradicted_body_never_authorizes_deletion(tmp_path: Path) -> None:
     """#88R44-[A]r19: contradictory bodies count but never delete.
 
     Codex R18-3: a renamed sidecar whose body claimed U put U in
@@ -39441,7 +39337,7 @@ def test_r44_ar19_contradicted_body_never_authorizes_deletion(tmp_path: Path) ->
     assert any("ambiguity evidence" in text for text in texts), texts
 
 
-def test_r44_ar19_renamed_registry_holds_and_names_itself(tmp_path: Path) -> None:
+def test_renamed_registry_holds_and_names_itself(tmp_path: Path) -> None:
     """#88R44-[A]r19: a readable renamed registry is contradiction evidence.
 
     Claude-3: a registry file whose readable body names a
@@ -39499,7 +39395,7 @@ def test_r44_ar19_renamed_registry_holds_and_names_itself(tmp_path: Path) -> Non
     assert any("contradiction evidence" in text for text in sweep_texts), sweep_texts
 
 
-def test_r44_ar19_torn_junk_sidecar_never_stalls(tmp_path: Path) -> None:
+def test_torn_junk_sidecar_never_stalls(tmp_path: Path) -> None:
     """#88R44-[A]r19: unplaceable torn sidecars skip like registries.
 
     Codex R18-4: a root-level junk.partial.json with torn bytes set
@@ -39547,7 +39443,7 @@ def test_r44_ar19_torn_junk_sidecar_never_stalls(tmp_path: Path) -> None:
     assert not live_probe.exists(), "the distant probe is consumed"
 
 
-def test_r44_ar19_mutual_torn_debris_converges_under_probe(tmp_path: Path) -> None:
+def test_mutual_torn_debris_converges_under_probe(tmp_path: Path) -> None:
     """#88R44-[A]r19: torn faults never hold each other's deletion.
 
     Claude-5: torn registries of two owners under one probe-bearing
@@ -39592,9 +39488,7 @@ def test_r44_ar19_mutual_torn_debris_converges_under_probe(tmp_path: Path) -> No
     assert first_sweep["removed"] == 2, "both torn files reaped in one pass"
 
 
-def test_r44_ar19_failed_memo_never_rescans_bodies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_failed_memo_never_rescans_bodies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r19: a persistent listing fault reuses the failed memo.
 
     Codex R18-5(c): with the probe listing failed, every reap
@@ -39634,7 +39528,7 @@ def test_r44_ar19_failed_memo_never_rescans_bodies(
     assert swept["retained"] == 3, "all debris retained loudly"
 
 
-def test_r44_ar19_torn_collision_with_junk_converges(tmp_path: Path) -> None:
+def test_torn_collision_with_junk_converges(tmp_path: Path) -> None:
     """#88R44-[A]r19: torn-only collisions converge without any hold.
 
     Companion to the basename-collision pin with all faults torn:
@@ -39690,7 +39584,7 @@ def test_r44_ar19_torn_collision_with_junk_converges(tmp_path: Path) -> None:
     )
 
 
-def test_r44_ar19_blind_except_tracks_presence_not_names(tmp_path: Path) -> None:
+def test_blind_except_tracks_presence_not_names(tmp_path: Path) -> None:
     """#88R44-[A]r19: disposition holds follow file presence.
 
     The basename fix at unit level: with X's opaque sidecar
@@ -39762,7 +39656,7 @@ def test_r44_ar19_blind_except_tracks_presence_not_names(tmp_path: Path) -> None
         )
 
 
-def test_r44_ar20_raced_scan_retries_once_then_holds(
+def test_raced_scan_retries_once_then_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r20: a scan racing mid-pass retries once, then holds.
@@ -39802,7 +39696,7 @@ def test_r44_ar20_raced_scan_retries_once_then_holds(
     assert any("changed during the scan" in text for text in texts), texts
 
 
-def test_r44_ar20_in_place_flip_holds_last_identity(tmp_path: Path) -> None:
+def test_in_place_flip_holds_last_identity(tmp_path: Path) -> None:
     """#88R44-[A]r20: silent content flips hold deletion anyway.
 
     Codex R19-1(b): the supported probe-write fallback overwrites
@@ -39872,7 +39766,7 @@ def test_r44_ar20_in_place_flip_holds_last_identity(tmp_path: Path) -> None:
     assert any("changed during the pass" in text for text in texts), texts
 
 
-def test_r44_ar20_healed_registry_counts_and_trusts(tmp_path: Path) -> None:
+def test_healed_registry_counts_and_trusts(tmp_path: Path) -> None:
     """#88R44-[A]r20: a heal between reads counts, never misfiles.
 
     Codex R19-2: one EACCES on the first registry read, then a
@@ -39944,7 +39838,7 @@ def test_r44_ar20_healed_registry_counts_and_trusts(tmp_path: Path) -> None:
     assert probe.exists(), "the probe waits for attribution"
 
 
-def test_r44_ar20_renamed_registry_plus_fault_stays_global(tmp_path: Path) -> None:
+def test_renamed_registry_plus_fault_stays_global(tmp_path: Path) -> None:
     """#88R44-[A]r20: opaque registries are global like sidecars.
 
     Codex R19-4: U's sole registry renamed to a valid distant
@@ -40003,7 +39897,7 @@ def test_r44_ar20_renamed_registry_plus_fault_stays_global(tmp_path: Path) -> No
     assert any(renamed.name in text for text in texts), texts
 
 
-def test_r44_ar20_stray_name_mismatch_holds(tmp_path: Path) -> None:
+def test_stray_name_mismatch_holds(tmp_path: Path) -> None:
     """#88R44-[A]r20: contradictions hold under any filename.
 
     Codex R19-3(a): U's only registry renamed to
@@ -40032,7 +39926,7 @@ def test_r44_ar20_stray_name_mismatch_holds(tmp_path: Path) -> None:
     assert any("stray.json" in text for text in texts), texts
 
 
-def test_r44_ar20_recheck_mismatch_holds(tmp_path: Path) -> None:
+def test_recheck_mismatch_holds(tmp_path: Path) -> None:
     """#88R44-[A]r20: the recheck classifies like the triage.
 
     Codex R19-3(b): a torn registry replaced by a readable
@@ -40080,7 +39974,7 @@ def test_r44_ar20_recheck_mismatch_holds(tmp_path: Path) -> None:
     assert any("establish the destination producer family" in text for text in texts), texts
 
 
-def test_r44_ar20_sole_identity_archive_keeps_twin_hold(tmp_path: Path) -> None:
+def test_sole_identity_archive_keeps_twin_hold(tmp_path: Path) -> None:
     """#88R44-[A]r20: archiving one file never dissolves the hold.
 
     Codex R19-5: with a readable renamed registry as U's only
@@ -40144,7 +40038,7 @@ def test_r44_ar20_sole_identity_archive_keeps_twin_hold(tmp_path: Path) -> None:
     assert totals == [], f"X defers while the probe floats: {totals}"
 
 
-def test_r44_ar20_sweep_departures_never_rescan_bodies(tmp_path: Path) -> None:
+def test_sweep_departures_never_rescan_bodies(tmp_path: Path) -> None:
     """#88R44-[A]r20: sweep deletions subtract pins without rereading.
 
     Codex R19-6: 48 committed removals re-scanned 48 unchanged
@@ -40197,7 +40091,7 @@ def test_r44_ar20_sweep_departures_never_rescan_bodies(tmp_path: Path) -> None:
     assert bodies["n"] == 48, f"each probe body reads once, never per delete ({bodies['n']})"
 
 
-def test_r44_ar21_authority_removal_verifies_generations(tmp_path: Path) -> None:
+def test_authority_removal_verifies_generations(tmp_path: Path) -> None:
     """#88R44-[A]r21: every deletion proves fresh generations.
 
     Codex R20-1: a torn probe replaced same-name by a legacy one
@@ -40260,7 +40154,7 @@ def test_r44_ar21_authority_removal_verifies_generations(tmp_path: Path) -> None
     assert any("changed during the pass" in text for text in texts), texts
 
 
-def test_r44_ar21_replaced_trust_basis_withholds_twin(tmp_path: Path) -> None:
+def test_replaced_trust_basis_withholds_twin(tmp_path: Path) -> None:
     """#88R44-[A]r21: deletion re-verifies its trust basis.
 
     Codex R20-2: U's healthy sibling sidecar classified trusted,
@@ -40328,7 +40222,7 @@ def test_r44_ar21_replaced_trust_basis_withholds_twin(tmp_path: Path) -> None:
     assert any("owner's evidence changed during the pass" in text for text in texts), texts
 
 
-def test_r44_ar21_mismatch_shield_still_voices(tmp_path: Path) -> None:
+def test_mismatch_shield_still_voices(tmp_path: Path) -> None:
     """#88R44-[A]r21: contradiction diagnosis precedes the shield.
 
     Codex R20-4: a readable mismatched registry plus a sidecar
@@ -40360,7 +40254,7 @@ def test_r44_ar21_mismatch_shield_still_voices(tmp_path: Path) -> None:
     assert any("establish the destination producer family" in text for text in texts), texts
 
 
-def test_r44_ar21_dangling_probe_link_names_itself(tmp_path: Path) -> None:
+def test_dangling_probe_link_names_itself(tmp_path: Path) -> None:
     """#88R44-[A]r21: unverifiable paths voice repair, not rerun.
 
     Codex R20-5: a dangling probe symlink held an unrelated torn
@@ -40401,7 +40295,7 @@ def test_r44_ar21_dangling_probe_link_names_itself(tmp_path: Path) -> None:
     assert first["removed"] == 0 and second["removed"] == 0
 
 
-def test_r44_ar21_generation_gate_uses_prefix_index(tmp_path: Path) -> None:
+def test_generation_gate_uses_prefix_index(tmp_path: Path) -> None:
     """#88R44-[A]r21: reap-path queries never re-scan by prefix.
 
     Codex R20-6: the gate parsed every probe name per reap
@@ -40444,7 +40338,7 @@ def test_r44_ar21_generation_gate_uses_prefix_index(tmp_path: Path) -> None:
     assert parses["n"] <= 200, f"index once, look up always ({parses['n']})"
 
 
-def test_r44_ar21_truly_sole_archival_folds_loudly(tmp_path: Path) -> None:
+def test_truly_sole_archival_folds_loudly(tmp_path: Path) -> None:
     """#88R44-[A]r21: archiving the only identity voids attribution.
 
     Codex R19-5 follow-up (via R20): the R19 archival test left a
@@ -40514,9 +40408,7 @@ def test_r44_ar21_truly_sole_archival_folds_loudly(tmp_path: Path) -> None:
     assert totals == [11], f"X folds the orphaned nine (void, voiced above): {totals}"
 
 
-def test_r44_ar22_stat_lstat_eacces_names_the_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stat_lstat_eacces_names_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r22: unreadable metadata names itself, never reruns.
 
     Codex R21-4: EACCES on both stat and lstat held deletion but
@@ -40565,7 +40457,7 @@ def test_r44_ar22_stat_lstat_eacces_names_the_file(
     assert any("repair or archive it outside" in text for text in texts), texts
 
 
-def test_r44_ar22_claimless_sidecar_attests_rival(tmp_path: Path) -> None:
+def test_claimless_sidecar_attests_rival(tmp_path: Path) -> None:
     """#88R44-[A]r22: census and reread share one sidecar rule.
 
     Codex R21-2 (stable variant): the census trusted a valid body
@@ -40614,7 +40506,7 @@ def test_r44_ar22_claimless_sidecar_attests_rival(tmp_path: Path) -> None:
     assert any("otherwise unknown, sharing its probe prefix with" in text for text in texts), texts
 
 
-def test_r44_ar22_faulted_basis_reread_holds_stale_target(tmp_path: Path) -> None:
+def test_faulted_basis_reread_holds_stale_target(tmp_path: Path) -> None:
     """#88R44-[A]r22: a faulted basis reread fails closed, not open.
 
     Codex R21-2 (fault variant, retargeted): faulting a RIVAL's
@@ -40691,7 +40583,7 @@ def test_r44_ar22_faulted_basis_reread_holds_stale_target(tmp_path: Path) -> Non
     assert any("owner's evidence changed during the pass" in text for text in texts), texts
 
 
-def test_r44_ar22_target_rereads_stay_linear(tmp_path: Path) -> None:
+def test_target_rereads_stay_linear(tmp_path: Path) -> None:
     """#88R44-[A]r22: no rival rereads, no quadratic registry reads.
 
     Codex R21-5: the r21 prefix-sharer loop re-read every rival
@@ -40737,7 +40629,7 @@ def test_r44_ar22_target_rereads_stay_linear(tmp_path: Path) -> None:
     assert all(path.exists() for path in clean), "clean owners keep their registries"
 
 
-def test_r44_ar22_gate_holds_before_tmp_loop(tmp_path: Path) -> None:
+def test_gate_holds_before_tmp_loop(tmp_path: Path) -> None:
     """#88R44-[A]r22: the universal gate runs before any unlink.
 
     Codex R21-3: the tmp loop unlinked inspected debris before the
@@ -40785,9 +40677,7 @@ def test_r44_ar22_gate_holds_before_tmp_loop(tmp_path: Path) -> None:
     assert second["removed"] >= 3, second
 
 
-def test_r44_ar22_refresh_brackets_relistings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_refresh_brackets_relistings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r22: a relist race rebuilds, never subtracts mixed truth.
 
     Codex R21-1 (refresh half): a probe swapped for a newly named
@@ -40864,7 +40754,7 @@ def test_r44_ar22_refresh_brackets_relistings(
     assert first_probe.name not in names, "no phantom departure survives"
 
 
-def test_r44_ar22_gate_readjudicates_after_arrival(tmp_path: Path) -> None:
+def test_gate_readjudicates_after_arrival(tmp_path: Path) -> None:
     """#88R44-[A]r22: the gate re-adjudicates on its own snapshot.
 
     Codex R21-1 (verdict half): a probe arriving during debris
@@ -40922,7 +40812,7 @@ def test_r44_ar22_gate_readjudicates_after_arrival(tmp_path: Path) -> None:
     assert any("shares its probe prefix with a listed sibling" in text for text in texts), texts
 
 
-def test_r44_ar22_raced_scan_voices_rerun_per_file(tmp_path: Path) -> None:
+def test_raced_scan_voices_rerun_per_file(tmp_path: Path) -> None:
     """#88R44-[A]r22: a raced scan is rerun, never "unreadable, fix it".
 
     Claude Q3: the build-time race voice was correct, but every
@@ -40969,7 +40859,7 @@ def test_r44_ar22_raced_scan_voices_rerun_per_file(tmp_path: Path) -> None:
     assert not any("fix the unreadable" in text for text in texts), texts
 
 
-def test_r44_ar22_torn_blindness_voices_collision_or_rerun(tmp_path: Path) -> None:
+def test_torn_blindness_voices_collision_or_rerun(tmp_path: Path) -> None:
     """#88R44-[A]r22: torn blindness never says "fix the evidence".
 
     Claude Q3 blast radius (pre-existing R16): prefix blindness
@@ -41033,7 +40923,7 @@ def test_r44_ar22_torn_blindness_voices_collision_or_rerun(tmp_path: Path) -> No
     assert third["removed"] >= 2, third
 
 
-def test_r44_ar22_subtract_reuses_collision_map_on_surviving_prefix(tmp_path: Path) -> None:
+def test_subtract_reuses_collision_map_on_surviving_prefix(tmp_path: Path) -> None:
     """#88R44-[A]r22: departures under a live prefix skip the rescan.
 
     Claude Q3: every subtract recomputed the collision map over
@@ -41085,7 +40975,7 @@ def test_r44_ar22_subtract_reuses_collision_map_on_surviving_prefix(tmp_path: Pa
     assert unpinned.collision_held is not snap.collision_held
 
 
-def test_r44_ar23_uncounted_target_reads_no_bases(tmp_path: Path) -> None:
+def test_uncounted_target_reads_no_bases(tmp_path: Path) -> None:
     """#88R44-[A]r23: uncounted owners skip the basis scan entirely.
 
     Codex R22-5: each target still walked every trust-basis entry
@@ -41143,7 +41033,7 @@ def test_r44_ar23_uncounted_target_reads_no_bases(tmp_path: Path) -> None:
     assert walks["n"] >= 1, "the counter observes iteration (control)"
 
 
-def test_r44_ar23_ownerless_sidecar_voices_unbound_exit(tmp_path: Path) -> None:
+def test_ownerless_sidecar_voices_unbound_exit(tmp_path: Path) -> None:
     """#88R44-[A]r23: ownerless bodies are unbound, not contradictions.
 
     Codex R22-4: a readable sidecar with no owner identity at a
@@ -41203,7 +41093,7 @@ def test_r44_ar23_ownerless_sidecar_voices_unbound_exit(tmp_path: Path) -> None:
     assert not any("under prefixes" in text for text in texts), texts
 
 
-def test_r44_ar24_ownerless_rename_holds_archive_clears(tmp_path: Path) -> None:
+def test_ownerless_rename_holds_archive_clears(tmp_path: Path) -> None:
     """#88R44-[A]r24: only body repair or archival clears an ownerless hold.
 
     Codex R23-2 end-to-end: renaming an ownerless body to a vacant
@@ -41284,7 +41174,7 @@ def test_r44_ar24_ownerless_rename_holds_archive_clears(tmp_path: Path) -> None:
     assert totals == [2], f"X publishes only its own calls post-archival: {totals}"
 
 
-def test_r44_ar23_quiet_debris_names_blocker_and_archival(tmp_path: Path) -> None:
+def test_quiet_debris_names_blocker_and_archival(tmp_path: Path) -> None:
     """#88R44-[A]r23: stuck debris names itself with an archival exit.
 
     Codex R22-3: the quiet torn-debris voice promised self-
@@ -41338,7 +41228,7 @@ def test_r44_ar23_quiet_debris_names_blocker_and_archival(tmp_path: Path) -> Non
     assert any("archive it outside the counters directory" in text for text in texts2), texts2
 
 
-def test_r44_ar23_uncommitted_torn_arrival_reholds(tmp_path: Path) -> None:
+def test_uncommitted_torn_arrival_reholds(tmp_path: Path) -> None:
     """#88R44-[A]r23: torn verdicts re-adjudicate at the gate too.
 
     Codex R22-1: a probe arriving during tmp inspection on the
@@ -41448,7 +41338,7 @@ def _run_torn_gate_hold_case(tmp_path: Path) -> None:
     assert any("otherwise unknown, sharing its probe prefix with" in text for text in texts), texts
 
 
-def test_r44_ar23_uncommitted_torn_gate_holds_before_prune(tmp_path: Path) -> None:
+def test_uncommitted_torn_gate_holds_before_prune(tmp_path: Path) -> None:
     """#88R44-[A]r23: the torn gate runs before prune unlinks anything.
 
     Codex R22-1 (ordering half): the uncommitted torn-sidecar
@@ -41460,7 +41350,7 @@ def test_r44_ar23_uncommitted_torn_gate_holds_before_prune(tmp_path: Path) -> No
     _run_torn_gate_hold_case(tmp_path)
 
 
-def test_r44_ar23_torn_gate_case_forces_new_tick_under_coarse_dir_clock(
+def test_torn_gate_case_forces_new_tick_under_coarse_dir_clock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Pin that the hold case forces its arrival onto a new tick.
@@ -41486,7 +41376,7 @@ def test_r44_ar23_torn_gate_case_forces_new_tick_under_coarse_dir_clock(
     _run_torn_gate_hold_case(tmp_path)
 
 
-def test_r44_ar24_prune_binds_unlink_to_classified_bytes(tmp_path: Path) -> None:
+def test_prune_binds_unlink_to_classified_bytes(tmp_path: Path) -> None:
     """#88R44-[A]r24: a swapped tmp never inherits a debris verdict.
 
     Codex R23-1 (pre-existing): the uncommitted prune classified a
@@ -41538,7 +41428,7 @@ def test_r44_ar24_prune_binds_unlink_to_classified_bytes(tmp_path: Path) -> None
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar25_prune_swap_during_path_check_holds(tmp_path: Path) -> None:
+def test_prune_swap_during_path_check_holds(tmp_path: Path) -> None:
     """#88R44-[A]r25: the byte proof runs last, after containment checks.
 
     Codex R24-1 replay: swapping the replacement during the
@@ -41589,7 +41479,7 @@ def test_r44_ar25_prune_swap_during_path_check_holds(tmp_path: Path) -> None:
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar25_prune_absence_at_recheck_skips_silently(tmp_path: Path) -> None:
+def test_prune_absence_at_recheck_skips_silently(tmp_path: Path) -> None:
     """#88R44-[A]r25: verified absence skips, never deletes blind.
 
     Codex R24-1: the round-24 fall-through deleted a replacement
@@ -41635,7 +41525,7 @@ def test_r44_ar25_prune_absence_at_recheck_skips_silently(tmp_path: Path) -> Non
     assert not any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar26_prune_recreated_tmp_reholds_baseline(tmp_path: Path) -> None:
+def test_prune_recreated_tmp_reholds_baseline(tmp_path: Path) -> None:
     """#88R44-[A]r26: a tmp back from the dead reholds its baseline.
 
     Codex R25-1: a tmp removed before the recheck digest open and
@@ -41701,7 +41591,7 @@ def test_r44_ar26_prune_recreated_tmp_reholds_baseline(tmp_path: Path) -> None:
     assert any(tmp.name in text for text in texts), texts
 
 
-def test_r44_ar27_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
+def test_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
     """#88R44-[A]r27: absence at classification still revalidates.
 
     Codex R26-1: a tmp absent at classification (silent skip, no
@@ -41770,7 +41660,7 @@ def test_r44_ar27_prune_classify_absence_recreate_holds(tmp_path: Path) -> None:
     assert any(tmp.name in text for text in texts), texts
 
 
-def test_r44_ar27_prune_repruned_tmp_reholds_baseline(tmp_path: Path) -> None:
+def test_prune_repruned_tmp_reholds_baseline(tmp_path: Path) -> None:
     """#88R44-[A]r27: a repruned name holds like a reappeared one.
 
     Codex R26-1: a tmp proved debris, unlinked, then recreated
@@ -41820,7 +41710,7 @@ def test_r44_ar27_prune_repruned_tmp_reholds_baseline(tmp_path: Path) -> None:
     assert any(tmp.name in text for text in texts), texts
 
 
-def test_r44_ar27_prune_new_name_arrival_holds_baseline(tmp_path: Path) -> None:
+def test_prune_new_name_arrival_holds_baseline(tmp_path: Path) -> None:
     """#88R44-[A]r27: a brand-new tmp name holds like a reappeared one.
 
     Codex R26-1: a rewrite arriving under a never-seen tmp name
@@ -41874,7 +41764,7 @@ def test_r44_ar27_prune_new_name_arrival_holds_baseline(tmp_path: Path) -> None:
 
 @needs_posix
 @pytest.mark.timeout(60)
-def test_r44_ar25_prune_fifo_replacement_holds_without_hang(tmp_path: Path) -> None:
+def test_prune_fifo_replacement_holds_without_hang(tmp_path: Path) -> None:
     """#88R44-[A]r25: a FIFO swapped in never hangs the recheck.
 
     Codex R24-2: a writerless FIFO substituted after
@@ -41926,7 +41816,7 @@ def test_r44_ar25_prune_fifo_replacement_holds_without_hang(tmp_path: Path) -> N
     assert swapped, "the FIFO landed mid-prune (premise)"
 
 
-def test_r44_ar26_regular_read_retries_transient_faults(tmp_path: Path) -> None:
+def test_regular_read_retries_transient_faults(tmp_path: Path) -> None:
     """#88R44-[A]r26: the safe reader keeps AV-lock retry parity.
 
     `_read_regular_file_bytes` retries transient open faults
@@ -41955,7 +41845,7 @@ def test_r44_ar26_regular_read_retries_transient_faults(tmp_path: Path) -> None:
     assert durability._read_regular_file_bytes(tmp_path / "absent.bin") is None
 
 
-def test_r44_ar27_digest_makes_single_attempt(tmp_path: Path) -> None:
+def test_digest_makes_single_attempt(tmp_path: Path) -> None:
     """#88R44-[A]r27: the digest helper never retries.
 
     Codex R26-3: staging, barrier seeds, and deletion checks
@@ -41982,7 +41872,7 @@ def test_r44_ar27_digest_makes_single_attempt(tmp_path: Path) -> None:
     assert calls["n"] == 1, "one attempt, no retry"
 
 
-def test_r44_ar28_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
+def test_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
     """#88R44-[A]r28: the end check runs even on empty inventory.
 
     Codex R27-1: a marker tmp arriving during the slot listing
@@ -42031,7 +41921,7 @@ def test_r44_ar28_prune_empty_initial_still_revalidates(tmp_path: Path) -> None:
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar28_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
+def test_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     """#88R44-[A]r28: a straddling arrival cannot read as coherent.
 
     Codex R27-1: a fresh marker tmp arriving between the two
@@ -42084,7 +41974,7 @@ def test_r44_ar28_prune_bracket_catches_split_listing(tmp_path: Path) -> None:
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar28_prune_relist_fault_names_failure(tmp_path: Path) -> None:
+def test_prune_relist_fault_names_failure(tmp_path: Path) -> None:
     """#88R44-[A]r28: a failed re-list holds with a named voice.
 
     The end-of-prune revalidation voices its own listing faults
@@ -42118,7 +42008,7 @@ def test_r44_ar28_prune_relist_fault_names_failure(tmp_path: Path) -> None:
     assert any("cannot re-enumerate tmps" in text for text in texts), texts
 
 
-def test_r44_ar28_prune_forensics_swap_holds_baseline(tmp_path: Path) -> None:
+def test_prune_forensics_swap_holds_baseline(tmp_path: Path) -> None:
     """#88R44-[A]r28: forensics names re-verify by content.
 
     Codex R27-2: a retained-for-forensics rewrite replaced under
@@ -42167,7 +42057,7 @@ def test_r44_ar28_prune_forensics_swap_holds_baseline(tmp_path: Path) -> None:
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar26_own_torn_sidecar_converges_with_family(tmp_path: Path) -> None:
+def test_own_torn_sidecar_converges_with_family(tmp_path: Path) -> None:
     """#88R44-[A]r26: own torn members ride along, never veto.
 
     Codex R25-3 (registry route): a healthy committed registry
@@ -42198,7 +42088,7 @@ def test_r44_ar26_own_torn_sidecar_converges_with_family(tmp_path: Path) -> None
     assert not any("cannot prove non-collision" in text for text in texts), texts
 
 
-def test_r44_ar27_own_torn_probe_preserves_binding(tmp_path: Path) -> None:
+def test_own_torn_probe_preserves_binding(tmp_path: Path) -> None:
     """#88R44-[A]r27: a floating probe keeps its last usable binding.
 
     Codex R26-2 reverses the r26 void position: removing the
@@ -42269,7 +42159,7 @@ def test_r44_ar27_own_torn_probe_preserves_binding(tmp_path: Path) -> None:
     assert not any("cannot prove non-collision" in text for text in texts3), texts3
 
 
-def test_r44_ar26_own_torn_registry_converges_in_two_passes(tmp_path: Path) -> None:
+def test_own_torn_registry_converges_in_two_passes(tmp_path: Path) -> None:
     """#88R44-[A]r26: a torn registry unblocks once its shield goes.
 
     Codex R25-3 (sidecar route): a committed family with a torn
@@ -42302,7 +42192,7 @@ def test_r44_ar26_own_torn_registry_converges_in_two_passes(tmp_path: Path) -> N
     assert second["removed"] >= 1, second
 
 
-def test_r44_ar23_committed_sole_torn_reaps(tmp_path: Path) -> None:
+def test_committed_sole_torn_reaps(tmp_path: Path) -> None:
     """#88R44-[A]r23: a sole torn sidecar never vetoes itself.
 
     Codex R22-2: threading the authority verdict through the
@@ -42334,7 +42224,7 @@ def test_r44_ar23_committed_sole_torn_reaps(tmp_path: Path) -> None:
     assert second["removed"] == 0, "converged state stays quiet"
 
 
-def test_r44_ar23_committed_torn_arrival_reholds(tmp_path: Path) -> None:
+def test_committed_torn_arrival_reholds(tmp_path: Path) -> None:
     """#88R44-[A]r23: the committed torn route re-checks arrivals too.
 
     Codex R22-1/R22-2 composition: a probe arriving during debris
@@ -42392,7 +42282,7 @@ def test_r44_ar23_committed_torn_arrival_reholds(tmp_path: Path) -> None:
     assert any("otherwise unknown, sharing its probe prefix with" in text for text in texts), texts
 
 
-def test_r44_c8r8_reset_symlink_loop_refuses_with_exit(
+def test_reset_symlink_loop_refuses_with_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r8: a symlink-loop resolution fault refuses (no escape).
@@ -42433,7 +42323,7 @@ def test_r44_c8r8_reset_symlink_loop_refuses_with_exit(
     ), texts
 
 
-def test_r44_c9r9_reset_internal_resolve_fault_releases_gate(
+def test_reset_internal_resolve_fault_releases_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r9: an internal resolve fault must not strand the gate.
@@ -42475,7 +42365,7 @@ def test_r44_c9r9_reset_internal_resolve_fault_releases_gate(
     assert not state_file.exists(), "the retry completed"
 
 
-def test_r44_c10r10_reset_helper_initial_resolve_fault_refuses(
+def test_reset_helper_initial_resolve_fault_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[C]r10: the helper's initial resolve normalizes too.
@@ -42523,7 +42413,7 @@ def test_r44_c10r10_reset_helper_initial_resolve_fault_refuses(
     assert not state_file.exists(), "the retry completed"
 
 
-def test_r44_f3r8_preappend_gate_names_terminate_exit_for_valid_tail(
+def test_preappend_gate_names_terminate_exit_for_valid_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F3r8: the gate distinguishes torn from valid-unterminated tails.
@@ -42559,7 +42449,7 @@ def test_r44_f3r8_preappend_gate_names_terminate_exit_for_valid_tail(
     assert not any("torn tail" in text for text in texts), texts
 
 
-def test_r44_ar8_sweep_run_credit_guards_sidecar_only_collider(tmp_path: Path) -> None:
+def test_sweep_run_credit_guards_sidecar_only_collider(tmp_path: Path) -> None:
     """#88R44-[A]r8: run credit guards sidecar-only removal too.
 
     Codex R8: the sidecar loop's run-credit arm bypassed the
@@ -42605,7 +42495,7 @@ def test_r44_ar8_sweep_run_credit_guards_sidecar_only_collider(tmp_path: Path) -
 
 
 @needs_posix_quarantine
-def test_r44_ar3_owned_divergent_tmps_voice_checkpoint_cover(tmp_path: Path) -> None:
+def test_owned_divergent_tmps_voice_checkpoint_cover(tmp_path: Path) -> None:
     """#88R44-[A]r3: owned divergence under checkpoint cover voices its kind.
 
     Single producer (unambiguous: owned), checkpoint-covered receipt,
@@ -42676,7 +42566,7 @@ def test_r44_ar3_owned_divergent_tmps_voice_checkpoint_cover(tmp_path: Path) -> 
 
 
 @needs_posix_quarantine
-def test_r44_ar3_owned_divergent_tmps_voice_marker_cover(engaged: Path, tmp_path: Path) -> None:
+def test_owned_divergent_tmps_voice_marker_cover(engaged: Path, tmp_path: Path) -> None:
     """#88R44-[A]r3: owned divergence under marker cover keeps the marker voice.
 
     Single producer (owned), marker-covered receipt, two divergent
@@ -42694,7 +42584,7 @@ def test_r44_ar3_owned_divergent_tmps_voice_marker_cover(engaged: Path, tmp_path
         birth=birth,
         in_progress=_counts_block(5, fn="C_Digest"),
     )
-    _r44_g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
+    _g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
     probe = _plant_probe_orphan(
         engaged,
         parent_uuid=_UUID_A,
@@ -42739,7 +42629,7 @@ def test_r44_ar3_owned_divergent_tmps_voice_marker_cover(engaged: Path, tmp_path
     assert any("divergent rewrites under marker coverage" in text for text in texts), texts
 
 
-def test_r44_ar3_owned_replayed_rewrite_voices_checkpoint_cover(tmp_path: Path) -> None:
+def test_owned_replayed_rewrite_voices_checkpoint_cover(tmp_path: Path) -> None:
     """#88R44-[A]r3: an adopted rewrite under checkpoint cover voices its kind.
 
     Single producer (owned), checkpoint-covered receipt, one winning
@@ -42798,7 +42688,7 @@ def test_r44_ar3_owned_replayed_rewrite_voices_checkpoint_cover(tmp_path: Path) 
 # --------------------------------------------------------------------------
 
 
-def test_r44_f5ar2_dedup_changed_sidecar_retained(engaged: Path, tmp_path: Path) -> None:
+def test_dedup_changed_sidecar_retained(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5ar2: a deduplicated re-ingest with changed evidence retains it.
 
     Same receipt replayed with different rows: the parent keeps its
@@ -42851,7 +42741,7 @@ def test_r44_f5ar2_dedup_changed_sidecar_retained(engaged: Path, tmp_path: Path)
     assert any("deduplicated" in text and "retained" in text for text in texts), texts
 
 
-def test_r44_f5ar2_dedup_identical_sidecar_consumes(
+def test_dedup_identical_sidecar_consumes(
     engaged: Path, tmp_path: Path, recwarn: pytest.WarningsRecorder
 ) -> None:
     """#88R44-F5ar2 control: a byte-identical re-ingest still consumes (no over-hold)."""
@@ -42882,7 +42772,7 @@ def test_r44_f5ar2_dedup_identical_sidecar_consumes(
     assert not any("deduplicated" in str(found.message) for found in recwarn.list)
 
 
-def test_r44_f5ar2_receiptless_dedup_skips_admission(engaged: Path, tmp_path: Path) -> None:
+def test_receiptless_dedup_skips_admission(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5ar2: a deduplicated receipt-less re-ingest admits no proof."""
     import hashlib
 
@@ -42914,7 +42804,7 @@ def test_r44_f5ar2_receiptless_dedup_skips_admission(engaged: Path, tmp_path: Pa
     )
 
 
-def test_r44_f5ar2_dedup_without_admission_retains(engaged: Path, tmp_path: Path) -> None:
+def test_dedup_without_admission_retains(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5ar2: dedup cleanup needs an admission to reverify against.
 
     Legacy coverage carries no digest, so the first ingest admits
@@ -42961,7 +42851,7 @@ def test_r44_f5ar2_dedup_without_admission_retains(engaged: Path, tmp_path: Path
 # --------------------------------------------------------------------------
 
 
-def test_r44_f6r2_vetoed_usable_baseline_retains_listed_torn_tmp(tmp_path: Path) -> None:
+def test_vetoed_usable_baseline_retains_listed_torn_tmp(tmp_path: Path) -> None:
     """#88R44-F6r2: a vetoed usable baseline retains its listed torn tmp.
 
     The F6e pin's vacuous baseline cannot anchor replay, so it holds
@@ -43001,7 +42891,7 @@ def test_r44_f6r2_vetoed_usable_baseline_retains_listed_torn_tmp(tmp_path: Path)
     assert baseline in held
 
 
-def test_r44_f6r2_unvetoed_usable_baseline_prunes_listed_torn_tmp(tmp_path: Path) -> None:
+def test_unvetoed_usable_baseline_prunes_listed_torn_tmp(tmp_path: Path) -> None:
     """#88R44-F6r2 control: without a veto the listed torn tmp prunes (converges)."""
     import hashlib
     import warnings
@@ -43032,7 +42922,7 @@ def test_r44_f6r2_unvetoed_usable_baseline_prunes_listed_torn_tmp(tmp_path: Path
     assert held == []
 
 
-def test_r44_f6r2_attestation_empty_contradicts_full(tmp_path: Path) -> None:
+def test_attestation_empty_contradicts_full(tmp_path: Path) -> None:
     """#88R44-F6r2: a same-key empty emission contradicts a proved one.
 
     Equal-content publications log one line each; when one emission
@@ -43117,7 +43007,7 @@ def _f6r2_omitted_reason(
     )
 
 
-def test_r44_f6r2_omitted_report_unbound_marker_holds(tmp_path: Path) -> None:
+def test_omitted_report_unbound_marker_holds(tmp_path: Path) -> None:
     """#88R44-F6r2: an omitted report holds staged-but-unbound markers.
 
     Staged adoption can release a consumed marker, so a marker the
@@ -43137,7 +43027,7 @@ def test_r44_f6r2_omitted_report_unbound_marker_holds(tmp_path: Path) -> None:
     assert "cannot tie staged marker" in reason, reason
 
 
-def test_r44_f6r3_omitted_report_legacy_filename_marker_holds(tmp_path: Path) -> None:
+def test_omitted_report_legacy_filename_marker_holds(tmp_path: Path) -> None:
     """#88R44-F6r3: a filename-linked legacy marker holds like a body-linked one.
 
     Staged adoption links a consumed marker by full-uuid filename
@@ -43157,7 +43047,7 @@ def test_r44_f6r3_omitted_report_legacy_filename_marker_holds(tmp_path: Path) ->
     assert "cannot tie staged marker" in reason, reason
 
 
-def test_r44_f6r3_omitted_report_foreign_marker_releases(tmp_path: Path) -> None:
+def test_omitted_report_foreign_marker_releases(tmp_path: Path) -> None:
     """#88R44-F6r3 control: a foreign marker defers to adoption's silent retain."""
     import hashlib
     import warnings
@@ -43175,7 +43065,7 @@ def test_r44_f6r3_omitted_report_foreign_marker_releases(tmp_path: Path) -> None
         ), "foreign markers are not the check's to hold"
 
 
-def test_r44_f6r2_omitted_report_unbound_rewrite_holds(tmp_path: Path) -> None:
+def test_omitted_report_unbound_rewrite_holds(tmp_path: Path) -> None:
     """#88R44-F6r2: an omitted report holds staged-but-unbound rewrites."""
     import hashlib
 
@@ -43189,7 +43079,7 @@ def test_r44_f6r2_omitted_report_unbound_rewrite_holds(tmp_path: Path) -> None:
     assert "cannot tie staged rewrite" in reason, reason
 
 
-def test_r44_f6r2_omitted_report_vacuous_and_bound_release(tmp_path: Path) -> None:
+def test_omitted_report_vacuous_and_bound_release(tmp_path: Path) -> None:
     """#88R44-F6r2 control: vacuous and bound markers/rewrites release.
 
     A content-free rewrite proves nothing to bind, and an
@@ -43225,7 +43115,7 @@ def test_r44_f6r2_omitted_report_vacuous_and_bound_release(tmp_path: Path) -> No
 # --------------------------------------------------------------------------
 
 
-def test_r44_f7r2_version_hold_strips_spawn_with_orphan(tmp_path: Path) -> None:
+def test_version_hold_strips_spawn_with_orphan(tmp_path: Path) -> None:
     """#88R44-F7r2: a version-held slot's launch record retains with it.
 
     The spawn rides the orphan's slot into the consume set before the
@@ -43236,7 +43126,7 @@ def test_r44_f7r2_version_hold_strips_spawn_with_orphan(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, _side = _r44_g8a_plant(base, scalar=1, claim=False)
+    root, prior, orphan, _side = _g8a_plant(base, scalar=1, claim=False)
     raw = json.loads(orphan.read_text(encoding="utf-8"))
     del raw["probes_lost"]
     orphan.write_text(json.dumps(raw), encoding="utf-8")
@@ -43268,7 +43158,7 @@ def test_r44_f7r2_version_hold_strips_spawn_with_orphan(tmp_path: Path) -> None:
     ), texts
 
 
-def test_r44_f7r2_version_hold_strips_all_bound_tmps(tmp_path: Path) -> None:
+def test_version_hold_strips_all_bound_tmps(tmp_path: Path) -> None:
     """#88R44-F7r2: a version hold strips every bound tmp, not just the winner.
 
     Replay binds all gated tmps but the strip tracks only the replay
@@ -43280,7 +43170,7 @@ def test_r44_f7r2_version_hold_strips_all_bound_tmps(tmp_path: Path) -> None:
     import warnings
 
     base = tmp_path
-    root, prior, orphan, _side = _r44_g8a_plant(base, scalar=1, claim=False)
+    root, prior, orphan, _side = _g8a_plant(base, scalar=1, claim=False)
     raw = json.loads(orphan.read_text(encoding="utf-8"))
     del raw["probes_lost"]
     orphan.write_text(json.dumps(raw), encoding="utf-8")
@@ -43303,7 +43193,7 @@ def test_r44_f7r2_version_hold_strips_all_bound_tmps(tmp_path: Path) -> None:
     assert str(tmp2) not in staged, "the winner stages none either"
 
 
-def test_r44_f7r2_first_sight_hold_flows_nested_keys(tmp_path: Path) -> None:
+def test_first_sight_hold_flows_nested_keys(tmp_path: Path) -> None:
     """#88R44-F7r2: the first-sight volume hold carries nested keys through.
 
     Same absorb-lag shape as the LB-3 hold, but the orphan nests an
@@ -43357,7 +43247,7 @@ def test_r44_f7r2_first_sight_hold_flows_nested_keys(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def test_r44_f8r2_null_ledger_holds_across_retry(engaged: Path, tmp_path: Path) -> None:
+def test_null_ledger_holds_across_retry(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F8r2: an explicit null ledger poisons every uncorrected retry.
 
     Null is a malformed field, not an absent one: the loader must hand
@@ -43380,7 +43270,7 @@ def test_r44_f8r2_null_ledger_holds_across_retry(engaged: Path, tmp_path: Path) 
         lost_keys=[intended, rival],
     )
     _require_dead_producer(planted)
-    marker_ok = _r44_g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
+    marker_ok = _g10_vacuous_marker(engaged, seq=0, pid=pid, birth=birth)
     marker_bad = _r42_7_late_marker(engaged, seq=1, rv=9, pid=pid, birth=birth)
     staging_path = engaged / durability.BARRIER_STAGING_FILENAME
     staging_path.write_text(
@@ -43419,7 +43309,7 @@ def test_r44_f8r2_null_ledger_holds_across_retry(engaged: Path, tmp_path: Path) 
     assert any("heal ledger poisoned" in text for text in texts2), texts2
 
 
-def test_r44_f8r2_restored_spend_disputes_same_pool_claimant(tmp_path: Path) -> None:
+def test_restored_spend_disputes_same_pool_claimant(tmp_path: Path) -> None:
     """#88R44-F8r2: a repaired ledger's spend gates a same-pool rival.
 
     Repair arc at the loader: a corrupt field poisons, the operator
@@ -43498,7 +43388,7 @@ def test_r44_f8r2_restored_spend_disputes_same_pool_claimant(tmp_path: Path) -> 
 # --------------------------------------------------------------------------
 
 
-def test_r44_f6r3_attestation_alone_never_releases(engaged: Path, tmp_path: Path) -> None:
+def test_attestation_alone_never_releases(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F6r3: one attestation line proves no emission (withhold).
 
     A covered version with exact attested bytes and a claiming winner
@@ -43581,7 +43471,7 @@ def test_r44_f6r3_attestation_alone_never_releases(engaged: Path, tmp_path: Path
 # --------------------------------------------------------------------------
 
 
-def test_r44_f7r3_first_sight_hold_withdraws_replay_binding(engaged: Path, tmp_path: Path) -> None:
+def test_first_sight_hold_withdraws_replay_binding(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F7r3: an LB-3 hold stages no cleanup authority for its tmps.
 
     Committed first-sight with volumes outside the session: the
@@ -43614,7 +43504,7 @@ def test_r44_f7r3_first_sight_hold_withdraws_replay_binding(engaged: Path, tmp_p
     tmp = _plant_probe_tmp(
         orphan, _probe_tmp_payload("c" * 32, 0, [["m", "C_Login", 0, 2]]), pid=101
     )
-    _r44_g10_vacuous_marker(engaged, seq=9, pid=pid, birth=birth)
+    _g10_vacuous_marker(engaged, seq=9, pid=pid, birth=birth)
     prior = _r42_7_prior(
         tmp_path,
         pid,
@@ -43645,7 +43535,7 @@ def test_r44_f7r3_first_sight_hold_withdraws_replay_binding(engaged: Path, tmp_p
 # --------------------------------------------------------------------------
 
 
-def test_r44_f5ar3_receiptless_dedup_changed_retains(engaged: Path, tmp_path: Path) -> None:
+def test_receiptless_dedup_changed_retains(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5ar3: receipt-less dedup with changed evidence retains it.
 
     Same source replayed with seven calls where one was admitted:
@@ -43694,9 +43584,7 @@ def test_r44_f5ar3_receiptless_dedup_changed_retains(engaged: Path, tmp_path: Pa
     assert any("deduplicated" in text and "retained" in text for text in texts), texts
 
 
-def test_r44_f5r4_dedup_match_retains_baseline_beside_rewrite_stamped(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_dedup_match_retains_baseline_beside_rewrite_stamped(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5r4: stamped variant of the baseline-anchor hold (reverses F5ar3).
 
     Same shape as the receipt-less anchor test but through the
@@ -43739,9 +43627,7 @@ def test_r44_f5r4_dedup_match_retains_baseline_beside_rewrite_stamped(
     assert any("replay anchor" in text for text in texts), texts
 
 
-def test_r44_f5r4_dedup_match_retains_baseline_beside_rewrite(
-    engaged: Path, tmp_path: Path
-) -> None:
+def test_dedup_match_retains_baseline_beside_rewrite(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5r4: a dedup-match baseline stays as its rewrite's replay anchor.
 
     Reverses the F5ar3 baseline-only deletion: consuming the
@@ -43785,7 +43671,7 @@ def test_r44_f5r4_dedup_match_retains_baseline_beside_rewrite(
     assert any("replay anchor" in text for text in texts), texts
 
 
-def test_r44_f5r4_retire_rechecks_admitted_digest(
+def test_retire_rechecks_admitted_digest(
     engaged: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-F5r4: retirement re-checks bytes, not just the receipt.
@@ -43847,7 +43733,7 @@ def test_r44_f5r4_retire_rechecks_admitted_digest(
     assert any("does not match its admitted version" in text for text in texts), texts
 
 
-def test_r44_f5r4_fallback_honors_dedup_rejection(engaged: Path, tmp_path: Path) -> None:
+def test_fallback_honors_dedup_rejection(engaged: Path, tmp_path: Path) -> None:
     """#88R44-F5r4: the torn-coverage fallback honors a dedup rejection.
 
     Seven-call sidecar under an already-admitted receipt with torn
@@ -43898,7 +43784,7 @@ def test_r44_f5r4_fallback_honors_dedup_rejection(engaged: Path, tmp_path: Path)
     assert any("deduplicated without a matching admission" in text for text in texts), texts
 
 
-def test_r44_ar29_healthy_sole_probe_preserves_binding(tmp_path: Path) -> None:
+def test_healthy_sole_probe_preserves_binding(tmp_path: Path) -> None:
     """#88R44-[A]r29: a healthy sole family keeps its last usable binding.
 
     Codex R28-3 (re-filed from R27-3): removing the last usable
@@ -43961,7 +43847,7 @@ def test_r44_ar29_healthy_sole_probe_preserves_binding(tmp_path: Path) -> None:
     assert not any("cannot prove non-collision" in text for text in texts3), texts3
 
 
-def test_r44_ar29_healthy_sole_probe_run_credit_preserves_binding(tmp_path: Path) -> None:
+def test_healthy_sole_probe_run_credit_preserves_binding(tmp_path: Path) -> None:
     """#88R44-[A]r29: run credit keeps the last usable binding too.
 
     Codex R28-3 on the collected-run route: the sole-binding
@@ -44000,7 +43886,7 @@ def test_r44_ar29_healthy_sole_probe_run_credit_preserves_binding(tmp_path: Path
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 @pytest.mark.timeout(30)
-def test_r44_ar29_prune_empty_inventory_fifo_baseline_returns(tmp_path: Path) -> None:
+def test_prune_empty_inventory_fifo_baseline_returns(tmp_path: Path) -> None:
     """#88R44-[A]r29: empty inventory never reads the baseline.
 
     Codex R28-2: baseline usability resolved eagerly, so a FIFO
@@ -44024,7 +43910,7 @@ def test_r44_ar29_prune_empty_inventory_fifo_baseline_returns(tmp_path: Path) ->
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 @pytest.mark.timeout(30)
-def test_r44_ar29_prune_fifo_baseline_reads_unusable_without_hang(tmp_path: Path) -> None:
+def test_prune_fifo_baseline_reads_unusable_without_hang(tmp_path: Path) -> None:
     """#88R44-[A]r29: the usability read never blocks on a fifo.
 
     Codex R28-2: a complete tmp forces the usability question;
@@ -44051,7 +43937,7 @@ def test_r44_ar29_prune_fifo_baseline_reads_unusable_without_hang(tmp_path: Path
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar29_prune_arrival_during_forensics_hashing_holds(tmp_path: Path) -> None:
+def test_prune_arrival_during_forensics_hashing_holds(tmp_path: Path) -> None:
     """#88R44-[A]r29: the bracket encloses the forensics digest.
 
     Codex R28-1: the directory bracket closed before the
@@ -44121,7 +44007,7 @@ def test_r44_ar29_prune_arrival_during_forensics_hashing_holds(tmp_path: Path) -
     assert any("unadjudicated tmp(s)" in text for text in texts), texts
 
 
-def test_r44_ar30_usability_parses_single_generation(tmp_path: Path) -> None:
+def test_usability_parses_single_generation(tmp_path: Path) -> None:
     """#88R44-[A]r30: usability never re-reads the baseline.
 
     Codex R29-1: probe-shaped baselines re-read through the
@@ -44157,7 +44043,7 @@ def test_r44_ar30_usability_parses_single_generation(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 @pytest.mark.timeout(30)
-def test_r44_ar30_usability_fifo_swap_after_first_read_returns(tmp_path: Path) -> None:
+def test_usability_fifo_swap_after_first_read_returns(tmp_path: Path) -> None:
     """#88R44-[A]r30: a post-read FIFO swap cannot hang usability.
 
     Codex R29-1's exact repro: a valid probe baseline replaced
@@ -44196,7 +44082,7 @@ def test_r44_ar30_usability_fifo_swap_after_first_read_returns(tmp_path: Path) -
     assert swapped, "the swap landed after the first read (premise)"
 
 
-def test_r44_ar30_uncounted_target_with_counted_sharer_holds(tmp_path: Path) -> None:
+def test_uncounted_target_with_counted_sharer_holds(tmp_path: Path) -> None:
     """#88R44-[A]r30: a census-missed target holds against its sharer.
 
     Codex R29-2: U's registry parked during the census, then
@@ -44262,7 +44148,7 @@ def test_r44_ar30_uncounted_target_with_counted_sharer_holds(tmp_path: Path) -> 
     assert any("shares its probe prefix with a listed sibling" in text for text in texts), texts
 
 
-def test_r44_ar30_own_torn_probe_waits_for_member_archival(tmp_path: Path) -> None:
+def test_own_torn_probe_waits_for_member_archival(tmp_path: Path) -> None:
     """#88R44-[A]r30: the own-torn hold waits for member archival.
 
     Claude Q3 finding 4: the r27 hold test archives the torn
@@ -44331,7 +44217,7 @@ def test_r44_ar30_own_torn_probe_waits_for_member_archival(tmp_path: Path) -> No
     assert swept["removed"] == 0, swept
 
 
-def test_r44_ar31_healed_member_collects_in_place(tmp_path: Path) -> None:
+def test_healed_member_collects_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r31: a healed member collects in place, never archives.
 
     Codex R30-1: the census saw a torn sidecar, but it healed
@@ -44394,7 +44280,7 @@ def test_r44_ar31_healed_member_collects_in_place(tmp_path: Path) -> None:
     assert swept["removed"] == 0, "nothing left to remove"
 
 
-def test_r44_ar31_sole_hold_names_every_floating_probe(tmp_path: Path) -> None:
+def test_sole_hold_names_every_floating_probe(tmp_path: Path) -> None:
     """#88R44-[A]r31: the sole hold names all its probes.
 
     Codex R30-2: with two floating probes, the singular archival
@@ -44448,7 +44334,7 @@ def test_r44_ar31_sole_hold_names_every_floating_probe(tmp_path: Path) -> None:
     assert any(probe_b.name in text for text in texts), texts
 
 
-def test_r44_ar32_sole_hold_names_attributed_dependents(tmp_path: Path) -> None:
+def test_sole_hold_names_attributed_dependents(tmp_path: Path) -> None:
     """#88R44-[A]r32: the archival exit names attributed dependents too.
 
     Codex R31-1: a sole family with a legacy probe (9) plus a
@@ -44520,7 +44406,7 @@ def test_r44_ar32_sole_hold_names_attributed_dependents(tmp_path: Path) -> None:
     assert totals == [16], f"own 2 + legacy 9 + attributed 5: {totals}"
 
 
-def test_r44_ar33_sole_hold_names_probe_rewrites(tmp_path: Path) -> None:
+def test_sole_hold_names_probe_rewrites(tmp_path: Path) -> None:
     """#88R44-[A]r33: the archival exit names probe rewrites too.
 
     Codex R32-1: an attributed probe (5 in-flight) with a present
@@ -44579,7 +44465,7 @@ def test_r44_ar33_sole_hold_names_probe_rewrites(tmp_path: Path) -> None:
     assert any(rewrite.name in text for text in texts), texts
 
 
-def test_r44_ar33_sole_hold_unverifiable_rewrites_keep_in_place(tmp_path: Path) -> None:
+def test_sole_hold_unverifiable_rewrites_keep_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r33: an unverifiable rewrite inventory keeps the family.
 
     Codex R32-1's fail-closed half: when a rewrite listing faults,
@@ -44629,7 +44515,7 @@ def test_r44_ar33_sole_hold_unverifiable_rewrites_keep_in_place(tmp_path: Path) 
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar34_sole_hold_brackets_rewrite_enumeration(tmp_path: Path) -> None:
+def test_sole_hold_brackets_rewrite_enumeration(tmp_path: Path) -> None:
     """#88R44-[A]r34: a mid-enumeration rewrite keeps the family in place.
 
     Codex R33-1: the first probe's tmp listing returned empty,
@@ -44704,7 +44590,7 @@ def test_r44_ar34_sole_hold_brackets_rewrite_enumeration(tmp_path: Path) -> None
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar34_sole_hold_names_quarantine_companions(tmp_path: Path) -> None:
+def test_sole_hold_names_quarantine_companions(tmp_path: Path) -> None:
     """#88R44-[A]r34: the archival exit names quarantine companions.
 
     Codex R33-2: an interrupted quarantine left a surviving
@@ -44756,7 +44642,7 @@ def test_r44_ar34_sole_hold_names_quarantine_companions(tmp_path: Path) -> None:
     assert any(companion.name in text for text in texts), texts
 
 
-def test_r44_ar34_sole_hold_quarantine_fault_keeps_in_place(tmp_path: Path) -> None:
+def test_sole_hold_quarantine_fault_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r34: a quarantine-listing fault keeps the family in place.
 
     Codex R33-2's fail-closed half: the quarantine glob shares the
@@ -44805,7 +44691,7 @@ def test_r44_ar34_sole_hold_quarantine_fault_keeps_in_place(tmp_path: Path) -> N
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar35_sole_hold_reverifies_stale_classifications(tmp_path: Path) -> None:
+def test_sole_hold_reverifies_stale_classifications(tmp_path: Path) -> None:
     """#88R44-[A]r35: a same-name probe flip keeps the family in place.
 
     Codex R34-1: the scan saw a torn probe, which was then
@@ -44884,7 +44770,7 @@ def test_r44_ar35_sole_hold_reverifies_stale_classifications(tmp_path: Path) -> 
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar36_membership_stable_flip_keeps_archival(tmp_path: Path) -> None:
+def test_membership_stable_flip_keeps_archival(tmp_path: Path) -> None:
     """#88R44-[A]r36: a membership-stable flip still offers archival.
 
     Codex R35-1's fix compares classifications, not generations: a
@@ -44950,7 +44836,7 @@ def test_r44_ar36_membership_stable_flip_keeps_archival(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar36_debris_symlink_does_not_suppress_archival(tmp_path: Path) -> None:
+def test_debris_symlink_does_not_suppress_archival(tmp_path: Path) -> None:
     """#88R44-[A]r36: dangling debris never suppresses archival.
 
     Codex R35-2's resolution: the r35 generation loop treated a
@@ -44992,7 +44878,7 @@ def test_r44_ar36_debris_symlink_does_not_suppress_archival(tmp_path: Path) -> N
     assert any(floater.name in text for text in texts), texts
 
 
-def test_r44_ar38_archival_inventory_is_family_scoped(tmp_path: Path) -> None:
+def test_archival_inventory_is_family_scoped(tmp_path: Path) -> None:
     """#88R44-[A]r38: the archival inventory covers only the named family.
 
     Codex R37-1: the procedure said to inventory probe, marker,
@@ -45065,7 +44951,7 @@ def test_r44_ar38_archival_inventory_is_family_scoped(tmp_path: Path) -> None:
     assert not any(probe_u.name in text for text in other_voices), other_voices
 
 
-def test_r44_ar37_archival_names_are_diagnostic_only(tmp_path: Path) -> None:
+def test_archival_names_are_diagnostic_only(tmp_path: Path) -> None:
     """#88R44-[A]r37: archival names are diagnostic, action needs quiescence.
 
     Codex R36-1: a probe flipping between the rescan's completed
@@ -45124,7 +45010,7 @@ def test_r44_ar37_archival_names_are_diagnostic_only(tmp_path: Path) -> None:
     assert any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar39_own_torn_exit_names_rewrite_companions(tmp_path: Path) -> None:
+def test_own_torn_exit_names_rewrite_companions(tmp_path: Path) -> None:
     """#88R44-[A]r39: the own-torn exit names rewrite companions.
 
     Claude Q3 finding 1 (verified by running): the own-torn
@@ -45205,7 +45091,7 @@ def test_r44_ar39_own_torn_exit_names_rewrite_companions(tmp_path: Path) -> None
     assert swept["removed"] == 0, "nothing left to remove"
 
 
-def test_r44_ar39_own_torn_member_fault_keeps_in_place(tmp_path: Path) -> None:
+def test_own_torn_member_fault_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r39: a member-inventory fault keeps the family in place.
 
     The own-torn companion inventory fails closed like the sole
@@ -45268,7 +45154,7 @@ def test_r44_ar39_own_torn_member_fault_keeps_in_place(tmp_path: Path) -> None:
     assert not any("archive the listed" in text for text in texts), texts
 
 
-def test_r44_ar39_run_credit_hold_converges_via_barrier(tmp_path: Path) -> None:
+def test_run_credit_hold_converges_via_barrier(tmp_path: Path) -> None:
     """#88R44-[A]r39: the production route converges through the barrier.
 
     Claude Q3 finding 2, closed with proof: the run-credit test
@@ -45316,7 +45202,7 @@ def test_r44_ar39_run_credit_hold_converges_via_barrier(tmp_path: Path) -> None:
     assert swept["removed"] == 0, "the following sweep converges"
 
 
-def test_r44_ar39_uncapped_names_beyond_three(tmp_path: Path) -> None:
+def test_uncapped_names_beyond_three(tmp_path: Path) -> None:
     """#88R44-[A]r39: archival lists name every dependent, uncapped.
 
     Claude Q3 finding 5: the r31/r32 tests name at most two
@@ -45360,7 +45246,7 @@ def test_r44_ar39_uncapped_names_beyond_three(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 @pytest.mark.timeout(30)
-def test_r44_ar40_member_reread_never_blocks_on_fifo(tmp_path: Path) -> None:
+def test_member_reread_never_blocks_on_fifo(tmp_path: Path) -> None:
     """#88R44-[A]r40: the member re-read never blocks on a fifo.
 
     Codex R39-2: a torn sidecar replaced by a writerless FIFO after
@@ -45424,7 +45310,7 @@ def test_r44_ar40_member_reread_never_blocks_on_fifo(tmp_path: Path) -> None:
     assert not any("archive the listed" in text for text in texts), texts
 
 
-def test_r44_ar40_schema_invalid_registry_archives(tmp_path: Path) -> None:
+def test_schema_invalid_registry_archives(tmp_path: Path) -> None:
     """#88R44-[A]r40: a schema-invalid registry archives, never reruns.
 
     Codex R39-3: a `{}` registry (census-torn by schema rules) was
@@ -45488,7 +45374,7 @@ def test_r44_ar40_schema_invalid_registry_archives(tmp_path: Path) -> None:
     assert swept["removed"] == 0, "nothing left to remove"
 
 
-def test_r44_ar40_rescan_churn_preserves_listing_fault(tmp_path: Path) -> None:
+def test_rescan_churn_preserves_listing_fault(tmp_path: Path) -> None:
     """#88R44-[A]r40: a raced rescan never clears a listing fault.
 
     Codex R39-4: a companion-listing fault followed by a raced
@@ -45564,7 +45450,7 @@ def test_r44_ar40_rescan_churn_preserves_listing_fault(tmp_path: Path) -> None:
     assert not any("rerun to re-list" in text for text in texts), texts
 
 
-def test_r44_ar40_journal_glob_fault_keeps_in_place(tmp_path: Path) -> None:
+def test_journal_glob_fault_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r40: a journal-listing fault keeps the family in place.
 
     Codex R39-5 (fault-aware enumeration): the family journal glob
@@ -45613,7 +45499,7 @@ def test_r44_ar40_journal_glob_fault_keeps_in_place(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar40_body_linked_sidecar_is_named(tmp_path: Path) -> None:
+def test_body_linked_sidecar_is_named(tmp_path: Path) -> None:
     """#88R44-[A]r40: a body-linked sidecar joins the family preview.
 
     Codex R39-5: filename matching misses sidecars the census
@@ -45657,7 +45543,7 @@ def test_r44_ar40_body_linked_sidecar_is_named(tmp_path: Path) -> None:
     assert any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar40_orphan_journal_is_named(tmp_path: Path) -> None:
+def test_orphan_journal_is_named(tmp_path: Path) -> None:
     """#88R44-[A]r40: an orphan journal joins the family preview.
 
     Codex R39-5: journals derived from sidecars miss orphans whose
@@ -45697,7 +45583,7 @@ def test_r44_ar40_orphan_journal_is_named(tmp_path: Path) -> None:
     assert any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar42_absolute_outside_link_keeps_in_place(tmp_path: Path) -> None:
+def test_absolute_outside_link_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r42: an outside-resolving link never aborts sweep.
 
     Codex R41-1: a registry sidecar field pointing at an existing
@@ -45749,9 +45635,7 @@ def test_r44_ar42_absolute_outside_link_keeps_in_place(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar42_dotdot_link_keeps_in_place(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_dotdot_link_keeps_in_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """#88R44-[A]r42: a `..`-escaping link never joins the preview.
 
     Codex R41-1: a dotdot sidecar field resolved (lexically) to a
@@ -45807,7 +45691,7 @@ def test_r44_ar42_dotdot_link_keeps_in_place(
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar42_contradictory_registry_links_nothing(tmp_path: Path) -> None:
+def test_contradictory_registry_links_nothing(tmp_path: Path) -> None:
     """#88R44-[A]r42: a contradictory registry body links no journal.
 
     Codex R41-2: a mid-voice flip replacing the registry body with
@@ -45875,7 +45759,7 @@ def test_r44_ar42_contradictory_registry_links_nothing(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar42_relative_root_absolute_link_is_named(
+def test_relative_root_absolute_link_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """#88R44-[A]r42: mixed relative-root/absolute-link resolves safely.
@@ -45930,7 +45814,7 @@ def test_r44_ar42_relative_root_absolute_link_is_named(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar43_inward_symlink_parent_keeps_in_place(tmp_path: Path) -> None:
+def test_inward_symlink_parent_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r43: an inward-symlink enumeration parent faults loudly.
 
     Codex R42-1: an outside journal symlink pointing inward passed
@@ -45990,7 +45874,7 @@ def test_r44_ar43_inward_symlink_parent_keeps_in_place(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar43_symlink_loop_dependent_keeps_in_place(tmp_path: Path) -> None:
+def test_symlink_loop_dependent_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r43: an unresolvable dependent fails closed, never hangs.
 
     Codex R42-1: a self-looping journal symlink passed the
@@ -46033,7 +45917,7 @@ def test_r44_ar43_symlink_loop_dependent_keeps_in_place(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar43_foreign_sidecar_link_keeps_in_place(tmp_path: Path) -> None:
+def test_foreign_sidecar_link_keeps_in_place(tmp_path: Path) -> None:
     """#88R44-[A]r43: a foreign-producer link never joins the preview.
 
     Codex R42-2: a schema-valid registry pointing at another
@@ -46088,7 +45972,7 @@ def test_r44_ar43_foreign_sidecar_link_keeps_in_place(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar41_directory_member_archives_by_name(tmp_path: Path) -> None:
+def test_directory_member_archives_by_name(tmp_path: Path) -> None:
     """#88R44-[A]r41: a directory at a member path archives, never faults.
 
     Codex R40-1: a directory with a valid sidecar filename was
@@ -46154,7 +46038,7 @@ def test_r44_ar41_directory_member_archives_by_name(tmp_path: Path) -> None:
     assert swept["removed"] == 0, "nothing left to remove"
 
 
-def test_r44_ar41_raced_rescan_fault_stays_fault(tmp_path: Path) -> None:
+def test_raced_rescan_fault_stays_fault(tmp_path: Path) -> None:
     """#88R44-[A]r41: a faulted rescan listing fails as fault when raced.
 
     Codex R40-2: a rescan whose marker listing failed during a
@@ -46208,7 +46092,7 @@ def test_r44_ar41_raced_rescan_fault_stays_fault(tmp_path: Path) -> None:
     assert not any("rerun to re-list" in text for text in texts), texts
 
 
-def test_r44_ar41_registry_field_without_uuid_faults(tmp_path: Path) -> None:
+def test_registry_field_without_uuid_faults(tmp_path: Path) -> None:
     """#88R44-[A]r41: a claimless unattested field link faults loudly.
 
     Codex R40-3 first named the journal a registry field pointed at
@@ -46266,7 +46150,7 @@ def test_r44_ar41_registry_field_without_uuid_faults(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_slash_sidecar_field_faults(tmp_path: Path) -> None:
+def test_slash_sidecar_field_faults(tmp_path: Path) -> None:
     """#88R44-[A]r44: a `/` sidecar field faults, never aborts.
 
     Claude Q3 M2: the empty basename raised inside journal
@@ -46309,7 +46193,7 @@ def test_r44_ar44_slash_sidecar_field_faults(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_dot_sidecar_field_faults(tmp_path: Path) -> None:
+def test_dot_sidecar_field_faults(tmp_path: Path) -> None:
     """#88R44-[A]r44: a `.` sidecar field faults, never aborts.
 
     Claude Q3 M2, sibling of the `/` shape: a dot-only field
@@ -46350,7 +46234,7 @@ def test_r44_ar44_dot_sidecar_field_faults(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_null_field_link_faults(tmp_path: Path) -> None:
+def test_null_field_link_faults(tmp_path: Path) -> None:
     """#88R44-[A]r44: a null-byte sidecar field faults, never aborts.
 
     Claude Q3 M2: null bytes break `Path` construction itself,
@@ -46392,7 +46276,7 @@ def test_r44_ar44_null_field_link_faults(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_producer_files_skips_unusable_field(tmp_path: Path) -> None:
+def test_producer_files_skips_unusable_field(tmp_path: Path) -> None:
     """#88R44-[A]r44: producer files skip unusable fields, never raise.
 
     Claude Q3 M2: the same empty-basename shapes reached journal
@@ -46413,7 +46297,7 @@ def test_r44_ar44_producer_files_skips_unusable_field(tmp_path: Path) -> None:
     ]
 
 
-def test_r44_ar44_registry_linking_rival_journal_withholds(tmp_path: Path) -> None:
+def test_registry_linking_rival_journal_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r44: a registry linking a rival's journal withholds.
 
     Claude Q3 M1: a schema-valid registry whose sidecar field
@@ -46474,7 +46358,7 @@ def test_r44_ar44_registry_linking_rival_journal_withholds(tmp_path: Path) -> No
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar44_symlinked_parent_link_withholds(tmp_path: Path) -> None:
+def test_symlinked_parent_link_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r44: a link through a symlinked parent withholds.
 
     Claude Q3 L7: the r42 containment comment claims the
@@ -46529,7 +46413,7 @@ def test_r44_ar44_symlinked_parent_link_withholds(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_dotdot_sibling_prefix_link_withholds(tmp_path: Path) -> None:
+def test_dotdot_sibling_prefix_link_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r44: a dotdot sibling-prefix link withholds.
 
     Claude Q3 L7: the r42 containment comment claims the
@@ -46584,7 +46468,7 @@ def test_r44_ar44_dotdot_sibling_prefix_link_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar44_linked_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
+def test_linked_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r44: an owned-named journal symlinking to a rival withholds.
 
     Codex R43-2: a journal with this producer's filename
@@ -46645,7 +46529,7 @@ def test_r44_ar44_linked_journal_symlink_to_rival_withholds(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX link semantics")
-def test_r44_ar44_hardlinked_journal_withholds(tmp_path: Path) -> None:
+def test_hardlinked_journal_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r44: a multi-linked journal withholds.
 
     Codex R43-2: a hardlink to another producer's journal was
@@ -46702,7 +46586,7 @@ def test_r44_ar44_hardlinked_journal_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar44_alias_lists_target_companions(tmp_path: Path) -> None:
+def test_alias_lists_target_companions(tmp_path: Path) -> None:
     """#88R44-[A]r44: an in-family alias lists the target's companions.
 
     Codex R43-2: an alias within the family rendered the target
@@ -46757,7 +46641,7 @@ def test_r44_ar44_alias_lists_target_companions(tmp_path: Path) -> None:
     assert not any(alias.name in text for text in texts), texts
 
 
-def test_r44_ar44_claimless_attested_sidecar_offers(tmp_path: Path) -> None:
+def test_claimless_attested_sidecar_offers(tmp_path: Path) -> None:
     """#88R44-[A]r44: a claimless attested sidecar link offers archival.
 
     Codex R43-3: the r43 gate withheld every claimless name as
@@ -46806,7 +46690,7 @@ def test_r44_ar44_claimless_attested_sidecar_offers(tmp_path: Path) -> None:
     assert any(claimless.name in text for text in texts), texts
 
 
-def test_r44_ar44_parentless_tmp_beside_linked_sidecar_named(tmp_path: Path) -> None:
+def test_parentless_tmp_beside_linked_sidecar_named(tmp_path: Path) -> None:
     """#88R44-[A]r44: a parentless tmp beside a linked sidecar is named.
 
     Claude Q3 M3: the preview listed only the registry and the
@@ -46857,7 +46741,7 @@ def test_r44_ar44_parentless_tmp_beside_linked_sidecar_named(tmp_path: Path) -> 
     assert any(orphan_tmp.name in text for text in texts), texts
 
 
-def test_r44_ar44_other_run_tmp_listed_by_uuid_prefix(tmp_path: Path) -> None:
+def test_other_run_tmp_listed_by_uuid_prefix(tmp_path: Path) -> None:
     """#88R44-[A]r44: another run's parentless tmp lists by uuid prefix.
 
     Claude Q3 M3: parentless rewrites from other runs of the
@@ -46899,7 +46783,7 @@ def test_r44_ar44_other_run_tmp_listed_by_uuid_prefix(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar44_companion_symlink_outside_faults(tmp_path: Path) -> None:
+def test_companion_symlink_outside_faults(tmp_path: Path) -> None:
     """#88R44-[A]r44: an outside rewrite companion faults, never renders.
 
     Codex R43-1: companions enumerated beside a base were never
@@ -46946,7 +46830,7 @@ def test_r44_ar44_companion_symlink_outside_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar44_nested_parent_swap_reruns(tmp_path: Path) -> None:
+def test_nested_parent_swap_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r44: a mid-pass nested parent swap reruns, never verifies.
 
     Codex R43-1: a nested parent symlink swapped between the
@@ -47028,7 +46912,7 @@ def test_r44_ar44_nested_parent_swap_reruns(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar44_registry_unlinked_midpass_reruns(tmp_path: Path) -> None:
+def test_registry_unlinked_midpass_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r44: a registry unlinked mid-pass reruns, never verifies.
 
     Claude Q3 L6: the bracket watched only the root clock, so a
@@ -47095,7 +46979,7 @@ def test_r44_ar44_registry_unlinked_midpass_reruns(tmp_path: Path) -> None:
     assert any(f"registry {solo}.json" in text for text in reruns), texts
 
 
-def test_r44_ar44_healed_member_reruns_without_archive(tmp_path: Path) -> None:
+def test_healed_member_reruns_without_archive(tmp_path: Path) -> None:
     """#88R44-[A]r44: a member healed after the census reruns, never archives.
 
     Claude Q3 M4: no test re-read a member as healed, so a
@@ -47155,7 +47039,7 @@ def test_r44_ar44_healed_member_reruns_without_archive(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 @pytest.mark.timeout(30)
-def test_r44_ar44_fault_voice_names_unreadable_members(tmp_path: Path) -> None:
+def test_fault_voice_names_unreadable_members(tmp_path: Path) -> None:
     """#88R44-[A]r44: the own-torn fault exit names the unreadable members.
 
     Claude Q3 M5: the fault exit said only "keep the family in
@@ -47218,7 +47102,7 @@ def test_r44_ar44_fault_voice_names_unreadable_members(tmp_path: Path) -> None:
     assert any("fix the unreadable evidence and rerun" in text for text in fault_voices), texts
 
 
-def test_r44_ar45_unusable_field_retains_registry(tmp_path: Path) -> None:
+def test_unusable_field_retains_registry(tmp_path: Path) -> None:
     """#88R44-[A]r45: an unusable field retains the registry, never removes it.
 
     Codex R44-1 (regression introduced in r44): the crash guard read
@@ -47277,7 +47161,7 @@ def test_r44_ar45_unusable_field_retains_registry(tmp_path: Path) -> None:
     assert totals == [5], f"collection publishes the probe's 5 calls: {totals}"
 
 
-def test_r44_ar45_null_field_retains_registry(tmp_path: Path) -> None:
+def test_null_field_retains_registry(tmp_path: Path) -> None:
     """#88R44-[A]r45: a null-byte field retains the registry, never aborts.
 
     Codex R44-1: null bytes crashed `Path` construction on the parent
@@ -47319,7 +47203,7 @@ def test_r44_ar45_null_field_retains_registry(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_rewrite_companion_pointing_elsewhere_faults(tmp_path: Path) -> None:
+def test_rewrite_companion_pointing_elsewhere_faults(tmp_path: Path) -> None:
     """#88R44-[A]r45: a rewrite companion pointing elsewhere faults.
 
     Codex R44-2: companions verified containment only, so a probe
@@ -47369,7 +47253,7 @@ def test_r44_ar45_rewrite_companion_pointing_elsewhere_faults(tmp_path: Path) ->
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_direct_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
+def test_direct_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r45: an owned-named direct journal symlinking out withholds.
 
     Codex R44-2: ownership covered registry-field legs only, so an
@@ -47422,7 +47306,7 @@ def test_r44_ar45_direct_journal_symlink_to_rival_withholds(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_derived_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
+def test_derived_journal_symlink_to_rival_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r45: a derived journal symlinking out withholds.
 
     Codex R44-2, sibling of the direct shape: a journal derived
@@ -47473,7 +47357,7 @@ def test_r44_ar45_derived_journal_symlink_to_rival_withholds(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX link semantics")
-def test_r44_ar45_direct_journal_hardlink_withholds(tmp_path: Path) -> None:
+def test_direct_journal_hardlink_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r45: a multi-linked direct journal withholds.
 
     Codex R44-2: the link-count check covered registry-field legs
@@ -47521,7 +47405,7 @@ def test_r44_ar45_direct_journal_hardlink_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_linked_dependent_withholds(tmp_path: Path) -> None:
+def test_linked_dependent_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r45: a symlinked dependent withholds.
 
     Codex R44-2: dependents verified containment only, so a probe
@@ -47578,7 +47462,7 @@ def test_r44_ar45_linked_dependent_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_owned_alias_sidecar_offers(tmp_path: Path) -> None:
+def test_owned_alias_sidecar_offers(tmp_path: Path) -> None:
     """#88R44-[A]r45: an owned-named alias sidecar still offers archival.
 
     Codex R44-2 no-regression pin: the uniform leg verification
@@ -47635,7 +47519,7 @@ def test_r44_ar45_owned_alias_sidecar_offers(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_pre_bracket_link_swap_reruns(tmp_path: Path) -> None:
+def test_pre_bracket_link_swap_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r45: a link swap between adoption and bracket reruns.
 
     Codex R44-2: a checked registry-linked journal replaced by an
@@ -47711,7 +47595,7 @@ def test_r44_ar45_pre_bracket_link_swap_reruns(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar45_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
+def test_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r45: a rewrite arriving after the prefix listing reruns.
 
     Codex R44-3: a parentless rewrite arriving between the
@@ -47774,7 +47658,7 @@ def test_r44_ar45_prefix_listing_staleness_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar45_rewrite_beside_resolved_target_reruns(tmp_path: Path) -> None:
+def test_rewrite_beside_resolved_target_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r45: a rewrite arriving beside a link target reruns.
 
     Codex R44-3: the bracket sampled lexical parents only, so a
@@ -47855,7 +47739,7 @@ def test_r44_ar45_rewrite_beside_resolved_target_reruns(tmp_path: Path) -> None:
     assert any(f"registry {solo}.json" in text for text in reruns), texts
 
 
-def test_r44_ar46_directory_dependent_withholds(tmp_path: Path) -> None:
+def test_directory_dependent_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r46: a directory at a dependent path withholds.
 
     Codex R45-3: both dependent checks rejected symlinks and
@@ -47903,7 +47787,7 @@ def test_r44_ar46_directory_dependent_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_persistent_sample_fault_keeps_fault_exit(tmp_path: Path) -> None:
+def test_persistent_sample_fault_keeps_fault_exit(tmp_path: Path) -> None:
     """#88R44-[A]r46: a persistent sample fault keeps the fault exit.
 
     Codex R45-4: a failed bracket sample made the bracket unclean
@@ -47981,7 +47865,7 @@ def test_r44_ar46_persistent_sample_fault_keeps_fault_exit(tmp_path: Path) -> No
     assert not any("rerun to re-list" in text for text in texts), texts
 
 
-def test_r44_ar46_own_torn_sample_fault_keeps_fault_exit(tmp_path: Path) -> None:
+def test_own_torn_sample_fault_keeps_fault_exit(tmp_path: Path) -> None:
     """#88R44-[A]r46: an own-torn sample fault keeps the fault exit.
 
     Codex R45-4, own-torn mirror: the member bracket used the same
@@ -48049,7 +47933,7 @@ def test_r44_ar46_own_torn_sample_fault_keeps_fault_exit(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_prefix_rewrite_symlink_to_rival_withholds(tmp_path: Path) -> None:
+def test_prefix_rewrite_symlink_to_rival_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r46: a prefix rewrite symlinking out withholds.
 
     Codex R45-1: uuid-prefix rewrite discovery admitted hits by
@@ -48103,7 +47987,7 @@ def test_r44_ar46_prefix_rewrite_symlink_to_rival_withholds(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX link semantics")
-def test_r44_ar46_prefix_rewrite_hardlink_withholds(tmp_path: Path) -> None:
+def test_prefix_rewrite_hardlink_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r46: a multi-linked prefix rewrite withholds.
 
     Codex R45-1, hardlink sibling: a parentless rewrite hardlink
@@ -48152,7 +48036,7 @@ def test_r44_ar46_prefix_rewrite_hardlink_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_subdir_link_swap_reruns(tmp_path: Path) -> None:
+def test_subdir_link_swap_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: a subdir link swap between adoption and bracket reruns.
 
     A checked registry-linked journal in a subdirectory retargeted
@@ -48231,7 +48115,7 @@ def test_r44_ar46_subdir_link_swap_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_attestation_transfer_withholds(tmp_path: Path) -> None:
+def test_attestation_transfer_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r46: a transferred census attestation withholds.
 
     Codex R45-2: a claimless sidecar alias attested its target at
@@ -48299,7 +48183,7 @@ def test_r44_ar46_attestation_transfer_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
+def test_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: an adopted leg turned dangling reruns.
 
     A leg whose target vanishes between adoption and
@@ -48362,7 +48246,7 @@ def test_r44_ar46_adopted_leg_dangling_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX link semantics")
-def test_r44_ar46_adopted_leg_multilinked_reruns(tmp_path: Path) -> None:
+def test_adopted_leg_multilinked_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: an adopted leg gaining a link reruns.
 
     A link count appearing mid-pass re-observes through the
@@ -48425,7 +48309,7 @@ def test_r44_ar46_adopted_leg_multilinked_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_direct_alias_intermediate_swap_reruns(tmp_path: Path) -> None:
+def test_direct_alias_intermediate_swap_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: a direct alias retargeted via a subdir link reruns.
 
     Codex R45-2: a checked direct journal alias retargeted through
@@ -48506,7 +48390,7 @@ def test_r44_ar46_direct_alias_intermediate_swap_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_subdir_prefix_staleness_reruns(tmp_path: Path) -> None:
+def test_subdir_prefix_staleness_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: a subdir rewrite arriving after its listing reruns.
 
     Prefix re-list isolation: the r45 rewrite test plants at root,
@@ -48582,7 +48466,7 @@ def test_r44_ar46_subdir_prefix_staleness_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar46_derived_subdir_journal_retarget_reruns(tmp_path: Path) -> None:
+def test_derived_subdir_journal_retarget_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: a derived subdir journal retargeted mid-pass reruns.
 
     Codex R45-2: derived journals beside an alias target are
@@ -48658,7 +48542,7 @@ def test_r44_ar46_derived_subdir_journal_retarget_reruns(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX link semantics")
-def test_r44_ar46_subdir_leg_multilinked_reruns(tmp_path: Path) -> None:
+def test_subdir_leg_multilinked_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r46: an adopted subdir leg gaining a link reruns.
 
     A link count appearing on an adopted leg between adoption
@@ -48727,7 +48611,7 @@ def test_r44_ar46_subdir_leg_multilinked_reruns(tmp_path: Path) -> None:
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar47_reverify_stat_fault_reruns(tmp_path: Path) -> None:
+def test_reverify_stat_fault_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r47: a stat fault appearing at re-verification reruns.
 
     Codex R46-4: an EACCES injected only at the adopted-leg stat
@@ -48804,7 +48688,7 @@ def test_r44_ar47_reverify_stat_fault_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_derived_absence_appearance_reruns(tmp_path: Path) -> None:
+def test_derived_absence_appearance_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r47: a derived journal appearing mid-pass reruns.
 
     Codex R46-3: an owned journal created beside an alias target
@@ -48879,7 +48763,7 @@ def test_r44_ar47_derived_absence_appearance_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_member_retarget_reruns(tmp_path: Path) -> None:
+def test_member_retarget_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r47: a member retargeted mid-pass reruns.
 
     A torn member alias retargeted after reread recorded it,
@@ -48959,7 +48843,7 @@ def test_r44_ar47_member_retarget_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_registry_retarget_reruns(tmp_path: Path) -> None:
+def test_registry_retarget_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r47: a registry retargeted mid-pass reruns.
 
     Codex R46-2: a registry symlink through a nested intermediate
@@ -49031,7 +48915,7 @@ def test_r44_ar47_registry_retarget_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_registry_render_swap_renders_verified(tmp_path: Path) -> None:
+def test_registry_render_swap_renders_verified(tmp_path: Path) -> None:
     """#88R44-[A]r47: a mid-render registry swap renders the verified target.
 
     Codex R46-1/2: a registry alias verified against X's registry,
@@ -49141,7 +49025,7 @@ def test_r44_ar47_registry_render_swap_renders_verified(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_direct_render_swap_renders_verified(tmp_path: Path) -> None:
+def test_direct_render_swap_renders_verified(tmp_path: Path) -> None:
     """#88R44-[A]r47: a mid-render journal-alias swap renders the verified target.
 
     Codex R46-1: a direct journal alias verified against X's
@@ -49245,7 +49129,7 @@ def test_r44_ar47_direct_render_swap_renders_verified(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar47_derivation_uses_adopted_sidecar(tmp_path: Path) -> None:
+def test_derivation_uses_adopted_sidecar(tmp_path: Path) -> None:
     """#88R44-[A]r47: journal derivation uses the adopted sidecar target.
 
     Codex R46-1: a sidecar alias briefly pointed to Y's sidecar
@@ -49353,7 +49237,7 @@ def test_r44_ar47_derivation_uses_adopted_sidecar(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_conflicting_adoptions_rerun(tmp_path: Path) -> None:
+def test_conflicting_adoptions_rerun(tmp_path: Path) -> None:
     """#88R44-[A]r48: one lexical adopted twice with different targets reruns.
 
     Codex R47-1: a journal alias adopted target A by the direct
@@ -49449,7 +49333,7 @@ def test_r44_ar48_conflicting_adoptions_rerun(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_derived_appearance_overwrite_reruns(tmp_path: Path) -> None:
+def test_derived_appearance_overwrite_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r48: a journal appearing between two adoptions reruns.
 
     Codex R47-2: the derived loop recorded a missing journal as
@@ -49523,7 +49407,7 @@ def test_r44_ar48_derived_appearance_overwrite_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_link_target_appearance_reruns(tmp_path: Path) -> None:
+def test_link_target_appearance_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r48: a journal appearing beside the linked target reruns.
 
     Codex R47-2: the link adoption checked the redirected
@@ -49600,7 +49484,7 @@ def test_r44_ar48_link_target_appearance_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_registry_replacement_reads_recorded(tmp_path: Path) -> None:
+def test_registry_replacement_reads_recorded(tmp_path: Path) -> None:
     """#88R44-[A]r48: the sidecar field reads through the recorded registry.
 
     Codex R47-4: the preview recorded the registry's target,
@@ -49716,7 +49600,7 @@ def test_r44_ar48_registry_replacement_reads_recorded(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_appearing_registry_skips_links(tmp_path: Path) -> None:
+def test_appearing_registry_skips_links(tmp_path: Path) -> None:
     """#88R44-[A]r48: a registry appearing mid-pass contributes no links.
 
     Codex R47-4: a registry absent at assembly recorded nothing,
@@ -49787,7 +49671,7 @@ def test_r44_ar48_appearing_registry_skips_links(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar48_member_samedir_retarget_reruns(tmp_path: Path) -> None:
+def test_member_samedir_retarget_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r48: a member retargeted inside one directory reruns.
 
     Codex R47-minor: a torn member alias retargeted to another
@@ -49866,7 +49750,7 @@ def test_r44_ar48_member_samedir_retarget_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_absent_leg_redirect_withholds(tmp_path: Path) -> None:
+def test_absent_leg_redirect_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r49: a leg absent at adoption renders nothing transient.
 
     Codex R48-1: a linked sidecar absent at adoption (its
@@ -49973,7 +49857,7 @@ def test_r44_ar49_absent_leg_redirect_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_member_bytes_bound_to_record(tmp_path: Path) -> None:
+def test_member_bytes_bound_to_record(tmp_path: Path) -> None:
     """#88R44-[A]r49: member reread bytes come from the recorded target.
 
     Codex R48-2: the member recorded target A, then reread the
@@ -50059,7 +49943,7 @@ def test_r44_ar49_member_bytes_bound_to_record(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_member_use_eloop_faults(tmp_path: Path) -> None:
+def test_member_use_eloop_faults(tmp_path: Path) -> None:
     """#88R44-[A]r49: an unresolvable member at use fails, never drifts.
 
     Codex R48-2: a use-time resolve failure is unknown, not
@@ -50140,7 +50024,7 @@ def test_r44_ar49_member_use_eloop_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_registry_bytes_bound_at_assembly(tmp_path: Path) -> None:
+def test_registry_bytes_bound_at_assembly(tmp_path: Path) -> None:
     """#88R44-[A]r49: a same-path registry replacement contributes nothing.
 
     Codex R48-3: the recorded registry's bytes replaced after
@@ -50251,7 +50135,7 @@ def test_r44_ar49_registry_bytes_bound_at_assembly(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_relative_spelling_conflicts(tmp_path: Path, monkeypatch: Any) -> None:
+def test_relative_spelling_conflicts(tmp_path: Path, monkeypatch: Any) -> None:
     """#88R44-[A]r49: equivalent spellings meet as one record.
 
     Codex R48-4: the direct scan recorded the absolute journal
@@ -50347,7 +50231,7 @@ def test_r44_ar49_relative_spelling_conflicts(tmp_path: Path, monkeypatch: Any) 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_conflict_outranks_cofault(tmp_path: Path) -> None:
+def test_conflict_outranks_cofault(tmp_path: Path) -> None:
     """#88R44-[A]r49: a proven identity conflict reruns past co-faults.
 
     Codex R48-5: conflicting adoptions cleared the family flag
@@ -50444,7 +50328,7 @@ def test_r44_ar49_conflict_outranks_cofault(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_link_target_vanish_recreate_reruns(tmp_path: Path) -> None:
+def test_link_target_vanish_recreate_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r49: a link-target journal vanishing then reappearing reruns.
 
     Codex R48-6: the link adoption saw the redirected sidecar's
@@ -50535,7 +50419,7 @@ def test_r44_ar49_link_target_vanish_recreate_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar49_derived_vanish_recreate_reruns(tmp_path: Path) -> None:
+def test_derived_vanish_recreate_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r49: a derived journal vanishing then reappearing reruns.
 
     Codex R48-6: the derived loop saw the candidate present,
@@ -50621,7 +50505,7 @@ def test_r44_ar49_derived_vanish_recreate_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_identity_key_relative_matches_absolute(tmp_path: Path, monkeypatch: Any) -> None:
+def test_identity_key_relative_matches_absolute(tmp_path: Path, monkeypatch: Any) -> None:
     """#88R44-[A]r50: identity keys unify relative and absolute spellings."""
     import os
 
@@ -50639,7 +50523,7 @@ def test_r44_ar50_identity_key_relative_matches_absolute(tmp_path: Path, monkeyp
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_identity_key_dotdot_across_link(tmp_path: Path) -> None:
+def test_identity_key_dotdot_across_link(tmp_path: Path) -> None:
     """#88R44-[A]r50: identity keys resolve `..` across symlinks semantically.
 
     Pure-textual normalization merges `root/hop/../x` with
@@ -50666,7 +50550,7 @@ def test_r44_ar50_identity_key_dotdot_across_link(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_dotdot_field_no_false_conflict(tmp_path: Path) -> None:
+def test_dotdot_field_no_false_conflict(tmp_path: Path) -> None:
     """#88R44-[A]r50: a `..` field spelling conflicts with nothing stable.
 
     Codex R49-1: the registry field names a sidecar through an
@@ -50727,7 +50611,7 @@ def test_r44_ar50_dotdot_field_no_false_conflict(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_registry_reresolve_eio_faults(tmp_path: Path) -> None:
+def test_registry_reresolve_eio_faults(tmp_path: Path) -> None:
     """#88R44-[A]r50: a failed registry re-resolution fails, never drifts.
 
     Codex R49-3: only a proven disappearance (or a different
@@ -50792,7 +50676,7 @@ def test_r44_ar50_registry_reresolve_eio_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_registry_read_window_content_reruns(tmp_path: Path) -> None:
+def test_registry_read_window_content_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r50: bytes flipping inside the assembly read rerun.
 
     Codex R49-2: a path re-resolution is blind to same-path byte
@@ -50897,7 +50781,7 @@ def test_r44_ar50_registry_read_window_content_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_basis_hidden_by_redirect_reruns(tmp_path: Path) -> None:
+def test_basis_hidden_by_redirect_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r50: a basis hidden by an ancestor redirect reruns.
 
     Codex R49-4: the census attested a sidecar, but an ancestor
@@ -50982,7 +50866,7 @@ def test_r44_ar50_basis_hidden_by_redirect_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_direct_hidden_by_redirect_reruns(tmp_path: Path) -> None:
+def test_direct_hidden_by_redirect_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r50: a direct journal hidden by an ancestor redirect reruns.
 
     Codex R49-4, direct twin: the root listing hit a journal,
@@ -51061,7 +50945,7 @@ def test_r44_ar50_direct_hidden_by_redirect_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_member_fallback_inspects_recorded(tmp_path: Path) -> None:
+def test_member_fallback_inspects_recorded(tmp_path: Path) -> None:
     """#88R44-[A]r50: member fallback checks the recorded target, not lexical.
 
     Codex R49-5: reread bytes failed on the recorded target
@@ -51158,7 +51042,7 @@ def test_r44_ar50_member_fallback_inspects_recorded(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar50_failed_adoption_renders_nothing(tmp_path: Path) -> None:
+def test_failed_adoption_renders_nothing(tmp_path: Path) -> None:
     """#88R44-[A]r50: a failed link adoption stages no render bases.
 
     Codex R49-minor: the linked sidecar joined the render bases
@@ -51218,7 +51102,7 @@ def test_r44_ar50_failed_adoption_renders_nothing(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX separator literals")
-def test_r44_ar51_normdot_collapses_dots_not_dotdot() -> None:
+def test_normdot_collapses_dots_not_dotdot() -> None:
     """#88R44-[A]r51: the dot normalizer keeps `..` for the resolver.
 
     POSIX-literal pin (Codex R52 static judgment: native
@@ -51233,7 +51117,7 @@ def test_r44_ar51_normdot_collapses_dots_not_dotdot() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_identity_key_dangling_hop_keeps_apart(tmp_path: Path) -> None:
+def test_identity_key_dangling_hop_keeps_apart(tmp_path: Path) -> None:
     """#88R44-[A]r51: unresolvable parents never merge onto valid entries.
 
     Codex R50-minor: when the intermediate link dangles, strict
@@ -51253,7 +51137,7 @@ def test_r44_ar51_identity_key_dangling_hop_keeps_apart(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_identity_key_dead_cwd_returns_raw(tmp_path: Path, monkeypatch: Any) -> None:
+def test_identity_key_dead_cwd_returns_raw(tmp_path: Path, monkeypatch: Any) -> None:
     """#88R44-[A]r51: identity keys survive a deleted working directory.
 
     Codex R50-minor: when even the working directory cannot be
@@ -51275,7 +51159,7 @@ def test_r44_ar51_identity_key_dead_cwd_returns_raw(tmp_path: Path, monkeypatch:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_identity_key_nul_survives_opaque(tmp_path: Path, monkeypatch: Any) -> None:
+def test_identity_key_nul_survives_opaque(tmp_path: Path, monkeypatch: Any) -> None:
     """#88R44-[A]r51: NUL bytes survive opaquely in identity keys.
 
     Codex R50-minor: keys are compared, never opened, so NUL
@@ -51292,7 +51176,7 @@ def test_r44_ar51_identity_key_nul_survives_opaque(tmp_path: Path, monkeypatch: 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_member_nonutf8_journal_excluded(tmp_path: Path) -> None:
+def test_member_nonutf8_journal_excluded(tmp_path: Path) -> None:
     """#88R44-[A]r51: a non-UTF-8 journal target is excluded, not torn.
 
     Codex R50-4: the kind check runs before decoding -- journal
@@ -51357,7 +51241,7 @@ def test_r44_ar51_member_nonutf8_journal_excluded(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_member_misplaced_converges(tmp_path: Path) -> None:
+def test_member_misplaced_converges(tmp_path: Path) -> None:
     """#88R44-[A]r51: a stable role mismatch offers without rerunning.
 
     Codex R50-4: a sidecar-named member stably resolving to a
@@ -51421,7 +51305,7 @@ def test_r44_ar51_member_misplaced_converges(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_read_window_vanish_drifts(tmp_path: Path) -> None:
+def test_read_window_vanish_drifts(tmp_path: Path) -> None:
     """#88R44-[A]r51: a registry vanishing inside the read window reruns.
 
     Codex R50-3: the first assembly read failed because the
@@ -51498,7 +51382,7 @@ def test_r44_ar51_read_window_vanish_drifts(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_read_window_second_eio_faults(tmp_path: Path) -> None:
+def test_read_window_second_eio_faults(tmp_path: Path) -> None:
     """#88R44-[A]r51: an indeterminate second read fails, never drifts.
 
     Codex R50-3: the second assembly read failed while its
@@ -51576,7 +51460,7 @@ def test_r44_ar51_read_window_second_eio_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_read_window_diff_beats_eio(tmp_path: Path) -> None:
+def test_read_window_diff_beats_eio(tmp_path: Path) -> None:
     """#88R44-[A]r51: disagreeing reads outrank a failed re-resolution.
 
     Codex R50-3: the two assembly reads returned different
@@ -51678,7 +51562,7 @@ def test_r44_ar51_read_window_diff_beats_eio(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_registry_stable_transient_rereads(tmp_path: Path) -> None:
+def test_registry_stable_transient_rereads(tmp_path: Path) -> None:
     """#88R44-[A]r51: bytes stable at assembly re-verify before publish.
 
     Codex R50-2: a replacement spanning every assembly
@@ -51767,7 +51651,7 @@ def test_r44_ar51_registry_stable_transient_rereads(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_render_matches_exact_spelling(tmp_path: Path) -> None:
+def test_render_matches_exact_spelling(tmp_path: Path) -> None:
     """#88R44-[A]r51: rendering uses the base's own record, never a twin's.
 
     Codex R50-1: a link-adopted sidecar and a census-attested
@@ -51922,7 +51806,7 @@ def _plant_r44_absent_orphan(root: Path, solo: str, pid: int, birth: int | None)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar51_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
+def test_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
     """#88R44-[A]r51: a stably absent leg lists adopted-parent companions.
 
     Characterization pin (no transient here): a linked sidecar
@@ -51974,7 +51858,7 @@ def test_r44_ar51_absent_leg_lists_adopted_companions(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar52_agreeing_journal_leg_redirect_withholds_unadopted(tmp_path: Path) -> None:
+def test_agreeing_journal_leg_redirect_withholds_unadopted(tmp_path: Path) -> None:
     """#88R44-[A]r52: an agreeing leg renders pinned, never live.
 
     Codex R51-1: a direct journal scan and an absolute registry
@@ -52109,7 +51993,7 @@ def test_r44_ar52_agreeing_journal_leg_redirect_withholds_unadopted(tmp_path: Pa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar52_misplaced_member_transient_target_reruns(tmp_path: Path) -> None:
+def test_misplaced_member_transient_target_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r52: a transient role mismatch reruns, never excludes.
 
     Codex R51-2: the misplaced branch skipped the
@@ -52201,7 +52085,7 @@ def test_r44_ar52_misplaced_member_transient_target_reruns(tmp_path: Path) -> No
     assert not any("excludes misplaced members" in text for text in texts), texts
 
 
-def test_r44_ar52_normdot_altsep_splits_before_dots(monkeypatch: Any) -> None:
+def test_normdot_altsep_splits_before_dots(monkeypatch: Any) -> None:
     """#88R44-[A]r52: the dot normalizer splits the alt separator too.
 
     Codex R51-minor: the normalizer split on the native
@@ -52228,7 +52112,7 @@ def test_r44_ar52_normdot_altsep_splits_before_dots(monkeypatch: Any) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar52_absent_leg_transient_parent_proves_map(tmp_path: Path) -> None:
+def test_absent_leg_transient_parent_proves_map(tmp_path: Path) -> None:
     """#88R44-[A]r52: absent companions enumerate beside the adopted parent.
 
     Codex R51-minor: the stable absent-leg test prints the
@@ -52363,7 +52247,7 @@ def test_r44_ar52_absent_leg_transient_parent_proves_map(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar53_agreeing_leg_missing_base_renders_adopted(tmp_path: Path) -> None:
+def test_agreeing_leg_missing_base_renders_adopted(tmp_path: Path) -> None:
     """#88R44-[A]r53: a pinned leg renders adopted when live reads missing.
 
     Codex R52-1: rendering checked the live path for absence
@@ -52590,7 +52474,7 @@ def _run_redirect_trap_sweep(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> None:
+def test_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> None:
     """#88R44-[A]r53: an adopted rewrite never yields to a substitute.
 
     Codex R52-2: an adopted prefix hit's spelling joined the
@@ -52649,7 +52533,7 @@ def test_r44_ar53_prefix_hit_redirect_never_names_substitute(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar54_mapped_member_missing_adopted_skips(tmp_path: Path) -> None:
+def test_mapped_member_missing_adopted_skips(tmp_path: Path) -> None:
     """#88R44-[A]r54: a mapped member with no readable target skips.
 
     Codex R53-1: rendering a mapped name whose companion
@@ -52736,7 +52620,7 @@ def test_r44_ar54_mapped_member_missing_adopted_skips(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar54_prefix_hit_records_skip_identity_scan(tmp_path: Path) -> None:
+def test_prefix_hit_records_skip_identity_scan(tmp_path: Path) -> None:
     """#88R44-[A]r54: adopted rewrites record without an identity scan.
 
     Codex R53-2: recording each prefix hit through the
@@ -52827,7 +52711,7 @@ def test_r44_ar54_prefix_hit_records_skip_identity_scan(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute(
+def test_prefix_hit_quarantined_redirect_never_names_substitute(
     tmp_path: Path,
 ) -> None:
     """#88R44-[A]r55: an adopted quarantine hit never yields either.
@@ -52881,7 +52765,7 @@ def test_r44_ar55_prefix_hit_quarantined_redirect_never_names_substitute(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar59_rewound_member_clock_still_reruns(tmp_path: Path) -> None:
+def test_rewound_member_clock_still_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r59: a rewound member clock still re-observes.
 
     Claude Q3 L1: mtime alone is owner-rewritable (freeze it,
@@ -52981,9 +52865,7 @@ def test_r44_ar59_rewound_member_clock_still_reruns(tmp_path: Path) -> None:
         pytest.param(True, id="islink-spoofed-false"),
     ],
 )
-def test_r44_ar59_quarantine_link_renders_alongside_target(
-    tmp_path: Path, spoof_islink: bool
-) -> None:
+def test_quarantine_link_renders_alongside_target(tmp_path: Path, spoof_islink: bool) -> None:
     """#88R44-[A]r59: a linked companion names the link too.
 
     Codex R58 minor (Claude Q3 Q6): a same-stem symlink
@@ -53057,7 +52939,7 @@ def test_r44_ar59_quarantine_link_renders_alongside_target(
         assert not spoofed, spoofed
 
 
-def test_r44_ar60_fold_scan_cached_per_directory(tmp_path: Path) -> None:
+def test_fold_scan_cached_per_directory(tmp_path: Path) -> None:
     """#88R44-[A]r60: one fold scan serves every base in a directory.
 
     Codex R59-2: each mapped base scanned the whole shared
@@ -53149,7 +53031,7 @@ def test_r44_ar60_fold_scan_cached_per_directory(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar56_shared_component_redirect_withholds(tmp_path: Path) -> None:
+def test_shared_component_redirect_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r56: a redirect shared by both spellings withholds.
 
     Claude Q3 finding 1: a leg that is not itself a symlink,
@@ -53235,7 +53117,7 @@ def test_r44_ar56_shared_component_redirect_withholds(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar56_shared_component_same_name_withholds(tmp_path: Path) -> None:
+def test_shared_component_same_name_withholds(tmp_path: Path) -> None:
     """#88R44-[A]r56: a same-named substitute re-observes, never leaks.
 
     Under a shared-component redirect, presence by name
@@ -53375,9 +53257,7 @@ def test_r44_ar56_shared_component_same_name_withholds(tmp_path: Path) -> None:
         pytest.param("eloop", False, id="eloop-faults"),
     ],
 )
-def test_r44_ar56_presence_check_unstatable_faults(
-    tmp_path: Path, fault: str, reruns: bool
-) -> None:
+def test_presence_check_unstatable_faults(tmp_path: Path, fault: str, reruns: bool) -> None:
     """#88R44-[A]r56: an unstatable adopted candidate fails loud.
 
     Codex R55-2: a listed candidate that stat-identifies the
@@ -53456,7 +53336,7 @@ def test_r44_ar56_presence_check_unstatable_faults(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar56_linked_companion_outside_directory_faults(tmp_path: Path) -> None:
+def test_linked_companion_outside_directory_faults(tmp_path: Path) -> None:
     """#88R44-[A]r56: a companion resolving out of its directory faults.
 
     Claude Q3 finding 2: companion entries resolve and render
@@ -53514,7 +53394,7 @@ def test_r44_ar56_linked_companion_outside_directory_faults(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar57_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
+def test_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r57: a nested rename-away-and-restore re-observes.
 
     Codex R56-1: a redirect active during the first of two
@@ -53603,7 +53483,7 @@ def test_r44_ar57_nested_redirect_shared_listing_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar57_absent_nested_redirect_reruns(tmp_path: Path) -> None:
+def test_absent_nested_redirect_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r57: a vanish-restore around an absent listing reruns.
 
     Codex R56-2: a parent missing for two consecutive
@@ -53705,7 +53585,7 @@ def test_r44_ar57_absent_nested_redirect_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
+def test_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
     """#88R44-[A]r58: a missing adopted parent re-observes unlisted.
 
     Characterization pin for the absent pre-check: when the
@@ -53757,7 +53637,7 @@ def test_r44_ar58_absent_missing_parent_skips_listing(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
+def test_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r58: a faulted listing with a missing parent reruns.
 
     Codex R57-1: a listing fault alone fails loud, but when
@@ -53818,7 +53698,7 @@ def test_r44_ar58_absent_listing_fault_missing_reruns(tmp_path: Path) -> None:
     sys.platform != "win32" and sys.platform != "darwin",
     reason="needs a case-insensitive filesystem",
 )
-def test_r44_ar57_case_variant_presence_renders(tmp_path: Path) -> None:
+def test_case_variant_presence_renders(tmp_path: Path) -> None:
     """#88R44-[A]r57: a case-variant adopted file still renders.
 
     Codex R56-3: on a case-insensitive filesystem the adopted
@@ -53881,7 +53761,7 @@ def test_r44_ar57_case_variant_presence_renders(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar57_folded_presence_renders_aliased_file(tmp_path: Path) -> None:
+def test_folded_presence_renders_aliased_file(tmp_path: Path) -> None:
     """#88R44-[A]r57: folded matching renders through an aliased name.
 
     Codex R56-3 (logic pin for filesystems this box cannot
@@ -53969,7 +53849,7 @@ def test_r44_ar57_folded_presence_renders_aliased_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar58_folded_cousins_stay_unmatched(tmp_path: Path) -> None:
+def test_folded_cousins_stay_unmatched(tmp_path: Path) -> None:
     """#88R44-[A]r58: same-name cousins never enable folding.
 
     Codex R57-2: the existence probe folded whenever a
@@ -54034,7 +53914,7 @@ def test_r44_ar58_folded_cousins_stay_unmatched(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar56_mapped_dependent_missing_adopted_reruns(tmp_path: Path) -> None:
+def test_mapped_dependent_missing_adopted_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r56: a mapped dependent with no target re-observes.
 
     Codex R55-3: a dependent spelling carrying a map entry
@@ -54134,7 +54014,7 @@ def test_r44_ar56_mapped_dependent_missing_adopted_reruns(tmp_path: Path) -> Non
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
+def test_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r58: an empty absent listing that disagrees reruns.
 
     Codex R58 minor: an empty companion set re-lists and
@@ -54186,7 +54066,7 @@ def test_r44_ar58_absent_empty_relist_diverges_reruns(tmp_path: Path) -> None:
         pytest.param("unreadable", id="unreadable-faults"),
     ],
 )
-def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: str) -> None:
+def test_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: str) -> None:
     """#88R44-[A]r59: a faulted listing over a kept parent fails loud.
 
     Claude Q3 L3: the errno matrix pins only the missing legs.
@@ -54240,7 +54120,7 @@ def test_r44_ar59_absent_listing_fault_nonmissing_faults(tmp_path: Path, post: s
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar59_path_state_missing_errno_parity(tmp_path: Path) -> None:
+def test_path_state_missing_errno_parity(tmp_path: Path) -> None:
     """#88R44-[A]r59: the path-state errno split reads each cell once.
 
     Claude Q3 L3: the absent matrix rests on `_path_state`
@@ -54273,7 +54153,7 @@ def test_r44_ar59_path_state_missing_errno_parity(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar59_fold_veto_entry_does_not_block_witness(tmp_path: Path) -> None:
+def test_fold_veto_entry_does_not_block_witness(tmp_path: Path) -> None:
     """#88R44-[A]r59: an early inconclusive pair never vetoes folding.
 
     Codex R58-1: the scan returned False on the first unlisted
@@ -54391,7 +54271,7 @@ def test_r44_ar59_fold_veto_entry_does_not_block_witness(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar60_fold_mixed_volume_proves_each_pair(tmp_path: Path) -> None:
+def test_fold_mixed_volume_proves_each_pair(tmp_path: Path) -> None:
     """#88R44-[A]r60: a folding witness does not license strangers.
 
     Codex R59-1: one ASCII witness enabled Unicode lower()
@@ -54499,7 +54379,7 @@ def test_r44_ar60_fold_mixed_volume_proves_each_pair(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar61_fold_dangling_companion_faults(tmp_path: Path) -> None:
+def test_fold_dangling_companion_faults(tmp_path: Path) -> None:
     """#88R44-[A]r61: a dangling folded companion fails loud.
 
     Codex R60-1: samefile follows links, so a proof miss on a
@@ -54568,7 +54448,7 @@ def test_r44_ar61_fold_dangling_companion_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar61_companion_reresolve_catches_retarget(tmp_path: Path) -> None:
+def test_companion_reresolve_catches_retarget(tmp_path: Path) -> None:
     """#88R44-[A]r61: a companion retarget between checks re-observes.
 
     Codex R60 minor: a companion symlink reaching its target
@@ -54658,7 +54538,7 @@ def test_r44_ar61_companion_reresolve_catches_retarget(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar61_fold_length_changing_case_faults(tmp_path: Path) -> None:
+def test_fold_length_changing_case_faults(tmp_path: Path) -> None:
     """#88R44-[A]r61: length-changing case fails loud, never misproves.
 
     Codex R60-2: lower() rewrites widths (U+0130 folds to two
@@ -54755,7 +54635,7 @@ def test_r44_ar61_fold_length_changing_case_faults(tmp_path: Path) -> None:
         pytest.param("missing", id="missing-reruns"),
     ],
 )
-def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
+def test_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
     """#88R44-[A]r59: a faulted re-list mirrors the first listing.
 
     Codex R58-2: the re-list treated None (enumeration fault)
@@ -54837,7 +54717,7 @@ def test_r44_ar59_absent_relist_fault_split(tmp_path: Path, post: str) -> None:
         pytest.param("unreadable", "empty", False, id="unreadable-empty-faults"),
     ],
 )
-def test_r44_ar60_absent_vanish_marks_over_presence(
+def test_absent_vanish_marks_over_presence(
     tmp_path: Path, pre: str, mechanism: str, reruns: bool
 ) -> None:
     """#88R44-[A]r60: a vanish marks drift only over known presence.
@@ -54942,7 +54822,7 @@ def test_r44_ar60_absent_vanish_marks_over_presence(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
+def test_absent_empty_unreadable_faults(tmp_path: Path) -> None:
     """#88R44-[A]r60: an ambiguous-empty listing over haze fails loud.
 
     Codex R59-3: an empty first listing proves nothing ([] reads
@@ -55001,7 +54881,7 @@ def test_r44_ar60_absent_empty_unreadable_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar61_absent_relist_agree_vanish_reruns(tmp_path: Path) -> None:
+def test_absent_relist_agree_vanish_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r61: an agreed-empty re-list rechecks liveness.
 
     Codex R60 minor: a disappearance during the re-list reads
@@ -55101,7 +54981,7 @@ def test_r44_ar61_absent_relist_agree_vanish_reruns(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar61_absent_relist_agree_haze_faults(tmp_path: Path) -> None:
+def test_absent_relist_agree_haze_faults(tmp_path: Path) -> None:
     """#88R44-[A]r61: agreed-empty haze fails without a co-fault.
 
     Codex R60 minor, haze leg: an agreed-empty re-list whose
@@ -55188,7 +55068,7 @@ def test_r44_ar61_absent_relist_agree_haze_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar59_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
+def test_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
     """#88R44-[A]r59: a listing mismatch outranks an independent fault.
 
     Codex R58-2: a name-set mismatch is two successful
@@ -55252,7 +55132,7 @@ def test_r44_ar59_absent_mismatch_outranks_cofault(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar56_snapshot_listing_cached_per_directory(tmp_path: Path) -> None:
+def test_snapshot_listing_cached_per_directory(tmp_path: Path) -> None:
     """#88R44-[A]r56: one adopted listing serves every mapped base in it.
 
     Codex R55 minor: many mapped bases can share an adopted
@@ -55316,7 +55196,7 @@ def test_r44_ar56_snapshot_listing_cached_per_directory(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar55_mapped_member_missing_adopted_no_partial_offer(tmp_path: Path) -> None:
+def test_mapped_member_missing_adopted_no_partial_offer(tmp_path: Path) -> None:
     """#88R44-[A]r55: one missing adopted target spoils the offer.
 
     Codex R54-1: with a second visible member, skipping the
@@ -55398,7 +55278,7 @@ def test_r44_ar55_mapped_member_missing_adopted_no_partial_offer(tmp_path: Path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar55_mapped_base_single_directory_listing(tmp_path: Path) -> None:
+def test_mapped_base_single_directory_listing(tmp_path: Path) -> None:
     """#88R44-[A]r55: one adopted listing decides name and companions.
 
     Codex R54-2: presence decided by one observation and
@@ -55474,7 +55354,7 @@ def test_r44_ar55_mapped_base_single_directory_listing(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar55_journal_hit_overlap_conflicts(tmp_path: Path) -> None:
+def test_journal_hit_overlap_conflicts(tmp_path: Path) -> None:
     """#88R44-[A]r55: a journal appearing as a hit re-observes.
 
     Codex R54-3: a spelling that is both a journal and a
@@ -55582,7 +55462,7 @@ def test_r44_ar55_journal_hit_overlap_conflicts(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar62_fold_proof_oserror_faults(tmp_path: Path) -> None:
+def test_fold_proof_oserror_faults(tmp_path: Path) -> None:
     """#88R44-[A]r62: an unverifiable fold proof fails loud.
 
     Claude Q3 L1: the mixed-volume pin covers only the
@@ -55662,7 +55542,7 @@ def test_r44_ar62_fold_proof_oserror_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar62_companion_lstat_fault_fails_loud(tmp_path: Path) -> None:
+def test_companion_lstat_fault_fails_loud(tmp_path: Path) -> None:
     """#88R44-[A]r62: a link-check lstat fault fails loud.
 
     Claude Q3 L1: the entry's link spelling renders
@@ -55737,7 +55617,7 @@ def test_r44_ar62_companion_lstat_fault_fails_loud(tmp_path: Path) -> None:
     assert not any("archive the listed members" in text for text in texts), texts
 
 
-def test_r44_ar65_member_capture_failure_reread_torn_reruns(tmp_path: Path) -> None:
+def test_member_capture_failure_reread_torn_reruns(tmp_path: Path) -> None:
     """#88R44-[A]r65: capture-unresolvable but reread-torn re-observes.
 
     Codex R64-1: the member's strict capture failed (a
@@ -55806,7 +55686,7 @@ def test_r44_ar65_member_capture_failure_reread_torn_reruns(tmp_path: Path) -> N
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX double-slash semantics")
-def test_r44_ar66_lexical_anchor_collapses_doubleslash() -> None:
+def test_lexical_anchor_collapses_doubleslash() -> None:
     """#88R44-[A]r66: the guard anchor collapses a leading // on POSIX.
 
     Codex R65-2: / and // resolve identically on Linux while
@@ -55829,7 +55709,7 @@ def test_r44_ar66_lexical_anchor_collapses_doubleslash() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar66_conflicted_nested_journal_withholds_from_render(tmp_path: Path) -> None:
+def test_conflicted_nested_journal_withholds_from_render(tmp_path: Path) -> None:
     """#88R44-[A]r66: a conflicted nested journal withholds from rendering.
 
     Codex R65-1: a derived journal recorded absent, then
@@ -55907,7 +55787,7 @@ def test_r44_ar66_conflicted_nested_journal_withholds_from_render(tmp_path: Path
     assert not any("together with this family" in text for text in texts), texts
 
 
-def test_r44_ar66_member_capture_indeterminate_faults_loudly(tmp_path: Path) -> None:
+def test_member_capture_indeterminate_faults_loudly(tmp_path: Path) -> None:
     """#88R44-[A]r66: an indeterminate capture fault fails, never drifts.
 
     Codex R65-1: only absence-then-presence proves drift. A
@@ -55973,7 +55853,7 @@ def test_r44_ar66_member_capture_indeterminate_faults_loudly(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar67_fold_entry_width_change_faults(tmp_path: Path) -> None:
+def test_fold_entry_width_change_faults(tmp_path: Path) -> None:
     """#88R44-[A]r67: entry-side width change fails loud, never misslices.
 
     Claude Q3 L3: the R60-2 guard checks the pattern side only.
@@ -56071,7 +55951,7 @@ def test_r44_ar67_fold_entry_width_change_faults(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX path semantics")
-def test_r44_ar67_guard_depth_retries_resolved_root() -> None:
+def test_guard_depth_retries_resolved_root() -> None:
     """#88R44-[A]r67: the depth guard retries a symlinked root ancestor.
 
     Claude Q3 L2-root: lexical anchors alone exempt a nested
@@ -56090,7 +55970,7 @@ def test_r44_ar67_guard_depth_retries_resolved_root() -> None:
     assert durability._guard_depth(Path("//tmp/x/counters/a/b/f"), root, resolved) == 3
 
 
-def test_r44_ar67_quarantine_identity_regular_files_only(tmp_path: Path) -> None:
+def test_quarantine_identity_regular_files_only(tmp_path: Path) -> None:
     """#88R44-[A]r67: only a regular file has a quarantine identity.
 
     Claude Q3 N3/L2: the sweep-won-race rework mocks
@@ -56116,7 +55996,7 @@ def test_r44_ar67_quarantine_identity_regular_files_only(tmp_path: Path) -> None
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
-def test_r44_ar69_quarantine_identity_symlink_reads_none(tmp_path: Path) -> None:
+def test_quarantine_identity_symlink_reads_none(tmp_path: Path) -> None:
     """#88R44-[A]r69: a symlinked name has no quarantine identity.
 
     Codex R68 Minor: only symlink creation needs the POSIX

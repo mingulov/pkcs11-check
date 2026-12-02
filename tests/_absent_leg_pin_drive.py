@@ -29,28 +29,28 @@ _Case = tuple[str, dict[str, Any]]
 
 # Tails: the 7 bare-call orphan tails (tail#1 ar51 + tail#2..tail#7).
 CASES_TAILS: tuple[_Case, ...] = (
-    ("test_r44_ar51_absent_leg_lists_adopted_companions", {}),
-    ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
-    ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
-    ("test_r44_ar58_absent_empty_relist_diverges_reruns", {}),
-    ("test_r44_ar59_absent_listing_fault_nonmissing_faults", {"post": "present"}),
-    ("test_r44_ar59_absent_relist_fault_split", {"post": "present"}),
-    ("test_r44_ar60_absent_empty_unreadable_faults", {}),
+    ("test_absent_leg_lists_adopted_companions", {}),
+    ("test_absent_missing_parent_skips_listing", {}),
+    ("test_absent_listing_fault_missing_reruns", {}),
+    ("test_absent_empty_relist_diverges_reruns", {}),
+    ("test_absent_listing_fault_nonmissing_faults", {"post": "present"}),
+    ("test_absent_relist_fault_split", {"post": "present"}),
+    ("test_absent_empty_unreadable_faults", {}),
 )
 
 # Whole spans: the 8 22-line spans (imports + 19 setup lines).
 CASES_WHOLESPANS: tuple[_Case, ...] = (
-    ("test_r44_ar58_absent_missing_parent_skips_listing", {}),
-    ("test_r44_ar58_absent_listing_fault_missing_reruns", {}),
-    ("test_r44_ar58_absent_empty_relist_diverges_reruns", {}),
-    ("test_r44_ar59_absent_listing_fault_nonmissing_faults", {"post": "present"}),
-    ("test_r44_ar59_absent_relist_fault_split", {"post": "present"}),
+    ("test_absent_missing_parent_skips_listing", {}),
+    ("test_absent_listing_fault_missing_reruns", {}),
+    ("test_absent_empty_relist_diverges_reruns", {}),
+    ("test_absent_listing_fault_nonmissing_faults", {"post": "present"}),
+    ("test_absent_relist_fault_split", {"post": "present"}),
     (
-        "test_r44_ar60_absent_vanish_marks_over_presence",
+        "test_absent_vanish_marks_over_presence",
         {"pre": "present", "mechanism": "fault", "reruns": True},
     ),
-    ("test_r44_ar60_absent_empty_unreadable_faults", {}),
-    ("test_r44_ar59_absent_mismatch_outranks_cofault", {}),
+    ("test_absent_empty_unreadable_faults", {}),
+    ("test_absent_mismatch_outranks_cofault", {}),
 )
 
 IDS_TAILS = [name for name, _ in CASES_TAILS]
