@@ -1,4 +1,4 @@
-"""redirect/trap setup + sweep characterization pins (W 75x2).
+"""Redirect/trap setup + sweep characterization pins (W 75x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
 they stay alongside the shared redirect/trap setup + sweep helper).
@@ -14,9 +14,9 @@ drive the real tests (whose own premise asserts also run) and pin the
 planted hit/trap/orphan state plus the planter arguments; the snapshot
 hooks the orphan plant (nothing writes the fs between it and the sweep).
 The sweep call + return are CITED (the tests' own asserts), with
-sabotage-demonstrated sensitivity in the Phase-B report. This file
+sabotage-demonstrated sensitivity. This file
 deliberately holds no durability-module reference: a direct patch site
-would drift the M2 conservation proof (R6), and a nested warning recorder
+would drift the patch-census conservation proof, and a nested warning recorder
 steals the test's own warning stream.
 """
 

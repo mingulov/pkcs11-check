@@ -1,4 +1,4 @@
-"""resume-harness preamble characterization pins (W 78x2).
+"""Resume-harness preamble characterization pins (W 78x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
 they stay alongside the shared resume-harness preamble helper).

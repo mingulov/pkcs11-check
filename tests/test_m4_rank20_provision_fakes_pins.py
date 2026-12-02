@@ -1,4 +1,4 @@
-"""provision force-unwrap fakes characterization pins (CF 74x2).
+"""Provision force-unwrap fakes characterization pins (CF 74x2).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
 they stay alongside the shared provision force-unwrap fakes helper).
@@ -14,7 +14,7 @@ files' fakes are byte-identical (only comments, the (a) assert key, and
 the provision import differ). Each pin drives the real (b) test (whose own
 payload/template asserts also run) and then exercises the installed fakes:
 (a)-tail asserts are cited, not pinned (they assert (a)-locals and cannot
-move into a shared helper — see the Phase-B report).
+move into a shared helper).
 """
 
 from __future__ import annotations

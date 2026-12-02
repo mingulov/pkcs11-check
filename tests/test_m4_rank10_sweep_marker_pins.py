@@ -1,4 +1,4 @@
-"""sweep consumed-marker setup characterization pins (W 20x9).
+"""Sweep consumed-marker setup characterization pins (W 20x9).
 
 Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
 they stay alongside the shared sweep consumed-marker setup helper).

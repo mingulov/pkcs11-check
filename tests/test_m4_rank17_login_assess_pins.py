@@ -9,8 +9,8 @@ in ``_assess_provision_journey`` / ``_assess_provision_persistence`` in
 Characterization record (frozen): occurrences at 347-422 (journey) and 641-716
 (persistence); fp ``256c8c8e9a6492c5``; both IN-PLACE. The OK/other/missing
 arms are already covered by existing tests in
-``tests/test_token_admin_contract.py`` (cited in the Phase-B report with
-quadruples); these pins close the measured gaps (undefined-RV arms,
+``tests/test_token_admin_contract.py`` (coverage measured as quadruples
+over those tests); these pins close the measured gaps (undefined-RV arms,
 uncovered missing-step asserts) and pin full record-field fidelity for the
 covered arms.
 """
