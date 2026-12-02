@@ -1754,7 +1754,7 @@ class TestWalSinkCheckpoint:
             monkeypatch.undo()
             sink.close()
 
-    def test_o1_partial_bytes_poison_and_resume_past(
+    def test_partial_bytes_poison_and_resume_past(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from pkcs11_check.core._counters_durability import CounterPersistenceError

@@ -96,7 +96,7 @@ def _kat_rsa_entry() -> MechEntry:
     )
 
 
-def test_a9_rsa_kat_import_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a9_rsa_kat_import_helper_xfails_on_broad_ckr() -> None:
     """A9 RSA: the RSA KAT import helper xfails 'advertised but not operational'.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -112,7 +112,7 @@ def test_a9_rsa_kat_import_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a9_rsa_kat_import_helper_propagates_non_ckr() -> None:
+def test_importaudit_a9_rsa_kat_import_helper_propagates_non_ckr() -> None:
     """A9 RSA negative pin: a non-CKR AssertionError must not be xfailed or skipped."""
     from pkcs11_check.testcases import test_mech_sign as tms
 
@@ -120,7 +120,9 @@ def test_a9_rsa_kat_import_helper_propagates_non_ckr() -> None:
         tms._xfail_rsa_kat_import_not_operational(_NON_CKR, _kat_rsa_entry(), "RSA private key")
 
 
-def test_a9_rsa_private_import_site_xfails_real_function(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a9_rsa_private_import_site_xfails_real_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A9 RSA: the real _run_asymmetric_sign_kat RSA branch xfails on a broad import CKR.
 
     Drives the production function (not just the helper) so the swap to
@@ -151,7 +153,7 @@ def test_a9_rsa_private_import_site_xfails_real_function(monkeypatch: pytest.Mon
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a9_ec_private_import_broad_reject_xfails_after_batch3b() -> None:
+def test_importaudit_a9_ec_private_import_broad_reject_xfails_after_batch3b() -> None:
     """A9 EC leg (Batch 3b reconciliation): broad CKR -> xfail, not skip.
 
     Batch 3b removed ``_skip_kat_import_capability_reject`` and routed the EC
@@ -198,7 +200,7 @@ def _session() -> Any:
 # ===========================================================================
 
 
-def test_a10_siggen_import_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a10_siggen_import_helper_xfails_on_broad_ckr() -> None:
     """A10: broad import reject -> xfail (advertised but not operational), not skip.
 
     Hard-pin: unexpected skip escaping -> hard fail.
@@ -214,7 +216,9 @@ def test_a10_siggen_import_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a10_siggen_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a10_siggen_import_helper_propagates_non_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A10 negative pin: a non-CKR AssertionError from the negotiated importer propagates.
 
     Driven through the real test function so the helper's terminal ``raise`` runs
@@ -230,7 +234,9 @@ def test_a10_siggen_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyP
         sg.test_rsa_pkcs1_siggen(_session(), None, vec_id, vec)
 
 
-def test_a10_siggen_real_function_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a10_siggen_real_function_xfails_on_broad_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A10: the real test_rsa_pkcs1_siggen xfails when the negotiated import is rejected."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_siggen as sg
 
@@ -249,7 +255,7 @@ def test_a10_siggen_real_function_xfails_on_broad_ckr(monkeypatch: pytest.Monkey
 # ===========================================================================
 
 
-def test_a11_oaep_import_helper_xfails_on_broad_ckr() -> None:
+def test_importaudit_a11_oaep_import_helper_xfails_on_broad_ckr() -> None:
     """A11: broad import reject -> xfail (advertised but not operational), not skip.
 
     Hard-pin: unexpected skip escaping -> hard fail.
@@ -266,7 +272,9 @@ def test_a11_oaep_import_helper_xfails_on_broad_ckr() -> None:
         oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
 
 
-def test_a11_oaep_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a11_oaep_import_helper_propagates_non_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A11 negative pin: a non-CKR AssertionError from the negotiated importer propagates.
 
     Driven through the real test function so the helper's terminal ``raise`` runs
@@ -285,7 +293,9 @@ def test_a11_oaep_import_helper_propagates_non_ckr(monkeypatch: pytest.MonkeyPat
         oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
 
 
-def test_a11_oaep_cached_keysize_early_exit_xfails(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A11: the cached unsupported-key-size early exit xfails (was skip).
 
     A broad import reject populates _UNSUPPORTED_RSA_KEY_SIZES; the next vector

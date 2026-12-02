@@ -224,7 +224,7 @@ def test_clean_positive_exit_is_not_crash() -> None:
     assert records[0].detail["termination"]["kind"] == "exit"
 
 
-def test_v3_result_protocol_classifies_clean_wrong_ckr_as_provider_xfail() -> None:
+def test_reporting_v3_result_protocol_classifies_clean_wrong_ckr_as_provider_xfail() -> None:
     with pytest.raises(pytest.xfail.Exception, match="non-spec rejection"):
         test_ckr_v30_raw._check(
             0,
@@ -248,7 +248,7 @@ def test_v3_result_protocol_classifies_clean_wrong_ckr_as_provider_xfail() -> No
         (test_ckr_v32_raw._check, "C_DecapsulateKey", "C_DecapsulateKey"),
     ],
 )
-def test_v3_clean_function_not_supported_skips_and_is_not_a_deviation(
+def test_reporting_v3_clean_function_not_supported_skips_and_is_not_a_deviation(
     check: RawCheck, func: str, phase: str
 ) -> None:
     """CKR_FUNCTION_NOT_SUPPORTED is capability absence: a skip, never a deviation.
@@ -282,7 +282,7 @@ def test_v3_clean_function_not_supported_skips_and_is_not_a_deviation(
     assert get_records() == []
 
 
-def test_v3_result_protocol_classifies_ckr_ok_as_provider_failure() -> None:
+def test_reporting_v3_result_protocol_classifies_ckr_ok_as_provider_failure() -> None:
     with pytest.raises(pytest.fail.Exception, match="accepted invalid"):
         test_ckr_v30_raw._check(
             0,
@@ -296,7 +296,7 @@ def test_v3_result_protocol_classifies_ckr_ok_as_provider_failure() -> None:
     assert records[0].actual_ckr == "CKR_OK"
 
 
-def test_v3_hollow_ok_without_result_is_probe_incomplete() -> None:
+def test_reporting_v3_hollow_ok_without_result_is_probe_incomplete() -> None:
     with pytest.raises(pytest.fail.Exception, match="missing_result"):
         test_ckr_v30_raw._check(0, "OK:C_MessageEncryptInit\n", "", "C_MessageEncryptInit")
 
@@ -306,7 +306,7 @@ def test_v3_hollow_ok_without_result_is_probe_incomplete() -> None:
     assert records[0].detail["protocol"] == "missing_result"
 
 
-def test_v3_duplicate_result_is_harness_only_and_not_provider_evidence() -> None:
+def test_reporting_v3_duplicate_result_is_harness_only_and_not_provider_evidence() -> None:
     with pytest.raises(pytest.fail.Exception, match="duplicate_result"):
         test_ckr_v30_raw._check(
             0,
@@ -323,7 +323,7 @@ def test_v3_duplicate_result_is_harness_only_and_not_provider_evidence() -> None
     assert records[0].detail["protocol"] == "duplicate_result"
 
 
-def test_v3_mixed_result_phases_are_harness_only() -> None:
+def test_reporting_v3_mixed_result_phases_are_harness_only() -> None:
     with pytest.raises(pytest.fail.Exception, match="unexpected_result_phase"):
         test_ckr_v32_raw._check(
             0,
@@ -379,7 +379,7 @@ def test_v32_null_probe_acceptance_failure_dominates_clean_deviation() -> None:
     assert [record.reason for record in records] == ["nonspec_reject", "accepted_invalid"]
 
 
-def test_v3_setup_and_result_are_mixed_harness_evidence() -> None:
+def test_reporting_v3_setup_and_result_are_mixed_harness_evidence() -> None:
     with pytest.raises(pytest.fail.Exception, match="mixed_terminal_markers"):
         test_ckr_v30_raw._check(
             0,
@@ -435,7 +435,7 @@ def test_v32_partial_prefix_survives_crash_without_cardinality_record(
     )
 
 
-def test_v3_wrong_terminal_phase_is_harness_only() -> None:
+def test_reporting_v3_wrong_terminal_phase_is_harness_only() -> None:
     with pytest.raises(pytest.fail.Exception, match="unexpected_terminal_phase"):
         test_ckr_v30_raw._check(
             0,
@@ -448,7 +448,7 @@ def test_v3_wrong_terminal_phase_is_harness_only() -> None:
     assert [record.reason for record in records] == ["harness_error"]
 
 
-def test_v3_distinct_setup_markers_are_harness_only() -> None:
+def test_reporting_v3_distinct_setup_markers_are_harness_only() -> None:
     with pytest.raises(pytest.fail.Exception, match="duplicate_marker"):
         test_ckr_v30_raw._check(
             0,
@@ -460,7 +460,7 @@ def test_v3_distinct_setup_markers_are_harness_only() -> None:
     assert [record.reason for record in get_records()] == ["harness_error"]
 
 
-def test_v3_distinct_skip_markers_are_harness_only() -> None:
+def test_reporting_v3_distinct_skip_markers_are_harness_only() -> None:
     with pytest.raises(pytest.fail.Exception, match="duplicate_marker"):
         test_ckr_v30_raw._check(
             0,
@@ -472,7 +472,7 @@ def test_v3_distinct_skip_markers_are_harness_only() -> None:
     assert [record.reason for record in get_records()] == ["harness_error"]
 
 
-def test_v3_skip_token_must_be_possible_for_the_checked_function() -> None:
+def test_reporting_v3_skip_token_must_be_possible_for_the_checked_function() -> None:
     with pytest.raises(pytest.fail.Exception, match="invalid_skip_token"):
         test_ckr_v30_raw._check(
             0,
@@ -484,7 +484,7 @@ def test_v3_skip_token_must_be_possible_for_the_checked_function() -> None:
     assert [record.reason for record in get_records()] == ["harness_error"]
 
 
-def test_v3_bare_ok_is_not_a_terminal_marker() -> None:
+def test_reporting_v3_bare_ok_is_not_a_terminal_marker() -> None:
     with pytest.raises(pytest.fail.Exception, match="malformed_terminal_marker"):
         test_ckr_v30_raw._check(
             0,
@@ -496,7 +496,7 @@ def test_v3_bare_ok_is_not_a_terminal_marker() -> None:
     assert [record.reason for record in get_records()] == ["harness_error"]
 
 
-def test_v3_measurement_marker_is_not_a_provider_result() -> None:
+def test_reporting_v3_measurement_marker_is_not_a_provider_result() -> None:
     with pytest.raises(pytest.fail.Exception, match="unexpected_result_marker"):
         test_ckr_v30_raw._check(
             0,
@@ -515,7 +515,7 @@ def test_v3_measurement_marker_is_not_a_provider_result() -> None:
         "RESULT:C_MessageEncryptInit:0x00000000",
     ],
 )
-def test_v3_result_requires_literal_ckr_field(result_marker: str) -> None:
+def test_reporting_v3_result_requires_literal_ckr_field(result_marker: str) -> None:
     try:
         test_ckr_v30_raw._check(
             0,
@@ -532,7 +532,7 @@ def test_v3_result_requires_literal_ckr_field(result_marker: str) -> None:
     assert records[0].detail["protocol"] == "malformed_result"
 
 
-def test_v3_arbitrary_setup_payload_is_harness_only() -> None:
+def test_reporting_v3_arbitrary_setup_payload_is_harness_only() -> None:
     try:
         test_ckr_v30_raw._check(
             0,
@@ -560,7 +560,7 @@ def test_v3_arbitrary_setup_payload_is_harness_only() -> None:
         "SETUP_XFAIL:C_Login rejected with 0x00000007",
     ],
 )
-def test_v3_level_login_setup_markers_are_provider_refusals(setup_marker: str) -> None:
+def test_reporting_v3_level_login_setup_markers_are_provider_refusals(setup_marker: str) -> None:
     with pytest.raises(pytest.xfail.Exception):
         test_ckr_v30_raw._check(
             0,
@@ -627,7 +627,9 @@ def test_v3_level_login_setup_markers_are_provider_refusals(setup_marker: str) -
         ),
     ],
 )
-def test_v3_setup_success_states_are_harness_only(check: RawCheck, setup_marker: str) -> None:
+def test_reporting_v3_setup_success_states_are_harness_only(
+    check: RawCheck, setup_marker: str
+) -> None:
     try:
         check(1, f"{setup_marker}\n", "setup child failed", "C_Test")
     except BaseException:
@@ -640,7 +642,7 @@ def test_v3_setup_success_states_are_harness_only(check: RawCheck, setup_marker:
     assert records[0].detail["protocol"] == "impossible_setup_result"
 
 
-def test_v3_unknown_symbolic_setup_ckr_is_harness_only() -> None:
+def test_reporting_v3_unknown_symbolic_setup_ckr_is_harness_only() -> None:
     try:
         test_ckr_v30_raw._check(
             1,
@@ -665,7 +667,7 @@ def test_v3_unknown_symbolic_setup_ckr_is_harness_only() -> None:
         "SETUP_XFAIL:C_Login rejected with CKR_GENERAL_ERROR ",
     ],
 )
-def test_v3_setup_whitespace_is_harness_only(setup_marker: str) -> None:
+def test_reporting_v3_setup_whitespace_is_harness_only(setup_marker: str) -> None:
     try:
         test_ckr_v30_raw._check(1, f"{setup_marker}\n", "setup child failed", "C_Test")
     except BaseException:
@@ -678,7 +680,7 @@ def test_v3_setup_whitespace_is_harness_only(setup_marker: str) -> None:
     assert records[0].detail["protocol"] == "invalid_setup_marker"
 
 
-def test_v3_skip_whitespace_is_harness_only() -> None:
+def test_reporting_v3_skip_whitespace_is_harness_only() -> None:
     try:
         test_ckr_v30_raw._check(
             1,
@@ -696,7 +698,7 @@ def test_v3_skip_whitespace_is_harness_only() -> None:
     assert records[0].detail["protocol"] == "invalid_skip_token"
 
 
-def test_v3_undefined_numeric_setup_ckr_is_self_contradiction() -> None:
+def test_reporting_v3_undefined_numeric_setup_ckr_is_self_contradiction() -> None:
     try:
         test_ckr_v30_raw._check(
             0,
@@ -714,7 +716,7 @@ def test_v3_undefined_numeric_setup_ckr_is_self_contradiction() -> None:
     assert records[0].kind == "metadata"
 
 
-def test_v3_high_width_undefined_ckr_is_provider_self_contradiction() -> None:
+def test_reporting_v3_high_width_undefined_ckr_is_provider_self_contradiction() -> None:
     with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
         test_ckr_v30_raw._check(
             0,
@@ -737,7 +739,7 @@ def test_v3_high_width_undefined_ckr_is_provider_self_contradiction() -> None:
         "RESULT:C_MessageEncryptInit:CKR:0x10000000000000000",
     ],
 )
-def test_v3_ckr_hex_shape_rejects_uppercase_and_overwidth(
+def test_reporting_v3_ckr_hex_shape_rejects_uppercase_and_overwidth(
     result_marker: str,
 ) -> None:
     with pytest.raises(pytest.fail.Exception, match="malformed_result"):
@@ -835,7 +837,9 @@ def test_windows_seh_positive_exit_is_crash(monkeypatch: pytest.MonkeyPatch) -> 
         (test_ckr_v32_raw._check, "C_VerifySignatureInit", "no_v32_funcs"),
     ],
 )
-def test_v3_skip_marker_does_not_hide_signal_crash(check: RawCheck, func: str, skip: str) -> None:
+def test_reporting_v3_skip_marker_does_not_hide_signal_crash(
+    check: RawCheck, func: str, skip: str
+) -> None:
     """A capability skip is provisional until the child process disposition is known."""
     with pytest.raises(pytest.fail.Exception, match="module crashed with signal 11"):
         check(-11, f"SKIP:{skip}\n", "segmentation fault", func)
@@ -846,7 +850,7 @@ def test_v3_skip_marker_does_not_hide_signal_crash(check: RawCheck, func: str, s
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal semantics")
 @pytest.mark.parametrize("check", [test_ckr_v30_raw._check, test_ckr_v32_raw._check])
-def test_v3_break_evidence_survives_signal_crash(check: RawCheck) -> None:
+def test_reporting_v3_break_evidence_survives_signal_crash(check: RawCheck) -> None:
     """A semantic provider finding remains visible when the child later crashes."""
     with pytest.raises(pytest.fail.Exception, match="module crashed with signal 11"):
         check(
@@ -862,7 +866,7 @@ def test_v3_break_evidence_survives_signal_crash(check: RawCheck) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal semantics")
 @pytest.mark.parametrize("check", [test_ckr_v30_raw._check, test_ckr_v32_raw._check])
-def test_v3_result_survives_signal_before_completion_marker(check: RawCheck) -> None:
+def test_reporting_v3_result_survives_signal_before_completion_marker(check: RawCheck) -> None:
     with pytest.raises(pytest.fail.Exception, match="module crashed with signal 11"):
         check(
             -11,
@@ -876,7 +880,7 @@ def test_v3_result_survives_signal_before_completion_marker(check: RawCheck) -> 
 
 
 @pytest.mark.parametrize("check", [test_ckr_v30_raw._check, test_ckr_v32_raw._check])
-def test_v3_semantic_evidence_survives_cleanup_failure(check: RawCheck) -> None:
+def test_reporting_v3_semantic_evidence_survives_cleanup_failure(check: RawCheck) -> None:
     check(
         0,
         "RESULT:C_Test:CKR:0x00000000\nOK:C_Test\nHARNESS_ERROR:cleanup failed after measurement\n",
@@ -894,7 +898,7 @@ def test_v3_semantic_evidence_survives_cleanup_failure(check: RawCheck) -> None:
         (test_ckr_v32_raw._check, "C_VerifySignatureInit", "no_v32_funcs"),
     ],
 )
-def test_v3_skip_marker_does_not_hide_windows_seh(
+def test_reporting_v3_skip_marker_does_not_hide_windows_seh(
     check: RawCheck, func: str, skip: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A positive Windows exit carrying an access violation remains a crash."""
@@ -918,7 +922,9 @@ def test_v3_skip_marker_does_not_hide_windows_seh(
         (test_ckr_v32_raw._check, "C_VerifySignatureInit", "no_v32_funcs"),
     ],
 )
-def test_v3_skip_marker_does_not_hide_timeout(check: RawCheck, func: str, skip: str) -> None:
+def test_reporting_v3_skip_marker_does_not_hide_timeout(
+    check: RawCheck, func: str, skip: str
+) -> None:
     """A timeout is a crash-class finding even if setup emitted a skip marker."""
     with pytest.raises(pytest.fail.Exception, match="timed out"):
         check(
@@ -933,7 +939,7 @@ def test_v3_skip_marker_does_not_hide_timeout(check: RawCheck, func: str, skip: 
 
 
 @pytest.mark.parametrize("check", [test_ckr_v30_raw._check, test_ckr_v32_raw._check])
-def test_v3_complete_semantic_evidence_survives_cleanup_failure(check: RawCheck) -> None:
+def test_reporting_v3_complete_semantic_evidence_survives_cleanup_failure(check: RawCheck) -> None:
     """A provider semantic finding and a later harness cleanup defect are additive."""
     check(
         0,
@@ -947,7 +953,7 @@ def test_v3_complete_semantic_evidence_survives_cleanup_failure(check: RawCheck)
 
 
 @pytest.mark.parametrize("check", [test_ckr_v30_raw._check, test_ckr_v32_raw._check])
-def test_v3_duplicate_semantic_marker_is_one_harness_record(check: RawCheck) -> None:
+def test_reporting_v3_duplicate_semantic_marker_is_one_harness_record(check: RawCheck) -> None:
     with pytest.raises(pytest.fail.Exception, match="duplicate_result"):
         check(
             0,

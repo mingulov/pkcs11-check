@@ -83,7 +83,9 @@ def _first_valid_hkdf_vector(hk: Any) -> tuple[str, dict[str, Any]]:
     pytest.skip("no usable HKDF vector")
 
 
-def test_a18_hkdf_import_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a18_hkdf_import_site_xfails_on_broad_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A18: the real test_hkdf xfails when the negotiated IKM import is rejected.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -100,7 +102,9 @@ def test_a18_hkdf_import_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatc
         hk.test_hkdf(_session(), vec_id, vec)
 
 
-def test_a18_hkdf_import_site_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a18_hkdf_import_site_propagates_non_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A18 negative pin: a non-CKR AssertionError from the negotiated importer propagates."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof_hkdf as hk
 
@@ -111,7 +115,7 @@ def test_a18_hkdf_import_site_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch
         hk.test_hkdf(_session(), vec_id, vec)
 
 
-def test_a18_hkdf_gate_not_advertised_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a18_hkdf_gate_not_advertised_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     """A18: when HKDF_DERIVE is NOT advertised, the test skips above the import."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof_hkdf as hk
 
@@ -136,7 +140,9 @@ def _first_valid_chacha_vector(ch: Any) -> tuple[str, dict[str, Any]]:
     pytest.skip("no usable ChaCha vector")
 
 
-def test_a19_chacha_import_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a19_chacha_import_site_xfails_on_broad_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A19: the real test_chacha20_poly1305 xfails when the negotiated import is rejected.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is a regression.
@@ -153,7 +159,9 @@ def test_a19_chacha_import_site_xfails_on_broad_ckr(monkeypatch: pytest.MonkeyPa
         ch.test_chacha20_poly1305(_session(), vec_id, vec)
 
 
-def test_a19_chacha_import_site_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a19_chacha_import_site_propagates_non_ckr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A19 negative pin: a non-CKR AssertionError from the negotiated importer propagates."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha as ch
 
@@ -164,7 +172,7 @@ def test_a19_chacha_import_site_propagates_non_ckr(monkeypatch: pytest.MonkeyPat
         ch.test_chacha20_poly1305(_session(), vec_id, vec)
 
 
-def test_a19_chacha_gate_not_advertised_skips(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a19_chacha_gate_not_advertised_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     """A19: when CHACHA20_POLY1305 is NOT advertised, the test skips above the import."""
     from pkcs11_check.testcases.wycheproof import test_wycheproof_chacha as ch
 
@@ -185,7 +193,9 @@ def test_a19_chacha_gate_not_advertised_skips(monkeypatch: pytest.MonkeyPatch) -
 # ===========================================================================
 
 
-def test_a18_negotiation_genuinely_exhausts_before_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a18_negotiation_genuinely_exhausts_before_xfail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A18 xfail means negotiation EXHAUSTED, not 'first attempt failed'.
 
     Patch ONLY the C-level create_object recipe (not the negotiated importer) to

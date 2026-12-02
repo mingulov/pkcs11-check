@@ -68,7 +68,7 @@ class _FakeRs:
 # ---------------------------------------------------------------------------
 
 
-def test_a1_skip_rsa_public_import_reject_xfails_on_ckr(
+def test_importaudit_a1_skip_rsa_public_import_reject_xfails_on_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A1: CkrAssertionError from negotiated RSA import -> xfail, advertised but not operational.
@@ -91,7 +91,7 @@ def test_a1_skip_rsa_public_import_reject_xfails_on_ckr(
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a1_skip_rsa_public_import_reject_propagates_non_ckr(
+def test_importaudit_a1_skip_rsa_public_import_reject_propagates_non_ckr(
     monkeypatch: pytest.MonkeyPatch,  # noqa: ARG001
 ) -> None:
     """A1 negative pin: non-CKR AssertionError must not be xfailed or skipped."""
@@ -106,7 +106,7 @@ def test_a1_skip_rsa_public_import_reject_propagates_non_ckr(
 # ---------------------------------------------------------------------------
 
 
-def test_a4_rsa_import_xfails_on_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a4_rsa_import_xfails_on_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A4: CkrAssertionError from negotiated RSA import -> xfail, not skip.
 
     Hard-pin: an unexpected skip escaping instead of an xfail is caught and
@@ -147,7 +147,7 @@ def test_a4_rsa_import_xfails_on_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a4_rsa_import_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a4_rsa_import_propagates_non_ckr(monkeypatch: pytest.MonkeyPatch) -> None:
     """A4 negative pin: non-CKR AssertionError propagates (harness bug path)."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof as mod
 
