@@ -5,6 +5,28 @@
 - `src/pkcs11_check/testcases/` - the PRODUCT: PKCS#11 tests run against hardware/software modules
 - `tests/` - META-TESTS: tests for pkcs11-check's own code (config parsing, markers, CLI)
 
+### Durability test family (`tests/`)
+
+The call-counter durability meta-tests are grouped by theme, one file per theme, with shared fakes in `tests/_durability_fakes.py`:
+
+- `test_call_counters_durability.py` - sweep/fence/barrier themes plus the sweep-only helpers the split files import
+- `test_call_counters_durability_probe.py` - probe lifecycle: orphan adoption, channel, collection, consumed-marker, flush-commit, eager registration
+- `test_call_counters_durability_core.py` - unit-level mechanics: registration, flush, journal, loss ledger, mark rule, extraction, K-cadence, platform/process
+- `test_call_counters_durability_sweep_verdicts.py` - `TestSweepAndFence` sweep/fence verdicts on debris and evidence
+- `test_call_counters_durability_sweep_identity.py` - `TestSweepAndFence` spawn records, identity, incarnation
+- `test_call_counters_durability_sweep_faults.py` - `TestSweepAndFence` fault tolerance + malformed-input refusal
+- `test_call_counters_durability_sweep_holds.py` - `TestSweepAndFence` marker holds + loss binders + cross routes
+- `tests/_durability_fakes.py` - shared fakes, builders, fixtures, and constants for the family, plus `patch_durability_object` (the only sanctioned way to patch durability in tests) and the shared facade/leaf discovery
+
+### Shared test helpers
+
+Helpers used from more than one test file live in private modules next to their consumers; helpers used by one file stay in that file:
+
+- `testcases/ckr/_check_protocol.py::check_protocol` - the v3.0/v3.2 raw CKR check engine shared by `test_ckr_v30_raw` and `test_ckr_v32_raw` (each file keeps its own expectation table)
+- `testcases/_tls_recorders.py` - TLS derive-leg recorders: the relation recorder shared by `test_tls12` and `test_wtls`, and the classification shim shared by `test_ssl3` and `test_tls12` (attribute readers stay per-file)
+- `tests/_durability_fakes.py::_plant_consumed_marker_setup` - consumed-marker setup shared by the sweep tests
+- `tests/_provision_fakes.py::install_force_unwrap_fakes` - force-unwrap fakes shared by the EC/RSA provision tests
+
 ## Test vector data (`data/`)
 
 - `src/pkcs11_check/testcases/data/sources.toml` - tracked manifest: pinned commits, SHA-256 checksums, include filters (ships in wheel)
@@ -20,6 +42,12 @@
 - `core/preflight.py` - collection-safe capability probe written through a helper subprocess manifest
 - `core/collection.py` - pytest item metadata collection for marker-aware isolation planning
 - `core/report_log.py` - shared pytest-reportlog JSONL reader (record iterator, outcome mapper, user_property helpers)
+- `core/_counters_durability.py` - durable counter evidence (registry, sidecars, collection, sweep, fence): the facade and public import surface. Re-exports the four leaves below via relative from-imports and directly owns the remaining registration, probe-channel, gap-collection, sweep, and barrier logic. External importers use the facade, never the leaves.
+- `core/_durability_io.py` - durability IO leaf: counters-dir resolution, registry files, sidecar/supplement/recovery writes, crash-consistency helpers. Imports only stdlib, `counters_schema`, and `report_log`. Sole owner of its state globals (`_dir_cache`, `_replace_fallback_warned`, never re-exported).
+- `core/_durability_proc.py` - durability process leaf: birth tokens, pid liveness and death proofs, incarnation-verified termination, spawn-filename validation. Imports the IO leaf plus schema; never the facade.
+- `core/_durability_staging.py` - durability barrier leaf: seal/unseal, barrier locks, staging snapshots, attestations, heal ledgers. Imports the IO and process leaves plus the shared schema, report-log, and file-lock helpers; never the facade. Sole owner of its barrier/snapshot globals (never re-exported).
+- `core/_durability_wal.py` - durability journal leaf: WAL segment read/merge/fold, checkpoint recording, sidecar census. Imports the IO and barrier leaves plus schema; never the facade.
+- Durability patching in tests goes only through `patch_durability_object` (`tests/_durability_fakes.py`, with the shared facade/leaf discovery), enforced by `tests/test_durability_facade_guard.py`.
 - `config.py` - four-layer config: CLI > env > TOML > defaults (some keys CLI-only, a few dead - see `configuration.md`)
 - `plugin.py` - pytest11 entry point, registers markers, fixtures, collection hooks
 - `fixtures.py` - p11_raw_session / p11_session (function-scoped, fresh session per test), p11_module_session (module-scoped, self-healing for fast verification tests), p11_module, p11_config, p11_interface_version

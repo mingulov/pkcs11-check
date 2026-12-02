@@ -552,7 +552,7 @@ empty group), never silent loss.
 | `core/_report_writers.py` | `write_isolated_json_report(..., call_counters=None)` payload key. |
 | `core/file_runner.py`, `cli/test_cmd.py` | Per-unit extraction + pass-through; `PKCS11_CHECK_ISOLATION` env on both paths; per-invocation `PKCS11_CHECK_RUN_ID` seed, forwarding, and fingerprint ignores. |
 | `core/merge.py` | Merged `call_counters` from per-shard extracts (summed/ANDed, conditional round/shard/module tags, namespaced `by_round`). |
-| `core/_counters_durability.py` (rc2 Task 3) | Registry/sidecar/journal files, gap collection, orphan sweep, seal/fence admission barrier, recovery supplements. |
+| `core/_counters_durability.py` + `core/_durability_{io,proc,staging,wal}.py` (rc2 Task 3) | Registry/sidecar/journal files, gap collection, orphan sweep, seal/fence admission barrier, recovery supplements. The facade re-exports the four leaves (IO/registry, process/liveness, barrier/staging, journal/WAL) and directly owns the remaining registration, probe-channel, gap-collection, sweep, and barrier logic; importers use the facade. |
 | `core/call_counters.py` (rc2 Task 3) | `CounterPersistenceError`, self-registration, K/boundary/exit flushes, window publish, atomic ingest, probe seqnos, receipt ledger. |
 | `core/_jsonl_extract.py` (rc2 Task 3) | Partial/lost fold, keyed staging with authoritative precedence, receipt union into `probes_detail`, `lost_processes`, disposition rows. |
 | `core/file_runner.py`, `core/_run_state.py`, `core/_run_units.py` (rc2 Task 3) | Spawn identity, per-attempt collection, supplements, resume barrier + rerun skips, `counters_dir` state record, fingerprint ignores. |
@@ -593,11 +593,13 @@ producer dies before emitting its session record (gap recovery still
 folds the counts and the lost record still forces `complete: false`;
 only this diagnostic scalar can read low), and the documented
 triple-fault probe shape (fail-visible via its lost record). The
-machinery lives in
-`core/_counters_durability.py` (files, collection, sweep, fence) with the
-recording half in `core/call_counters.py` (registration, flushing,
-publishing, atomic ingest) and assembly in `core/_jsonl_extract.py`
-(partial/lost fold, keyed staging, receipt union).
+machinery lives in the `core/_counters_durability.py` facade
+(files, collection, sweep, fence) over four leaves (`core/_durability_io.py`
+files/registry, `core/_durability_proc.py` process liveness,
+`core/_durability_staging.py` barrier/seal, `core/_durability_wal.py`
+journal) with the recording half in `core/call_counters.py`
+(registration, flushing, publishing, atomic ingest) and assembly in
+`core/_jsonl_extract.py` (partial/lost fold, keyed staging, receipt union).
 
 ### Child side: registration, sidecar, journal
 
