@@ -279,22 +279,6 @@ def pem_to_der(pem: str | dict[str, Any] | None) -> bytes | None:
         return None
 
 
-def _parse_cert_attrs(der_data: bytes) -> dict[int, Any]:
-    """Extract PKCS#11 cert attributes from DER bytes using cryptography lib."""
-    cert = x509.load_der_x509_certificate(der_data)
-    attrs: dict[int, Any] = {}
-    attrs[CKA_SUBJECT] = cert.subject.public_bytes(serialization.Encoding.DER)
-    attrs[CKA_ISSUER] = cert.issuer.public_bytes(serialization.Encoding.DER)
-    # Serial as DER INTEGER
-    sn = cert.serial_number
-    if sn == 0:
-        attrs[CKA_SERIAL_NUMBER] = b"\x02\x01\x00"
-    else:
-        b = sn.to_bytes((sn.bit_length() + 8) // 8, "big", signed=True)
-        attrs[CKA_SERIAL_NUMBER] = b"\x02" + bytes([len(b)]) + b
-    return attrs
-
-
 def verify_attribute_parity(
     raw: Any,
     sh: int,
