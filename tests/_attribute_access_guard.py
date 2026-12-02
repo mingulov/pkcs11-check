@@ -3780,10 +3780,6 @@ class _Analyzer:
             for case in statement.cases
         )
 
-    def _all_paths_return_or_fallthrough(self, statements: list[ast.stmt], expected: str) -> bool:
-        """Return whether a scope only returns ``expected`` or falls through."""
-        return self._return_outcomes(statements, expected) <= {"expected", "fallthrough"}
-
     def _all_paths_return_value(self, statements: list[ast.stmt], expected: str) -> bool:
         """Return whether every path exits with the same explicit return expression."""
         return self._return_outcomes(statements, expected) == {"expected"}
