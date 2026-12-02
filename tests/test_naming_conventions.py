@@ -19,6 +19,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests._git_guard import requires_git_tracked_files
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # (pattern, rationale). Ident patterns run against every def name (tests +
@@ -29,9 +31,18 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Bare R-round test prefix (test_r19_..test_r44_, test_r2b3_, ...).
     # Anchored: test_reporting_v3_ / test_rereview1-holding names are clean.
     (re.compile(r"^test_r\d"), "R-round test infix stripped to the slug"),
-    # Bare F-code test prefix (test_f1_..test_f13_). Anchored: namespaced
-    # test_fixround2_f01_ / test_v022fix_f2_ / test_importaudit_f1_ are clean.
-    (re.compile(r"^test_f\d"), "F-code test prefix namespaced per file"),
+    # Bare F-code test prefix (test_f1_..test_f13_, underscore right
+    # after the digits). Namespaced test_fixround2_f01_ /
+    # test_v022fix_f2_ / test_importaudit_f1_ are clean, and so is
+    # domain language like test_f2m_curve_parameters (binary-field F2M).
+    (
+        re.compile(r"^test_f(1[0-3]|[1-9])_"),
+        "F-code test prefix namespaced per file",
+    ),
+    # Bare G-code test prefix. No legit test_g<digit>_ shape exists.
+    (re.compile(r"^test_g\d"), "G-code test prefix namespaced"),
+    # Bare A-audit test prefix. No legit test_a<digit>_ shape exists.
+    (re.compile(r"^test_a\d"), "A-audit test prefix namespaced"),
     # Bare F-code test class prefix (TestF2*, TestF12*). Namespaced
     # TestV022Fix* / TestP11C0198_013* are clean.
     (re.compile(r"^TestF\d"), "F-code test class prefix namespaced"),
@@ -48,16 +59,23 @@ IDENT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # M4 rank infix in case tables.
     (re.compile(r"CASES_R\d"), "M4 rank case tables renamed to TAILS/etc"),
     (re.compile(r"IDS_R\d"), "M4 rank case ids renamed to TAILS/etc"),
-    # Reporting-v3 probe prefix.
+    # Reporting-v3 probe prefix. Known ambiguity, kept deliberately:
+    # a future PKCS#11-v3-domain test (e.g. test_v3_get_interface)
+    # matches this shape too; allowlist it with rationale when that
+    # day comes (silence beats a missed revival).
     (re.compile(r"^test_v3_"), "v3 probe prefix moved to reporting_v3"),
     # WAL outage code + CX1 reviewer code (case-insensitive).
     (re.compile(r"^test_o1_", re.IGNORECASE), "WAL O1 code dropped"),
     (re.compile(r"cx1", re.IGNORECASE), "CX1 reviewer code dropped"),
-    # Batch/task file-era codes. task\\d+_ requires digits-before-underscore
-    # so the mandated test_task22fix3_f1_ namespace stays clean.
+    # Batch/task file-era codes. task\d+_ requires digits-before-underscore
+    # so the mandated test_task22fix3_f1_ namespace stays clean (verified:
+    # "task22f" has no underscore after the digits, both cases).
     (re.compile(r"batch\d"), "batch file-era code"),
-    (re.compile(r"task\d+_"), "task file-era code"),
+    (re.compile(r"task\d+_", re.IGNORECASE), "task file-era code"),
 )
+# Known gap, documented, not enforced: *_nN (re-review) and *_pN (PR64
+# point) suffixes are indistinguishable from legitimate numeric suffixes
+# by pattern; they are review-enforced (see the AGENTS.md naming rule).
 
 FILENAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"m4_rank"), "M4 pin files renamed to behavioral names"),
@@ -80,9 +98,9 @@ FILENAME_ALLOWLIST: dict[str, str] = {
     # orphan-plant tails + whole spans, so r44 still describes content.
     "test_r44_tails_pins.py": "R1-mandated strip; r44 names the pinned content",
     "test_r44_wholespan_pins.py": "R1-mandated strip; r44 names the pinned content",
-    # Controller decision: batchN is the import-skip-audit §4 structure
-    # (audit-structural key, not process jargon); the central audit doc
-    # is unrecoverable, conftest keys match these stems. Kept.
+    # Controller decision: batchN mirrors the import-skip-audit §4
+    # structure (audit-structural key, not process jargon); conftest
+    # keys match these stems. Kept.
     "test_import_skip_xfail_batch1.py": "kept: audit-structural batch key",
     "test_import_skip_xfail_batch2.py": "kept: audit-structural batch key",
     "test_import_skip_xfail_batch3a.py": "kept: audit-structural batch key",
@@ -218,6 +236,7 @@ def _check_allowlist_hygiene(violations: list[str]) -> None:
             violations.append(f"stale ident allowlist: {rel}::{name}")
 
 
+@requires_git_tracked_files
 def test_no_dead_naming_codes() -> None:
     violations: list[str] = []
     for path in _tracked_test_files():

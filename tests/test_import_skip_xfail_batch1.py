@@ -187,7 +187,7 @@ def _call_test_rsa_sig_2048_sha256(mod: object, rs: _FakeRs, vec: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_a6a_aes_kw_unwrap_key_import_xfails_on_ckr(
+def test_importaudit_a6a_aes_kw_unwrap_key_import_xfails_on_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A6a: CkrAssertionError from negotiated AES unwrapping key import -> xfail.
@@ -219,7 +219,7 @@ def test_a6a_aes_kw_unwrap_key_import_xfails_on_ckr(
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a6a_aes_kw_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_importaudit_a6a_aes_kw_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
     """A6a negative pin: non-CKR AssertionError from secret key import propagates."""
     import pkcs11_check.testcases.wycheproof.test_wycheproof_aes as mod
 
@@ -247,7 +247,7 @@ def test_a6a_aes_kw_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_a6b_aes_kwp_wrap_key_import_xfails_on_ckr(
+def test_importaudit_a6b_aes_kwp_wrap_key_import_xfails_on_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A6b: CkrAssertionError from negotiated AES KWP wrapping key import -> xfail.
@@ -284,7 +284,7 @@ def test_a6b_aes_kwp_wrap_key_import_xfails_on_ckr(
 # ---------------------------------------------------------------------------
 
 
-def test_a6c_aes_xts_key_import_xfails_on_ckr(
+def test_importaudit_a6c_aes_xts_key_import_xfails_on_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A6c: CkrAssertionError from negotiated AES-XTS key import -> xfail.
@@ -317,7 +317,7 @@ def test_a6c_aes_xts_key_import_xfails_on_ckr(
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
-def test_a6c_aes_xts_invalid_vector_non_ckr_skips_not_xfails(
+def test_importaudit_a6c_aes_xts_invalid_vector_non_ckr_skips_not_xfails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A6c: for 'invalid' vectors, import failure on a non-CKR (AttributeError) is vacuous.
