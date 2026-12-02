@@ -17,6 +17,7 @@ stub pin is the only coverage of the stub body).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -163,8 +164,22 @@ def _drive(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: _Case) -> dict
     return recorded
 
 
-def _norm(argv: list[str], tmp_path: Path) -> list[str]:
-    return [entry.replace(str(tmp_path), "$T") for entry in argv]
+def _expand_argv(expected: list[str], tmp_str: str, sep: str = os.sep) -> list[str]:
+    """Expand $T-entries of the frozen table to native form.
+
+    Entries carrying $T denote paths under tmp_path: the prefix becomes
+    the native tmp dir and remaining forward slashes become the platform
+    separator, so the comparison pins the EXACT native argv on every
+    platform (Windows recorded argv uses backslashes). Entries without $T
+    pass through byte-identical (e.g. the literal relative target dir).
+    The sep parameter exists so the Windows shape is testable on POSIX.
+    """
+    out = []
+    for entry in expected:
+        if "$T" in entry:
+            entry = entry.replace("$T", tmp_str).replace("/", sep)
+        out.append(entry)
+    return out
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
@@ -173,7 +188,7 @@ def test_m4_r09_invoke_args(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cas
     name, _kwargs = case
     recorded = _drive(monkeypatch, tmp_path, case)
     assert len(recorded["argvs"]) == 1
-    assert _norm(recorded["argvs"][0], tmp_path) == ARGV[name]
+    assert recorded["argvs"][0] == _expand_argv(ARGV[name], str(tmp_path))
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
@@ -192,3 +207,25 @@ def test_m4_r09_preflight_stub(
     assert manifest.slot_index == 3
     assert manifest.slot_count == 1
     assert manifest.mechanisms == []
+
+
+def test_m4_r09_argv_comparison_is_separator_native() -> None:
+    """$T-entries expand to NATIVE form so Windows backslash argv matches.
+
+    Full-track F1: the old strip-prefix compare left ``$T\\dummy.so`` on
+    Windows while the frozen table holds ``$T/dummy.so``, failing all
+    eight pins. The expansion must match a simulated native pair exactly
+    while leaving non-$T entries byte-identical.
+    """
+    win_tmp = "C:\\Users\\tester\\tmpABC12"
+    recorded_module = win_tmp + "\\dummy.so"
+    recorded_nested = win_tmp + "\\artifacts\\results.json"
+    # Bug mechanism, pinned: prefix-strip alone keeps the backslash.
+    assert recorded_module.replace(win_tmp, "$T") != "$T/dummy.so"
+    # Fix contract: native expansion matches exactly, incl. nested paths.
+    # sep="\\" simulates the Windows platform shape on any host.
+    assert _expand_argv(
+        ["$T/dummy.so", "$T/artifacts/results.json", "src/pkcs11_check/testcases"],
+        win_tmp,
+        sep="\\",
+    ) == [recorded_module, recorded_nested, "src/pkcs11_check/testcases"]
