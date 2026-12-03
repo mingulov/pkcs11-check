@@ -1,0 +1,176 @@
+"""C_* resolution falls back to CK_FUNCTION_LIST on discovery-only modules (fw#115).
+
+Modules exporting only discovery symbols (e.g. Haskoki 0.6.5.0) have no
+``C_Initialize`` / ``C_Finalize`` / ``C_GetInfo`` exports; direct ctypes
+attribute access raises ``AttributeError`` before the probe reaches its
+target call. The counting proxy falls back to the already-fetched
+function list, so discovery-only modules behave exactly like exporting
+ones (same calls, same recording). Direct hits never consult the list.
+
+The fake lists below reuse two ABI facts already proven against real
+modules by the raw CKR probes on every CI OS (slot indices + header
+size); only the 3-line offset walk is reimplemented.
+"""
+
+from __future__ import annotations
+
+import ctypes
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check.raw.api import function_list_header_size
+from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
+from pkcs11_check.testcases._probes import raw_session
+from pkcs11_check.testcases._probes.initialize_args import _finalize_reserved_non_null, _null_args
+from pkcs11_check.testcases._probes.mutex_callback_safety import (
+    _create_returns_general_error,
+    _lock_returns_general_error,
+)
+
+_PTR = ctypes.sizeof(ctypes.c_void_p)
+_HEADER = function_list_header_size()
+_NSLOTS = max(FUNCTION_INDICES.values()) + 1
+_RV_FUNC = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+
+
+def _make_list(entries: dict[str, Callable[..., int] | None]) -> tuple[Any, list[Any]]:
+    buf = (ctypes.c_ubyte * (_HEADER + _NSLOTS * _PTR))()
+    keep: list[Any] = [buf]
+    for name, fn in entries.items():
+        if fn is None:
+            continue  # leave the slot NULL
+        cb = _RV_FUNC(fn)
+        keep.append(cb)
+        off = _HEADER + FUNCTION_INDICES[name] * _PTR
+        addr = ctypes.cast(cb, ctypes.c_void_p).value
+        assert addr is not None
+        ctypes.cast(ctypes.addressof(buf) + off, ctypes.POINTER(ctypes.c_void_p))[0] = addr
+    return buf, keep
+
+
+def _recorder(rv: int, calls: list[tuple[str, tuple[Any, ...]]], tag: str) -> Callable[..., int]:
+    def stub(*args: Any) -> int:
+        calls.append((tag, args))
+        return rv
+
+    return stub
+
+
+def _proxy(entries: dict[str, int | None]) -> tuple[Any, list[Any]]:
+    """Counting proxy over an export-less fake, holding a scripted list."""
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+    stubs: dict[str, Callable[..., int] | None] = {}
+    for name, rv in entries.items():
+        stubs[name] = None if rv is None else _recorder(rv, calls, name)
+    buf, keep = _make_list(stubs)
+    lib = SimpleNamespace()
+    proxy = raw_session._CountingCDLL(
+        lib, module="test", func_list=ctypes.c_void_p(ctypes.addressof(buf))
+    )
+    keep.append(proxy)
+    return proxy, keep + [calls]
+
+
+def test_direct_hit_never_consults_list() -> None:
+    """An exported symbol resolves directly even with NULL list slots."""
+    direct_calls: list[Any] = []
+
+    def direct(*args: Any) -> int:
+        direct_calls.append(args)
+        return 0
+
+    lib = SimpleNamespace(C_Initialize=direct)
+    buf, keep = _make_list({})
+    proxy = raw_session._CountingCDLL(
+        lib, module="test", func_list=ctypes.c_void_p(ctypes.addressof(buf))
+    )
+    c_init = proxy.C_Initialize
+    c_init.restype = ctypes.c_ulong
+    assert c_init(None) == 0
+    assert len(direct_calls) == 1
+
+
+def test_fallback_resolves_all_three() -> None:
+    """fw#115: missing exports resolve through the function list."""
+    proxy, _keep = _proxy({"C_Initialize": 0, "C_Finalize": 0, "C_GetInfo": 0})
+    for name in ("C_Initialize", "C_Finalize", "C_GetInfo"):
+        fn = getattr(proxy, name)
+        fn.restype = ctypes.c_ulong
+        fn.argtypes = [ctypes.c_void_p]
+        assert fn(None) == 0
+
+
+def test_null_slot_raises_attribute_error() -> None:
+    """A NULL list entry behaves like a missing export, naming the entry."""
+    proxy, _keep = _proxy({"C_Initialize": None})
+    with pytest.raises(AttributeError, match="C_Initialize"):
+        proxy.C_Initialize
+
+
+def test_unknown_function_raises_attribute_error() -> None:
+    """Names outside the metadata table never resolve."""
+    proxy, _keep = _proxy({})
+    with pytest.raises(AttributeError):
+        proxy.C_MadeUp
+
+
+def test_missing_plain_attr_propagates_verbatim() -> None:
+    """Non-C_* misses keep the raw library's exact AttributeError."""
+    lib = SimpleNamespace()
+    proxy = raw_session._CountingCDLL(lib, module="test")
+    try:
+        lib.plain_missing
+        raise AssertionError("unreachable")
+    except AttributeError as direct:
+        direct_msg = str(direct)
+        with pytest.raises(AttributeError) as proxied:
+            proxy.plain_missing
+    assert str(proxied.value) == direct_msg
+
+
+def test_no_list_behaves_as_before() -> None:
+    """Without a list, a missing C_* still raises (old behavior preserved)."""
+    proxy = raw_session._CountingCDLL(SimpleNamespace(), module="test")
+    with pytest.raises(AttributeError):
+        proxy.C_Initialize
+
+
+def test_fallback_routes_through_counting_wrapper() -> None:
+    """Fallback-resolved calls are counted exactly like direct ones."""
+    proxy, _keep = _proxy({"C_Initialize": 0})
+    resolved = proxy.C_Initialize
+    assert type(resolved).__name__ == "_CountingFuncPtr"
+    assert resolved._name == "C_Initialize"
+
+
+def test_null_args_probe_on_discovery_only_module(capsys: Any) -> None:
+    """fw#115: init probe reaches its target call without exported symbols."""
+    proxy, _keep = _proxy({"C_Initialize": 0, "C_Finalize": 0})
+    _null_args(proxy)
+    assert "RV=0x00000000" in capsys.readouterr().out
+
+
+def test_create_probe_on_discovery_only_module(capsys: Any) -> None:
+    """fw#115: failing-create probe resolves and reports through the list."""
+    proxy, _keep = _proxy({"C_Initialize": 0, "C_Finalize": 0})
+    _create_returns_general_error(proxy)
+    assert "RV=0x00000000" in capsys.readouterr().out
+
+
+def test_finalize_probe_on_discovery_only_module(capsys: Any) -> None:
+    """fw#115: finalize probe resolves both entries through the list."""
+    proxy, _keep = _proxy({"C_Initialize": 0, "C_Finalize": 0})
+    _finalize_reserved_non_null(proxy)
+    assert "RV=0x00000000" in capsys.readouterr().out
+
+
+def test_lock_probe_uses_list_getinfo(capsys: Any) -> None:
+    """fw#115: follow-up C_GetInfo also resolves through the list."""
+    proxy, _keep = _proxy({"C_Initialize": 0, "C_Finalize": 0, "C_GetInfo": 0})
+    _lock_returns_general_error(proxy)
+    out = capsys.readouterr().out
+    assert "INIT_RV=0x00000000" in out
+    assert "CALL_RV=0x00000000" in out
