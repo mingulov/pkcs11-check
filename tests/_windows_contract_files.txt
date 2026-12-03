@@ -30,6 +30,7 @@ tests/test_sentinel_width_invariant.py
 tests/test_signature_width_contract.py
 tests/test_so_private_creation_contract.py
 tests/test_token_admin_contract.py
+tests/test_trusted_reject_contract.py
 tests/test_windows_abi.py
 tests/test_windows_abi_bigvalues.py
 tests/test_windows_abi_crash.py
