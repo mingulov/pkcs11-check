@@ -29,19 +29,21 @@ def testcases_tail(nodeid: str) -> str:
     Collection emits paths relative to whatever rootdir pytest inferred
     (repo checkout, installed ``site-packages``, tmp worktree), so the
     same test has different heads in different layouts. The tail from
-    the first ``testcases/`` segment is layout-invariant and is what
-    adopter baselines, the node-id guard, and disabled-file tail
-    matching all compare. Separators are normalized first; the test
-    and parametrization portion after ``::`` is byte-identical.
-    Node-ids without a ``testcases/`` segment pass through unchanged
-    (never crash the caller on foreign ids).
+    the first ``testcases/`` path segment is layout-invariant and is
+    what adopter baselines and the node-id guard compare (the planned
+    disabled-file tail matching in #128 will share this function).
+    Separators are normalized first; the test and parametrization
+    portion after ``::`` is byte-identical. Node-ids without a
+    ``testcases/`` segment pass through unchanged (never crash the
+    caller on foreign ids).
     """
     normalized = normalize_nodeid(nodeid)
     head, sep, tail = normalized.partition("::")
-    marker = "testcases/"
-    index = head.find(marker)
-    if index >= 0:
-        head = head[index:]
+    # Segment-boundary match: a substring search would miscut paths like
+    # "contestcases/x.py" or nested checkouts ("...testcases/src/...").
+    segments = head.split("/")
+    if "testcases" in segments:
+        head = "/".join(segments[segments.index("testcases") :])
     return head + sep + tail
 
 

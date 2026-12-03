@@ -1,13 +1,11 @@
 {
- "schema": 1,
  "tag": "v0.3.2",
  "inputs": {
-  "data_dir": "empty (PKCS11_CHECK_DATA_DIR override)",
+  "data_dir": "empty",
   "module": null,
   "include_disabled": true,
   "collector": "pytest --collect-only",
-  "pytest": "9.1.1",
-  "normalization": "testcases/-rooted tail, forward slashes, params byte-identical"
+  "pytest": "9.1.1"
  },
  "nodeids": [
   "testcases/acvp/test_acvp_ecdh.py::TestEcdhKeyAgreement::test_ecdh_key_agreement_basic[P-256]",
@@ -3501,5 +3499,6 @@
   "testcases/x509/test_limbo_stress.py::test_exhaustive_cert_import_no_crash[NOTSET]",
   "testcases/x509/test_limbo_stress.py::test_exhaustive_crl_import_no_crash[NOTSET]",
   "testcases/x509/test_search.py::TestCertificateSearchExtended::test_search_by_attributes_extracted[NOTSET]"
- ]
+ ],
+ "roster_schema": 1
 }

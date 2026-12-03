@@ -41,10 +41,11 @@ node-id-renames record shipped with this release).
 
 ### Changed
 
-- Test case node-ids are now a stability contract: renames and
+- Test case node-ids are now a stability contract at the
+  test level (file/class/test, before parametrization): renames and
   removals must be declared in the shipped `node-id-renames.json`,
   enforced by a guard test, so adopter baselines never break
-  silently.
+  silently. Per-vector parametrized ids still churn with data.
 
 ### Known limitations
 
