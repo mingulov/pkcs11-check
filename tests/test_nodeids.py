@@ -86,3 +86,13 @@ def test_testcases_tail_leaves_foreign_ids_alone() -> None:
     assert nodeids.testcases_tail("tests/test_x.py::test_y") == "tests/test_x.py::test_y"
     assert nodeids.testcases_tail("::test_m") == "::test_m"
     assert nodeids.testcases_tail("test_x.py") == "test_x.py"
+
+
+def test_testcases_tail_matches_full_segments_only() -> None:
+    # "contestcases/" contains "testcases/" as a substring but is not the
+    # segment; a nested checkout cuts at the inner (real) segment.
+    assert nodeids.testcases_tail("contestcases/x.py::t") == "contestcases/x.py::t"
+    assert (
+        nodeids.testcases_tail("ws/pkcs11-check-testcases/src/pkcs11_check/testcases/a.py::t")
+        == "testcases/a.py::t"
+    )
