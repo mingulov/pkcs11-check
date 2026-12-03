@@ -248,7 +248,7 @@ class TestRsaModulusBitsInKeygen:
     ) -> None:
         """C_GenerateKeyPair(RSA) must reject malformed CKA_MODULUS_BITS."""
         rs = p11_raw_session
-        if not rs.has_mechanism(CKM_RSA_PKCS_KEY_PAIR_GEN):
+        if not rs.has_mechanism("RSA_PKCS_KEY_PAIR_GEN"):
             pytest.skip("CKM_RSA_PKCS_KEY_PAIR_GEN not advertised")
         mech = mech_simple(CKM_RSA_PKCS_KEY_PAIR_GEN)
         pub_tmpl = template(
@@ -353,7 +353,7 @@ class TestDeriveKeyAttrLengthMismatch:
     ) -> None:
         """C_DeriveKey(HKDF) must reject malformed CKA_VALUE_LEN."""
         rs = p11_raw_session
-        if not rs.has_mechanism(CKM_HKDF_DERIVE):
+        if not rs.has_mechanism("HKDF_DERIVE"):
             pytest.skip("CKM_HKDF_DERIVE not advertised")
         # Setup: derive base AES-256 key on the fixture session.
         base_key = gen_aes_key(
