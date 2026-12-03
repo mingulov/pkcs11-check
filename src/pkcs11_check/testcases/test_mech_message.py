@@ -11,7 +11,6 @@ Reference: PKCS#11 v3.2 (Message-based encryption functions).
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import os
 from ctypes import byref
 from dataclasses import dataclass
@@ -67,6 +66,7 @@ from pkcs11_check.testcases.mechanism_helpers import (
     make_mech_param_or_skip,
 )
 from pkcs11_check.testcases.mechanism_registry import get_config
+from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
 from pkcs11_check.testcases.test_message_crypto import _message_sign, _message_verify
 
 pytestmark = [
@@ -618,7 +618,10 @@ def _blake2_message_entry(case: _Blake2MessageCase) -> MechEntry:
 
 
 def _blake2_message_expected(case: _Blake2MessageCase, data: bytes, key: bytes) -> bytes:
-    full = hashlib.blake2b(data, key=key, digest_size=case.digest_size).digest()
+    # fw#120: CKM_BLAKE2B_*_HMAC is HMAC over BLAKE2b (mechanism name, CKK key
+    # type, and real providers agree); the shared reference keeps both oracles
+    # consistent by construction. GENERAL truncates to the recipe mac_len (8).
+    full = _blake2b_hmac_reference(key, data, case.digest_size)
     return full[:8] if case.general else full
 
 
@@ -663,7 +666,7 @@ class TestRegistryMessageBlake2GenericSecret:
             assert_correct(
                 actual=actual,
                 expected=expected,
-                label=f"CKM_{case.name}:C_MessageSign keyed BLAKE2 KAT",
+                label=f"CKM_{case.name}:C_MessageSign HMAC KAT",
                 operation="C_SignMessage",
                 mechanism=f"CKM_{case.name}",
             )
@@ -716,7 +719,7 @@ class TestRegistryMessageBlake2GenericSecret:
             assert_correct(
                 actual=valid,
                 expected=True,
-                label=f"CKM_{case.name}:C_MessageVerify keyed BLAKE2 valid tag",
+                label=f"CKM_{case.name}:C_MessageVerify HMAC valid tag",
                 operation="C_VerifyMessage",
                 mechanism=f"CKM_{case.name}",
             )
