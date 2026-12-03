@@ -1,5 +1,63 @@
 # Changelog
 
+## [0.3.5] - 2026-12-03
+
+Crash-fix and correctness release. Test modules that used to crash
+the tool or misreport results now behave: nested attribute reads no
+longer segfault, discovery-only providers work, and several oracles
+that disagreed with providers (or each other) are settled. Test case
+names are now a stability contract (see below).
+
+### Fixed
+
+- Nested template reads no longer crash the tool on deeply nested
+  provider output.
+- Providers exposing only a function list (no `C_*` exports) now run
+  the discovery probes instead of failing to resolve them.
+- The message-path BLAKE2b-HMAC oracle now agrees with the classic
+  oracle (HMAC construction, shared reference).
+- Reports without results no longer claim 100% CKR coverage, and
+  per-function fallback counts no longer double-count files.
+- The byte-recovery oracle measures child keys in a way that works
+  on default-sensitive tokens instead of failing on unreadable values.
+- Key-pair templates that strict modules refuse are no longer
+  requested where the value is never read (ML-KEM/ML-DSA and
+  related paths), so those tests run instead of voiding setup.
+- Four scalar attribute tests that always skipped now execute.
+- Setting CKA_TRUSTED as a user accepts the read-only refusal both
+  related tests agree on.
+- The session-cancel test is split into a real-cancel leg and a
+  flags-0 no-op leg, matching the specification; each refuses or
+  passes for the right reason.
+
+### Verdict changes
+
+Compared to 0.3.2, these verdicts change by design (all are fixes,
+not regressions): the TRUSTED data-object test passes on a
+read-only refusal instead of an unexpected-code finding; strict-mode
+key-pair paths run instead of voiding; result-less reports show 0%
+CKR coverage; one session-cancel test becomes two (see the
+node-id-renames record shipped with this release).
+
+### Changed
+
+- Test case node-ids are now a stability contract: renames and
+  removals must be declared in the shipped `node-id-renames.json`,
+  enforced by a guard test, so adopter baselines never break
+  silently.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
+## [0.3.4] - 2026-12-03
+
+Internal renaming release (not published): test case names were
+renamed for clarity with intended identical verdicts. Superseded by
+0.3.5 before publication; the rename record for the one test split
+since 0.3.2 ships in 0.3.5.
+
 ## [0.3.3] - 2026-12-02
 
 Internal restructuring release (not published): the test framework was
