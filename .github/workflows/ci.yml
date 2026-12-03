@@ -167,10 +167,19 @@ jobs:
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]
-          # ARM64-only per-test timeout (DSA-SHA224 prehash roundtrip):
-          # keygen-bound on the shared runner (environmental slowness
-          # suspected, not a provider hang); full matrix covers it.
+          # ARM64-only per-test timeouts (DSA prehash roundtrips):
+          # keygen-bound on the shared runner (SHA224 then SHA1 timed
+          # out in consecutive runs; environmental slowness, not a
+          # provider hang); full matrix covers the function.
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA1]
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA224]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA256]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA384]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA512]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-224]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-256]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
+          src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
           EOF
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
