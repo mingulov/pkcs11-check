@@ -1,7 +1,7 @@
 """Child-side entry point for probes that drive the module via ctypes.CDLL directly.
 
 Sibling of session.py for families that bypass RawPKCS11 and call C_* functions
-through ctypes function-pointer arithmetic (test_mutex_callback_safety, ckr/_ctypes_raw,
+through ctypes function-pointer arithmetic (test_mutex_callback_safety, _probes/_ckr_ctypes,
 test_initialize_args, ckr/test_ckr_null_params, etc.).
 
 Invariants honoured:
@@ -32,7 +32,7 @@ I7  — atexit emits P11_RV_TRACE_JSON:[] when PKCS11_CHECK_RV_TRACE is set.  Th
 I11 — on Windows, os.add_dll_directory is called with the module's own directory so a
       provider's bundled DLLs (e.g. OpenSSL) resolve correctly.
 
-Real API names resolved from _raw_subprocess.py and ckr/_ctypes_raw.py:
+Real API names resolved from _raw_subprocess.py and _probes/_ckr_ctypes.py:
   - lib.C_GetFunctionList(byref(funclist_ptr)) -- the only guaranteed exported symbol
   - funclist_ptr: ctypes.c_void_p (opaque pointer to CK_FUNCTION_LIST)
   - coverage shape: {"call_log": dict[str, int], "mechanism_counts": dict[str, int]}
@@ -124,7 +124,7 @@ def _load_cdll(lib_path: str) -> ctypes.CDLL:
 def _get_function_list(lib: ctypes.CDLL, module: str = "") -> tuple[ctypes.c_void_p | None, int]:
     """Return the opaque function-list pointer and exact provider CKR.
 
-    Mirrors the ctypes boilerplate in ckr/_ctypes_raw.py and test_operation_state.py:
+    Mirrors the ctypes boilerplate in _probes/_ckr_ctypes.py and test_operation_state.py:
       C_GetFunctionList.restype  = CK_RV (c_ulong)
       C_GetFunctionList.argtypes = [POINTER(c_void_p)]
       rv = C_GetFunctionList(byref(funclist_ptr))
@@ -253,31 +253,35 @@ class _CountingCDLL:
         try:
             func = getattr(self._lib, name)
         except AttributeError:
-            func = self._func_from_list(name)
+            resolved = self._try_func_from_list(name)
+            if resolved is None:
+                raise
+            func = resolved
         wrapper = _CountingFuncPtr(name, func, self._module)
         setattr(self, name, wrapper)
         return wrapper
 
-    def _func_from_list(self, name: str) -> Any:
+    def _try_func_from_list(self, name: str) -> Any | None:
         """Resolve a missing ``C_*`` export from the CK_FUNCTION_LIST (fw#115).
 
         Slot arithmetic mirrors ``_ckr_ctypes`` (header + index stride);
-        indices come from the same generated metadata. Unknown names and
-        NULL slots raise ``AttributeError``, exactly as if the export were
-        missing from the library. The wrapper is cached by ``__getattr__``,
-        so the resolved callable lives as long as the proxy.
+        indices come from the same generated metadata. Returns None when
+        unresolvable (no list, unknown name, NULL list or slot) so the
+        caller re-raises the library's own AttributeError unchanged. The
+        wrapper is cached by ``__getattr__``, so a resolved callable lives
+        as long as the proxy.
         """
         func_list = self._func_list
         if func_list is None or name not in self._FALLBACK_ARGTYPES:
-            raise AttributeError(f"module has no export {name} and no function-list entry applies")
+            return None
         base = func_list.value
         if base is None:
-            raise AttributeError(f"module function list itself is NULL for {name}")
+            return None
         index = FUNCTION_INDICES[name]
         offset = function_list_header_size() + index * ctypes.sizeof(ctypes.c_void_p)
         addr = ctypes.cast(int(base) + offset, ctypes.POINTER(ctypes.c_void_p)).contents.value
         if not addr:
-            raise AttributeError(f"module function list has NULL entry for {name}")
+            return None
         func_type = ctypes.CFUNCTYPE(ctypes.c_ulong, *self._FALLBACK_ARGTYPES[name])
         return func_type(addr)
 
@@ -287,7 +291,7 @@ class _CountingCDLL:
 # ---------------------------------------------------------------------------
 
 
-def counting_cdll(lib: ctypes.CDLL, module: str = "", func_list: Any = None) -> ctypes.CDLL:
+def counting_cdll(lib: ctypes.CDLL, module: str = "") -> ctypes.CDLL:
     """Wrap a raw ``ctypes.CDLL`` so every ``C_*`` call through it is counted (fw#73).
 
     For probes that drive the module through a direct-symbol handle instead of
@@ -296,10 +300,8 @@ def counting_cdll(lib: ctypes.CDLL, module: str = "", func_list: Any = None) -> 
     configuration, calls, and AttributeError for missing symbols all behave the
     same), so call sites only change the construction line. ``module`` is the
     id every call through the proxy attributes to (the child's module path).
-    Pass the already-fetched ``func_list`` to additionally resolve missing
-    ``C_*`` exports from their CK_FUNCTION_LIST slots (fw#115).
     """
-    return cast(ctypes.CDLL, _CountingCDLL(lib, module, func_list))
+    return cast(ctypes.CDLL, _CountingCDLL(lib, module))
 
 
 def probe_main_raw(run_fn: Callable[[RawCtypesContext, dict[str, Any]], None]) -> None:
