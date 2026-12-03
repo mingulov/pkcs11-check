@@ -71,7 +71,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_READ_ONLY,
-    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_INVALID,
@@ -89,7 +88,6 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
-    CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
@@ -100,6 +98,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    TRUSTED_USER_SET_REJECT_RVS,
     assert_correct,
     classify_negative_rv,
     gen_aes_key_or_xfail,
@@ -131,12 +130,10 @@ _INVALID_EC_CURVE_REJECT_RVS = (
     CKR_TEMPLATE_INCONSISTENT,
 )
 
-# CKR codes that indicate template/attribute rejection (not crash)
-_TEMPLATE_REJECT_RVS = {
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
+# fw#124: TRUSTED boundary codes come from the shared conftest core (single
+# owner with the access-levels sibling); the CreateObject path additionally
+# accepts its historical generic fallbacks.
+_TRUSTED_TEMPLATE_REJECT_RVS = frozenset(TRUSTED_USER_SET_REJECT_RVS) | {
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_FAILED,
 }
@@ -270,14 +267,14 @@ class TestCKATrusted:
         except CkrAssertionError as exc:
             reject_or_classify(
                 exc,
-                _TEMPLATE_REJECT_RVS,
+                _TRUSTED_TEMPLATE_REJECT_RVS,
                 kind="policy",
                 label="C_CreateObject CKA_TRUSTED=True data object on a user session",
             )
             return
         reject_or_classify(
             None,
-            _TEMPLATE_REJECT_RVS,
+            _TRUSTED_TEMPLATE_REJECT_RVS,
             kind="policy",
             label="C_CreateObject CKA_TRUSTED=True data object on a user session",
         )
