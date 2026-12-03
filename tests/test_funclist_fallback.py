@@ -11,15 +11,17 @@ The fake lists below reuse two ABI facts already proven against real
 modules by the raw CKR probes on every CI OS (slot indices + header
 size); only the 3-line offset walk is reimplemented.
 
-RED shape: these unit tests pin the new API (they fail pre-fix on the
+RED shape: most unit tests pin the new API (they fail pre-fix on the
 missing ``func_list`` keyword). The behavioral RED — missing-export
-``AttributeError`` on a real discovery-only module — lives in the
-Haskoki 0.6.5.0 live legs, which fail 11 strong pre-fix.
+``AttributeError`` fixed end to end through ``probe_main_raw`` — is
+``test_probe_main_raw_wires_function_list`` below plus the Haskoki
+0.6.5.0 live legs, which fail 11 strong pre-fix.
 """
 
 from __future__ import annotations
 
 import ctypes
+import sys
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -47,6 +49,12 @@ def _clean_counters() -> Iterator[None]:
     call_counters.reset_for_tests()
     yield
     call_counters.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _probe_params_argument(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct probe calls must not depend on pytest's own command-line arguments."""
+    monkeypatch.setattr(sys, "argv", ["raw-session-probe", "params.json"])
 
 
 def _make_list(entries: dict[str, Callable[..., int] | None]) -> tuple[Any, list[Any]]:
@@ -87,12 +95,22 @@ def _proxy(entries: dict[str, int | None]) -> tuple[Any, list[Any], list[Any]]:
     return proxy, calls, keep
 
 
-def _recorded_entry(name: str) -> Any:
+def _direct_message(lib: Any, name: str) -> str:
+    """The library's own AttributeError message for a missing attribute."""
+    try:
+        getattr(lib, name)
+    except AttributeError as exc:
+        return str(exc)
+    raise AssertionError(f"{name} unexpectedly resolves on the bare fake")
+
+
+def _recorded_entry(name: str) -> tuple[str, str, Any]:
+    """(module key, bucket key, entry) for a recorded function, wherever filed."""
     snap = call_counters.serialize_current()
-    for mod in snap.get("by_module", {}).values():
-        for bucket in mod.get("buckets", {}).values():
+    for mod_key, mod in snap.get("by_module", {}).items():
+        for bucket_key, bucket in mod.get("buckets", {}).items():
             if name in bucket.get("by_fn", {}):
-                return bucket["by_fn"][name]
+                return mod_key, bucket_key, bucket["by_fn"][name]
     raise AssertionError(f"{name} not recorded")
 
 
@@ -126,48 +144,60 @@ def test_fallback_resolves_all_three() -> None:
     assert [tag for tag, _ in calls] == ["C_Initialize", "C_Finalize", "C_GetInfo"]
 
 
-def test_null_slot_raises_attribute_error() -> None:
-    """A NULL list entry behaves like a missing export, naming the entry."""
-    proxy, _, _keep = _proxy({"C_Initialize": None})
-    with pytest.raises(AttributeError, match="C_Initialize"):
+def test_null_slot_raises_original_error() -> None:
+    """A NULL list entry keeps the library's own AttributeError, verbatim."""
+    lib = SimpleNamespace()
+    buf, keep = _make_list({"C_Initialize": None})
+    proxy = raw_session._CountingCDLL(
+        lib, module="test", func_list=ctypes.c_void_p(ctypes.addressof(buf))
+    )
+    want = _direct_message(lib, "C_Initialize")
+    with pytest.raises(AttributeError) as exc:
         proxy.C_Initialize
+    assert str(exc.value) == want
 
 
 def test_null_list_raises_original_error() -> None:
     """A NULL list pointer keeps the library's own AttributeError."""
-    proxy = raw_session._CountingCDLL(
-        SimpleNamespace(), module="test", func_list=ctypes.c_void_p(None)
-    )
-    with pytest.raises(AttributeError, match="C_Initialize"):
+    lib = SimpleNamespace()
+    proxy = raw_session._CountingCDLL(lib, module="test", func_list=ctypes.c_void_p(None))
+    want = _direct_message(lib, "C_Initialize")
+    with pytest.raises(AttributeError) as exc:
         proxy.C_Initialize
+    assert str(exc.value) == want
 
 
-def test_unknown_function_raises_attribute_error() -> None:
-    """Names outside the metadata table never resolve."""
-    proxy, _, _keep = _proxy({})
-    with pytest.raises(AttributeError):
+def test_unknown_function_raises_original_error() -> None:
+    """Names outside the metadata table keep the library's own error."""
+    lib = SimpleNamespace()
+    buf, keep = _make_list({})
+    proxy = raw_session._CountingCDLL(
+        lib, module="test", func_list=ctypes.c_void_p(ctypes.addressof(buf))
+    )
+    want = _direct_message(lib, "C_MadeUp")
+    with pytest.raises(AttributeError) as exc:
         proxy.C_MadeUp
+    assert str(exc.value) == want
 
 
 def test_missing_plain_attr_propagates_verbatim() -> None:
     """Non-C_* misses keep the raw library's exact AttributeError."""
     lib = SimpleNamespace()
     proxy = raw_session._CountingCDLL(lib, module="test")
-    try:
-        lib.plain_missing
-        raise AssertionError("unreachable")
-    except AttributeError as direct:
-        direct_msg = str(direct)
-        with pytest.raises(AttributeError) as proxied:
-            proxy.plain_missing
-    assert str(proxied.value) == direct_msg
+    want = _direct_message(lib, "plain_missing")
+    with pytest.raises(AttributeError) as exc:
+        proxy.plain_missing
+    assert str(exc.value) == want
 
 
 def test_no_list_behaves_as_before() -> None:
-    """Without a list, a missing C_* still raises (old behavior preserved)."""
-    proxy = raw_session._CountingCDLL(SimpleNamespace(), module="test")
-    with pytest.raises(AttributeError):
+    """Without a list, a missing C_* keeps the library's own error."""
+    lib = SimpleNamespace()
+    proxy = raw_session._CountingCDLL(lib, module="test")
+    want = _direct_message(lib, "C_Initialize")
+    with pytest.raises(AttributeError) as exc:
         proxy.C_Initialize
+    assert str(exc.value) == want
 
 
 def test_fallback_routes_through_counting_wrapper() -> None:
@@ -179,7 +209,7 @@ def test_fallback_routes_through_counting_wrapper() -> None:
 
 
 def test_fallback_counting_matches_direct_hit() -> None:
-    """Direct and fallback legs record identical counter entries."""
+    """Direct and fallback legs record identical entries at identical addresses."""
     direct = SimpleNamespace(C_Initialize=_recorder(7, [], "direct"))
     proxy_direct = raw_session._CountingCDLL(direct, module="test")
     proxy_fb, _, _keep = _proxy({"C_Initialize": 7})
@@ -187,13 +217,54 @@ def test_fallback_counting_matches_direct_hit() -> None:
     fn = proxy_direct.C_Initialize
     fn.restype = ctypes.c_ulong
     assert fn(None) == 7
-    direct_entry = _recorded_entry("C_Initialize")
+    direct_loc = _recorded_entry("C_Initialize")
     call_counters.reset_for_tests()
     fn = proxy_fb.C_Initialize
     fn.restype = ctypes.c_ulong
     fn.argtypes = [ctypes.c_void_p]
     assert fn(None) == 7
-    assert _recorded_entry("C_Initialize") == direct_entry
+    assert _recorded_entry("C_Initialize") == direct_loc
+
+
+def test_probe_main_raw_wires_function_list_into_proxy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fw#115: probe_main_raw resolves a missing export through the list.
+
+    End-to-end wiring pin with no real .so: a discovery-only fake lib
+    plus a scripted list, driven through the real entry point. Fails
+    pre-fix with the missing-export AttributeError.
+    """
+    lib = SimpleNamespace()
+    buf, keep = _make_list(
+        {
+            "C_Initialize": _recorder(0, [], "init"),
+            "C_Finalize": _recorder(0, [], "fini"),
+        }
+    )
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(
+        raw_session.ProbeParams,
+        "load",
+        lambda _path: SimpleNamespace(module_path="fake.so", interface=None, extra={}),
+    )
+    monkeypatch.setattr(raw_session, "_load_cdll", lambda _path: lib)
+    monkeypatch.setattr(
+        raw_session,
+        "_get_function_list",
+        lambda _lib, module="": (ctypes.c_void_p(ctypes.addressof(buf)), 0),
+    )
+
+    def run(ctx: Any, _extra: dict[str, Any]) -> None:
+        seen["ctx"] = ctx
+
+    raw_session.probe_main_raw(run)
+    ctx = seen["ctx"]
+    assert ctx.func_list is not None
+    c_init = ctx.lib.C_Initialize
+    c_init.restype = ctypes.c_ulong
+    c_init.argtypes = [ctypes.c_void_p]
+    assert c_init(None) == 0
 
 
 def test_null_args_probe_on_discovery_only_module(capsys: Any) -> None:
