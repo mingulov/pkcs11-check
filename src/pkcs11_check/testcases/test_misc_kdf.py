@@ -3279,6 +3279,10 @@ def _skip_unless_single_byte_child(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        # Codex mega-differential: verdicts must not rest on unproved bytes
+        # (OK with correct width but no write). Strict delivery maps those
+        # to MISSING (visible deviation) instead of fill-decoded lengths.
+        strict_delivery=True,
     )
     if value is MISSING_ATTRIBUTE:
         pytest.skip(f"{label}: {leg} 1-byte oracle untestable (child length unavailable)")
