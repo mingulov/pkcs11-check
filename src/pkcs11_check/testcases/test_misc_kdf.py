@@ -124,6 +124,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     refusal_for,
     refusal_rv_for,
+    require_ulong_attr,
 )
 from pkcs11_check.testcases._operability import (
     Operability,
@@ -3255,11 +3256,14 @@ def _skip_unless_single_byte_child(
     tokens, and the digest oracle needs no value bytes). Explicit-length
     shapes pin CKA_VALUE_LEN=1; a non-1-byte child voids the comparison
     (skip, never fail: length semantics belong to the mechanism, and an
-    uncalibrated oracle proves nothing). An UNAVAILABLE length skips in
-    all shapes -- it is not a length of -1. The specified default shape
-    (xor_short_default) is strict (R4-F5): the standard fixes the default
-    at min(data, base) = 1 byte on this stimulus, so any other READ
-    default length fails loudly.
+    uncalibrated oracle proves nothing). If a module echoes CKA_VALUE_LEN=1
+    over a longer child, the digest brute force finds no 1-byte match and
+    the control KAT fails loud as wrong_result. An UNAVAILABLE length skips
+    in all shapes -- it is not a length of -1. A PRESENT but malformed
+    length (wrong ABI shape) fails loud as wrong_result metadata in all
+    shapes. The specified default shape (xor_short_default) is strict
+    (R4-F5): the standard fixes the default at min(data, base) = 1 byte on
+    this stimulus, so any other READ default length fails loudly.
     """
     try:
         read = read_attributes(rs.raw, rs.sh, child, [CKA_VALUE_LEN])
@@ -3276,10 +3280,10 @@ def _skip_unless_single_byte_child(
         kind="policy",
         inherit_mechanism=False,
     )
-    if value is MISSING_ATTRIBUTE or not isinstance(value, int):
+    if value is MISSING_ATTRIBUTE:
         pytest.skip(f"{label}: {leg} 1-byte oracle untestable (child length unavailable)")
     else:
-        child_len = value
+        child_len = require_ulong_attr(value, label=f"{label}: {leg} length readback")
     if child_len != 1:
         if shape == "xor_short_default":
             fail_as(
