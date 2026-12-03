@@ -216,13 +216,19 @@ def test_fallback_counting_matches_direct_hit() -> None:
     call_counters.reset_for_tests()
     fn = proxy_direct.C_Initialize
     fn.restype = ctypes.c_ulong
-    assert fn(None) == 7
+    assert fn(None, bucket="setup_teardown") == 7
     direct_loc = _recorded_entry("C_Initialize")
+    # Absolute attribution pin: both module and bucket keys are asserted, so
+    # a fallback leg filing under a different module or bucket cannot hide
+    # behind relative parity (the wrapper line is shared, but the pin holds
+    # the recorded address, not just leg equality).
+    assert direct_loc[0] == "test"
+    assert direct_loc[1] == "setup_teardown"
     call_counters.reset_for_tests()
     fn = proxy_fb.C_Initialize
     fn.restype = ctypes.c_ulong
     fn.argtypes = [ctypes.c_void_p]
-    assert fn(None) == 7
+    assert fn(None, bucket="setup_teardown") == 7
     assert _recorded_entry("C_Initialize") == direct_loc
 
 
