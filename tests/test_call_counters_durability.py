@@ -4821,9 +4821,7 @@ class TestSweepAndFence:
         assert Path(planted["registry"]).exists()
         assert slot.exists()
 
-    def test_staged_target_carry_branches(
-        self, engaged: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_staged_target_carry_branches(self, engaged: Path) -> None:
         """#88R25-4: carry-forward verdicts per target state."""
         import hashlib
 
@@ -4835,19 +4833,14 @@ class TestSweepAndFence:
         assert durability._staged_target_carries(target, "0" * 64) is False
         assert durability._staged_target_carries(engaged / "gone.json", digest) is False
         real_state = durability._path_state
-        patch_durability(
-            monkeypatch, "_path_state", lambda p: "unreadable" if p == target else real_state(p)
-        )
-        try:
+        with patch_durability_object(
+            durability,
+            "_path_state",
+            lambda p: "unreadable" if p == target else real_state(p),
+        ):
             assert durability._staged_target_carries(target, digest) is True
-        finally:
-            patch_durability(monkeypatch, "_path_state", real_state)
-        real_sha = durability._sha256_file_hex
-        patch_durability(monkeypatch, "_sha256_file_hex", lambda p: None)
-        try:
+        with patch_durability_object(durability, "_sha256_file_hex", lambda p: None):
             assert durability._staged_target_carries(target, digest) is True
-        finally:
-            patch_durability(monkeypatch, "_sha256_file_hex", real_sha)
 
     @pytest.mark.parametrize("kind", ["probe", "spawn"])
     def test_staged_retry_survives_unreadable_pass(self, engaged: Path, kind: str) -> None:
@@ -25881,7 +25874,7 @@ def test_evolved_batch_holds_on_published_version(
     )
 
 
-def test_shadowed_exact_retry_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shadowed_exact_retry_holds(tmp_path: Path) -> None:
     """#88R44-F3r5: exact presence still holds when an earlier version won.
 
     A child holding a two-call partial followed by its seven-call
@@ -25935,17 +25928,18 @@ def test_shadowed_exact_retry_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             return _FailSecondWrite(fh)
         return fh
 
-    patch_durability(monkeypatch, "open", _fail_once)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
-    assert len(child.read_bytes().splitlines()) == 2, "one partial landed (premise)"
-    sidecar = json.loads(Path(fix_a["sidecar"]).read_text(encoding="utf-8"))
-    sidecar["in_progress"] = _counts_block(7, fn="C_Digest")
-    Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
-    sidecar_seven = Path(fix_a["sidecar"]).read_bytes()
-    registry_seven = Path(fix_a["registry"]).read_bytes()
-    patch_durability(monkeypatch, "open", real_open)
+    with patch_durability_object(durability, "open", _fail_once):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            durability.collect_unit(
+                root, unit="a.py", child_jsonl=child, status="passed", returncode=0
+            )
+        assert len(child.read_bytes().splitlines()) == 2, "one partial landed (premise)"
+        sidecar = json.loads(Path(fix_a["sidecar"]).read_text(encoding="utf-8"))
+        sidecar["in_progress"] = _counts_block(7, fn="C_Digest")
+        Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
+        sidecar_seven = Path(fix_a["sidecar"]).read_bytes()
+        registry_seven = Path(fix_a["registry"]).read_bytes()
     # Collect the seven-call batch against a scratch child, then carry
     # its lines beside the stale one (and restore the consumed
     # evidence, simulating the merged/legacy co-occurrence).
@@ -42325,9 +42319,7 @@ def test_reset_symlink_loop_refuses_with_exit(
     ), texts
 
 
-def test_reset_internal_resolve_fault_releases_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_reset_internal_resolve_fault_releases_gate(tmp_path: Path) -> None:
     """#88R44-[C]r9: an internal resolve fault must not strand the gate.
 
     Codex R9: the lock helper acquires its in-process gate before
@@ -42351,15 +42343,14 @@ def test_reset_internal_resolve_fault_releases_gate(
     def _looping_guard(target: Any) -> Any:
         raise RuntimeError("Symlink loop from guard path")
 
-    patch_durability(monkeypatch, "_barrier_lock_path", _looping_guard)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        refused = _reset_fresh_run_artifacts(state_file, None)
-    assert refused is False, "the fault refuses"
-    assert state_file.read_text(encoding="utf-8") == '{"old": true}', "state intact"
-    texts = [str(found.message) for found in seen]
-    assert any("cannot establish the barrier lock" in text for text in texts), texts
-    monkeypatch.undo()
+    with patch_durability_object(durability, "_barrier_lock_path", _looping_guard):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            refused = _reset_fresh_run_artifacts(state_file, None)
+        assert refused is False, "the fault refuses"
+        assert state_file.read_text(encoding="utf-8") == '{"old": true}', "state intact"
+        texts = [str(found.message) for found in seen]
+        assert any("cannot establish the barrier lock" in text for text in texts), texts
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         admitted = _reset_fresh_run_artifacts(state_file, None)

@@ -277,6 +277,22 @@ def test_twin_rejects_nonfamily_module(
             pass  # pragma: no cover
 
 
+def test_twin_leaf_mod_patches_family_wide(
+    family: tuple[types.ModuleType, types.ModuleType],
+) -> None:
+    """mod is membership-only: a leaf mod still patches every holder."""
+    facade, leaf = family
+    original = object()
+    new = object()
+    facade.target = original
+    leaf.target = original
+    with fakes.patch_durability_object(leaf, "target", new):
+        assert facade.target is new
+        assert leaf.target is new
+    assert facade.target is original
+    assert leaf.target is original
+
+
 class _SetattrFailModule(types.ModuleType):
     """A family module whose setattr of the patched name explodes mid-loop."""
 
