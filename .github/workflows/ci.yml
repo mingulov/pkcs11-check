@@ -156,9 +156,17 @@ jobs:
           src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_digest_buffer_too_small
           src/pkcs11_check/testcases/ckr/test_ckr_raw_buffer.py::TestBufferTooSmall::test_encrypt_buffer_too_small
           src/pkcs11_check/testcases/test_buffers.py::TestOutputBufferEdgeCases::test_sign_final_buffer_too_small_then_correct
-          # ARM64-only SIGSEGV (C_SignInit RC2_MAC bare mechanism, no params):
-          # deterministic on aarch64, clean on x86_64. Upstream TBD.
+          # ARM64-only SIGSEGVs (bare C_SignInit probes of param-requiring
+          # mechanisms): deterministic on aarch64. RC2_MAC plus the 6
+          # block-cipher *_MAC_GENERAL variants; suspected single root
+          # cause (NULL param-struct deref). x86 + upstream TBD.
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[RC2_MAC]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[AES_MAC_GENERAL]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CAMELLIA_MAC_GENERAL]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[CDMF_MAC_GENERAL]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
+          src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]
           # ARM64-only per-test timeout (DSA-SHA224 prehash roundtrip):
           # keygen-bound on the shared runner (environmental slowness
           # suspected, not a provider hang); full matrix covers it.
@@ -171,16 +179,6 @@ jobs:
             --isolation auto \
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest"
-      - name: NSS mech catalog collect (TEMPORARY)
-        if: always()
-        run: |
-          MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
-          uv run pytest src/pkcs11_check/testcases/test_mech_flags.py \
-            -k test_sign_flag_callable \
-            --p11-module "$MOD" --p11-interface auto --p11-slot 1 \
-            --timeout 60 -m "not security" \
-            --collect-only -q
-
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
