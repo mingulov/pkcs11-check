@@ -3278,7 +3278,8 @@ def _skip_unless_single_byte_child(
     )
     if value is MISSING_ATTRIBUTE or not isinstance(value, int):
         pytest.skip(f"{label}: {leg} 1-byte oracle untestable (child length unavailable)")
-    child_len = value
+    else:
+        child_len = value
     if child_len != 1:
         if shape == "xor_short_default":
             fail_as(
