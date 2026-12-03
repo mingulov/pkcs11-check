@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from pkcs11_check.core import nodeids
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 
 
@@ -61,3 +62,27 @@ def test_item_nodeid_does_not_touch_a_bare_file_nodeid() -> None:
     # A collector node (no "::") is a file, not a test; it must pass through untouched.
     item = SimpleNamespace(nodeid="test_x.py", path=Path("/tmp/test_x.py"))
     assert item_nodeid(item) == "test_x.py"
+
+
+def test_testcases_tail_unifies_layouts() -> None:
+    want = "testcases/test_a.py::TestB::test_c[p1]"
+    assert nodeids.testcases_tail("src/pkcs11_check/testcases/test_a.py::TestB::test_c[p1]") == want
+    assert (
+        nodeids.testcases_tail(
+            "/venv/lib/python3.13/site-packages/pkcs11_check/testcases/test_a.py::TestB::test_c[p1]"
+        )
+        == want
+    )
+
+
+def test_testcases_tail_normalizes_windows_separators() -> None:
+    assert (
+        nodeids.testcases_tail("src\\pkcs11_check\\testcases\\test_a.py::TestB::test_c")
+        == "testcases/test_a.py::TestB::test_c"
+    )
+
+
+def test_testcases_tail_leaves_foreign_ids_alone() -> None:
+    assert nodeids.testcases_tail("tests/test_x.py::test_y") == "tests/test_x.py::test_y"
+    assert nodeids.testcases_tail("::test_m") == "::test_m"
+    assert nodeids.testcases_tail("test_x.py") == "test_x.py"

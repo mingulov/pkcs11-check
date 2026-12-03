@@ -23,6 +23,28 @@ def normalize_nodeid(nodeid: str) -> str:
     return head.replace("\\", "/") + sep + tail
 
 
+def testcases_tail(nodeid: str) -> str:
+    """Reduce a collected node-id to its ``testcases/``-rooted tail.
+
+    Collection emits paths relative to whatever rootdir pytest inferred
+    (repo checkout, installed ``site-packages``, tmp worktree), so the
+    same test has different heads in different layouts. The tail from
+    the first ``testcases/`` segment is layout-invariant and is what
+    adopter baselines, the node-id guard, and disabled-file tail
+    matching all compare. Separators are normalized first; the test
+    and parametrization portion after ``::`` is byte-identical.
+    Node-ids without a ``testcases/`` segment pass through unchanged
+    (never crash the caller on foreign ids).
+    """
+    normalized = normalize_nodeid(nodeid)
+    head, sep, tail = normalized.partition("::")
+    marker = "testcases/"
+    index = head.find(marker)
+    if index >= 0:
+        head = head[index:]
+    return head + sep + tail
+
+
 def item_nodeid(item: Any) -> str:
     """Normalized node-id for a pytest item, with a lost file path restored.
 
