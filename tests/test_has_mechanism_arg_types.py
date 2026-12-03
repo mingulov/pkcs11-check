@@ -38,8 +38,11 @@ def test_no_has_mechanism_int_args() -> None:
                     continue
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name != "has_mechanism" or not node.args:
+                if name != "has_mechanism":
                     continue
-                if _call_arg_is_int_like(node.args[0]):
+                args = list(node.args) + [kw.value for kw in node.keywords if kw.arg == "name"]
+                if not args:
+                    continue
+                if _call_arg_is_int_like(args[0]):
                     violations.append(f"{path.relative_to(repo).as_posix()}:{node.lineno}")
     assert violations == []
