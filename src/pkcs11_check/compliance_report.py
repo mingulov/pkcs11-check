@@ -832,9 +832,14 @@ def _classify_functions(
         keywords = _FUNCTION_KEYWORDS.get(func_name, [])
         totals = _empty_test_counts()
 
+        # fw#123 misuse 2: keywords overlap ("test_interface" is a substring
+        # of "test_interface_negotiation"), so one file can match several.
+        # Each file's counts apply once per function, never per keyword.
+        seen: set[str] = set()
         for keyword in keywords:
             for file_base, cnts in test_counts.items():
-                if keyword in file_base:
+                if keyword in file_base and file_base not in seen:
+                    seen.add(file_base)
                     for key in _OUTCOME_KEYS:
                         totals[key] += cnts.get(key, 0)
 
@@ -895,15 +900,11 @@ def _ckr_coverage_summary(
             file_counts = test_counts.get(_ckr_test_base_for_spec(attr_name))
             if file_counts is not None and _ckr_file_has_executed_tests(file_counts):
                 tested += testable_entries
-    if test_counts is None:
-        for attr_name in dir(_ckr_spec):
-            attr = getattr(_ckr_spec, attr_name)
-            if not isinstance(attr, dict) or not attr_name.startswith("CKR_"):
-                continue
-            for _key, expectation in attr.items():
-                if not getattr(expectation, "untestable", False):
-                    tested += 1
-    else:
+    # fw#123 misuse 1: with no results there is no evidence, so tested stays
+    # zero (every testable item reports untested). The old None-only loop
+    # counted each testable spec as tested, exporting 100% coverage
+    # without a single supplied test result.
+    if test_counts is not None:
         tested = min(tested, max(total - untestable, 0))
 
     return {
