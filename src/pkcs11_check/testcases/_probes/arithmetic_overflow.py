@@ -55,7 +55,6 @@ from pkcs11_check.raw.types_std import (
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_PARAMETER_SET,
-    CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE,
@@ -232,7 +231,9 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
     pub_token = ctypes.c_ubyte(0)
     priv_decapsulate = ctypes.c_ubyte(1)
     priv_token = ctypes.c_ubyte(0)
-    priv_sensitive = ctypes.c_ubyte(0)
+    # NOTE (fw#117): no CKA_SENSITIVE request -- the pair is never read,
+    # so the token chooses sensitivity. Asking FALSE fails on
+    # always-sensitive modules (cf. fe177ee8).
     priv_extractable = ctypes.c_ubyte(0)
 
     def _set_bool_attr(attr: CK_ATTRIBUTE, attr_type: int, value_ref: ctypes.c_ubyte) -> None:
@@ -250,12 +251,11 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
     _set_ulong_attr(pub_tmpl[1], CKA_PARAMETER_SET, param_set)
     _set_bool_attr(pub_tmpl[2], CKA_TOKEN, pub_token)
 
-    priv_tmpl = (CK_ATTRIBUTE * 5)()
+    priv_tmpl = (CK_ATTRIBUTE * 4)()
     _set_bool_attr(priv_tmpl[0], CKA_DECAPSULATE, priv_decapsulate)
     _set_ulong_attr(priv_tmpl[1], CKA_PARAMETER_SET, param_set)
     _set_bool_attr(priv_tmpl[2], CKA_TOKEN, priv_token)
-    _set_bool_attr(priv_tmpl[3], CKA_SENSITIVE, priv_sensitive)
-    _set_bool_attr(priv_tmpl[4], CKA_EXTRACTABLE, priv_extractable)
+    _set_bool_attr(priv_tmpl[3], CKA_EXTRACTABLE, priv_extractable)
 
     keygen = CK_MECHANISM()
     keygen.mechanism = CKM_ML_KEM_KEY_PAIR_GEN
@@ -269,7 +269,7 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
         ctypes.cast(pub_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
         3,
         ctypes.cast(priv_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        5,
+        4,
         ctypes.byref(pub),
         ctypes.byref(priv),
     )

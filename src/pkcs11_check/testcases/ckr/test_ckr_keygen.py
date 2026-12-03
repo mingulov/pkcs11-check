@@ -756,11 +756,13 @@ class TestGenerateKeyPairErrors:
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
         )
+        # NOTE (fw#117): no CKA_SENSITIVE request -- the keys are only
+        # destroyed, never read, so the token chooses sensitivity. Asking
+        # FALSE fails on always-sensitive modules (cf. fe177ee8).
         control_priv_tmpl = template(
             attr_bool(CKA_DECAPSULATE, True),
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
         control_pub = CK_OBJECT_HANDLE(0)
@@ -796,7 +798,6 @@ class TestGenerateKeyPairErrors:
             attr_bool(CKA_DECAPSULATE, True),
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_KEM_768),
             attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
         if malformed_template == "public":
@@ -856,11 +857,13 @@ class TestGenerateKeyPairErrors:
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
         )
+        # NOTE (fw#117): no CKA_SENSITIVE request -- the keys are only
+        # destroyed, never read, so the token chooses sensitivity. Asking
+        # FALSE fails on always-sensitive modules (cf. fe177ee8).
         control_priv_tmpl = template(
             attr_bool(CKA_SIGN, True),
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
         control_pub = CK_OBJECT_HANDLE(0)
@@ -896,7 +899,6 @@ class TestGenerateKeyPairErrors:
             attr_bool(CKA_SIGN, True),
             attr_ulong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
             attr_bool(CKA_TOKEN, False),
-            attr_bool(CKA_SENSITIVE, False),
             attr_bool(CKA_EXTRACTABLE, False),
         )
         if malformed_template == "public":

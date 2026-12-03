@@ -1,9 +1,11 @@
-"""Contract for #72 readable-keypair templates.
+"""Contract for #72/#117 readable-keypair templates.
 
 ML-KEM helpers must not request CKA_SENSITIVE (the token chooses;
 KEM legs never read the private value), while the RSA-OAEP helper
 keeps its readable template and voids honestly when a module refuses
-to make non-sensitive private keys.
+to make non-sensitive private keys. #117 extends the omission to the
+CKR malformed-length templates (KEM + ML-DSA), the usage-policy KEM
+helper, and the overflow-probe KEM pair.
 """
 
 from __future__ import annotations
@@ -248,6 +250,98 @@ def test_readable_rsa_ok_reads_private_destroys_nothing() -> None:
     assert _gen_readable(stub) == (301, 302)
     assert stub.read_handles and all(h == 302 for h in stub.read_handles), stub.read_handles
     assert stub.destroyed == [], stub.destroyed
+
+
+def test_usage_policy_kem_helper_omits_sensitive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fw#117: usage-policy KEM helper omits SENSITIVE; keeps the rest."""
+    from pkcs11_check.testcases import test_key_usage_policy as kup_mod
+
+    seen: dict[str, Any] = {}
+
+    def _capture(*args: Any, **kwargs: Any) -> tuple[int, int]:
+        seen.update(kwargs)
+        return (111, 112)
+
+    monkeypatch.setattr(kup_mod, "gen_keypair", _capture)
+    rs = SimpleNamespace(raw=object(), sh=1)
+    assert kup_mod._gen_ml_kem_keypair(rs) == (111, 112)
+    priv_attrs = seen["private_attrs"]
+    assert CKA_SENSITIVE not in priv_attrs
+    assert priv_attrs[CKA_EXTRACTABLE] is False
+    assert priv_attrs[CKA_DECAPSULATE] is True
+
+
+def test_overflow_probe_kem_template_omits_sensitive() -> None:
+    """fw#117: overflow-probe KEM pair omits SENSITIVE from the priv template."""
+    from pkcs11_check.testcases._probes import arithmetic_overflow as ov_mod
+
+    seen: dict[str, Any] = {}
+
+    class _Raw:
+        def C_GenerateKeyPair(  # noqa: N802
+            self,
+            _sh: int,
+            _mech: Any,
+            _pub_tmpl: Any,
+            _pub_count: int,
+            priv_tmpl: Any,
+            priv_count: int,
+            pub_ptr: Any,
+            priv_ptr: Any,
+        ) -> int:
+            seen["types"] = [int(priv_tmpl[i].type) for i in range(int(priv_count))]
+            ctypes.cast(pub_ptr, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value = 121
+            ctypes.cast(priv_ptr, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value = 122
+            return int(CKR_OK)
+
+    ctx = SimpleNamespace(raw=_Raw(), sh=1)
+    assert ov_mod._create_ml_kem_keypair(ctx) == (121, 122)
+    assert int(CKA_SENSITIVE) not in seen["types"]
+    assert int(CKA_EXTRACTABLE) in seen["types"]
+    assert int(CKA_DECAPSULATE) in seen["types"]
+
+
+def test_unwrap_control_template_omits_sensitive() -> None:
+    """fw#117: unwrap control omits SENSITIVE (vetted + destroyed, never read)."""
+    from pkcs11_check.testcases.ckr import _object_policy as op_mod
+
+    tmpl = op_mod._unwrap_control_template(0, "L")
+    assert CKA_SENSITIVE not in tmpl
+    assert tmpl[CKA_EXTRACTABLE] is True
+
+
+def test_inline_templates_omit_sensitive() -> None:
+    """fw#117: inline keygen templates never name CKA_SENSITIVE (AST scan).
+
+    These templates are inline in the test methods (no helper seam like
+    #72), so the omission is pinned structurally: no CKA_SENSITIVE Name
+    node may appear in any listed method, while CKA_EXTRACTABLE must stay.
+    """
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    targets = {
+        "src/pkcs11_check/testcases/ckr/test_ckr_keygen.py": {
+            "test_ml_kem_parameter_set_ulong_malformed_length",
+            "test_ml_dsa_parameter_set_ulong_malformed_length",
+        },
+        "src/pkcs11_check/testcases/acvp/test_acvp_mlkem.py": {
+            "test_mlkem_keygen",
+        },
+    }
+    for rel, wanted in targets.items():
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in wanted:
+                found.add(node.name)
+                names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+                assert "CKA_SENSITIVE" not in names, f"{rel}::{node.name}"
+                assert "CKA_EXTRACTABLE" in names, f"{rel}::{node.name}"
+        assert found == wanted, rel
 
 
 def test_flag_detail_serializes() -> None:
