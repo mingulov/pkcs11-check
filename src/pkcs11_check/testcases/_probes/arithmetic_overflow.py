@@ -267,9 +267,9 @@ def _create_ml_kem_keypair(ctx: ProbeContext) -> tuple[int, int] | None:
         sh,
         ctypes.byref(keygen),
         ctypes.cast(pub_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        3,
+        len(pub_tmpl),
         ctypes.cast(priv_tmpl, ctypes.POINTER(CK_ATTRIBUTE)),
-        4,
+        len(priv_tmpl),
         ctypes.byref(pub),
         ctypes.byref(priv),
     )

@@ -5411,7 +5411,9 @@ def _unwrap_templates(
 
 def _unwrap_control_template(family_type: int, label: str) -> dict[Any, Any]:
     # NOTE (fw#117): no CKA_SENSITIVE request -- the control is vetted and
-    # destroyed, never read, so the token chooses sensitivity.
+    # destroyed, never read, so the token chooses sensitivity. Deliberately
+    # divergent from _unwrap_templates (which keeps FALSE on SECRET/PUBLIC
+    # classes the strict gate never fires on).
     return {
         CKA_CLASS: int(CKO_PRIVATE_KEY),
         CKA_KEY_TYPE: family_type,
