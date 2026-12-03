@@ -298,6 +298,7 @@ def test_overflow_probe_kem_template_omits_sensitive() -> None:
 
     ctx = SimpleNamespace(raw=_Raw(), sh=1)
     assert ov_mod._create_ml_kem_keypair(ctx) == (121, 122)
+    assert len(seen["types"]) == 4
     assert int(CKA_SENSITIVE) not in seen["types"]
     assert int(CKA_EXTRACTABLE) in seen["types"]
     assert int(CKA_DECAPSULATE) in seen["types"]
@@ -339,7 +340,13 @@ def test_inline_templates_omit_sensitive() -> None:
             if isinstance(node, ast.FunctionDef) and node.name in wanted:
                 found.add(node.name)
                 names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-                assert "CKA_SENSITIVE" not in names, f"{rel}::{node.name}"
+                attrs = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+                consts = {
+                    n.value
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                }
+                assert "CKA_SENSITIVE" not in names | attrs | consts, f"{rel}::{node.name}"
                 assert "CKA_EXTRACTABLE" in names, f"{rel}::{node.name}"
         assert found == wanted, rel
 
