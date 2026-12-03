@@ -22,5 +22,6 @@ tests/test_sealed_find_contract.py
 tests/test_search_lifecycle_contract.py
 tests/test_so_private_creation_contract.py
 tests/test_token_admin_contract.py
+tests/test_trusted_reject_contract.py
 tests/test_wrap_kem_handle_contract.py
 tests/test_wycheproof_gcm_iv_contract.py
