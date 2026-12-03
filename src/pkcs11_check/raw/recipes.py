@@ -42,6 +42,7 @@ from .types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
     CKA,
+    CKA_ALLOWED_MECHANISMS,
     CKA_BASE,
     CKA_CLASS,
     CKA_COEFFICIENT,
@@ -73,6 +74,7 @@ from .types_std import (
     CKA_VALUE_LEN,
     CKA_VERIFY,
     CKA_VERIFY_RECOVER,
+    CKF_ARRAY_ATTRIBUTE,
     CKF_DECRYPT,
     CKF_DIGEST,
     CKF_ENCRYPT,
@@ -1302,6 +1304,28 @@ def _is_unavailable_length(val: int) -> bool:
     return val in (int(CK_UNAVAILABLE_INFORMATION), int(CK_UNAVAILABLE_INFORMATION_32))
 
 
+#: Flat array attributes that must keep the R11-2 pattern fill even though
+#: they carry the CKF_ARRAY_ATTRIBUTE bit (fw#113: the bit alone would
+#: misclassify them as nested storage).
+_FLAT_ARRAY_ATTRS = frozenset({int(CKA_ALLOWED_MECHANISMS)})
+
+
+def _is_template_like(at: int) -> bool:
+    """True when reads of `at` return nested ``CK_ATTRIBUTE`` storage (fw#113).
+
+    Template-vtype attributes decode to nested structs, so a pattern fill
+    would hand the module wild inner pointers. Attributes missing from
+    ATTR_VALUE_TYPES with the array bit are treated the same way
+    (defensive: unknown arrays may nest); known flat arrays are excluded.
+    """
+    if int(at) in _FLAT_ARRAY_ATTRS:
+        return False
+    vtype = ATTR_VALUE_TYPES.get(at)
+    if vtype is not None:
+        return vtype == "template"
+    return bool(int(at) & int(CKF_ARRAY_ATTRIBUTE))
+
+
 #: Fill pattern prefilling single-attribute read buffers (R11-2). Position
 #: dependent with period 256 (dividing the 64 KiB chunk size, so every
 #: chunk is phase-aligned): untouched allocation is exactly the pattern,
@@ -1396,6 +1420,10 @@ def read_attributes(
     the ``unproved_delivery`` channel (delivery unproved -- never a
     value, never silent). Genuine values always differ from the pattern
     somewhere, so they still decode. Never hand fill bytes back as data.
+    Template-like attributes (nested ``CK_ATTRIBUTE`` storage, fw#113)
+    are excepted: they keep zero-fill, and the changed-byte comparison
+    plus the delivery retry are skipped for them -- with no fill there
+    is no baseline to prove anything against.
 
     With ``verify_delivery``, a success the fill cannot fully prove --
     some bytes match the fill, or all of them do (R12-3, R13-2) -- retries
@@ -1428,7 +1456,7 @@ def read_attributes(
 
     # Allocate buffers (skip unavailable attributes)
     buffers: list[Any] = []
-    for i in range(count):
+    for i, at in enumerate(attr_types):
         size = tmpl[i].ulValueLen
         if _is_unavailable_length(size):
             buffers.append(None)
@@ -1448,8 +1476,10 @@ def read_attributes(
         # somewhere. No snapshot is stored: comparisons run against the
         # known pattern in bounded chunks. Multi-attribute reads keep
         # today's zero-fill (their refusal attribution stays the
-        # documented residual gap below).
-        if count == 1 and size > 0:
+        # documented residual gap below). Template-like attributes are
+        # never filled: their buffer IS the nested CK_ATTRIBUTE array,
+        # so fill bytes would pose as inner pointers (fw#113).
+        if count == 1 and size > 0 and not _is_template_like(at):
             _fill_pattern(buf, size, alternate=_alternate_fill)
 
     # Second call: read values
@@ -1485,9 +1515,11 @@ def read_attributes(
                 call="C_GetAttributeValue", capacity=len(buf), reported=size
             )
         # Whole-allocation change count, single-attribute filled reads only.
+        # Template-like reads are never filled (fw#113), so there is no
+        # baseline to compare against: no proven-change claims about them.
         changed_all = (
             _changed_byte_count(buf, len(buf), alternate=_alternate_fill)
-            if count == 1 and buf is not None
+            if count == 1 and buf is not None and not _is_template_like(at)
             else 0
         )
         if _is_unavailable_length(size) or buf is None:
@@ -1559,7 +1591,15 @@ def read_attributes(
             continue
         # R14-3: a retry runs the stability check at every length --
         # including zero, which always contradicts a positive baseline.
-        if _observed_refusal_ckr is None and count == 1 and (size > 0 or _baseline is not None):
+        # Template-like reads skip this block entirely (fw#113): with no
+        # fill there is nothing to prove delivery against, so no retry
+        # and no unproved mark.
+        if (
+            _observed_refusal_ckr is None
+            and count == 1
+            and (size > 0 or _baseline is not None)
+            and not _is_template_like(at)
+        ):
             changed = _changed_byte_count(buf, size, alternate=_alternate_fill)
             if changed < size and verify_delivery and not _alternate_fill:
                 # R12-3/R13-2: unproven success on a verified read -- a
