@@ -204,6 +204,7 @@ class _FakeKdfRaw:
         self.derive_child_len: int | None = None
         self.value_read_rv: int | None = None
         self.len_read_rv: int | None = None
+        self.len_no_write = False
         self.digest_init_rv: int | None = None
         self.digest_key_rv: int | None = None
         self.digest_final_rv: int | None = None
@@ -268,6 +269,10 @@ class _FakeKdfRaw:
                 # answerable even when the value itself is sensitive.
                 if self.len_read_rv is not None:
                     return self.len_read_rv
+                if self.len_no_write:
+                    # Codex mega-differential: claim the width, write nothing.
+                    tmpl[i].ulValueLen = ctypes.sizeof(CK_ULONG)
+                    return int(CKR_OK)
                 blob = self.objects.get(int(handle))
                 if blob is None:
                     return int(CKR_OBJECT_HANDLE_INVALID)
@@ -995,6 +1000,19 @@ def test_single_byte_gate_fails_on_malformed_length(
             kdf._skip_unless_single_byte_child(
                 _gate_rs(), 99, label="t", leg="control", shape=shape
             )
+
+
+def test_recovery_short_default_unproved_length_skips() -> None:
+    """Codex mega-differential: OK-with-width-but-no-write never grades.
+
+    The module claims the CK_ULONG width but writes nothing; delivery is
+    unproved, so the gate skips (visible deviation) instead of decoding
+    harness fill bytes -- in the strict shape too.
+    """
+    rs = _kdf_rs()
+    rs.raw.len_no_write = True
+    with pytest.raises(Skipped):
+        kdf._run_byte_recovery_case(rs, shape="xor_short_default", label="t")
 
 
 def test_recovery_short_default_sensitive_child_runs_oracle() -> None:
