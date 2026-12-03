@@ -203,6 +203,7 @@ class _FakeKdfRaw:
         self.digest_read_len: int | None = None
         self.derive_child_len: int | None = None
         self.value_read_rv: int | None = None
+        self.len_read_rv: int | None = None
         self.digest_init_rv: int | None = None
         self.digest_key_rv: int | None = None
         self.digest_final_rv: int | None = None
@@ -254,15 +255,27 @@ class _FakeKdfRaw:
                 value = self.labels[int(handle)]
                 leak = self.label_leak
             elif attr == int(CKA_VALUE):
-                # R3F5: value reads serve the 1-byte-oracle length gate.
+                # fw#114: value reads no longer serve the length gate; the
+                # hook now simulates sensitive children for the e2e test.
                 if self.value_read_rv is not None:
                     return self.value_read_rv
                 blob = self.objects.get(int(handle))
                 if blob is None:
                     return int(CKR_OBJECT_HANDLE_INVALID)
                 value = blob
+            elif attr == int(CKA_VALUE_LEN):
+                # fw#114: length reads serve the 1-byte-oracle length gate;
+                # answerable even when the value itself is sensitive.
+                if self.len_read_rv is not None:
+                    return self.len_read_rv
+                blob = self.objects.get(int(handle))
+                if blob is None:
+                    return int(CKR_OBJECT_HANDLE_INVALID)
+                value = bytes(CK_ULONG(len(blob)))
             else:
-                raise AssertionError(f"fake serves only seal flags, label, value, got {attr:#x}")
+                raise AssertionError(
+                    f"fake serves only seal flags, label, value, value_len, got {attr:#x}"
+                )
             if tmpl[i].pValue is None:
                 tmpl[i].ulValueLen = len(value)
             else:
@@ -721,7 +734,7 @@ def test_recovery_explicit_length_mismatch_skips() -> None:
 def test_recovery_child_length_unreadable_skips() -> None:
     """R3F5: an unreadable control length voids the oracle (never assumes)."""
     rs = _kdf_rs()
-    rs.raw.value_read_rv = int(CKR_DEVICE_ERROR)
+    rs.raw.len_read_rv = int(CKR_DEVICE_ERROR)
     with pytest.raises(Skipped, match="unreadable"):
         kdf._run_byte_recovery_case(rs, shape="extract", label="t")
 
@@ -925,3 +938,64 @@ def test_len_omitted_accept_blocked_oracle_xfails() -> None:
     with pytest.raises(XFailed) as exc_info:
         kdf._run_byte_recovery_case(rs, shape="xor_short_len_omitted", label="t")
     assert "blocked" in str(exc_info.value), str(exc_info.value)
+
+
+def _gate_rs() -> Any:
+    return SimpleNamespace(raw=object(), sh=1)
+
+
+def test_single_byte_gate_measures_via_value_len(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fw#114: the length gate reads CKA_VALUE_LEN (sensitive-safe), not VALUE."""
+    seen: list[list[int]] = []
+
+    def _read(_raw: Any, _sh: int, _handle: int, attrs: list[int]) -> dict[int, Any]:
+        seen.append(list(attrs))
+        return {int(CKA_VALUE_LEN): 1}
+
+    monkeypatch.setattr(kdf, "read_attributes", _read)
+    kdf._skip_unless_single_byte_child(
+        _gate_rs(), 99, label="t", leg="control", shape="xor_short_default"
+    )
+    assert seen == [[int(CKA_VALUE_LEN)]]
+
+
+def test_single_byte_gate_skips_when_length_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fw#114: MISSING length skips even in the strict shape (never -1-fails)."""
+    monkeypatch.setattr(kdf, "read_attributes", lambda *_a: {})
+    with pytest.raises(Skipped):
+        kdf._skip_unless_single_byte_child(
+            _gate_rs(), 99, label="t", leg="control", shape="xor_short_default"
+        )
+
+
+def test_single_byte_gate_strict_shape_still_fails_on_read_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fw#114 pin: a READ wrong length still fails strict, skips elsewhere."""
+    monkeypatch.setattr(kdf, "read_attributes", lambda *_a: {int(CKA_VALUE_LEN): 2})
+    with pytest.raises(Failed, match="want 1"):
+        kdf._skip_unless_single_byte_child(
+            _gate_rs(), 99, label="t", leg="control", shape="xor_short_default"
+        )
+    with pytest.raises(Skipped):
+        kdf._skip_unless_single_byte_child(
+            _gate_rs(), 99, label="t", leg="control", shape="xor_short"
+        )
+
+
+def test_recovery_short_default_sensitive_child_runs_oracle() -> None:
+    """fw#114 e2e: a sensitive-by-default child (FreeHSM) still calibrates.
+
+    The module answers CKR_ATTRIBUTE_SENSITIVE to CKA_VALUE reads; the gate
+    must measure via CKA_VALUE_LEN instead, so the digest oracle runs and the
+    sealed recovery is found -- not a self-contradiction on length -1.
+    """
+    rs = _kdf_rs()
+    rs.raw.value_read_rv = int(CKR_ATTRIBUTE_SENSITIVE)
+    with pytest.raises(Failed):
+        kdf._run_byte_recovery_case(rs, shape="xor_short_default", label="t")
+    assert any(
+        "recovered through 1-byte child" in rec.summary for rec in classification.get_records()
+    )

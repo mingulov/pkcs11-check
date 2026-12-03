@@ -3250,15 +3250,19 @@ def _skip_unless_single_byte_child(
 ) -> None:
     """Require a 1-byte recovery child; otherwise the oracle cannot calibrate (R3F5).
 
-    Explicit-length shapes pin CKA_VALUE_LEN=1; a non-1-byte child voids
-    the comparison (skip, never fail: length semantics belong to the
-    mechanism, and an uncalibrated oracle proves nothing). The specified
-    default shape (xor_short_default) is strict (R4-F5): the standard
-    fixes the default at min(data, base) = 1 byte on this stimulus, so
-    any other accepted default length fails loudly.
+    The gate measures via CKA_VALUE_LEN, which stays answerable on
+    sensitive children (fw#114: CKA_VALUE reads fail on default-sensitive
+    tokens, and the digest oracle needs no value bytes). Explicit-length
+    shapes pin CKA_VALUE_LEN=1; a non-1-byte child voids the comparison
+    (skip, never fail: length semantics belong to the mechanism, and an
+    uncalibrated oracle proves nothing). An UNAVAILABLE length skips in
+    all shapes -- it is not a length of -1. The specified default shape
+    (xor_short_default) is strict (R4-F5): the standard fixes the default
+    at min(data, base) = 1 byte on this stimulus, so any other READ
+    default length fails loudly.
     """
     try:
-        read = read_attributes(rs.raw, rs.sh, child, [CKA_VALUE])
+        read = read_attributes(rs.raw, rs.sh, child, [CKA_VALUE_LEN])
     except CkrAssertionError as exc:
         _fail_undefined_setup_rv(exc.rv, label=label, operation="C_GetAttributeValue")
         pytest.skip(
@@ -3266,16 +3270,15 @@ def _skip_unless_single_byte_child(
         )
     value = attr_or_record(
         read,
-        CKA_VALUE,
+        CKA_VALUE_LEN,
         label=f"{label}: {leg} length readback",
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
     )
-    if value is MISSING_ATTRIBUTE or not isinstance(value, bytes):
-        child_len = -1
-    else:
-        child_len = len(value)
+    if value is MISSING_ATTRIBUTE or not isinstance(value, int):
+        pytest.skip(f"{label}: {leg} 1-byte oracle untestable (child length unavailable)")
+    child_len = value
     if child_len != 1:
         if shape == "xor_short_default":
             fail_as(
