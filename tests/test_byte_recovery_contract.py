@@ -985,6 +985,18 @@ def test_single_byte_gate_strict_shape_still_fails_on_read_length(
         )
 
 
+def test_single_byte_gate_fails_on_malformed_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """fw#114: a PRESENT malformed length fails loud in all shapes (never skips)."""
+    monkeypatch.setattr(kdf, "read_attributes", lambda *_a: {int(CKA_VALUE_LEN): b"\x01"})
+    for shape in ("xor_short_default", "xor_short"):
+        with pytest.raises(Failed, match="wrong|malformed"):
+            kdf._skip_unless_single_byte_child(
+                _gate_rs(), 99, label="t", leg="control", shape=shape
+            )
+
+
 def test_recovery_short_default_sensitive_child_runs_oracle() -> None:
     """fw#114 e2e: a sensitive-by-default child (FreeHSM) still calibrates.
 
