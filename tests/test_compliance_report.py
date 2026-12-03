@@ -704,3 +704,70 @@ class TestComplianceReportIsolation:
 
         assert result.exit_code == 3, result.output
         assert "bad-magic-marker" in result.output
+
+
+def _counts(passed: int = 0, **over: int) -> dict[str, int]:
+    base = {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0,
+        "error": 0,
+        "crashed": 0,
+        "timeout": 0,
+    }
+    base.update(passed=passed, **over)
+    base["tests"] = sum(v for k, v in base.items() if k != "tests")
+    return base
+
+
+def test_ckr_coverage_without_results_reports_zero_tested() -> None:
+    """fw#123 misuse 1: no results must not claim every testable spec tested."""
+    summary = _ckr_coverage_summary(None)
+
+    assert summary["total_specs"] > 0
+    assert summary["tested"] == 0
+    assert summary["untested"] == summary["total_specs"] - summary["untestable"]
+
+
+def test_ckr_coverage_default_reports_zero_tested() -> None:
+    """fw#123 misuse 1: the default (None) path reports zero tested."""
+    summary = _ckr_coverage_summary()
+
+    assert summary["tested"] == 0
+    assert summary["untested"] == summary["total_specs"] - summary["untestable"]
+
+
+def test_generate_report_without_results_reports_zero_ckr_coverage() -> None:
+    """fw#123 misuse 1: a result-less report claims 0% CKR, NOT_TESTED fns."""
+    report = generate_report(
+        "fake.so", module_probe={"interface_version": "2.40", "mechanisms": {}}
+    )
+
+    assert report["ckr_coverage"]["tested"] == 0
+    assert report["aggregate"]["ckr_coverage_pct"] == 0
+    assert report["functions"]
+    assert all(f["status"] == "NOT_TESTED" for f in report["functions"].values())
+
+
+def test_classify_functions_counts_overlapping_alias_file_once() -> None:
+    """fw#123 misuse 2: one file matching two keywords counts once per fn."""
+    functions = _classify_functions({"test_interface_negotiation": _counts(passed=1)})
+
+    for func in ("C_GetInterface", "C_GetInterfaceList"):
+        assert functions[func]["tests"] == 1
+        assert functions[func]["passed"] == 1
+
+
+def test_classify_functions_sums_distinct_overlapping_files() -> None:
+    """fw#123 misuse 2: dedupe is per file, so distinct files still sum."""
+    functions = _classify_functions(
+        {
+            "test_session": _counts(passed=1),
+            "test_session_info": _counts(passed=2),
+        }
+    )
+
+    assert functions["C_GetSessionInfo"]["tests"] == 3
+    assert functions["C_GetSessionInfo"]["passed"] == 3
