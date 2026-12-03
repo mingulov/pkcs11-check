@@ -103,12 +103,22 @@ def test_trusted_data_object_other_codes_still_xfail(
 
 
 def test_trusted_sets_share_one_core() -> None:
-    """fw#124: both TRUSTED sets contain the shared core (anti-drift pin)."""
+    """fw#124: all TRUSTED sets equal core + exact documented extras."""
+    from pkcs11_check.raw.types_std import (
+        CKR_ARGUMENTS_BAD,
+        CKR_FUNCTION_FAILED,
+        CKR_USER_NOT_LOGGED_IN,
+    )
     from pkcs11_check.testcases import conftest as tc_conftest
     from pkcs11_check.testcases import test_access_levels as tal
     from pkcs11_check.testcases.security import test_cve_regression as cve
+    from pkcs11_check.testcases.x509 import test_attributes as x509
 
     core = set(tc_conftest.TRUSTED_USER_SET_REJECT_RVS)
     assert len(core) == 6
-    assert core <= set(cve._TRUSTED_TEMPLATE_REJECT_RVS)
-    assert core <= set(tal._TRUSTED_CREATE_REJECT_RVS)
+    assert set(cve._TRUSTED_TEMPLATE_REJECT_RVS) == core | {
+        CKR_ARGUMENTS_BAD,
+        CKR_FUNCTION_FAILED,
+    }
+    assert set(tal._TRUSTED_CREATE_REJECT_RVS) == core | {CKR_USER_NOT_LOGGED_IN}
+    assert set(x509._TRUSTED_CREATE_REJECT_RVS) == core | {CKR_USER_NOT_LOGGED_IN}

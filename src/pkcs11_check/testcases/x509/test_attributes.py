@@ -19,19 +19,19 @@ from pkcs11_check.raw.types_std import (
     CKA_TRUSTED,
     CKA_VALUE,
     CKC_X_509,
-    CKR_ACTION_PROHIBITED,
-    CKR_ATTRIBUTE_READ_ONLY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._so_login import so_session
-from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
+from pkcs11_check.testcases.conftest import (
+    TRUSTED_USER_SET_REJECT_RVS,
+    assert_correct,
+    reject_or_classify,
+)
 from pkcs11_check.testcases.x509.conftest import (
     classify_positive_ckr,
     import_cert_object,
@@ -46,16 +46,9 @@ pytestmark = [pytest.mark.cert, pytest.mark.object]
 # A USER cannot establish the trust bit.  These are the clean, expected
 # policy/template refusals for C_CreateObject; other defined CK_RVs are still
 # visible as honest deviations by reject_or_classify(), while undefined values
-# and non-CKR exceptions remain hard failures.
-_TRUSTED_CREATE_REJECT_RVS = (
-    CKR_ACTION_PROHIBITED,
-    CKR_ATTRIBUTE_READ_ONLY,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_USER_NOT_LOGGED_IN,
-)
+# and non-CKR exceptions remain hard failures. Boundary codes come from the
+# shared conftest core (fw#124); NLI stays as this path's historical extra.
+_TRUSTED_CREATE_REJECT_RVS = TRUSTED_USER_SET_REJECT_RVS + (CKR_USER_NOT_LOGGED_IN,)
 
 _OPTIONAL_ATTRIBUTE_UNAVAILABLE_RVS = (
     CKR_ATTRIBUTE_SENSITIVE,
