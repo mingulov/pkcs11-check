@@ -1891,7 +1891,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2468, characterization.total),
+        ("total", 2469, characterization.total),
         ("candidate_total", 1943, characterization.candidate_total),
         ("file_total", 261, characterization.file_total),
         (
@@ -1899,7 +1899,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("explicit_mechanism_grouping", 784),
                 ("explicit_mechanism_readback", 58),
-                ("non_readback", 525),
+                ("non_readback", 526),
                 ("safe_mechanism_free_readback", 305),
                 ("unresolved", 796),
             ),
@@ -1907,12 +1907,12 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
         ),
         (
             "digest",
-            "b75c66bc1c700be0fa3b695e198db509e30c9151375afd34fc8f1483685d10a1",
+            "ccabb51eddcc27d7c11cac187f62626019bcff7bd5ea266aaa795e90e5f7053d",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "437e1fac868a673b37bc61e50fef770829a4f9232e6364c589ea681ccb519927",
+            "d2f76d81418b4326235e3d837fde7fc959d50020978b731ba7c4091dedd909fe",
             characterization.candidate_digest,
         ),
         (
@@ -1920,9 +1920,9 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
             (
                 ("explicit_mechanism_grouping", 2058),
                 ("explicit_mechanism_readback", 326),
-                ("non_readback", 1680),
+                ("non_readback", 1681),
                 ("safe_mechanism_free_readback", 3317),
-                ("unresolved", 2941),
+                ("unresolved", 2945),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,
@@ -1939,7 +1939,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("classify", 600),
                 ("fail_as", 488),
                 ("record_as", 484),
-                ("xfail_as", 398),
+                ("xfail_as", 399),
             ),
             characterization.direct_emitter_census,
         ),
