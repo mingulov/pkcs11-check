@@ -187,6 +187,29 @@ def test_digest_flag_leg_skips_when_module_cannot_cancel(
     )
 
 
+def test_digest_flag_leg_xfails_on_fresh_init_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """codex #131: fresh-init DEVICE_ERROR xfails (cancel unproven, not survival)."""
+    seen: dict[str, Any] = {}
+    _canned(monkeypatch, "CANCEL:OK\nREDIGEST:0x00000030", seen)
+    assert_xfails(
+        _SessionCancel().test_cancel_digest_flag_after_digest_init_subprocess,
+        _config(),
+        match="unproven",
+    )
+
+
+def test_digest_flag_leg_fails_on_undefined_redigest_rv(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """codex #131: an undefined fresh-init RV fails (return-value contract)."""
+    seen: dict[str, Any] = {}
+    _canned(monkeypatch, "CANCEL:OK\nREDIGEST:0x00009999", seen)
+    with pytest.raises(pytest.fail.Exception, match="undefined CK_RV"):
+        _SessionCancel().test_cancel_digest_flag_after_digest_init_subprocess(_config())
+
+
 def test_flags_zero_leg_xfails_on_nonconformant_cancel_rv(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

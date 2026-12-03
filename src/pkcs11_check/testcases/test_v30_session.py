@@ -947,16 +947,43 @@ class TestSessionCancel:
             f"got: {stdout!r}\nstderr: {stderr!r}"
         )
         assert redigest_rv is not None, f"Expected a REDIGEST marker, got: {stdout!r}"
-        classify_lifecycle_effect(
-            claimed_success=True,
-            effect_observed=redigest_rv != CKR_OK,
-            label=(
-                "C_SessionCancel(CKF_DIGEST) returned CKR_OK but did not cancel "
-                "the active digest "
-                f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
-                f"stdout: {stdout!r} stderr: {stderr!r}"
-            ),
-        )
+        if redigest_rv == CKR_OPERATION_ACTIVE:
+            # Only an active digest contradicts the cancel: it survived a
+            # call that claimed CKR_OK.
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=True,
+                label=(
+                    "C_SessionCancel(CKF_DIGEST) returned CKR_OK but did not cancel "
+                    "the active digest "
+                    f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
+                    f"stdout: {stdout!r} stderr: {stderr!r}"
+                ),
+            )
+        elif redigest_rv != CKR_OK:
+            # The fresh init failed on its own (e.g. CKR_DEVICE_ERROR, legal
+            # per §5.12.1): the cancel outcome is unproven. Preserve the init
+            # error without inferring old-digest survival (codex #131).
+            if not is_standard_ckr(redigest_rv) and not is_vendor_defined_ckr(redigest_rv):
+                classify_negative_rv(
+                    redigest_rv,
+                    (),
+                    label="C_SessionCancel(CKF_DIGEST) fresh re-init",
+                    kind="lifecycle",
+                )
+            xfail_as(
+                "not_operational",
+                label="C_SessionCancel(CKF_DIGEST) fresh re-init",
+                operation="C_DigestInit",
+                actual=redigest_rv,
+                summary=(
+                    "C_SessionCancel(CKF_DIGEST) returned CKR_OK but the fresh "
+                    f"C_DigestInit failed ({ckr_name(redigest_rv)}); cancel outcome "
+                    "unproven -- fresh-init error, not proof the digest survived"
+                ),
+            )
+        # redigest == CKR_OK: the cancel cleared the digest and the session
+        # is usable for new operations -> pass (fall through).
 
     def test_cancel_flags_zero_leaves_digest_active_subprocess(
         self,
