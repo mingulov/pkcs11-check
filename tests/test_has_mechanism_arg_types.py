@@ -16,7 +16,15 @@ from pathlib import Path
 def _call_arg_is_int_like(arg: ast.expr) -> bool:
     if isinstance(arg, ast.Constant) and isinstance(arg.value, int):
         return True
-    return isinstance(arg, ast.Name) and arg.id.startswith(("CKM_", "CKK_", "CKR_"))
+    if isinstance(arg, ast.Name) and arg.id.startswith(("CKM_", "CKK_", "CKR_")):
+        return True
+    # Qualified forms (types_std.CKM_X) and enum members (CKM.RSA_PKCS).
+    if not isinstance(arg, ast.Attribute):
+        return False
+    if arg.attr.startswith(("CKM_", "CKK_")):
+        return True
+    base = arg.value
+    return isinstance(base, ast.Name) and base.id in ("CKM", "CKK", "CKR")
 
 
 def test_no_has_mechanism_int_args() -> None:
