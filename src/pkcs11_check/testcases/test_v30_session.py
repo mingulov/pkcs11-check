@@ -40,12 +40,15 @@ from pkcs11_check.raw.rv import (
 )
 from pkcs11_check.raw.types_std import (
     CK_UTF8CHAR,
+    CKF_DIGEST,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKM_SHA256,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
+    CKR_OPERATION_ACTIVE,
+    CKR_OPERATION_CANCEL_FAILED,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_PIN_INCORRECT,
     CKR_USER_ALREADY_LOGGED_IN,
@@ -770,12 +773,12 @@ class TestLoginLogoutCycle:
 # ---------------------------------------------------------------------------
 
 
-def _run_cancel_after_digest_probe(p11_config: Any) -> tuple[int, str, str]:
+def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tuple[int, str, str]:
     """Run the ``v30_session`` cancel-after-digest probe and return (rc, stdout, stderr).
 
     The child (``_probes/v30_session.py``) loads the module via raw ctypes, negotiates the
     v3.0 interface exactly as the legacy inline script did, then drives
-    C_DigestInit -> C_SessionCancel(flags=0) -> C_DigestInit.  The raw CDLL path has no
+    C_DigestInit -> C_SessionCancel(cancel_flags) -> C_DigestInit.  The raw CDLL path has no
     RawPKCS11 coverage wrapper, so coverage routes to the raw accumulator
     (``coverage="raw"``).  The PIN travels only via ``_P11CHECK_PIN`` (I3); the slot index is
     the positional index into the discovered slot list (legacy ``p11_config.slot`` semantics).
@@ -787,6 +790,7 @@ def _run_cancel_after_digest_probe(p11_config: Any) -> tuple[int, str, str]:
             "module_path": str(p11_config.module),
             "probe": "cancel_after_digest_init",
             "slot_index": slot_index,
+            "cancel_flags": cancel_flags,
         },
         pin=pin_from_config(p11_config),
         timeout=15,
@@ -794,6 +798,53 @@ def _run_cancel_after_digest_probe(p11_config: Any) -> tuple[int, str, str]:
         interface=getattr(p11_config, "interface", "auto"),
     )
     return result.returncode, result.stdout.strip(), result.stderr.strip()
+
+
+def _cancel_probe_markers(
+    p11_config: Any, *, cancel_flags: int
+) -> tuple[str, int | None, int | None]:
+    """Run the cancel-after-digest probe; return (stdout, cancel_rv, redigest_rv).
+
+    Handles the shared early outs (dead subprocess, digest unsupported,
+    cancel unavailable/stub) via skip; parses the CANCEL:/REDIGEST: markers
+    (``:OK`` -> CKR_OK, ``:0x...`` -> int, absent -> None). Malformed hex
+    markers fail loud. Cancel-RV classification stays with the caller: the
+    two legs treat CKR_OPERATION_CANCEL_FAILED differently (fw#125).
+    """
+    rc, stdout, stderr = _run_cancel_after_digest_probe(p11_config, cancel_flags=cancel_flags)
+    assert_subprocess_completed(
+        rc,
+        stdout,
+        stderr,
+        context="C_DigestInit/C_SessionCancel subprocess",
+    )
+
+    if "SKIP:" in stdout:
+        pytest.skip(f"C_DigestInit not supported: {stdout}")
+
+    if "CANCEL:NOT_AVAILABLE" in stdout:
+        pytest.skip(
+            "C_SessionCancel not available in module function list - "
+            "module may not support v3.0 at the raw API level"
+        )
+
+    if "CANCEL:NOT_SUPPORTED" in stdout:
+        # Capability absence (see _handle_cancel_rv) -- skip, not xfail.
+        pytest.skip("Module exposes v3.0 interface but C_SessionCancel returns FNS (stub)")
+
+    def _marker(tag: str) -> int | None:
+        part = next((p for p in stdout.split() if p.startswith(tag)), None)
+        if part is None:
+            return None
+        value = part.removeprefix(tag)
+        if value == "OK":
+            return int(CKR_OK)
+        try:
+            return int(value, 16)
+        except ValueError as exc:
+            raise AssertionError(f"Malformed cancel probe result: {part!r}") from exc
+
+    return stdout, _marker("CANCEL:"), _marker("REDIGEST:")
 
 
 @pytest.mark.needs_function("C_SessionCancel")
@@ -858,41 +909,61 @@ class TestSessionCancel:
         rv = rs.raw.C_SessionCancel(rs.sh, 0)
         _handle_cancel_rv(rv, "C_SessionCancel")
 
-    def test_cancel_after_digest_init_subprocess(
+    def test_cancel_digest_flag_after_digest_init_subprocess(
         self,
         p11_config: Any,
     ) -> None:
-        """C_SessionCancel clears a pending DigestInit state.
+        """C_SessionCancel(CKF_DIGEST) clears a pending DigestInit state (fw#125).
 
         Starts a digest operation via RawPKCS11 (C_DigestInit), then calls
-        C_SessionCancel(flags=0), and verifies the session accepts a fresh
-        C_DigestInit afterwards.  The subprocess isolates us from potential
-        module state corruption.
+        C_SessionCancel with the CK_MECHANISM_INFO digest bit, and verifies
+        the session accepts a fresh C_DigestInit afterwards.  The subprocess
+        isolates us from potential module state corruption.
 
-        Source: PKCS#11 v3.0 Sec.5.15 - after C_SessionCancel, the session may
+        Source: PKCS#11 v3.0 Sec. 5.6.5 - flags selects mechanism-info
+        operation bits to cancel; after C_SessionCancel, the session may
         be used for new operations without a C_Finalize/C_Initialize cycle.
         """
-        rc, stdout, stderr = _run_cancel_after_digest_probe(p11_config)
-        assert_subprocess_completed(
-            rc,
-            stdout,
-            stderr,
-            context="C_DigestInit/C_SessionCancel subprocess",
+        stdout, cancel_rv, redigest_rv = _cancel_probe_markers(
+            p11_config, cancel_flags=int(CKF_DIGEST)
+        )
+        assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
+        if cancel_rv == CKR_OPERATION_CANCEL_FAILED:
+            # Conformant inability to cancel (spec: "must be returned" when an
+            # indicated operation cannot be cancelled) -- capability absence,
+            # skip, not xfail. The probe exits before REDIGEST on this path.
+            pytest.skip(
+                "Module reports it cannot cancel the active digest (CKR_OPERATION_CANCEL_FAILED)"
+            )
+        if cancel_rv != CKR_OK:
+            _handle_cancel_rv(cancel_rv, "C_SessionCancel:digest-flag")
+        assert cancel_rv == CKR_OK, (
+            f"Expected C_SessionCancel(CKF_DIGEST) to return CKR_OK, got: {stdout!r}"
+        )
+        assert redigest_rv == CKR_OK, (
+            "Expected session to accept new DigestInit after "
+            "C_SessionCancel(CKF_DIGEST); the cancel did not cancel the "
+            f"active digest, got: {stdout!r}"
         )
 
-        if "SKIP:" in stdout:
-            pytest.skip(f"C_DigestInit not supported: {stdout}")
+    def test_cancel_flags_zero_leaves_digest_active_subprocess(
+        self,
+        p11_config: Any,
+    ) -> None:
+        """C_SessionCancel(flags=0) leaves a pending DigestInit active (fw#125).
 
-        if "CANCEL:NOT_AVAILABLE" in stdout:
-            pytest.skip(
-                "C_SessionCancel not available in module function list - "
-                "module may not support v3.0 at the raw API level"
-            )
+        Starts a digest operation via RawPKCS11 (C_DigestInit), then calls
+        C_SessionCancel with no flags, and verifies the digest is still
+        active: a second C_DigestInit must return CKR_OPERATION_ACTIVE.
+        A module that accepts the second init modified session state it
+        was told to leave alone, and is reported.  The subprocess isolates
+        us from potential module state corruption.
 
-        if "CANCEL:NOT_SUPPORTED" in stdout:
-            # Capability absence (see _handle_cancel_rv) -- skip, not xfail.
-            pytest.skip("Module exposes v3.0 interface but C_SessionCancel returns FNS (stub)")
-
+        Source: PKCS#11 v3.0 Sec. 5.6.5 - "If no flags are set, the session
+        state will not be modified and CKR_OK will be returned".
+        """
+        stdout, cancel_rv, redigest_rv = _cancel_probe_markers(p11_config, cancel_flags=0)
+        assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
         # OASIS PKCS#11 v3.0 spec C_SessionCancel: with flags=0 the spec says
         # "the session state will not be modified and CKR_OK will be returned".
         # Modules that return other CKR codes for flags=0 are non-conformant.
@@ -900,25 +971,16 @@ class TestSessionCancel:
         #   0x00000091 = CKR_OPERATION_NOT_INITIALIZED (observed)
         #   0x00000001 = CKR_CANCEL (observed)
         #   0x00000051 = CKR_FUNCTION_NOT_PARALLEL (observed)
-        if "CANCEL:0x" in stdout:
-            cancel_part = next(
-                (part for part in stdout.split() if part.startswith("CANCEL:0x")), stdout
-            )
-            try:
-                cancel_rv = int(cancel_part.removeprefix("CANCEL:"), 16)
-            except ValueError as exc:
-                raise AssertionError(
-                    f"Malformed C_SessionCancel probe result: {cancel_part!r}"
-                ) from exc
+        if cancel_rv != CKR_OK:
             _handle_cancel_rv(cancel_rv, "C_SessionCancel:flags-0")
-
-        assert "CANCEL:OK" in stdout, (
-            f"Expected C_SessionCancel to return CKR_OK after DigestInit, "
-            f"got: {stdout!r}\nstderr: {stderr!r}"
+        assert cancel_rv == CKR_OK, (
+            f"Expected C_SessionCancel(flags=0) to return CKR_OK, got: {stdout!r}"
         )
-        assert "REDIGEST:OK" in stdout, (
-            f"Expected session to accept new DigestInit after C_SessionCancel, "
-            f"got: {stdout!r}\nstderr: {stderr!r}"
+        assert redigest_rv == CKR_OPERATION_ACTIVE, (
+            "Expected the digest to stay active after C_SessionCancel(flags=0) "
+            "(spec: no flags set leaves session state unmodified), so the "
+            "second C_DigestInit must return CKR_OPERATION_ACTIVE, "
+            f"got: {stdout!r}"
         )
 
 

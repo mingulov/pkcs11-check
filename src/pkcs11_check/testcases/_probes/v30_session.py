@@ -1,10 +1,12 @@
-"""Probe: C_SessionCancel clears a pending DigestInit on a v3.0-negotiated raw session.
+"""Probe: C_SessionCancel with caller-chosen flags after a DigestInit (fw#125).
 
 Single child body ported verbatim from the legacy ``test_v30_session.py``
-``test_cancel_after_digest_init_subprocess`` inline script.  It exercises the v3.0
+cancel-after-digest inline script.  It exercises the v3.0
 ``C_SessionCancel`` function through a manually v3.0-negotiated ``RawPKCS11`` session:
-start a ``CKM_SHA256`` digest (``C_DigestInit``), call ``C_SessionCancel(flags=0)``, then
-verify the session accepts a fresh ``C_DigestInit`` afterwards.
+start a ``CKM_SHA256`` digest (``C_DigestInit``), call ``C_SessionCancel`` with the
+``cancel_flags`` extra (CKF_DIGEST cancels the digest; 0 must leave it active
+per v3.0 Sec. 5.6.5), then attempt a fresh ``C_DigestInit`` and report both
+return codes via the CANCEL:/REDIGEST: markers.
 
 Runs through ``probe_main_raw`` (the raw ctypes CDLL path): ``probe_main_raw`` loads the
 module and calls ``C_GetFunctionList`` (giving ``ctx.lib`` + ``ctx.func_list``).  The probe
@@ -163,6 +165,7 @@ def _teardown(raw: RawPKCS11, session_handle: int) -> None:
 def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> None:
     """Digest -> SessionCancel -> re-Digest sequence; prints the CANCEL/REDIGEST markers."""
     slot_index = extra["slot_index"]
+    cancel_flags = int(extra.get("cancel_flags", 0))
     raw = _negotiate_v30(ctx)
 
     rv = raw.C_Initialize(None)
@@ -205,7 +208,7 @@ def _cancel_after_digest_init(ctx: RawCtypesContext, extra: dict[str, Any]) -> N
 
     # Attempt C_SessionCancel via RawPKCS11.
     try:
-        rv_cancel = raw.C_SessionCancel(sh, 0)
+        rv_cancel = raw.C_SessionCancel(sh, cancel_flags)
     except AttributeError:
         print("CANCEL:NOT_AVAILABLE")
         _teardown(raw, sh)

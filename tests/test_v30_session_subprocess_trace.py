@@ -22,8 +22,16 @@ from pkcs11_check.testcases._probes import v30_session
 from pkcs11_check.testcases._probes.raw_session import RawCtypesContext
 
 
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "test_cancel_digest_flag_after_digest_init_subprocess",
+        "test_cancel_flags_zero_leaves_digest_active_subprocess",
+    ],
+)
 def test_session_cancel_subprocess_failure_records_child_rv_trace(
     monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
 ) -> None:
     marker = (
         'P11_RV_TRACE_JSON:[{"i":0,"fn":"C_OpenSession","mech":null,'
@@ -83,15 +91,23 @@ def test_session_cancel_subprocess_failure_records_child_rv_trace(
     )()
 
     with pytest.raises(pytest.fail.Exception, match="subprocess exited with code 1"):
-        test_case.test_cancel_after_digest_init_subprocess(p11_config)
+        getattr(test_case, method_name)(p11_config)
 
     assert drain_subprocess_rv_trace() == [
         {"i": 0, "fn": "C_OpenSession", "mech": None, "rv": 177, "rv_name": "CKR_SESSION_COUNT"}
     ]
 
 
+@pytest.mark.parametrize(
+    "method_name",
+    [
+        "test_cancel_digest_flag_after_digest_init_subprocess",
+        "test_cancel_flags_zero_leaves_digest_active_subprocess",
+    ],
+)
 def test_session_cancel_subprocess_launches_probe_with_teardown(
     monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
 ) -> None:
     """The migrated cancel-after-digest test launches the ``v30_session`` probe module
     (``python -m ...``), and that probe guarantees C_CloseSession + C_Finalize teardown.
@@ -157,7 +173,7 @@ def test_session_cancel_subprocess_launches_probe_with_teardown(
     )()
 
     with pytest.raises(pytest.fail.Exception, match="subprocess exited with code 1"):
-        test_case.test_cancel_after_digest_init_subprocess(p11_config)
+        getattr(test_case, method_name)(p11_config)
 
     # The child is launched as the v30_session probe module (python -m ...), not an inline script.
     args = captured["args"]
