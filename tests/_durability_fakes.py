@@ -3,6 +3,13 @@
 Fakes, builders, fixtures, and constants shared across durability
 test themes live here, moved verbatim from the original durability
 test module. Imported by the durability test files.
+
+Patching durability in tests goes only through the ``patch_durability``
+pair (guard-enforced): the plain ``patch_durability(monkeypatch, ...)``
+form when the test has a ``monkeypatch`` fixture and the patch lives
+until teardown, or the ``patch_durability_object(mod, ...)`` twin for
+scoped (fault-then-clean-retry), callback, and fixture-less tests. Both
+share the facade/leaf discovery core; they differ only in lifetime.
 """
 
 from __future__ import annotations
@@ -628,7 +635,13 @@ def _durability_setattr(
     *,
     raising: bool,
 ) -> None:
-    """Single choke point for helper-applied patches (audit anchor)."""
+    """Single choke point for plain-form helper-applied patches (audit anchor).
+
+    Covers the ``patch_durability(monkeypatch, ...)`` form only. The
+    ``patch_durability_object`` twin applies its own ``setattr`` over the
+    same resolved targets (routing it through here would couple its
+    teardown to monkeypatch's undo order -- see the pair review).
+    """
     monkeypatch.setattr(module, name, value, raising=raising)
 
 
@@ -651,8 +664,11 @@ def patch_durability_object(mod: types.ModuleType, name: str, new: Any) -> Itera
 
     Same 3-positional shape, same object set in every target module,
     restores (or deletes injections) on exit even under exception, and
-    nests (inner exit restores the outer value). ``mod`` must be a family
-    module; targeting otherwise follows :func:`_resolve_patch_targets`.
+    nests (inner exit restores the outer value). ``mod`` is a
+    family-membership assertion only (facade or any leaf; anything else
+    raises TypeError) -- it never narrows targets, which always follow
+    :func:`_resolve_patch_targets`. Making it select would recreate the
+    stale-sibling bug the helper exists to prevent.
     """
     family = discover_durability_family()
     if getattr(mod, "__name__", None) not in (family.facade, *family.leaves):
