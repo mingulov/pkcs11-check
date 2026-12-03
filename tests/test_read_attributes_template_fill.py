@@ -5,8 +5,9 @@ template-vtype attributes the flat buffer IS the nested ``CK_ATTRIBUTE``
 array: filling it overwrites inner ``pValue=NULL`` with wild bytes and
 the module writes through them (SIGSEGV, #113) or misreads them (false
 provider findings). Template-like reads keep zero-fill; the fill, the
-changed-byte comparison, and the delivery retry are gated on a single
-``filled`` condition. Flat attributes keep the pattern (controls below).
+changed-byte comparison, and the delivery retry are gated on one
+template-like predicate, recorded once per attribute. Flat attributes
+keep the pattern (controls).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.recipes import OutputLengthOverrunError, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CKA_ALLOWED_MECHANISMS,
@@ -41,7 +42,10 @@ _TEMPLATE_ATTRS = (
     CKA_DECAPSULATE_TEMPLATE,
 )
 _TEMPLATE_IDS = ("WRAP", "UNWRAP", "DERIVE", "ENCAP", "DECAP")
-_NESTED = 4
+# 8 entries keeps the byte-91 pattern coincidence in-buffer on 32- and
+# 64-bit layouts, so the lengths-only tests stay discriminating
+# everywhere (mutant: unproved block ungated must fail on all arches).
+_NESTED = 8
 _ENTRY = ctypes.sizeof(CK_ATTRIBUTE)
 
 
@@ -55,11 +59,18 @@ class _TemplateStub:
     assertion failures, never segfaults.
     """
 
-    def __init__(self, *, data_rv: int = int(CKR_OK), write_lengths: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        data_rv: int = int(CKR_OK),
+        write_lengths: bool = True,
+        overrun_extra: int = 0,
+    ) -> None:
         self.calls = 0
         self.entry_snapshots: list[bytes] = []
         self._data_rv = data_rv
         self._write_lengths = write_lengths
+        self._overrun_extra = overrun_extra
 
     def C_GetAttributeValue(self, _sh: int, _handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
         assert int(count) == 1
@@ -75,7 +86,7 @@ class _TemplateStub:
             arr = ctypes.cast(addr, ctypes.POINTER(CK_ATTRIBUTE))
             for j in range(_NESTED):
                 arr[j].ulValueLen = 8 * (j + 1)
-        entry.ulValueLen = size
+        entry.ulValueLen = size + self._overrun_extra
         return int(self._data_rv)
 
 
@@ -114,6 +125,9 @@ def test_template_lengths_only_ok_decodes_without_marks(attr: int, verify: bool)
     assert len(res[attr]) == _NESTED * _ENTRY
     assert res.refusals == {}
     assert attr not in res.unproved_delivery
+    for j, e in enumerate(_inner_entries(bytes(res[attr]))):
+        assert e.pValue is None
+        assert e.ulValueLen == 8 * (j + 1)
 
 
 @pytest.mark.parametrize("ckr", [CKR_ATTRIBUTE_TYPE_INVALID, CKR_ATTRIBUTE_SENSITIVE])
@@ -136,6 +150,17 @@ def test_unlisted_array_attribute_uses_template_like_fallback() -> None:
     assert stub.entry_snapshots[0] == bytes(_NESTED * _ENTRY)
 
 
+def test_unlisted_plain_attribute_stays_filled() -> None:
+    """Missing-from-table WITHOUT the array bit keeps the pattern fill."""
+    from pkcs11_check.raw.attr_metadata import ATTR_VALUE_TYPES
+
+    vendor = 0x80000002
+    assert vendor not in ATTR_VALUE_TYPES, "test premise: attr stays unlisted"
+    stub = _TemplateStub()
+    _read(vendor, stub)
+    assert stub.entry_snapshots[0][0] == 0xA5
+
+
 def test_flat_ulong_array_keeps_pattern_fill() -> None:
     """Control: CKA_ALLOWED_MECHANISMS (flat array) still gets the pattern."""
     stub = _TemplateStub()
@@ -148,3 +173,38 @@ def test_flat_bytes_attr_keeps_pattern_fill() -> None:
     stub = _TemplateStub()
     _read(CKA_VALUE, stub)
     assert stub.entry_snapshots[0][0] == 0xA5
+
+
+def test_template_oversized_length_still_raises() -> None:
+    """Control: the R16/R17 overrun raise still applies to templates."""
+    stub = _TemplateStub(overrun_extra=8)
+    raw = SimpleNamespace(C_GetAttributeValue=stub.C_GetAttributeValue)
+    with pytest.raises(OutputLengthOverrunError):
+        read_attributes(raw, 1, 1, [CKA_WRAP_TEMPLATE])
+
+
+def test_multi_attr_read_with_template_keeps_zero_fill() -> None:
+    """Control: multi-attr reads never fill, templates included (unchanged)."""
+    seen: list[bytes] = []
+
+    def fake(_sh: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert int(count) == 2
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = 16
+            tmpl[1].ulValueLen = _NESTED * _ENTRY
+            return int(CKR_OK)
+        seen.append(ctypes.string_at(int(tmpl[0].pValue), 16))
+        seen.append(ctypes.string_at(int(tmpl[1].pValue), _NESTED * _ENTRY))
+        ctypes.memmove(int(tmpl[0].pValue), b"0123456789abcdef", 16)
+        arr = ctypes.cast(int(tmpl[1].pValue), ctypes.POINTER(CK_ATTRIBUTE))
+        for j in range(_NESTED):
+            arr[j].ulValueLen = 8 * (j + 1)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetAttributeValue=fake)
+    res = read_attributes(raw, 1, 1, [CKA_VALUE, CKA_WRAP_TEMPLATE])
+    assert seen == [bytes(16), bytes(_NESTED * _ENTRY)]
+    assert res[CKA_VALUE] == b"0123456789abcdef"
+    assert len(res[CKA_WRAP_TEMPLATE]) == _NESTED * _ENTRY
+    assert res.refusals == {}
+    assert not res.unproved_delivery
