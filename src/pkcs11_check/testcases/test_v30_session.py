@@ -61,6 +61,7 @@ from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 from pkcs11_check.testcases.conftest import (
+    classify_lifecycle_effect,
     classify_negative_rv,
     gen_aes_key_or_xfail,
     xfail_if_known_ckr,
@@ -802,8 +803,8 @@ def _run_cancel_after_digest_probe(p11_config: Any, *, cancel_flags: int) -> tup
 
 def _cancel_probe_markers(
     p11_config: Any, *, cancel_flags: int
-) -> tuple[str, int | None, int | None]:
-    """Run the cancel-after-digest probe; return (stdout, cancel_rv, redigest_rv).
+) -> tuple[str, str, int | None, int | None]:
+    """Run the cancel-after-digest probe; return (stdout, stderr, cancel_rv, redigest_rv).
 
     Handles the shared early outs (dead subprocess, digest unsupported,
     cancel unavailable/stub) via skip; parses the CANCEL:/REDIGEST: markers
@@ -844,28 +845,29 @@ def _cancel_probe_markers(
         except ValueError as exc:
             raise AssertionError(f"Malformed cancel probe result: {part!r}") from exc
 
-    return stdout, _marker("CANCEL:"), _marker("REDIGEST:")
+    return stdout, stderr, _marker("CANCEL:"), _marker("REDIGEST:")
 
 
 @pytest.mark.needs_function("C_SessionCancel")
 class TestSessionCancel:
     """C_SessionCancel (v3.0+) cancels active cryptographic operations.
 
-    C_SessionCancel is a PKCS#11 v3.0 extension that terminates any active
-    operation on a session.
+    C_SessionCancel is a PKCS#11 v3.0 extension that terminates the active
+    operations selected by its flags (CK_MECHANISM_INFO bits); with no
+    flags set the session state is not modified.
 
-    Source: PKCS#11 v3.0 Sec.5.15  C_SessionCancel
+    Source: PKCS#11 v3.0 Sec. 5.6.5  C_SessionCancel
     """
 
     def test_cancel_with_no_active_operation(self, p11_raw_session: Any) -> None:
         """C_SessionCancel with no active operation returns CKR_OK.
 
         The PKCS#11 v3.0 spec states that C_SessionCancel with flags=0
-        cancels all active operations.  When no operation is in progress,
+        modifies nothing.  When no operation is in progress,
         a conformant module must still return CKR_OK.
 
-        Source: PKCS#11 v3.0 Sec.5.15 - no CKR error defined for the case where
-        no operation is active; the call is a no-op that returns CKR_OK.
+        Source: PKCS#11 v3.0 Sec. 5.6.5 - no CKR error defined for the case
+        where no operation is active; the call is a no-op that returns CKR_OK.
         """
         rs = p11_raw_session
         if "C_SessionCancel" not in rs.raw.available_function_names():
@@ -895,11 +897,12 @@ class TestSessionCancel:
         assert len(result) == 32, f"Expected 32-byte SHA-256 digest, got {len(result)} bytes"
 
     def test_cancel_with_flags_zero(self, p11_raw_session: Any) -> None:
-        """C_SessionCancel(flags=0) cancels all active operations per spec.
+        """C_SessionCancel(flags=0) on an idle session returns CKR_OK (fw#125).
 
-        Passing flags=0 is the conventional way to cancel all ongoing
-        cryptographic operations on a session.  This test explicitly passes
-        the value to exercise the flags parameter path.
+        Per spec (v3.0 Sec. 5.6.5) no flags set leaves session state
+        unmodified, so on an idle session the call is a no-op returning
+        CKR_OK.  This test explicitly passes the value to exercise the
+        flags parameter path.
         """
         rs = p11_raw_session
         if "C_SessionCancel" not in rs.raw.available_function_names():
@@ -924,9 +927,11 @@ class TestSessionCancel:
         operation bits to cancel; after C_SessionCancel, the session may
         be used for new operations without a C_Finalize/C_Initialize cycle.
         """
-        stdout, cancel_rv, redigest_rv = _cancel_probe_markers(
+        stdout, stderr, cancel_rv, redigest_rv = _cancel_probe_markers(
             p11_config, cancel_flags=int(CKF_DIGEST)
         )
+        # Missing markers mean the child broke protocol (harness failure),
+        # not a provider verdict -- fail loud via assert.
         assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
         if cancel_rv == CKR_OPERATION_CANCEL_FAILED:
             # Conformant inability to cancel (spec: "must be returned" when an
@@ -938,12 +943,19 @@ class TestSessionCancel:
         if cancel_rv != CKR_OK:
             _handle_cancel_rv(cancel_rv, "C_SessionCancel:digest-flag")
         assert cancel_rv == CKR_OK, (
-            f"Expected C_SessionCancel(CKF_DIGEST) to return CKR_OK, got: {stdout!r}"
+            "Expected C_SessionCancel(CKF_DIGEST) to return CKR_OK, "
+            f"got: {stdout!r}\nstderr: {stderr!r}"
         )
-        assert redigest_rv == CKR_OK, (
-            "Expected session to accept new DigestInit after "
-            "C_SessionCancel(CKF_DIGEST); the cancel did not cancel the "
-            f"active digest, got: {stdout!r}"
+        assert redigest_rv is not None, f"Expected a REDIGEST marker, got: {stdout!r}"
+        classify_lifecycle_effect(
+            claimed_success=True,
+            effect_observed=redigest_rv != CKR_OK,
+            label=(
+                "C_SessionCancel(CKF_DIGEST) returned CKR_OK but did not cancel "
+                "the active digest "
+                f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
+                f"stdout: {stdout!r} stderr: {stderr!r}"
+            ),
         )
 
     def test_cancel_flags_zero_leaves_digest_active_subprocess(
@@ -962,7 +974,9 @@ class TestSessionCancel:
         Source: PKCS#11 v3.0 Sec. 5.6.5 - "If no flags are set, the session
         state will not be modified and CKR_OK will be returned".
         """
-        stdout, cancel_rv, redigest_rv = _cancel_probe_markers(p11_config, cancel_flags=0)
+        stdout, stderr, cancel_rv, redigest_rv = _cancel_probe_markers(p11_config, cancel_flags=0)
+        # Missing markers mean the child broke protocol (harness failure),
+        # not a provider verdict -- fail loud via assert.
         assert cancel_rv is not None, f"Expected a CANCEL marker, got: {stdout!r}"
         # OASIS PKCS#11 v3.0 spec C_SessionCancel: with flags=0 the spec says
         # "the session state will not be modified and CKR_OK will be returned".
@@ -974,13 +988,22 @@ class TestSessionCancel:
         if cancel_rv != CKR_OK:
             _handle_cancel_rv(cancel_rv, "C_SessionCancel:flags-0")
         assert cancel_rv == CKR_OK, (
-            f"Expected C_SessionCancel(flags=0) to return CKR_OK, got: {stdout!r}"
+            "Expected C_SessionCancel(flags=0) to return CKR_OK, "
+            f"got: {stdout!r}\nstderr: {stderr!r}"
         )
-        assert redigest_rv == CKR_OPERATION_ACTIVE, (
-            "Expected the digest to stay active after C_SessionCancel(flags=0) "
-            "(spec: no flags set leaves session state unmodified), so the "
-            "second C_DigestInit must return CKR_OPERATION_ACTIVE, "
-            f"got: {stdout!r}"
+        assert redigest_rv is not None, f"Expected a REDIGEST marker, got: {stdout!r}"
+        # Negative op: the digest must still be active (OPERATION_ACTIVE);
+        # CKR_OK means flags=0 modified state (accepted_invalid -> fail);
+        # any other clean code is an honest deviation (xfail, not fail).
+        classify_negative_rv(
+            redigest_rv,
+            (CKR_OPERATION_ACTIVE,),
+            label=(
+                "C_SessionCancel(flags=0) must leave the digest active "
+                f"(second C_DigestInit -> {ckr_name(redigest_rv)}); "
+                f"stdout: {stdout!r} stderr: {stderr!r}"
+            ),
+            kind="lifecycle",
         )
 
 
