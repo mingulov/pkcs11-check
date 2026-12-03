@@ -784,9 +784,11 @@ def _gen_ml_kem_keypair(
             CKA_TOKEN: False,
             CKA_ENCAPSULATE: encapsulate,
         },
+        # NOTE (fw#117): no CKA_SENSITIVE request -- the key is used for
+        # encaps/decaps ops only (flags stay readable on sensitive keys),
+        # so the token chooses sensitivity.
         private_attrs={
             CKA_TOKEN: False,
-            CKA_SENSITIVE: False,
             CKA_EXTRACTABLE: False,
             CKA_DECAPSULATE: decapsulate,
         },

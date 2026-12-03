@@ -150,10 +150,11 @@ class TestMlKemKeyGen:
                 pub_base=[attr_ulong(CKA_PARAMETER_SET, vec["parameter_set"])],
                 priv_base=[],
                 public_attrs={CKA_ENCAPSULATE: True, CKA_TOKEN: False},
+                # NOTE (fw#117): no CKA_SENSITIVE request -- encap/decap
+                # handles only, never read, so the token chooses sensitivity.
                 private_attrs={
                     CKA_DECAPSULATE: True,
                     CKA_TOKEN: False,
-                    CKA_SENSITIVE: False,
                     CKA_EXTRACTABLE: False,
                 },
                 pub_skip={CKA_PARAMETER_SET},

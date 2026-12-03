@@ -5410,12 +5410,13 @@ def _unwrap_templates(
 
 
 def _unwrap_control_template(family_type: int, label: str) -> dict[Any, Any]:
+    # NOTE (fw#117): no CKA_SENSITIVE request -- the control is vetted and
+    # destroyed, never read, so the token chooses sensitivity.
     return {
         CKA_CLASS: int(CKO_PRIVATE_KEY),
         CKA_KEY_TYPE: family_type,
         CKA_SIGN: True,
         CKA_TOKEN: False,
-        CKA_SENSITIVE: False,
         CKA_EXTRACTABLE: True,
         CKA_LABEL: label,
     }
