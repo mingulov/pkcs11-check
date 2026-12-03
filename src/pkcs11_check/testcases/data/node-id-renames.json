@@ -1,0 +1,16 @@
+{
+  "records": [
+    {
+      "new": [
+        "testcases/test_v30_session.py::TestSessionCancel::test_cancel_digest_flag_after_digest_init_subprocess",
+        "testcases/test_v30_session.py::TestSessionCancel::test_cancel_flags_zero_leaves_digest_active_subprocess"
+      ],
+      "old": "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess",
+      "reason": "fw#125: flags=0 cannot clear a digest; split into digest-flag and no-op legs with different assertions",
+      "reassess": true,
+      "release": "0.3.5",
+      "type": "split"
+    }
+  ],
+  "schema": 1
+}
