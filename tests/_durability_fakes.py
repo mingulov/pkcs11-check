@@ -639,8 +639,9 @@ def _durability_setattr(
 
     Covers the ``patch_durability(monkeypatch, ...)`` form only. The
     ``patch_durability_object`` twin applies its own ``setattr`` over the
-    same resolved targets (routing it through here would couple its
-    teardown to monkeypatch's undo order -- see the pair review).
+    same resolved targets: routing it through here would couple its
+    teardown to monkeypatch's undo order, which appends before writing
+    on older pytest and would strand the facade on rollback.
     """
     monkeypatch.setattr(module, name, value, raising=raising)
 
