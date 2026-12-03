@@ -3,7 +3,9 @@
 Raw pre-auth ctypes path (no session, no login; Invariant I3): the child loads the
 module via ``ctypes.CDLL`` and calls ``C_Initialize`` (or ``C_Finalize``) directly off
 the loaded ``CDLL`` (``lib.C_Initialize`` / ``lib.C_Finalize``), exactly as the legacy
-inline subprocess bodies did -- no ``CK_FUNCTION_LIST`` pointer arithmetic is needed.
+inline subprocess bodies did. Entry points resolve through ``ctx.lib``, which
+falls back to ``CK_FUNCTION_LIST`` slots when a module exports only discovery
+symbols (fw#115); inputs stay byte-identical either way.
 Migrated from the legacy ``test_initialize_args.py`` child scripts (each
 ``args_setup`` snippet becomes one handler); the deliberate ``pReserved`` non-NULL /
 partial-callback setups are preserved so the module sees byte-identical inputs for

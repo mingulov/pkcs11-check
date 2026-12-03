@@ -4,8 +4,10 @@ Raw pre-auth ctypes path (no session, no login; Invariant I3): the child loads t
 module via ``ctypes.CDLL`` and calls ``C_Initialize`` with a ``CK_C_INITIALIZE_ARGS``
 whose four mutex callbacks are Python functions.  ``C_*`` functions are resolved
 directly off the loaded ``CDLL`` (``lib.C_Initialize`` / ``lib.C_Finalize`` /
-``lib.C_GetInfo``), exactly as the legacy inline subprocess bodies did -- no
-``CK_FUNCTION_LIST`` pointer arithmetic is needed here.  Migrated verbatim from the
+``lib.C_GetInfo``), exactly as the legacy inline subprocess bodies did.
+Entry points resolve through ``ctx.lib``, which falls back to
+``CK_FUNCTION_LIST`` slots when a module exports only discovery symbols
+(fw#115); inputs stay byte-identical either way.  Migrated verbatim from the
 legacy ``test_mutex_callback_safety.py`` child scripts (the callback bodies, including
 the deliberately buggy ``pp[0] = 0x1`` write and the exception-raising callback, are
 preserved unchanged so the module sees byte-identical inputs).
