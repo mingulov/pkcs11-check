@@ -172,6 +172,7 @@ jobs:
             --marker "not security" \
             --match "test_encrypt or test_sign or test_digest"
       - name: NSS mech catalog collect (TEMPORARY)
+        if: always()
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"
           uv run pytest src/pkcs11_check/testcases/test_mech_flags.py \
