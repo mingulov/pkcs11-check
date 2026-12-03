@@ -45,7 +45,10 @@ from pkcs11_check.raw.types_std import (
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
+    CKR_ACTION_PROHIBITED,
     CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_DATA_LEN_RANGE,
@@ -145,6 +148,19 @@ KEYPAIR_RUNTIME_REJECT_RVS = (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_NOT_VALIDATED,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+
+# fw#124: boundary codes for "a USER session may not set CKA_TRUSTED"
+# (SO-only attribute). Single owner shared by the CreateObject (CVE) and
+# GenerateKey (access-levels) TRUSTED tests so they cannot drift apart.
+# Each test keeps its path-specific extras alongside this core.
+TRUSTED_USER_SET_REJECT_RVS = (
+    CKR_ACTION_PROHIBITED,
+    CKR_ATTRIBUTE_READ_ONLY,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )

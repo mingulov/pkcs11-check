@@ -110,6 +110,7 @@ from pkcs11_check.testcases._so_login import (
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    TRUSTED_USER_SET_REJECT_RVS,
     get_pin_bytes,
     is_known_error,
     require_operational_aes_keygen,
@@ -141,15 +142,10 @@ _WRAP_WITH_TRUSTED_SETATTR_REJECT_RVS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
 )
 
-_TRUSTED_CREATE_REJECT_RVS = (
-    CKR_ACTION_PROHIBITED,
-    CKR_ATTRIBUTE_READ_ONLY,
-    CKR_ATTRIBUTE_TYPE_INVALID,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_USER_NOT_LOGGED_IN,
-)
+# fw#124: boundary codes come from the shared conftest core (single owner with
+# the CVE sibling); USER_NOT_LOGGED_IN stays as this path's historical extra
+# (the fixture session is logged in, so it never fires -- kept, not narrowed).
+_TRUSTED_CREATE_REJECT_RVS = TRUSTED_USER_SET_REJECT_RVS + (CKR_USER_NOT_LOGGED_IN,)
 
 _ALWAYS_AUTH_TEMPLATE_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
