@@ -11,7 +11,7 @@ stdout-to-verdict mapping with canned probe output (no live module).
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -126,7 +126,7 @@ class _CancelFlagsRaw:
     def C_OpenSession(  # noqa: N802
         self, _slot: int, _flags: int, _app: Any, _notify: Any, phandle: Any
     ) -> int:
-        phandle._obj.value = 7  # type: ignore[attr-defined]
+        phandle._obj.value = 7
         return int(CKR_OK)
 
     def C_DigestInit(self, _sh: int, _mech: Any) -> int:  # noqa: N802
@@ -152,7 +152,7 @@ def _run_probe_with_extra(
     monkeypatch.setattr(v30_session, "get_slot_ids", lambda _raw: [5])
     out: list[str] = []
     monkeypatch.setattr("builtins.print", lambda *a: out.append(" ".join(map(str, a))))
-    v30_session._cancel_after_digest_init(SimpleNamespace(), extra)
+    v30_session._cancel_after_digest_init(cast(Any, SimpleNamespace()), extra)
     return "\n".join(out)
 
 
