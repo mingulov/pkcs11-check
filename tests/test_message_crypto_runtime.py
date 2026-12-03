@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +30,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases import test_mech_message, test_message_crypto
 from pkcs11_check.testcases.conftest import assert_correct
+from pkcs11_check.testcases.test_blake2 import _blake2b_hmac_reference
 from tests._skip_assert import assert_skips, assert_xfails
 
 
@@ -279,12 +279,9 @@ class _Blake2MessagePositiveRaw:
         self.calls.append(operation)
 
     def _tag(self, data: object, data_len: int) -> bytes:
+        # fw#120: the fake plays an HMAC-construction provider (like FreeHSM).
         payload = bytes(data[:data_len])  # type: ignore[index]
-        full = hashlib.blake2b(
-            payload,
-            key=b"\x42" * 32,
-            digest_size=self.case.digest_size,
-        ).digest()
+        full = _blake2b_hmac_reference(b"\x42" * 32, payload, self.case.digest_size)
         return full[:8] if self.case.general else full
 
     def C_MessageSignInit(  # noqa: N802
