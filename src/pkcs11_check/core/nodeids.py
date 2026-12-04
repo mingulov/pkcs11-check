@@ -217,6 +217,18 @@ def _reject_roster(path: str, detail: str) -> NoReturn:
     raise ValueError(f"{path}: {detail}")
 
 
+def tag_ref_exists(repo_root: Path, tag: str) -> bool:
+    """Whether literal ``refs/tags/<tag>`` exists (exact match, no rev parsing)."""
+    verified = subprocess.run(
+        ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", f"refs/tags/{tag}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    return verified.returncode == 0
+
+
 def resolve_tag_commit(repo_root: Path, tag: str) -> str | None:
     """Commit sha a literal tag names, or None when TAG is not a tag.
 
@@ -226,16 +238,9 @@ def resolve_tag_commit(repo_root: Path, tag: str) -> str | None:
     and peel to a commit sha. Callers decide the outcome: regen refuses,
     the skip helper skips.
     """
-    ref = f"refs/tags/{tag}"
-    verified = subprocess.run(
-        ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-    )
-    if verified.returncode != 0:
+    if not tag_ref_exists(repo_root, tag):
         return None
+    ref = f"refs/tags/{tag}"
     resolved = subprocess.run(
         ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
         capture_output=True,

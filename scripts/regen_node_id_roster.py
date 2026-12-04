@@ -349,9 +349,12 @@ def main() -> int:
     # (nodeids.resolve_tag_commit): the ref refs/tags/<tag> must exist
     # exactly. Resolving the bare name would also accept a v-prefixed
     # BRANCH or a revision expression (vX.Y.Z~0), stamping another tree
-    # as this tag.
+    # as this tag. An existing-but-unpeelable ref (a tag on a blob)
+    # reports that, not a missing ref.
     commit = nodeids.resolve_tag_commit(REPO_ROOT, args.tag)
     if commit is None:
+        if nodeids.tag_ref_exists(REPO_ROOT, args.tag):
+            return _refuse(f"tag {args.tag!r} resolves to no commit")
         return _refuse(f"tag {args.tag!r} is not a tag (refs/tags/{args.tag} missing?)")
 
     parent = Path(tempfile.mkdtemp(prefix="roster-worktree-"))

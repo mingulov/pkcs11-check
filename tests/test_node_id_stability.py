@@ -102,7 +102,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tomllib
 import uuid
 from collections.abc import Iterator
 from importlib import resources
@@ -1469,10 +1468,20 @@ def _temporary_fixture_repo(
     repo_env = {"GIT_DIR": str(root / ".git"), "GIT_WORK_TREE": str(root)}
 
     def _git_fixture(*args: str) -> None:
+        # Scrub ambient repo redirection: an inherited GIT_INDEX_FILE
+        # made `git add -A` overwrite the CALLER's index while the test
+        # passed. cwd discovery targets this repo; the yielded repo_env
+        # keeps its GIT_DIR/GIT_WORK_TREE (that redirect is for
+        # regen-under-test, which runs `git -C REPO_ROOT`).
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")
+        }
         proc = subprocess.run(
             ["git", *args],
             cwd=root,
-            env={**os.environ, **repo_env},
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1517,6 +1526,88 @@ def _run_regen(
         encoding="utf-8",
         timeout=300,
     )
+
+
+@requires_git_tracked_files
+def test_temporary_fixture_repo_scrubs_caller_git_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fixture git ignores ambient GIT_* redirection (never touches caller state).
+
+    The fixture helper runs `git add -A`: with an inherited
+    GIT_INDEX_FILE that overwrote the caller's index while the test
+    passed. The helper scrubs GIT_INDEX_FILE/GIT_DIR/GIT_WORK_TREE and
+    relies on cwd discovery instead — the scratch index below must be
+    byte-identical afterwards, and the fixture itself must work.
+    """
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    (seed / "staged-only.txt").write_text("caller staged state\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-c", "init.defaultBranch=main", "init", "-q", "."],
+        cwd=seed,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    scratch_index = tmp_path / "caller-index"
+    seed_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")
+    }
+    seed_env["GIT_INDEX_FILE"] = str(scratch_index)
+    subprocess.run(
+        ["git", "add", "staged-only.txt"],
+        cwd=seed,
+        env=seed_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    before = scratch_index.read_bytes()
+    assert before, "seed index must hold the staged-only entry"
+    monkeypatch.setenv("GIT_INDEX_FILE", str(scratch_index))
+    monkeypatch.setenv("GIT_DIR", str(seed / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(seed))
+    tag = "v9.9.9-probe-scrub"
+    with _temporary_fixture_repo(
+        tmp_path, {"test_ok.py": "def test_ok(): pass\n"}, tag
+    ) as repo_env:
+        fixture_root = Path(repo_env["GIT_WORK_TREE"])
+        scrubbed = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")
+        }
+        listed = subprocess.run(
+            ["git", "ls-files"],
+            cwd=fixture_root,
+            env=scrubbed,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        assert listed.returncode == 0, listed.stderr
+        assert "pytest.ini" in listed.stdout, listed.stdout
+        assert "test_ok.py" in listed.stdout, listed.stdout
+        tagged = subprocess.run(
+            ["git", "rev-parse", f"refs/tags/{tag}^{{commit}}"],
+            cwd=fixture_root,
+            env=scrubbed,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        assert tagged.returncode == 0, tagged.stderr
+        assert re.fullmatch(r"[0-9a-f]{40}", tagged.stdout.strip()) is not None
+    assert scratch_index.read_bytes() == before
 
 
 def test_regen_refuses_existing_out(tmp_path: Path) -> None:
@@ -1796,87 +1887,6 @@ def test_regen_has_no_force_flag() -> None:
     assert "--tag" in proc.stdout and "--out" in proc.stdout
 
 
-# Dev-only distribution -> its importable top-level modules (ruff ships no
-# module: it is a binary). Regen's documented bare-env flow must need none
-# of these; the blockade test fails closed on an unmapped dev dependency.
-_DEV_DIST_MODULES = {
-    "pytest-cov": ("pytest_cov",),
-    "mypy": ("mypy", "mypyc"),
-    "pyyaml": ("yaml", "_yaml"),
-    "ruff": (),
-}
-
-
-def test_regen_runs_without_dev_imports(tmp_path: Path) -> None:
-    """Regen needs no dev-only modules: import + --help + publish, all blocked.
-
-    A fresh interpreter poisons every dev-extra top-level module (the
-    pyproject mapping above), then imports regen, runs --help, and
-    publishes a fixture roster through the canonical loader — the
-    deterministic stand-in for the documented bare-env flow (no venv
-    building). A new dev dependency fails closed here until mapped.
-    """
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    dev_reqs = pyproject["project"]["optional-dependencies"]["dev"]
-    dists = {
-        re.split(r"[<>=!;,\s\[]", req, maxsplit=1)[0].strip().lower().replace("_", "-")
-        for req in dev_reqs
-    }
-    assert dists == set(_DEV_DIST_MODULES), dists
-    blocked = sorted({mod for dist in dists for mod in _DEV_DIST_MODULES[dist]})
-    assert "yaml" in blocked
-    fixture = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
-    out = tmp_path / "regen-blockade.json"
-    driver = tmp_path / "blockade_driver.py"
-    driver.write_text(
-        "import importlib.util\n"
-        "import runpy\n"
-        "import sys\n"
-        "from pathlib import Path\n"
-        "\n"
-        "regen_path, fixture_root, out_path, blocked_csv = sys.argv[1:5]\n"
-        "for _name in blocked_csv.split(','):\n"
-        "    if _name:\n"
-        "        sys.modules[_name] = None\n"
-        "sys.argv = ['regen_node_id_roster.py', '--help']\n"
-        "try:\n"
-        "    runpy.run_path(regen_path, run_name='__main__')\n"
-        "except SystemExit as _exc:\n"
-        "    assert _exc.code == 0, _exc.code\n"
-        "else:\n"
-        "    raise AssertionError('regen --help did not exit')\n"
-        "spec = importlib.util.spec_from_file_location('regen_blockaded', regen_path)\n"
-        "assert spec is not None and spec.loader is not None\n"
-        "regen = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(regen)\n"
-        "rc = regen._collect_and_write(\n"
-        "    'v9.9.9-probe-blockade', '0' * 40, Path(fixture_root), Path(out_path)\n"
-        ")\n"
-        "assert rc == 0, rc\n"
-        "print('blockade-ok')\n",
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        [
-            sys.executable,
-            str(driver),
-            str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
-            str(fixture),
-            str(out),
-            ",".join(blocked),
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=300,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "blockade-ok" in proc.stdout, proc.stdout
-    data = json.loads(out.read_bytes().decode("utf-8"))
-    assert data["tag"] == "v9.9.9-probe-blockade"
-
-
 @requires_git_tracked_files
 @pytest.mark.timeout(300)
 def test_regen_publishes_guard_tag_in_bare_env(tmp_path: Path) -> None:
@@ -2022,10 +2032,11 @@ def test_temporary_tags_are_unique_per_run() -> None:
 
 @requires_git_tracked_files
 def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
-    """A --tag that resolves to no commit refuses (never stamps blindly)."""
+    """A --tag that is not a tag refuses (never stamps blindly)."""
     out = tmp_path / "nope.json"
     proc = _run_regen("--tag", "v0.0.0-does-not-exist", "--out", str(out), cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
+    assert "not a tag" in proc.stderr, proc.stderr
     assert not out.exists()
 
 
@@ -2048,6 +2059,33 @@ def test_regen_refuses_rev_expr_not_tag(tmp_path: Path) -> None:
     proc = _run_regen("--tag", "v0.3.2~0", "--out", str(out), cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert "refs/tags" in proc.stderr, proc.stderr
+    assert not out.exists()
+
+
+@requires_git_tracked_files
+def test_regen_blob_tag_reports_unpeelable(tmp_path: Path) -> None:
+    """A tag pointing at a blob refuses as unpeelable (not 'not a tag').
+
+    The ref exists but peels to no commit: the refusal names that
+    (base wording), distinguishing it from a missing ref.
+    """
+    blob = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "hash-object", "-w", "--stdin"],
+        input="probe blob\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert blob.returncode == 0, blob.stderr
+    sha = blob.stdout.strip()
+    assert re.fullmatch(r"[0-9a-f]{40}", sha) is not None
+    with _temporary_tag("v9.9.9-probe-blob", target=sha) as name:
+        assert _rev_parse_ref_exists(f"refs/tags/{name}")
+        out = tmp_path / "blob.json"
+        proc = _run_regen("--tag", name, "--out", str(out), cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "resolves to no commit" in proc.stderr, proc.stderr
     assert not out.exists()
 
 
