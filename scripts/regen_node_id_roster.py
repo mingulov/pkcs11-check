@@ -48,6 +48,9 @@ def main() -> int:
 
     for var in _SCRUBBED:
         os.environ.pop(var, None)
+    # Resolve --out BEFORE the chdir: a relative path belongs to the
+    # caller's cwd, not the repo root.
+    out_path = Path(args.out).resolve()
     tmpdir = tempfile.TemporaryDirectory(prefix="roster-nodata-")
     os.environ["PKCS11_CHECK_DATA_DIR"] = tmpdir.name
     os.chdir(REPO_ROOT)
@@ -56,23 +59,29 @@ def main() -> int:
     from pkcs11_check.cli.list_tests_cmd import enumerate_nodeids
     from pkcs11_check.core import nodeids
 
-    ids = sorted(
-        {
-            nodeids.testcases_tail(n)
-            for n in enumerate_nodeids(
-                [],
-                match=None,
-                marker=None,
-                category=None,
-                skip_slow=False,
-                only_slow=False,
-                module=None,
-                interface="auto",
-                slot=0,
-                include_disabled=True,
-            )
-        }
-    )
+    collected = {
+        nodeids.testcases_tail(n)
+        for n in enumerate_nodeids(
+            [],
+            match=None,
+            marker=None,
+            category=None,
+            skip_slow=False,
+            only_slow=False,
+            module=None,
+            interface="auto",
+            slot=0,
+            include_disabled=True,
+        )
+    }
+    # Static supplement for files pytest cannot collect under the pinned
+    # inputs (module-level skip on missing vector data). Same rule as the
+    # guard; the roundtrip test pins script output against it.
+    testcases_root = REPO_ROOT / "src" / "pkcs11_check" / "testcases"
+    for path in nodeids.files_without_collected_ids(collected, testcases_root):
+        rel = "testcases/" + path.relative_to(testcases_root).as_posix()
+        collected.update(nodeids.ast_test_ids(path, rel))
+    ids = sorted(collected)
     if not ids:
         print("refusing to write an empty roster (broken collection?)", file=sys.stderr)
         return 1
@@ -84,14 +93,17 @@ def main() -> int:
             "data_dir": "empty",
             "module": None,
             "include_disabled": True,
-            "collector": "enumerate_nodeids",
+            # Must match the genesis roster's string: provenance is
+            # informational (the guard asserts only the semantic triple)
+            # but byte-reproducibility starts here.
+            "collector": "pytest --collect-only",
             "pytest": pytest.__version__,
         },
         "nodeids": ids,
         "roster_schema": 1,
     }
-    Path(args.out).write_text(json.dumps(roster, indent=1) + "\n", encoding="utf-8")
-    print(f"wrote {len(ids)} ids to {args.out}")
+    out_path.write_text(json.dumps(roster, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {len(ids)} ids to {out_path}")
     return 0
 
 

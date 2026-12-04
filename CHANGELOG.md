@@ -10,8 +10,9 @@ names are now a stability contract (see below).
 
 ### Fixed
 
-- Nested template reads no longer crash the tool on deeply nested
-  provider output.
+- Attribute reads of nested templates no longer hand providers wild
+  inner pointers (a SIGSEGV on some modules): pattern-fill and delivery
+  proofs now skip template-like reads.
 - Providers exposing only a function list (no `C_*` exports) now run
   the discovery probes instead of failing to resolve them.
 - The message-path BLAKE2b-HMAC oracle now agrees with the classic
@@ -44,8 +45,12 @@ node-id-renames record shipped with this release).
 - Test case node-ids are now a stability contract at the
   test level (file/class/test, before parametrization): renames and
   removals must be declared in the shipped `node-id-renames.json`,
-  enforced by a guard test, so adopter baselines never break
-  silently. Per-vector parametrized ids still churn with data.
+  enforced by a guard test that fails CI on undeclared changes.
+  Only the test level is enforced: parametrization ids (1516 of
+  3557 roster ids carry `[...]`) still churn with data and pytest
+  version. Modules that only run with vector data are covered
+  statically (AST supplement), so the contract spans all testcase
+  files.
 
 ### Known limitations
 
