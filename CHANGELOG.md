@@ -42,15 +42,19 @@ node-id-renames record shipped with this release).
 
 ### Changed
 
-- Test case node-ids are now a stability contract at the
+- Test case names are now a stability contract at the
   test level (file/class/test, before parametrization): renames and
   removals must be declared in the shipped `node-id-renames.json`,
   enforced by a guard test that fails CI on undeclared changes.
-  Only the test level is enforced: parametrization ids (1516 of
-  3557 roster ids carry `[...]`) still churn with data and pytest
-  version. Modules that only run with vector data are covered
-  statically (AST supplement), so the contract spans all testcase
-  files.
+  The guard collects the suite with fixed inputs (a minimal
+  stand-in for the vector-data tree, no provider module, disabled
+  tests included), so collection needs no downloaded data; any
+  module that refuses to collect under those inputs fails the guard
+  by name instead of going quiet. Only the test level is enforced:
+  parametrization ids still churn with vector data and pytest
+  version. The 0.3.4 renames touched the project's own checks, not
+  test case names, so the only record needed is the session-cancel
+  split above.
 
 ### Known limitations
 
