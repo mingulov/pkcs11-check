@@ -63,10 +63,10 @@ node-id-renames record shipped with this release).
 
 ## [0.3.4] - 2026-12-03
 
-Internal renaming release (not published): test case names were
-renamed for clarity with intended identical verdicts. Superseded by
-0.3.5 before publication; the rename record for the one test split
-since 0.3.2 ships in 0.3.5.
+Internal renaming release (not published): the project's own checks
+(meta-suite) were renamed for clarity with intended identical
+verdicts. Superseded by 0.3.5 before publication; the rename record
+for the one test split since 0.3.2 ships in 0.3.5.
 
 ## [0.3.3] - 2026-12-02
 

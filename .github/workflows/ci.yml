@@ -67,10 +67,20 @@ jobs:
           fi
           # --no-renames: a renamed roster must read as D+A (the delete
           # fails), never as a silently allowed R.
-          diff_out=$(git diff --no-renames --name-status "$base...HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
-          bad=$(printf '%s\n' "$diff_out" | grep -E '^[MD]' || true)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            diff_out=$(git diff --no-renames --name-status "$base...HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
+          else
+            # Pushes compare the before/after trees directly (two-dot): a
+            # divergent push whose deletion the merge-base would hide must
+            # still read D.
+            diff_out=$(git diff --no-renames --name-status "$base" "HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
+          fi
+          # Whitelist-A: every roster status other than Added fails
+          # (modified, deleted, typechanged, renamed, unmerged). A file
+          # swapped for a symlink reads T, not M/D.
+          bad=$(printf '%s\n' "$diff_out" | grep -Ev '^(A[[:space:]]|$)' || true)
           if [ -n "$bad" ]; then
-            echo "node-id rosters are append-only: modified/deleted files:"
+            echo "node-id rosters are append-only: non-addition changes:"
             echo "$bad"
             exit 1
           fi
@@ -98,6 +108,9 @@ jobs:
       PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Full history + tags: the v0.3.2 fidelity test collects the tagged tree.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
@@ -245,6 +258,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Full history + tags: the v0.3.2 fidelity test collects the tagged tree.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite (Windows)
@@ -292,6 +308,9 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Full history + tags: the v0.3.2 fidelity test collects the tagged tree.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite (macOS)
