@@ -27,15 +27,21 @@ target, so bracketed checkout paths never reach pytest as selectors).
 Refusals (exit 1 with a message, never silent): an existing ``--out``
 (there is no ``--force``; delete the file yourself if you mean it), a
 non-v ``--tag``, a v-prefixed input that is not a literal tag (a branch
-or revision expression is refused even when it resolves), an
+or revision expression is refused even when it resolves), a tag that
+cannot map to a roster filename (a ``/`` maps to no single stem, a
+``_`` collides with the loader's ``.``-folding), an
 unresolvable ``--tag``, a tag tree without ``testcases/``, a collection
 with skips or bare files, an empty id set, a tag whose own guard test
-fails (pre-guard tags skip this check). The write is exclusive
+fails or is skipped (a skipped guard certifies nothing; pre-guard tags
+skip this check). The write is exclusive
 and atomic in one step (stage tmp, then hard-link it to ``--out``: a
 crash never leaves an empty ``--out`` blocking a retry), LF, UTF-8,
 and the written file is roundtrip-verified (reload + canonical bytes
 + inputs + id-set equality; the suite's roundtrip test additionally
-proves the guard passes on it).
+proves the guard passes on it). Before the write, the exact payload
+bytes are certified through the canonical roster loader
+(``_load_rosters`` itself, under the canonical filename in a temp
+dir) — a payload the guard would reject never reaches ``--out``.
 
 After regenerating, review the diff against the previous roster (the
 TEST-LEVEL delta must be covered by ``node-id-renames.json`` records),
@@ -57,6 +63,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -110,19 +117,110 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _canonical_roster_stem(tag: str) -> str:
+    """Roster filename stem for TAG (the guard loader's fold: "." -> "_")."""
+    return "_node_id_roster.v" + tag[1:].replace(".", "_")
+
+
+def _tag_filename_blocker(tag: str) -> str | None:
+    """Why TAG cannot map to a committable roster filename, or None.
+
+    Derived from the guard loader's tag/filename-agreement rule (the
+    same fold as the canonicalizer): a stem that is not one plain path
+    segment (a "/" in the tag) can never equal a file's stem, and a
+    literal "_" collides with a folded "." (v1_2 would claim v1.2's
+    file). Either would publish a roster the loader rejects.
+    """
+    stem = _canonical_roster_stem(tag)
+    if Path(stem).name != stem:
+        return (
+            f"tag {tag!r} cannot map to a roster filename (stem {stem!r} is not one path segment)"
+        )
+    if "_" in tag[1:]:
+        return (
+            f"tag {tag!r} cannot map to a roster filename "
+            f"(a '_' collides with the loader's '.'-folding)"
+        )
+    return None
+
+
+def _load_guard_module() -> Any:
+    """Import the guard test module for the canonical roster loader.
+
+    The roster published here must satisfy the SAME loader the guard
+    enforces (tag/filename agreement, byte-canonical form, inputs
+    shape) — validated through ``_load_rosters`` itself, not a re-read.
+    """
+    import importlib.util
+
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    spec = importlib.util.spec_from_file_location(
+        "node_id_guard_canonical", REPO_ROOT / "tests" / "test_node_id_stability.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 _GUARD_NODE = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
 
 
-def _run_worktree_guard(worktree: Path) -> tuple[bool, int, str]:
+def _parse_pytest_summary(stdout: str) -> dict[str, int] | None:
+    """Counts from pytest's trailing summary line, or None when absent.
+
+    Parses only "<n> <kind>" parts before " in <duration>" ("1 passed",
+    "2 errors"); anything else — including "no tests ran" — yields None
+    (fail closed at the call site).
+    """
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        return None
+    head, sep, _rest = lines[-1].partition(" in ")
+    if not sep:
+        return None
+    counts: dict[str, int] = {}
+    for part in head.split(","):
+        match = re.fullmatch(r"(\d+) ([A-Za-z]+)", part.strip())
+        if not match:
+            return None
+        kind = {"errors": "error", "warnings": "warning"}.get(match.group(2), match.group(2))
+        counts[kind] = counts.get(kind, 0) + int(match.group(1))
+    return counts
+
+
+def _worktree_guard_verdict(returncode: int, stdout: str) -> str:
+    """passed/skipped/failed for the tag worktree's guard run.
+
+    Publishing requires exactly one passed test with zero
+    skipped/failed/error (warnings tolerated): the node names the guard
+    outright with addopts cleared, so a skip means verification never
+    ran — a skip mark, a deselect, or an ambient plugin swallowed it —
+    and there is no legitimate skip path; it refuses like a failure.
+    Unknown shapes fail closed (failed).
+    """
+    counts = _parse_pytest_summary(stdout)
+    if returncode == 0 and counts is not None:
+        if counts.get("passed") == 1 and set(counts) <= {"passed", "warning"}:
+            return "passed"
+        if counts.get("skipped", 0):
+            return "skipped"
+    return "failed"
+
+
+def _run_worktree_guard(worktree: Path) -> tuple[bool, str, str]:
     """Run the tag tree's own guard test before publishing its roster.
 
-    Returns (ran, returncode, output tail). A tag without the guard
-    file (pre-guard tags like v0.3.2) is skipped, not failed: there is
-    no applicable guard to run. A failing guard refuses the publish at
-    the call site — regen must not certify a red tree.
+    Returns (ran, verdict, output tail); verdict is passed, skipped, or
+    failed (strict: exactly one passed test, warnings tolerated). A tag
+    without the guard file (pre-guard tags like v0.3.2) is (False,
+    "absent", ""): there is no applicable guard to run. A skipped or
+    failed guard refuses the publish at the call site — regen must not
+    certify a red (or unverified) tree.
     """
     if not (worktree / "tests" / "test_node_id_stability.py").is_file():
-        return (False, 0, "")
+        return (False, "absent", "")
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
     proc = subprocess.run(
@@ -145,7 +243,8 @@ def _run_worktree_guard(worktree: Path) -> tuple[bool, int, str]:
         errors="replace",
         timeout=300,
     )
-    return (True, proc.returncode, (proc.stdout + proc.stderr)[-2000:])
+    verdict = _worktree_guard_verdict(proc.returncode, proc.stdout)
+    return (True, verdict, (proc.stdout + proc.stderr)[-2000:])
 
 
 def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
@@ -177,10 +276,15 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     if not ids:
         return _refuse(f"collection at {tag} produced no ids (broken inputs?)")
 
-    ran, rc, tail = _run_worktree_guard(worktree)
-    if ran and rc != 0:
+    ran, verdict, tail = _run_worktree_guard(worktree)
+    if ran and verdict != "passed":
+        if verdict == "skipped":
+            return _refuse(
+                f"tag {tag}'s own guard test was SKIPPED (verification never "
+                f"ran — a skipped guard certifies nothing); refusing to publish:\n{tail}"
+            )
         return _refuse(
-            f"tag {tag}'s own guard test failed (rc={rc}); refusing to publish "
+            f"tag {tag}'s own guard test failed; refusing to publish "
             f"a roster for a red tree:\n{tail}"
         )
     if ran:
@@ -205,6 +309,22 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
         "roster_schema": 1,
     }
     payload = (json.dumps(roster, indent=1) + "\n").encode("utf-8")
+
+    # Canonical-loader certification: the exact bytes about to be
+    # published must load under their canonical name via _load_rosters.
+    # (main() already refused unmappable tags; the single-segment guard
+    # below keeps a direct caller from escaping the staging dir.)
+    stem = _canonical_roster_stem(tag) + ".json"
+    if Path(stem).name != stem:
+        return _refuse(f"tag {tag!r} cannot map to a roster filename (stem {stem!r})")
+    with tempfile.TemporaryDirectory(prefix="roster-verify-") as td:
+        (Path(td) / stem).write_bytes(payload)
+        try:
+            loaded = _load_guard_module()._load_rosters(str(Path(td) / "_node_id_roster.v*.json"))
+        except AssertionError as exc:
+            return _refuse(f"canonical loader rejects the {tag} payload ({exc})")
+    if loaded != {tag: set(ids)}:
+        return _refuse(f"canonical loader content mismatch for the {tag} payload")
 
     try:
         _publish_bytes(out, payload)
@@ -237,6 +357,9 @@ def main() -> int:
         return _refuse(f"--out parent {out.parent} is not a directory")
     if not args.tag.startswith("v"):
         return _refuse(f"tag {args.tag!r} is not v-prefixed (the loader rejects it)")
+    blocker = _tag_filename_blocker(args.tag)
+    if blocker is not None:
+        return _refuse(blocker)
 
     # Literal tag binding: the ref refs/tags/<tag> must exist exactly.
     # Resolving the bare name would also accept a v-prefixed BRANCH or a

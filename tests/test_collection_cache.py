@@ -8,6 +8,7 @@ cache can never drop or alter a test.
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
@@ -108,3 +109,31 @@ def test_env_bypass_recollects(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PKCS11_CHECK_NO_COLLECTION_CACHE", "1")
     bypassed = collect_pytest_item_metadata(_SMALL_TARGET, _ARGS)
     assert fresh == bypassed
+
+
+def test_cwd_collections_do_not_share_cache_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One relative target under different cwds collects distinctly.
+
+    Same process, cache on, alpha-then-beta: the child resolves the
+    relative target against its own cwd, which the parent-side digest
+    cannot see — sharing the entry would serve alpha's ids for beta.
+    """
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    alpha.mkdir()
+    beta.mkdir()
+    (alpha / "test_one.py").write_text("def test_alpha(): pass\n", encoding="utf-8")
+    (beta / "test_one.py").write_text("def test_beta(): pass\n", encoding="utf-8")
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    first = collect_pytest_item_metadata(["test_one.py"], _ARGS, env=env, cwd=alpha)
+    second = collect_pytest_item_metadata(["test_one.py"], _ARGS, env=env, cwd=beta)
+    assert [item.nodeid for item in first] == ["test_one.py::test_alpha"]
+    assert [item.nodeid for item in second] == ["test_one.py::test_beta"]
