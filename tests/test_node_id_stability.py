@@ -110,7 +110,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
 from pkcs11_check.core import nodeids
 from tests._git_guard import requires_git_tracked_files
@@ -981,19 +980,6 @@ def test_load_rosters_survives_bracketed_directory(tmp_path: Path) -> None:
     assert set(rosters) == {"v9.9.9"}
 
 
-def test_write_roster_emits_lf_exact_bytes(tmp_path: Path) -> None:
-    """Canonical fixtures are LF-exact bytes on every platform (no CRLF)."""
-    out = _write_roster(
-        tmp_path / _canonical_roster_filename("v9.9.9"),
-        tag="v9.9.9",
-        inputs=dict(_genesis_inputs()),
-        ids=["testcases/a.py::t"],
-    )
-    raw = out.read_bytes()
-    assert b"\r" not in raw
-    assert raw.endswith(b"\n") and not raw.endswith(b"\r\n")
-
-
 def test_genesis_roster_digest_pinned() -> None:
     """The frozen v0.3.2 bytes are tamper-evident (never updated by design)."""
     raw = (Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json").read_bytes()
@@ -1007,7 +993,7 @@ def test_load_rosters_rejects_crlf_bytes(tmp_path: Path) -> None:
     src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
     dst = tmp_path / "_node_id_roster.v0_3_2.json"
     dst.write_bytes(src.read_bytes().replace(b"\n", b"\r\n"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -1016,13 +1002,13 @@ def test_load_rosters_rejects_bad_inputs(tmp_path: Path) -> None:
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["inputs"]["module"] = "SoftHSM"
     dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
 def test_load_rosters_rejects_tag_filename_mismatch(tmp_path: Path) -> None:
     _copy_fixture_roster(tmp_path, "_node_id_roster.v9_9_9.json")
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -1030,7 +1016,7 @@ def test_load_rosters_rejects_noncanonical_bytes(tmp_path: Path) -> None:
     dst = _copy_fixture_roster(tmp_path, "_node_id_roster.v0_3_2.json")
     data = json.loads(dst.read_text(encoding="utf-8"))
     dst.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -1039,7 +1025,7 @@ def test_load_rosters_rejects_empty(tmp_path: Path) -> None:
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["nodeids"] = []
     dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -1048,8 +1034,55 @@ def test_load_rosters_rejects_unsorted_ids(tmp_path: Path) -> None:
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["nodeids"] = sorted(set(data["nodeids"]), reverse=True)
     dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+
+
+def test_loader_rejects_invalid_roster_under_optimize(tmp_path: Path) -> None:
+    """The roster loader is `-O`-proof: validation is explicit raises, not asserts.
+
+    `nodeids` ships in src (no pytest assertion rewriting), so an `assert`
+    there compiles out under `python -O` and a bad roster would load. A
+    fresh child interpreter with PYTHONOPTIMIZE=1 loads an
+    otherwise-canonical schema-2 roster: the loader must still raise
+    (ValueError). The driver uses explicit exit codes (its own asserts
+    would compile out too): 0 = rejected, 10 = loaded (hole), else crash.
+    """
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    data["roster_schema"] = 2
+    probe = tmp_path / "_node_id_roster.v0_3_2.json"
+    probe.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
+    driver = tmp_path / "optimize_driver.py"
+    driver.write_text(
+        "import sys\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "from pkcs11_check.core import nodeids\n"
+        "try:\n"
+        "    nodeids.load_rosters(sys.argv[2])\n"
+        "except ValueError:\n"
+        "    sys.exit(0)\n"
+        "sys.exit(10)\n",
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["PYTHONOPTIMIZE"] = "1"
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(driver),
+            str(REPO_ROOT / "src"),
+            str(tmp_path / "_node_id_roster.v*.json"),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
 
 
 def _write_fixture_repo(tmp_path: Path, files: dict[str, str]) -> Path:
@@ -1088,7 +1121,6 @@ def _assert_no_bare_files(collected: set[str], testcases_root: Path) -> None:
     )
 
 
-@pytest.mark.timeout(300)
 def test_no_undeclared_test_removals() -> None:
     """Current tree vs pinned rosters: every removal is declared."""
     _assert_tree_import()
@@ -1274,113 +1306,29 @@ def test_property_shadow_absent_and_reported(tmp_path: Path) -> None:
     assert undeclared_removals(stored, set(got.test_level_ids), [], {}) == [shadowed]
 
 
-_FORBIDDEN_ADDOPTS_LONG = frozenset(
-    {
-        "--ignore",
-        "--ignore-glob",
-        "--deselect",
-        "--rootdir",
-        "--override-ini",
-        "--continue-on-collection-errors",
-        "--lf",
-        "--ff",
-        "--last-failed",
-        "--lfnf",
-        "--last-failed-no-failures",
-        "--stepwise",
-        "--sw",
-        "--stepwise-skip",
-        "--sw-skip",
-        "--config-file",
-    }
-)
+def test_ci_broad_pytest_runs_clear_addopts() -> None:
+    """Every CI pytest invocation clears addopts (no config can narrow a run).
 
-
-def _addopts_selection_flags(addopts: object) -> list[str]:
-    """Selection/shrink flags inside addopts (unit-testable).
-
-    Guard collection itself pins `-o addopts=` with the selection env
-    scrubbed (and the dedicated CI step repeats the pin), so pyproject
-    addopts can no longer reshape the guard's own collection. The scan
-    remains as the outer layer: a selection flag here would still reshape
-    every plain suite invocation (dev runs, the main CI suite step) and
-    could silently drop the guard or the ledger tests from those runs
-    (the guarded-against shape is verified: `-k nomatch` yields zero
-    collected, rc 5).
-    Single-dash clusters scan every letter: the first value-taking
-    short (k/m/c/o/p) acts (consuming the rest); `-p` matches unless
-    its value disables (`no:...`). Unknown letters take no value and
-    are skipped (an unknown short errors loudly, so over-flagging it
-    would be harmless anyway). (`--plugins` is not a pytest option
-    (verified: unrecognized-arguments error), so only `-p` is
-    modeled.)
+    pyproject addopts is display-only (`-v --tb=short`); every broad leg
+    spells its display flags explicitly and clears addopts, so a poisoned
+    config (verified: `--collect-only` in addopts exits 0 while merely
+    collecting) cannot silently drop tests. The count trips loudly when
+    a leg is added or removed.
     """
-    if not isinstance(addopts, str):
-        return ["<non-string addopts>"]
-    found: set[str] = set()
-    tokens = shlex.split(addopts)
-    for i, tok in enumerate(tokens):
-        if tok in _FORBIDDEN_ADDOPTS_LONG or any(
-            tok.startswith(f"{flag}=") for flag in _FORBIDDEN_ADDOPTS_LONG
-        ):
-            found.add(tok)
-        elif len(tok) > 1 and tok.startswith("-") and not tok.startswith("--"):
-            for pos in range(1, len(tok)):
-                letter = tok[pos]
-                if letter in {"k", "m", "c", "o"}:
-                    found.add(tok)
-                    break
-                if letter == "p":
-                    rest = tok[pos + 1 :] or (tokens[i + 1] if i + 1 < len(tokens) else "")
-                    if not rest.startswith("no:"):
-                        found.add(tok)
-                    break
-    return sorted(found)
+    import yaml
 
-
-def _read_addopts(pyproject: Path) -> object:
-    """The addopts value from a pyproject file (missing → "")."""
-    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    return data.get("tool", {}).get("pytest", {}).get("ini_options", {}).get("addopts", "")
-
-
-def test_pytest_addopts_has_no_selection_flags(tmp_path: Path) -> None:
-    assert _addopts_selection_flags(_read_addopts(REPO_ROOT / "pyproject.toml")) == []
-    assert _addopts_selection_flags("-v --tb=short") == []
-    assert _addopts_selection_flags("-p no:cacheprovider") == []
-    assert _addopts_selection_flags("-k foo") == ["-k"]
-    assert _addopts_selection_flags("-mfoo") == ["-mfoo"]
-    assert _addopts_selection_flags("--ignore=x -q") == ["--ignore=x"]
-    assert _addopts_selection_flags("-o addopts=''") == ["-o"]
-    assert _addopts_selection_flags("-p xdist_group") == ["-p"]
-    assert _addopts_selection_flags("--lf") == ["--lf"]
-    assert _addopts_selection_flags("--continue-on-collection-errors") == [
-        "--continue-on-collection-errors"
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    runs = [
+        str(step.get("run", ""))
+        for job in ci["jobs"].values()
+        for step in job.get("steps", [])
+        if isinstance(step, dict)
     ]
-    assert _addopts_selection_flags("--stepwise") == ["--stepwise"]
-    assert _addopts_selection_flags("-c other.toml") == ["-c"]
-    assert _addopts_selection_flags("--rootdir=/tmp") == ["--rootdir=/tmp"]
-    assert _addopts_selection_flags("--override-ini='addopts='") == ["--override-ini=addopts="]
-    assert _addopts_selection_flags("-qk one") == ["-qk"]
-    assert _addopts_selection_flags("-vqm m") == ["-vqm"]
-    assert _addopts_selection_flags("-qo x=1") == ["-qo"]
-    assert _addopts_selection_flags("-qc t") == ["-qc"]
-    assert _addopts_selection_flags("--config-file=x") == ["--config-file=x"]
-    assert _addopts_selection_flags("--last-failed") == ["--last-failed"]
-    assert _addopts_selection_flags("--stepwise-skip") == ["--stepwise-skip"]
-    assert _addopts_selection_flags("--sw-skip") == ["--sw-skip"]
-    assert _addopts_selection_flags("-qp x") == ["-qp"]
-    assert _addopts_selection_flags("-qp no:x") == []
-    assert _addopts_selection_flags("--lfnf=none") == ["--lfnf=none"]
-    assert _addopts_selection_flags("--last-failed-no-failures=none") == [
-        "--last-failed-no-failures=none"
-    ]
-    assert _addopts_selection_flags("-vq") == []
-    assert _addopts_selection_flags("--failed-first --stepwise-reset --sw-reset") == []
-    assert _addopts_selection_flags(["-k"]) == ["<non-string addopts>"]
-    dirty = tmp_path / "pyproject.toml"
-    dirty.write_text("[tool.pytest.ini_options]\naddopts = '-k foo'\n", encoding="utf-8")
-    assert _addopts_selection_flags(_read_addopts(dirty)) == ["-k"]
+    pytest_runs = [run for run in runs if "pytest" in run]
+    assert len(pytest_runs) == 8, pytest_runs
+    for run in pytest_runs:
+        assert "-o addopts=" in run, run
 
 
 def _canonical_roster_filename(tag: str) -> str:
@@ -1429,33 +1377,15 @@ def _rev_parse_ref_exists(ref: str) -> bool:
 def _require_tag_or_skip(tag: str) -> str:
     """Resolve ``tag`` to its commit, or skip honestly when unresolvable.
 
-    "Tag" means a literal refs/tags/ entry (regen's definition — a
-    version-named branch must not satisfy it). The literal ref is
-    verified with ``show-ref --verify`` first (the same primitive
-    regen uses): rev-parse alone would follow ``~``/``^`` operators
-    to another commit. Exotic local clones (shallow, --no-tags)
+    "Tag" means a literal refs/tags/ entry, resolved by the shared
+    ``nodeids.resolve_tag_commit`` (regen's definition — a version-named
+    branch must not satisfy it, and ``~``/``^`` operators must not
+    follow to another commit). Exotic local clones (shallow, --no-tags)
     cannot run tag-bound assertions; CI fetches full history, so a
     skip here never hides a real failure there.
     """
-    if not _rev_parse_ref_exists(f"refs/tags/{tag}"):
-        pytest.skip(f"{tag} unresolvable in this clone (shallow/no-tags?); CI fetches it")
-    proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(REPO_ROOT),
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"refs/tags/{tag}^{{commit}}",
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=30,
-    )
-    commit = proc.stdout.strip()
-    if proc.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+    commit = nodeids.resolve_tag_commit(REPO_ROOT, tag)
+    if commit is None:
         pytest.skip(f"{tag} unresolvable in this clone (shallow/no-tags?); CI fetches it")
     return commit
 
@@ -1519,14 +1449,67 @@ def _temporary_branch(prefix: str, target: str = "HEAD") -> Iterator[str]:
         )
 
 
+@contextlib.contextmanager
+def _temporary_fixture_repo(
+    tmp_path: Path, files: dict[str, str], tag: str
+) -> Iterator[dict[str, str]]:
+    """A per-test git repo with committed FILES + fixed TAG (no shared refs).
+
+    Small regen cases run here instead of on the real checkout: fixed ref
+    names are safe (the repo is per-test, so no uniqueness machinery or
+    sweep), and the tiny `testcases/` subtree plus a trivial guard file
+    publish in ~1s instead of collecting the whole suite. Yields the env
+    override redirecting git at the fixture (`GIT_DIR`/`GIT_WORK_TREE`
+    win over regen's `git -C REPO_ROOT` — verified by probe).
+    """
+    root = _write_fixture_repo(tmp_path, files)
+    guard = root / "tests" / "test_node_id_stability.py"
+    guard.parent.mkdir(parents=True)
+    guard.write_text("def test_no_undeclared_test_removals(): pass\n", encoding="utf-8")
+    repo_env = {"GIT_DIR": str(root / ".git"), "GIT_WORK_TREE": str(root)}
+
+    def _git_fixture(*args: str) -> None:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=root,
+            env={**os.environ, **repo_env},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    _git_fixture("-c", "init.defaultBranch=main", "init", "-q", ".")
+    _git_fixture("add", "-A")
+    _git_fixture(
+        "-c",
+        "user.email=fixture@example.com",
+        "-c",
+        "user.name=fixture",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    _git_fixture("tag", tag)
+    yield repo_env
+
+
 def _run_regen(
-    *args: str, cwd: Path, env_extra: dict[str, str] | None = None
+    *args: str,
+    cwd: Path,
+    env_extra: dict[str, str] | None = None,
+    executable: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"), *args],
+        [
+            executable or sys.executable,
+            str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
+            *args,
+        ],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -1582,18 +1565,21 @@ def test_publish_bytes_leaves_no_residue_when_link_fails(
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_retry_after_interrupted_publish(tmp_path: Path) -> None:
     """A stale publish tmp from a killed run never blocks a retry.
 
     Crash shape: the staging tmp exists (fully or partially) while
     --out never appeared. The retry stages its own tmp and links
-    complete bytes.
+    complete bytes. Runs in a per-test fixture repo (fixed tag, tiny
+    tree): the real checkout's refs and suite are not involved.
     """
-    with _temporary_tag("v9.9.9-probe-retry") as tag:
+    tag = "v9.9.9-probe-retry"
+    with _temporary_fixture_repo(
+        tmp_path, {"test_ok.py": "def test_ok(): pass\n"}, tag
+    ) as repo_env:
         out = tmp_path / "regen-retry.json"
         (tmp_path / "regen-retry.json.tmp-1").write_bytes(b'{"stale": true}\n')
-        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path)
+        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path, env_extra=repo_env)
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out.read_bytes().decode("utf-8"))
         assert data["tag"] == tag
@@ -1601,7 +1587,6 @@ def test_regen_retry_after_interrupted_publish(tmp_path: Path) -> None:
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_unicode_out_under_ascii_stdout(tmp_path: Path) -> None:
     """A non-ASCII --out under an ASCII stdout still publishes (rc 0).
 
@@ -1610,20 +1595,24 @@ def test_regen_unicode_out_under_ascii_stdout(tmp_path: Path) -> None:
     C-locale shape does NOT reproduce this: argv arrives as surrogates
     and pipes use surrogateescape. Real-Unicode argv plus an ASCII
     stdio — PYTHONIOENCODING=ascii, or a cp1252 console — does.)
+    Runs in a per-test fixture repo (fixed tag, tiny tree).
     """
     out = tmp_path / "régén-unicode.json"
     try:
         os.fsencode(str(out))
     except UnicodeEncodeError:
         pytest.skip("this probe needs a non-ASCII argv; a C-locale parent cannot spawn it")
-    with _temporary_tag("v9.9.9-probe-unicode") as tag:
+    tag = "v9.9.9-probe-unicode"
+    with _temporary_fixture_repo(
+        tmp_path, {"test_ok.py": "def test_ok(): pass\n"}, tag
+    ) as repo_env:
         proc = _run_regen(
             "--tag",
             tag,
             "--out",
             str(out),
             cwd=tmp_path,
-            env_extra={"PYTHONIOENCODING": "ascii"},
+            env_extra={"PYTHONIOENCODING": "ascii", **repo_env},
         )
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out.read_bytes().decode("utf-8"))
@@ -1671,52 +1660,32 @@ def test_worktree_guard_skip_is_reported(tmp_path: Path) -> None:
     assert "1 skipped" in tail
 
 
-def test_parse_pytest_summary_strips_ansi() -> None:
-    """Colored summaries parse like plain ones (skipped/failed still refuse)."""
-    regen = _load_regen_module()
-    colored_pass = "\x1b[32m\x1b[1m1 passed\x1b[0m\x1b[32m in 0.00s\x1b[0m"
-    assert regen._parse_pytest_summary(colored_pass) == {"passed": 1}
-    assert regen._worktree_guard_verdict(0, colored_pass) == "passed"
-    colored_skip = "\x1b[33m1 skipped\x1b[0m in 0.48s"
-    assert regen._worktree_guard_verdict(0, colored_skip) == "skipped"
-    colored_fail = "\x1b[31m1 failed\x1b[0m in 0.12s"
-    assert regen._worktree_guard_verdict(1, colored_fail) == "failed"
-
-
-def test_worktree_guard_pins_color_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The guard child runs with color pinned off (FORCE_COLOR=0, NO_COLOR=1)."""
-    regen = _load_regen_module()
-    worktree = tmp_path / "wt"
-    (worktree / "tests").mkdir(parents=True)
-    (worktree / "tests" / "test_node_id_stability.py").write_text(
-        "def test_no_undeclared_test_removals(): pass\n", encoding="utf-8"
-    )
-    seen: dict[str, str] = {}
-
-    def _capture(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        seen.update(kwargs["env"])
-        return subprocess.CompletedProcess(args[0], 0, "1 passed in 0.01s\n", "")
-
-    monkeypatch.setattr(regen.subprocess, "run", _capture)
-    assert regen._run_worktree_guard(worktree)[:2] == (True, "passed")
-    assert seen["FORCE_COLOR"] == "0"
-    assert seen["NO_COLOR"] == "1"
-
-
-def test_worktree_guard_passes_under_force_color(
+def test_worktree_guard_verdicts_under_force_color(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """FORCE_COLOR=1 in the parent still yields a parsed pass (reported repro)."""
+    """FORCE_COLOR=1 in the parent still yields parsed pass AND skip verdicts.
+
+    The `--color=no` child flag alone must keep the parsed summary plain
+    on both paths (the reported repro was the pass path going unparsable).
+    """
     regen = _load_regen_module()
     worktree = tmp_path / "wt"
+    guard = worktree / "tests" / "test_node_id_stability.py"
     (worktree / "tests").mkdir(parents=True)
-    (worktree / "tests" / "test_node_id_stability.py").write_text(
-        "def test_no_undeclared_test_removals(): pass\n", encoding="utf-8"
-    )
+    guard.write_text("def test_no_undeclared_test_removals(): pass\n", encoding="utf-8")
     monkeypatch.setenv("FORCE_COLOR", "1")
     ran, verdict, _tail = regen._run_worktree_guard(worktree)
     assert ran is True
     assert verdict == "passed"
+    guard.write_text(
+        "import pytest\n"
+        "def test_no_undeclared_test_removals():\n"
+        '    pytest.skip("verification never ran")\n',
+        encoding="utf-8",
+    )
+    ran, verdict, _tail = regen._run_worktree_guard(worktree)
+    assert ran is True
+    assert verdict == "skipped"
 
 
 def test_regen_refuses_red_tree_guard_failure(
@@ -1792,6 +1761,31 @@ def test_regen_refuses_skipped_tree_guard(
     err = capsys.readouterr().err
     assert "SKIPPED" in err
     assert "verification never ran" in err
+
+
+def test_collect_and_write_refuses_unmappable_stem(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A direct `_collect_and_write` call with an unmappable tag refuses.
+
+    `main()` already refuses these tags; the single-segment guard inside
+    `_collect_and_write` keeps a direct caller from escaping the staging
+    dir (a `/` in the stem would otherwise address outside the temp dir).
+    """
+    regen = _load_regen_module()
+    worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
+    out = tmp_path / "regen-stem.json"
+    old_pythonpath = os.environ.get("PYTHONPATH")
+    try:
+        rc = regen._collect_and_write("v9.9.9/probe-stem", "0" * 40, worktree, out)
+    finally:
+        if old_pythonpath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pythonpath
+    assert rc == 1
+    assert not os.path.lexists(out)
+    assert "cannot map to a roster filename" in capsys.readouterr().err
 
 
 def test_regen_has_no_force_flag() -> None:
@@ -1881,6 +1875,102 @@ def test_regen_runs_without_dev_imports(tmp_path: Path) -> None:
     assert "blockade-ok" in proc.stdout, proc.stdout
     data = json.loads(out.read_bytes().decode("utf-8"))
     assert data["tag"] == "v9.9.9-probe-blockade"
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_publishes_guard_tag_in_bare_env(tmp_path: Path) -> None:
+    """Post-guard regen works in a bare env (no dev extra) + hostile PYTHONPATH.
+
+    Release-realistic: a fresh venv with the project but WITHOUT the dev
+    extra (no yaml/pytest-cov/mypy/ruff) regens a guard-bearing HEAD tag
+    (rc 0, ids == live collection), then repeats with a hostile regular
+    `tests` package on PYTHONPATH (rc 0 — the tagged child sees only the
+    tagged src). Red-proven: a top-level `import yaml` fails the bare leg,
+    inherited PYTHONPATH entries fail the hostile leg.
+    """
+    uv = shutil.which("uv")
+    if uv is None:
+        if os.environ.get("PKCS11_CHECK_REQUIRE_GIT_GUARDS") == "1":
+            raise AssertionError("uv unavailable: cannot build the bare venv (CI must not skip)")
+        pytest.skip("uv unavailable: cannot build the bare venv")
+    venv = tmp_path.resolve() / "bare-venv"
+    bare_env = dict(os.environ)
+    bare_env["VIRTUAL_ENV"] = str(venv)
+    bare_env.pop("UV_PROJECT_ENVIRONMENT", None)
+    make = subprocess.run(
+        [uv, "venv", "--python", sys.executable, str(venv)],
+        cwd=tmp_path,
+        env=bare_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert make.returncode == 0, make.stderr
+    sync = subprocess.run(
+        [uv, "sync", "--active", "--frozen", "--project", str(REPO_ROOT)],
+        cwd=tmp_path,
+        env=bare_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert sync.returncode == 0, sync.stderr
+    bare_python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    assert bare_python.is_file(), bare_python
+    usable = subprocess.run(
+        [str(bare_python), "-c", "import pkcs11_check, pytest"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert usable.returncode == 0, usable.stderr
+    no_yaml = subprocess.run(
+        [str(bare_python), "-c", "import yaml"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert no_yaml.returncode != 0, "bare venv must not provide yaml (dev extra leaked?)"
+    with _temporary_tag("v9.9.9-probe-bare") as tag:
+        out = tmp_path / "regen-bare.json"
+        proc = _run_regen(
+            "--tag", tag, "--out", str(out), cwd=tmp_path, executable=str(bare_python)
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "guard test passed" in proc.stdout, proc.stdout
+        data = json.loads(out.read_bytes().decode("utf-8"))
+        assert data["tag"] == tag
+        assert data["nodeids"]
+        hostile = tmp_path / "hostile"
+        (hostile / "tests").mkdir(parents=True)
+        (hostile / "tests" / "__init__.py").write_text("", encoding="utf-8")
+        out2 = tmp_path / "regen-bare-hostile.json"
+        proc2 = _run_regen(
+            "--tag",
+            tag,
+            "--out",
+            str(out2),
+            cwd=tmp_path,
+            executable=str(bare_python),
+            env_extra={"PYTHONPATH": str(hostile)},
+        )
+        assert proc2.returncode == 0, proc2.stderr
+        data2 = json.loads(out2.read_bytes().decode("utf-8"))
+        assert data2["tag"] == tag
+        assert data2["nodeids"] == data["nodeids"]
+    # Correct ids: the bare publish equals the guard's live collection
+    # (a dirty testcases/ tree fails this loudly by design, as in the
+    # roundtrip test — regen pins the committed tag state).
+    _assert_tree_import()
+    live = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
+    _assert_no_collection_skips(live.skips)
+    _assert_no_bare_files(set(live.ids), TESTCASES_ROOT)
+    assert set(data["nodeids"]) == set(live.test_level_ids)
 
 
 @requires_git_tracked_files
@@ -1981,13 +2071,18 @@ def test_tag_filename_blocker_matrix() -> None:
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_accepts_underscore_tag(tmp_path: Path) -> None:
-    """A `_` tag publishes: it loads under its own stem (over-refusal fix)."""
-    with _temporary_tag("v9.9.14-review_custom") as tag:
+    """A `_` tag publishes: it loads under its own stem (over-refusal fix).
+
+    Runs in a per-test fixture repo (fixed tag, tiny tree).
+    """
+    tag = "v9.9.14-review_custom"
+    with _temporary_fixture_repo(
+        tmp_path, {"test_ok.py": "def test_ok(): pass\n"}, tag
+    ) as repo_env:
         assert "_" in tag
         out = tmp_path / "under.json"
-        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path)
+        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path, env_extra=repo_env)
         assert proc.returncode == 0, proc.stderr
         data = json.loads(out.read_bytes().decode("utf-8"))
         assert data["tag"] == tag
@@ -2024,7 +2119,7 @@ def test_regen_verifies_canonical_loader_before_publish(
     worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
 
     def _reject(_glob: str) -> dict[str, set[str]]:
-        raise AssertionError("probe loader rejection")
+        raise ValueError("probe loader rejection")
 
     monkeypatch.setattr(nodeids, "load_rosters", _reject)
     out = tmp_path / "regen-loader.json"
@@ -2044,7 +2139,6 @@ def test_regen_verifies_canonical_loader_before_publish(
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
     """An unrelated `tests` package on PYTHONPATH cannot break regen.
 
@@ -2073,7 +2167,6 @@ def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_ignores_cwd_package_shadow(tmp_path: Path) -> None:
     """Tag collection imports the tag's package even run from the caller's src/.
 
@@ -2238,7 +2331,6 @@ _V032_STUB_DELTA_V1 = frozenset(
 
 
 @requires_git_tracked_files
-@pytest.mark.timeout(300)
 def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     """P6 mismatched-tag: regen follows --tag, never the dirty worktree.
 
@@ -2351,7 +2443,7 @@ def test_roster_deletion_drops_unique_ids(tmp_path: Path) -> None:
     # And deleting every roster is loud, not an empty (vacuous) guard.
     for path in tmp_path.glob("_node_id_roster.v*.json"):
         path.unlink()
-    with pytest.raises(AssertionError, match="no pinned node-id rosters"):
+    with pytest.raises(ValueError, match="no pinned node-id rosters"):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -2387,6 +2479,8 @@ def test_ci_runs_guard_by_exact_nodeid() -> None:
     command shape (not substrings) is the regression pin, plus the
     append-only step that keeps roster history add-only.
     """
+    import yaml
+
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
     run = _dedicated_guard_step(ci)
@@ -2445,6 +2539,8 @@ def test_dedicated_invocation_survives_native_ignore_of_guard(tmp_path: Path) ->
     # The dedicated leg runs the EXACT CI command (node + flags verbatim,
     # validated by the argv pin — no fixture-only extras), with only the
     # `uv run pytest` launcher swapped for this interpreter.
+    import yaml
+
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
     run = _dedicated_guard_step(ci)
@@ -2463,13 +2559,16 @@ def test_dedicated_invocation_survives_native_ignore_of_guard(tmp_path: Path) ->
 
 
 def test_ci_roster_append_only_is_whitelist() -> None:
-    """Append-only step: whitelist-A plus push two-dot / PR three-dot.
+    """Append-only step: diff-filter-a plus push two-dot / PR three-dot.
 
-    Every roster status other than Added fails (M/D/T/R/...) — a
+    `--diff-filter=a` emits every roster status EXCEPT Added (lowercase
+    excludes), so any output at all fails — M/D/T/R/... with no grep. A
     typechange (file swapped for a symlink) reads T, not M/D. Pushes
     compare before/after directly (two-dot) so a divergent push's
     deletion reads D; PRs keep the three-dot merge-base diff.
     """
+    import yaml
+
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
     steps = ci["jobs"]["meta-tests"]["steps"]
@@ -2480,10 +2579,10 @@ def test_ci_roster_append_only_is_whitelist() -> None:
     ]
     assert len(runs) == 1, runs
     run = runs[0]
-    assert "grep -Ev '^(A[[:space:]]|$)'" in run, run
+    assert "--diff-filter=a" in run, run
+    assert "grep -E" not in run, run
     assert '"$base" "HEAD"' in run, run
     assert '"$base...HEAD"' in run, run
-    assert "grep -E '^[MD]" not in run, run
 
 
 def test_load_rosters_rejects_parametrized_stub_rows(tmp_path: Path) -> None:
@@ -2500,7 +2599,7 @@ def test_load_rosters_rejects_parametrized_stub_rows(tmp_path: Path) -> None:
         inputs=inputs,
         ids=sorted(["testcases/a.py::t", "testcases/a.py::t[x]"]),
     )
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
@@ -2550,17 +2649,17 @@ def test_load_rosters_accepts_stub_shape_and_rejects_hybrids(tmp_path: Path) -> 
     assert set(rosters) == {"v9.9.9"}
     # Hybrid 1: historical data_dir plus stub keys.
     _write_roster(good, tag="v9.9.9", inputs=stub_inputs(data_dir="empty"), ids=level_ids)
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     # Hybrid 2: stub shape missing source_commit.
     missing = stub_inputs()
     del missing["source_commit"]
     _write_roster(good, tag="v9.9.9", inputs=missing, ids=level_ids)
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     # Hybrid 3: non-positive stub_revision.
     _write_roster(good, tag="v9.9.9", inputs=stub_inputs(stub_revision=0), ids=level_ids)
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
