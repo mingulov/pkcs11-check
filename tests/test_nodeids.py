@@ -139,7 +139,6 @@ def test_files_without_collected_ids_covers_star_test_py(tmp_path: Path) -> None
 class TestGuardCollector:
     """Stub-data guard collection: shared collector + stub recipe v1 (0.3.5)."""
 
-    @pytest.mark.timeout(300)
     def test_collects_2423_test_level_ids_zero_skips(self) -> None:
         from pkcs11_check.core.nodeids import STUB_RECIPE_VERSION, collect_guard_ids
 
@@ -198,7 +197,6 @@ class TestGuardCollector:
         assert test_level("a.py::test_x[NOTSET]") == "a.py::test_x"
         assert test_level("a.py::test_x[]") == "a.py::test_x"
 
-    @pytest.mark.timeout(300)
     def test_collection_hermetic_to_ambient_selection_and_autoload(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

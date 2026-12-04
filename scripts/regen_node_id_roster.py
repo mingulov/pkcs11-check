@@ -15,14 +15,15 @@ scrubbed, required plugins explicit, cache disabled), and writes
 test-level ``testcases/``-rooted ids. A dirty worktree cannot masquerade
 as a tag: uncommitted state never enters the temp worktree.
 
-Two cross-version pins make foreign-tree collection faithful (proven by
-the Task-5 probe at v0.3.2: without the first, the collection child
-imports the INSTALLED package and dies with ImportPathMismatchError on
-the worktree's conftest; with both, the v0.3.2 output is test-level-equal
-to the genesis roster): ``PYTHONPATH`` is prepended with the worktree's
-``src`` so the collection subprocess imports the tag's own package
-end-to-end, and collection runs with the worktree as its cwd (relative
-target, so bracketed checkout paths never reach pytest as selectors).
+Two cross-version pins make foreign-tree collection faithful:
+``PYTHONPATH`` is set to exactly the worktree's ``src`` so the
+collection subprocess imports the tag's own package end-to-end
+(without this it imports the INSTALLED package and dies with
+ImportPathMismatchError on the worktree's conftest), and collection
+runs with the worktree as its cwd (relative target, so bracketed
+checkout paths never reach pytest as selectors). The v0.3.2 output is
+the genesis set plus the 66 vector-gated ACVP ids the stub recipe
+additionally collects (pinned by the suite's exact-set delta test).
 
 Refusals (exit 1 with a message, never silent): an existing ``--out``
 (there is no ``--force``; delete the file yourself if you mean it), a
@@ -36,9 +37,9 @@ fails or is skipped (a skipped guard certifies nothing; pre-guard tags
 skip this check). The write is exclusive
 and atomic in one step (stage tmp, then hard-link it to ``--out``: a
 crash never leaves an empty ``--out`` blocking a retry), LF, UTF-8,
-and the written file is roundtrip-verified (reload + canonical bytes
-+ inputs + id-set equality; the suite's roundtrip test additionally
-proves the guard passes on it). Before the write, the exact payload
+and the written file is roundtrip-verified (byte-identical
+readback; the suite's roundtrip test additionally proves the guard
+passes on it). Before the write, the exact payload
 bytes are certified through the canonical roster loader
 (``nodeids.load_rosters`` itself, under the canonical filename in a
 temp dir) — a payload the guard would reject never reaches ``--out``.
@@ -65,7 +66,6 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 # The roster rule (loader + filename canonicalizer) lives in src and is
 # imported from this tree's own package: regen never imports the tests
@@ -152,20 +152,15 @@ def _tag_filename_blocker(tag: str) -> str | None:
 _GUARD_NODE = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
 
 
-_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-
-
 def _parse_pytest_summary(stdout: str) -> dict[str, int] | None:
     """Counts from pytest's trailing summary line, or None when absent.
 
-    ANSI escapes are stripped before matching (a FORCE_COLOR=1 parent
-    would otherwise colorize "1 passed" into an unparsable line).
-    Parses only "<n> <kind>" parts before " in <duration>" ("1 passed",
+    The child runs with `--color=no`, so the summary parses plain;
+    parses only "<n> <kind>" parts before " in <duration>" ("1 passed",
     "2 errors"); anything else — including "no tests ran" — yields None
     (fail closed at the call site).
     """
-    clean = _ANSI_ESCAPE_RE.sub("", stdout)
-    lines = [line.strip() for line in clean.splitlines() if line.strip()]
+    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
     if not lines:
         return None
     head, sep, _rest = lines[-1].partition(" in ")
@@ -214,10 +209,6 @@ def _run_worktree_guard(worktree: Path) -> tuple[bool, str, str]:
         return (False, "absent", "")
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
-    # Pin color off: an ambient FORCE_COLOR=1 must not colorize the
-    # summary line the verdict parses (the parser also strips ANSI).
-    env["FORCE_COLOR"] = "0"
-    env["NO_COLOR"] = "1"
     proc = subprocess.run(
         [
             sys.executable,
@@ -225,6 +216,7 @@ def _run_worktree_guard(worktree: Path) -> tuple[bool, str, str]:
             "pytest",
             _GUARD_NODE,
             "-q",
+            "--color=no",
             "-o",
             "addopts=",
             "-p",
@@ -248,12 +240,12 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
         return _refuse(f"tag {tag} ({commit}) has no src/pkcs11_check/testcases/")
 
     # The collection grandchild inherits this env: it must import the TAG's
-    # package, not this tree's (see module docstring). Prepend keeps the
-    # worktree first while preserving any ambient extra entries. (This
-    # script's own nodeids import above already resolved to this tree.)
-    worktree_src = str(worktree / "src")
-    inherited = os.environ.get("PYTHONPATH")
-    os.environ["PYTHONPATH"] = worktree_src + (os.pathsep + inherited if inherited else "")
+    # package, not this tree's (see module docstring). The tagged child
+    # gets ONLY the tagged src: inherited entries are dropped, so an
+    # unrelated regular `tests` package on PYTHONPATH cannot shadow the
+    # tagged tree's imports. (This script's own nodeids import above
+    # already resolved to this tree.)
+    os.environ["PYTHONPATH"] = str(worktree / "src")
 
     got = nodeids.collect_guard_ids(repo_root=worktree)
     if got.skips:
@@ -315,7 +307,7 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
         (Path(td) / stem).write_bytes(payload)
         try:
             loaded = nodeids.load_rosters(str(Path(td) / "_node_id_roster.v*.json"))
-        except AssertionError as exc:
+        except ValueError as exc:
             return _refuse(f"canonical loader rejects the {tag} payload ({exc})")
     if loaded != {tag: set(ids)}:
         return _refuse(f"canonical loader content mismatch for the {tag} payload")
@@ -324,13 +316,11 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
         _publish_bytes(out, payload)
     except FileExistsError:
         return _refuse(f"--out {out} already exists (rosters are append-only; no --force)")
-    # Roundtrip-verify: the file on disk must be exactly what we certified.
-    reread = out.read_bytes()
-    if reread != payload:
+    # Roundtrip-verify: the file on disk must be exactly what the
+    # canonical loader certified (byte-identical readback is the whole
+    # check — identical bytes re-parse to identical content).
+    if out.read_bytes() != payload:
         return _refuse(f"--out {out} roundtrip byte mismatch after atomic write")
-    data = json.loads(reread.decode("utf-8"))
-    if data["tag"] != tag or data["inputs"]["source_commit"] != commit or data["nodeids"] != ids:
-        return _refuse(f"--out {out} roundtrip content mismatch after atomic write")
     _status(f"wrote {len(ids)} test-level ids for {tag} ({commit[:12]}) to {out}")
     return 0
 
@@ -355,16 +345,14 @@ def main() -> int:
     if blocker is not None:
         return _refuse(blocker)
 
-    # Literal tag binding: the ref refs/tags/<tag> must exist exactly.
-    # Resolving the bare name would also accept a v-prefixed BRANCH or a
-    # revision expression (vX.Y.Z~0), stamping another tree as this tag.
-    exists = _git("show-ref", "--verify", "--quiet", f"refs/tags/{args.tag}")
-    if exists.returncode != 0:
-        return _refuse(f"tag {args.tag!r} is not a tag (refs/tags/{args.tag} missing)")
-    resolved = _git("rev-parse", "--verify", "--quiet", f"refs/tags/{args.tag}^{{commit}}")
-    commit = resolved.stdout.strip()
-    if resolved.returncode != 0 or not _SHA_RE.fullmatch(commit):
-        return _refuse(f"tag {args.tag!r} resolves to no commit")
+    # Literal tag binding, shared with the guard test's skip helper
+    # (nodeids.resolve_tag_commit): the ref refs/tags/<tag> must exist
+    # exactly. Resolving the bare name would also accept a v-prefixed
+    # BRANCH or a revision expression (vX.Y.Z~0), stamping another tree
+    # as this tag.
+    commit = nodeids.resolve_tag_commit(REPO_ROOT, args.tag)
+    if commit is None:
+        return _refuse(f"tag {args.tag!r} is not a tag (refs/tags/{args.tag} missing?)")
 
     parent = Path(tempfile.mkdtemp(prefix="roster-worktree-"))
     worktree = parent / "wt"

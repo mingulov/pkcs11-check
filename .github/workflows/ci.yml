@@ -38,7 +38,9 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
-      - run: uv run pytest tests/ -v --timeout=60
+      # Display flags spelled explicitly (pyproject addopts is `-v
+      # --tb=short`); addopts cleared so no config can narrow this run.
+      - run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
       # Sentinel-value simulation: rerun the pinned contract files with
       # CK_UNAVAILABLE_INFORMATION collapsed to its 32-bit spelling, as on a
       # 4-byte CK_ULONG host. Value-level logic only -- not LLP64 ABI proof.
@@ -46,7 +48,7 @@ jobs:
       - name: Sentinel-value simulation (collapsed sentinel)
         env:
           PKCS11_CHECK_SIM_LLP64: "1"
-        run: uv run pytest $(cat tests/_llp64_sim_files.txt) -q --timeout=60
+        run: uv run pytest $(cat tests/_llp64_sim_files.txt) -q --tb=short --timeout=60 -o addopts=
       - name: Node-id guard (exact invocation, config-proof)
         # Names the guard test outright with addopts cleared, so no
         # pytest-native config can silently drop it from this step.
@@ -68,20 +70,20 @@ jobs:
           # --no-renames: a renamed roster must read as D+A (the delete
           # fails), never as a silently allowed R.
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            diff_out=$(git diff --no-renames --name-status "$base...HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
+            diff_out=$(git diff --no-renames --diff-filter=a --name-status "$base...HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
           else
             # Pushes compare the before/after trees directly (two-dot): a
             # divergent push whose deletion the merge-base would hide must
             # still read D.
-            diff_out=$(git diff --no-renames --name-status "$base" "HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
+            diff_out=$(git diff --no-renames --diff-filter=a --name-status "$base" "HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
           fi
-          # Whitelist-A: every roster status other than Added fails
-          # (modified, deleted, typechanged, renamed, unmerged). A file
-          # swapped for a symlink reads T, not M/D.
-          bad=$(printf '%s\n' "$diff_out" | grep -Ev '^(A[[:space:]]|$)' || true)
-          if [ -n "$bad" ]; then
+          # --diff-filter=a emits every status EXCEPT Added (lowercase
+          # excludes): any output at all is a non-addition change
+          # (modified, deleted, typechanged, renamed-as-D+A, unmerged).
+          # A file swapped for a symlink reads T, not M/D.
+          if [ -n "$diff_out" ]; then
             echo "node-id rosters are append-only: non-addition changes:"
-            echo "$bad"
+            echo "$diff_out"
             exit 1
           fi
           echo "node-id rosters append-only: OK"
@@ -114,7 +116,7 @@ jobs:
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - name: Meta-test suite under a non-UTF-8 locale
-        run: uv run pytest tests/ -q --timeout=60
+        run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts=
 
   strict-markers:
     runs-on: ubuntu-latest
@@ -122,7 +124,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
-      - run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q
+      - run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   smoke-softhsm2:
     runs-on: ubuntu-latest
@@ -248,7 +250,7 @@ jobs:
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
         shell: pwsh
-        run: uv run pytest (Get-Content tests/_windows_contract_files.txt) -q --timeout=60
+        run: uv run pytest (Get-Content tests/_windows_contract_files.txt) -q --tb=short --timeout=60 -o addopts=
 
   smoke-windows:
     # Real-Windows conformance gate (the workspace's Wine smoke only *reproduces*
@@ -269,7 +271,7 @@ jobs:
         # Runs the framework's own meta-tests natively on Windows so portability
         # regressions surface here rather than only in a user's real run (issue #3).
         shell: pwsh
-        run: uv run pytest tests/ -v --timeout=60
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
       - name: Install SoftHSM2 for Windows + provision a token
         shell: pwsh
         run: |
@@ -316,7 +318,7 @@ jobs:
       - name: Meta-test suite (macOS)
         env:
           PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
-        run: uv run pytest tests/ -v --timeout=60
+        run: uv run pytest tests/ -v --tb=short --timeout=60 -o addopts=
       - name: Install SoftHSM2 + provision a token
         run: |
           brew install softhsm

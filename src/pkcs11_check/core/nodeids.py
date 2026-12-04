@@ -1,10 +1,19 @@
-r"""Normalize pytest node-ids to forward-slash form for platform-invariant matching.
+r"""Normalize pytest node-ids and guard test identity across releases.
 
-pytest emits node-ids as ``<relative/path.py>::<Class>::<test>[<params>]``. On POSIX
-the path uses ``/``; disabled-tests files and manifests store that form. To make
-node-id comparison robust against any Windows pytest that emits OS-native (``\``)
-separators, normalize the PATH portion (before the first ``::``) to ``/``. The test
-and parametrization portion after ``::`` is left byte-identical.
+``normalize_nodeid`` folds the path portion (before the first ``::``) to
+forward slashes, robust against any Windows pytest emitting OS-native
+(``\``) separators; the test and parametrization portion stays
+byte-identical. ``testcases_tail`` cuts layout-invariant
+``testcases/``-rooted tails; ``test_level`` strips parametrization
+(spec R1: path brackets legal, selector brackets cut). This module is
+the collect/load/validate authority for the node-id guard:
+``collect_guard_ids`` runs the pinned collection (stub recipe v1,
+selection scrubbed, plugins explicit, cache disabled), ``ROSTER_*`` +
+``canonical_roster_stem`` define the roster shape, ``load_rosters``
+validates every committed roster, and ``resolve_tag_commit`` binds
+literal tags for regen. Validation here is explicit raises, never
+asserts (no pytest rewriting in src, so asserts would compile out
+under ``python -O``).
 """
 
 from __future__ import annotations
@@ -13,10 +22,11 @@ import glob
 import json
 import os
 import re
+import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 
 def normalize_nodeid(nodeid: str) -> str:
@@ -197,6 +207,48 @@ def canonical_roster_stem(tag: str) -> str:
     return "_node_id_roster.v" + tag[1:].replace(".", "_")
 
 
+def _reject_roster(path: str, detail: str) -> NoReturn:
+    """Reject a roster file with path context (explicit raise, never assert).
+
+    This module ships in src, outside pytest's assertion rewriting, so an
+    ``assert`` here compiles out under ``python -O`` and a bad roster would
+    load. Every loader check below raises through here instead.
+    """
+    raise ValueError(f"{path}: {detail}")
+
+
+def resolve_tag_commit(repo_root: Path, tag: str) -> str | None:
+    """Commit sha a literal tag names, or None when TAG is not a tag.
+
+    The single literal-tag binding shared by regen and the guard test's
+    skip helper: ``refs/tags/<tag>`` must exist EXACTLY (show-ref
+    --verify — no DWIM, no ``~``/``^`` operators, no branch namesakes)
+    and peel to a commit sha. Callers decide the outcome: regen refuses,
+    the skip helper skips.
+    """
+    ref = f"refs/tags/{tag}"
+    verified = subprocess.run(
+        ["git", "-C", str(repo_root), "show-ref", "--verify", "--quiet", ref],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    if verified.returncode != 0:
+        return None
+    resolved = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    commit = resolved.stdout.strip()
+    if resolved.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        return None
+    return commit
+
+
 def load_rosters(glob_pattern: str) -> dict[str, set[str]]:
     """Map roster tag -> test-level id set (every historical roster).
 
@@ -217,36 +269,59 @@ def load_rosters(glob_pattern: str) -> dict[str, set[str]]:
     for path in sorted(glob.glob(glob_pattern)):
         raw = Path(path).read_bytes()
         data = json.loads(raw.decode("utf-8"))
-        assert data["roster_schema"] == 1, path
-        assert list(data.keys()) == ROSTER_KEYS, path
+        if data["roster_schema"] != 1:
+            _reject_roster(path, f"roster_schema must be 1, got {data['roster_schema']!r}")
+        if list(data.keys()) != ROSTER_KEYS:
+            _reject_roster(path, f"keys must be {ROSTER_KEYS}, got {list(data.keys())}")
         inputs = data["inputs"]
-        assert inputs["data_dir"] in ("empty", "stub"), path
-        assert inputs["module"] is None, path
-        assert inputs["include_disabled"] is True, path
+        if inputs["data_dir"] not in ("empty", "stub"):
+            _reject_roster(path, f"data_dir must be 'empty' or 'stub', got {inputs['data_dir']!r}")
+        if inputs["module"] is not None:
+            _reject_roster(path, f"module must be null, got {inputs['module']!r}")
+        if inputs["include_disabled"] is not True:
+            _reject_roster(path, "include_disabled must be true")
         if inputs["data_dir"] == "stub":
-            assert set(inputs.keys()) == ROSTER_STUB_INPUTS_KEYS, path
+            if set(inputs.keys()) != ROSTER_STUB_INPUTS_KEYS:
+                _reject_roster(
+                    path,
+                    f"stub inputs keys must be {sorted(ROSTER_STUB_INPUTS_KEYS)}, "
+                    f"got {sorted(inputs.keys())}",
+                )
             # Any positive revision reads (a recipe bump must not invalidate
             # already-pinned stub rosters); only FRESH regen output is pinned
             # to STUB_RECIPE_VERSION, by the roundtrip test.
             revision = inputs["stub_revision"]
-            assert type(revision) is int and revision >= 1, path
+            if type(revision) is not int or revision < 1:
+                _reject_roster(path, f"stub_revision must be a positive int, got {revision!r}")
             commit = inputs["source_commit"]
-            assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), path
+            if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+                _reject_roster(path, "source_commit must be a 40-char hex sha")
             # Stub rosters store test-level ids (no selector brackets
             # survive regen); path brackets stay legal per R1. Legacy
             # empty-recipe rosters keep the load-time projection below.
-            assert all(n == test_level(n) for n in data["nodeids"]), path
-        else:
-            assert set(inputs.keys()) == ROSTER_EMPTY_INPUTS_KEYS, path
+            if not all(n == test_level(n) for n in data["nodeids"]):
+                _reject_roster(path, "stub rows must be test-level ids (no selector brackets)")
+        elif set(inputs.keys()) != ROSTER_EMPTY_INPUTS_KEYS:
+            _reject_roster(
+                path,
+                f"empty inputs keys must be {sorted(ROSTER_EMPTY_INPUTS_KEYS)}, "
+                f"got {sorted(inputs.keys())}",
+            )
         tag = data["tag"]
-        assert tag.startswith("v"), path
+        if not tag.startswith("v"):
+            _reject_roster(path, f"tag must be v-prefixed, got {tag!r}")
         expected_stem = canonical_roster_stem(tag)
-        assert Path(path).stem == expected_stem, path
-        assert data["nodeids"], f"{path}: empty roster un-guards its history slice"
-        assert data["nodeids"] == sorted(set(data["nodeids"])), path
-        assert raw == (json.dumps(data, indent=1) + "\n").encode("utf-8"), path
+        if Path(path).stem != expected_stem:
+            _reject_roster(path, f"filename stem {Path(path).stem!r} != tag stem {expected_stem!r}")
+        if not data["nodeids"]:
+            _reject_roster(path, "empty roster un-guards its history slice")
+        if data["nodeids"] != sorted(set(data["nodeids"])):
+            _reject_roster(path, "nodeids must be sorted unique")
+        if raw != (json.dumps(data, indent=1) + "\n").encode("utf-8"):
+            _reject_roster(path, "bytes are not canonical json.dumps(indent=1) + newline form")
         rosters[tag] = {test_level(testcases_tail(nid)) for nid in data["nodeids"]}
-    assert rosters, "no pinned node-id rosters found"
+    if not rosters:
+        raise ValueError("no pinned node-id rosters found")
     return rosters
 
 
