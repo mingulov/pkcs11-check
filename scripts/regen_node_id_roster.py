@@ -6,9 +6,10 @@ Run once per release from a clean tree at the tag::
     uv run --frozen --no-sync python scripts/regen_node_id_roster.py \\
         --tag vX.Y.Z --out tests/_node_id_roster.vX_Y_Z.json
 
-The script pins the same inputs the guard uses (empty vector data, no
-provider module, disabled nodes included, ambient collection env
-scrubbed) and writes ``json.dumps(roster, indent=1) + "\\n"`` with keys
+The script pins the same inputs the guard uses (stub vector data, no
+provider module, disabled nodes included, selection env scrubbed,
+required plugins explicit) and writes ``json.dumps(roster, indent=1) +
+"\\n"`` with keys
 ``tag``/``inputs``/``nodeids``/``roster_schema`` and sorted unique
 ``testcases/``-rooted ids. After regenerating, review the diff against
 the previous roster (param-id churn across pytest versions is expected
@@ -56,32 +57,18 @@ def main() -> int:
     os.chdir(REPO_ROOT)
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-    from pkcs11_check.cli.list_tests_cmd import enumerate_nodeids
     from pkcs11_check.core import nodeids
 
-    collected = {
-        nodeids.testcases_tail(n)
-        for n in enumerate_nodeids(
-            [],
-            match=None,
-            marker=None,
-            category=None,
-            skip_slow=False,
-            only_slow=False,
-            module=None,
-            interface="auto",
-            slot=0,
-            include_disabled=True,
-        )
-    }
-    # Static supplement for files pytest cannot collect under the pinned
-    # inputs (module-level skip on missing vector data). Same rule as the
-    # guard; the roundtrip test pins script output against it.
+    # Same shared collector as the guard (transitional: Task 5 rewrites this
+    # script for tag-bound temp-worktree regen; the scrub/tmpdir/chdir above
+    # are vestigial -- the collector pins its own inputs -- and stay only so
+    # the _SCRUBBED parity pin keeps meaning something until then).
+    got = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
+    assert got.skips == (), f"refusing to write a roster with collection skips: {got.skips}"
     testcases_root = REPO_ROOT / "src" / "pkcs11_check" / "testcases"
-    for path in nodeids.files_without_collected_ids(collected, testcases_root):
-        rel = "testcases/" + path.relative_to(testcases_root).as_posix()
-        collected.update(nodeids.ast_test_ids(path, rel))
-    ids = sorted(collected)
+    bare = nodeids.files_without_collected_ids(set(got.ids), testcases_root)
+    assert bare == [], f"refusing to write a roster with bare files: {bare}"
+    ids = sorted(got.ids)
     if not ids:
         print("refusing to write an empty roster (broken collection?)", file=sys.stderr)
         return 1

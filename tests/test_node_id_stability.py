@@ -5,36 +5,23 @@ testcase-rooted node-ids. A test that disappears or is renamed without
 a record silently voids their gates, so removals must be declared in
 the shipped ``node-id-renames.json`` (rename/split/move/retire).
 
-The guard collects the current tree with PINNED inputs (empty vector
-data, no provider module, disabled nodes included, ambient collection
-env scrubbed) and diffs test-level ids against the UNION of all pinned
-release rosters. Additions are always fine (new coverage); removals
-must each match a renames record. The guard runs from the working tree
-(an editable install); the import itself is pinned to the working tree
-(``nodeids.__file__`` under the repo root), so a stale non-editable
-install fails loudly instead of guarding old code.
+The guard collects the current tree with PINNED inputs (stub vector-data
+tree, no provider module, disabled nodes included, selection env scrubbed,
+required plugins explicit, cache disabled) and diffs test-level ids against
+the UNION of all pinned release rosters. Additions are always fine (new
+coverage); removals must each match a renames record. The guard runs from
+the working tree (an editable install); the import itself is pinned to the
+working tree (``nodeids.__file__`` under the repo root), so a stale
+non-editable install fails loudly instead of guarding old code.
 
-Modules pytest cannot collect under the pinned inputs (module-level
-skip on missing vector data: 19 ACVP modules, 66 tests) are covered
-by a static AST supplement: test files with zero collected ids
-contribute their ``Test*``/``test*`` definitions, in the same
-test-level form, to both the live set and the roster. A module that
-later starts collecting needs no record for its real tests (static
-and collected forms agree on them; a union phantom from same-name
-redefinition would be retired explicitly). The mirror is held honest
-two ways: a conformance check (AST == collected on every collected
-file, same collection pass) and an idiom lint over the bare files
-rejecting shapes the mirror cannot handle (aliases, factories,
-test-named imports, opt-in flags, cross-file bases, class
-decorators, TestCase derivation, namespace deletes, nested kills).
-A pytest idiom the mirror mishandles fails loudly in one of them
-before it can silently unguard a test -- outside the accepted
-steady-bare residual (deliberate semantic edits that preserve the
-static def; recorded in core/nodeids.py, not fixed). The bare set
-itself is pinned (only the known data-driven ACVP modules may be
-bare -- anything else going bare fails loudly), conftest
-collection-ignores are forbidden outright, and unconditional module
-skips read as empty in the mirror (missing → record demanded).
+The stub tree (recipe v1: an empty ``acvp/gen-val/json-files/`` skeleton)
+lets every module collect without real vector files, so collection needs
+no static supplement and mirrors no pytest semantics. Two tripwires hold
+the collection honest: any collection skip (importorskip and friends)
+fails the guard LOUD by name, and any test file with zero collected ids
+fails LOUD by path (the census check) -- an ignored, skipped, or broken
+module cannot go quiet. Ids printed to stdout are not collection (the
+structured channel ignores them); a removal stays reported.
 
 Record semantics: ``rename`` (old -> exactly one new id),
 ``split`` (old -> 2+ new ids, assertions differ, reassess True),
@@ -65,9 +52,8 @@ Regeneration (once per release, reviewed diff)::
     uv run --frozen --no-sync python scripts/regen_node_id_roster.py \\
         --tag vX.Y.Z --out tests/_node_id_roster.vX_Y_Z.json
 
-from a clean tree at the tag (the script merges the AST supplement
-for zero-id files itself; the v0.3.2 roster's 66 supplement ids were
-backfilled from the v0.3.2 tree), then review the diff (param-id
+from a clean tree at the tag (the script runs the same shared collector
+as the guard), then review the diff (param-id
 churn across pytest versions or collection paths is expected and
 unenforced: the v0.3.2 roster normalized backslashes across the
 whole id, turning pytest's ``\\xNN`` param escapes into ``/xNN``,
@@ -85,7 +71,7 @@ genesis roster must always be present: deleting it would silently
 un-guard the earlier history.
 
 Known limitations (documented, not gaps): vector-param ids
-regenerate with data (the pinned empty-data state excludes them);
+regenerate with data (the pinned stub-data state excludes them);
 mechanism-driven variants need ``--module`` (provider-free
 collection reports ``no_catalog``); the guard cannot protect
 adopters pinning full parametrized ids against data churn.
@@ -93,7 +79,6 @@ adopters pinning full parametrized ids against data churn.
 
 from __future__ import annotations
 
-import configparser
 import glob
 import json
 import os
@@ -108,7 +93,6 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.cli.list_tests_cmd import enumerate_nodeids
 from pkcs11_check.core import nodeids
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -116,66 +100,10 @@ TESTCASES_ROOT = REPO_ROOT / "src" / "pkcs11_check" / "testcases"
 ROSTER_GLOB = str(Path(__file__).resolve().parent / "_node_id_roster.v*.json")
 ROSTER_KEYS = ["tag", "inputs", "nodeids", "roster_schema"]
 _GENESIS_TAG = "v0.3.2"
-# Files exempt from AST/collect conformance (testcases/-rooted tails).
-# Empty: every collected file's static AST must equal its collected
-# test-level set, forcing the mirror to grow with new pytest idioms.
-# If a statically un-mirrorable shape (dynamic factory, cross-file
-# import/inheritance) ever lands in testcases/, list the file here with
-# a comment instead of weakening the check -- the exemption is loud,
-# greppable, and reviewed.
-_CONFORMANCE_EXEMPT: frozenset[str] = frozenset()
-# Files exempt from the bare-file idiom lint (testcases/-rooted tails).
-# Empty: every bare file must be lint-clean, so an un-mirrorable shape
-# forces a mirror extension. Exempt a file here (with a comment) only
-# for a shape that cannot be mirrored and cannot be rewritten -- the
-# exemption is loud, greppable, and reviewed.
-_BARE_IDIOM_EXEMPT: frozenset[str] = frozenset()
-# Files allowed to be bare (zero collected ids) under the pinned
-# inputs (testcases/-rooted tails): the data-driven ACVP modules,
-# whose tests exist statically but need vector data to collect. Any
-# other file going bare (module skip, ignore, missing import
-# silently neutering a collected file) fails the guard -- add a tail
-# here only for a legitimately data-driven module, with review.
-_EXPECTED_BARE: frozenset[str] = frozenset(
-    {
-        "testcases/acvp/aes/test_ccm.py",
-        "testcases/acvp/aes/test_cfb1.py",
-        "testcases/acvp/aes/test_cfb128.py",
-        "testcases/acvp/aes/test_cfb8.py",
-        "testcases/acvp/aes/test_cts.py",
-        "testcases/acvp/aes/test_gcm.py",
-        "testcases/acvp/aes/test_ofb.py",
-        "testcases/acvp/aes/test_wrap.py",
-        "testcases/acvp/aes/test_xts.py",
-        "testcases/acvp/test_acvp_ecdsa.py",
-        "testcases/acvp/test_acvp_eddsa.py",
-        "testcases/acvp/test_acvp_hash.py",
-        "testcases/acvp/test_acvp_hmac.py",
-        "testcases/acvp/test_acvp_mldsa.py",
-        "testcases/acvp/test_acvp_mlkem.py",
-        "testcases/acvp/test_acvp_rsa.py",
-        "testcases/acvp/test_acvp_rsa_keygen.py",
-        "testcases/acvp/test_acvp_sha3.py",
-        "testcases/acvp/test_acvp_slhdsa.py",
-    }
-)
-
-# Ambient variables that reshape pytest collection. The guard pins its
-# inputs by scrubbing all of them. Audit: positionals/-k/-m/--ignore can
-# only arrive via PYTEST_ADDOPTS or pyproject addopts (pinned clean);
-# env-injected plugins via PYTEST_PLUGINS;
-# installed-plugin autoload is deterministic per lock file once
-# PYTEST_DISABLE_PLUGIN_AUTOLOAD is unset (autoload on); selection files
-# via the two PKCS11_CHECK_* names plugin.py reads; the data dir is pinned
-# explicitly below. A plugin can only shrink what a fixed pytest collects
-# (false-red, loud), never smuggle ids past the roster. Whole-file
-# shrinks trip the expected-bare pin (a file that stops collecting must
-# be a known data-driven module); conftest ignores are forbidden outright
-# (test_no_collection_ignores); unconditional module skips read as empty
-# in the mirror (missing → record demanded); pyproject addopts/ini carry
-# no selection or collection-shaping keys (each pinned by its own test);
-# conftest hooks are reviewed code whose shrink effects trip the same
-# downstream pins.
+# Ambient variables that reshape pytest collection. The shared collector pins
+# its inputs internally (scrubbed selection env, explicit -p plugin set,
+# stub data dir); this tuple survives only for the regen roundtrip parity
+# pin below (script._SCRUBBED vs guard). Task 5 owns its removal.
 _SCRUBBED_COLLECTION_ENV = (
     "PKCS11_CHECK_DATA_DIR",
     "PYTEST_ADDOPTS",
@@ -865,35 +793,19 @@ def test_assert_tree_import_survives_symlinked_checkout(
 def _collect_current_ids(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data_dir_name: str = "nodata"
 ) -> tuple[set[str], set[str]]:
-    """Collect the live id sets: (collected full tails, supplemented test-level)."""
+    """Collect the live id sets: (full tails, test-level ids).
+
+    Thin shim over the shared collector for the regen roundtrip parity
+    check (script output must equal live guard collection). The
+    tmp/monkeypatch/data-dir parameters are vestigial (the collector
+    pins its own inputs); the signature stays so the roundtrip test is
+    untouched. Task 5 owns this shim's removal.
+    """
     _assert_tree_import()
-    for var in _SCRUBBED_COLLECTION_ENV:
-        monkeypatch.delenv(var, raising=False)
-    empty_data = tmp_path / data_dir_name
-    empty_data.mkdir()
-    monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(empty_data))
-    collected_full = {
-        nodeids.testcases_tail(nid)
-        for nid in enumerate_nodeids(
-            [],
-            match=None,
-            marker=None,
-            category=None,
-            skip_slow=False,
-            only_slow=False,
-            module=None,
-            interface="auto",
-            slot=0,
-            include_disabled=True,
-        )
-    }
-    current = {_test_level(nid) for nid in collected_full}
-    # Static supplement for files pytest cannot collect under the pinned
-    # inputs (module-level skip on missing vector data).
-    for path in nodeids.files_without_collected_ids(collected_full, TESTCASES_ROOT):
-        rel = "testcases/" + path.relative_to(TESTCASES_ROOT).as_posix()
-        current.update(nodeids.ast_test_ids(path, rel))
-    return collected_full, current
+    got = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
+    _assert_no_collection_skips(got.skips)
+    _assert_no_bare_files(set(got.ids), TESTCASES_ROOT)
+    return set(got.ids), set(got.test_level_ids)
 
 
 def _copy_fixture_roster(tmp_path: Path, name: str) -> Path:
@@ -944,102 +856,50 @@ def test_load_rosters_rejects_unsorted_ids(tmp_path: Path) -> None:
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
-def _check_ast_conformance(collected_full: set[str]) -> None:
-    """AST mirror == collected test-level set on every collected file.
+def _write_fixture_repo(tmp_path: Path, files: dict[str, str]) -> Path:
+    """A minimal repo root whose ``testcases/`` holds ``files`` (rel path -> body).
 
-    The forcing function for the static supplement: any pytest idiom
-    the mirror mishandles fails here (loud, on the collected file)
-    before it can silently unguard a bare file. Runs on the already
-    collected set, so it costs no extra collection pass.
+    The ``pytest.ini`` anchors the collection child's rootdir at the
+    fixture root, so collected tails are ``testcases/``-rooted exactly
+    like the real tree (without it rootdir collapses to the target dir
+    and the census helper reads every file as bare).
     """
-    by_file: dict[str, set[str]] = {}
-    for nid in collected_full:
-        by_file.setdefault(nid.split("::", 1)[0], set()).add(_test_level(nid))
-    candidates = sorted({*TESTCASES_ROOT.rglob("test_*.py"), *TESTCASES_ROOT.rglob("*_test.py")})
-    for path in candidates:
-        rel = "testcases/" + path.relative_to(TESTCASES_ROOT).as_posix()
-        if rel not in by_file or rel in _CONFORMANCE_EXEMPT:
-            continue
-        assert set(nodeids.ast_test_ids(path, rel)) == by_file[rel], (
-            f"AST mirror diverged from collection in {rel}: extend ast_test_ids "
-            f"in core/nodeids.py (or, for statically un-mirrorable shapes, "
-            f"exempt the file in _CONFORMANCE_EXEMPT with a comment)"
-        )
+    root = tmp_path / "fx"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    testcases = root / "src" / "pkcs11_check" / "testcases"
+    for rel, body in files.items():
+        path = testcases / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+    return root
 
 
-def _check_bare_file_idioms(
-    collected_full: set[str],
-    root: Path = TESTCASES_ROOT,
-    exempt: frozenset[str] = _BARE_IDIOM_EXEMPT,
-) -> None:
-    """No un-mirrorable shape hides in the bare (zero-collected) files.
-
-    Conformance only constrains collected files; without this lint a
-    novel idiom landing solely in a bare file would slip through
-    silently. Any violation fails loudly, forcing a mirror extension
-    before the shape can hide a test.
-    """
-    for path in nodeids.files_without_collected_ids(collected_full, root):
-        rel = "testcases/" + path.relative_to(root).as_posix()
-        if rel in exempt:
-            continue
-        violations = nodeids.bare_file_idiom_violations(path)
-        assert violations == [], f"{path.name}: {violations}"
-
-
-def _assert_bare_subset(bare: set[str], expected: frozenset[str]) -> None:
-    """Every bare file is an expected data-driven module (unit-testable).
-
-    Subset, not equality: a file that starts collecting (vectors
-    land, skip lifted) needs no record for appearing -- only NEW bare
-    files are suspicious (a module skip, ignore, or missing import
-    silently neutering a collected file whose phantoms the supplement
-    would backfill).
-    """
-    unexpected = sorted(set(bare) - set(expected))
-    assert unexpected == [], (
-        f"{len(unexpected)} unexpected bare file(s): {unexpected[:10]} -- a collected file "
-        f"stopped collecting; add to _EXPECTED_BARE only for legitimately data-driven modules"
+def _assert_no_collection_skips(skips: tuple[str, ...]) -> None:
+    """Fail loud on any collection skip (a gate pytest applied silently)."""
+    assert skips == (), (
+        f"guard tripwire: {len(skips)} collection skip(s) -- every module must "
+        f"collect under the pinned inputs: {sorted(skips)}"
     )
 
 
-_SKIP_DIRS = frozenset({"__pycache__", "venv", "node_modules", "build", "dist"})
-
-
-def _repo_conftests() -> list[Path]:
-    """All conftest.py files governed by this guard (no nested checkouts)."""
-    found = []
-    for path in sorted(REPO_ROOT.rglob("conftest.py")):
-        parts = path.relative_to(REPO_ROOT).parts[:-1]
-        if any(p.startswith(".") or p in _SKIP_DIRS for p in parts):
-            continue
-        found.append(path)
-    return found
-
-
-def test_bare_file_idioms_flag_and_exempt(tmp_path: Path) -> None:
-    root = tmp_path / "testcases"
-    root.mkdir()
-    dirty = root / "test_dirty.py"
-    dirty.write_text("test_alias = make()\ndef test_x(): pass\n", encoding="utf-8")
-    with pytest.raises(AssertionError, match="test-named assignment"):
-        _check_bare_file_idioms(set(), root=root)
-    _check_bare_file_idioms(set(), root=root, exempt=frozenset({"testcases/test_dirty.py"}))
+def _assert_no_bare_files(collected: set[str], testcases_root: Path) -> None:
+    """Fail loud on any test file with zero collected ids (census tripwire)."""
+    bare = nodeids.files_without_collected_ids(collected, testcases_root)
+    assert bare == [], (
+        f"guard tripwire: {len(bare)} test file(s) collected zero ids: "
+        f"{[p.as_posix() for p in bare][:10]}"
+    )
 
 
 def test_no_undeclared_test_removals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Current tree vs pinned rosters: every removal is declared."""
-    collected_full, current_ids = _collect_current_ids(tmp_path, monkeypatch)
+    _assert_tree_import()
+    got = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
+    _assert_no_collection_skips(got.skips)
+    _assert_no_bare_files(set(got.ids), TESTCASES_ROOT)
+    current_ids = set(got.test_level_ids)
     assert current_ids, "collection produced no ids (broken inputs?)"
-    _check_ast_conformance(collected_full)
-    _check_bare_file_idioms(collected_full)
-    _assert_bare_subset(
-        {
-            "testcases/" + p.relative_to(TESTCASES_ROOT).as_posix()
-            for p in nodeids.files_without_collected_ids(collected_full, TESTCASES_ROOT)
-        },
-        _EXPECTED_BARE,
-    )
     rosters = _load_rosters()
     assert _GENESIS_TAG in rosters, "genesis roster deleted; earlier history un-guarded"
     records = _load_renames()["records"]
@@ -1056,118 +916,58 @@ def test_no_undeclared_test_removals(tmp_path: Path, monkeypatch: pytest.MonkeyP
         check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
 
 
-def test_bare_subset_rejects_unexpected() -> None:
-    expected = frozenset({"testcases/acvp/aes/test_ccm.py"})
-    with pytest.raises(AssertionError, match="test_planted.py"):
-        _assert_bare_subset(
-            {"testcases/acvp/aes/test_ccm.py", "testcases/test_planted.py"}, expected
-        )
-    _assert_bare_subset({"testcases/acvp/aes/test_ccm.py"}, expected)
-    _assert_bare_subset(set(), expected)
-
-
-def test_expected_bare_tails_resolve() -> None:
-    """Every pinned tail names a file that still exists (no stale entries)."""
-    assert _EXPECTED_BARE, "expected-bare pin is empty (bare set unpinned)"
-    for tail in sorted(_EXPECTED_BARE):
-        assert (TESTCASES_ROOT / Path(tail).relative_to("testcases")).is_file(), tail
-
-
-def test_no_collection_ignores() -> None:
-    """No conftest shrinks collection (an ignored file would go bare silently)."""
-    offenders = {str(p): nodeids.conftest_collection_ignores(p) for p in _repo_conftests()}
-    offenders = {k: v for k, v in offenders.items() if v}
-    assert offenders == {}, f"collection ignores forbidden: {offenders}"
-
-
-_FORBIDDEN_PYTEST_INI = frozenset(
-    # testpaths intentionally absent: the guard passes explicit
-    # collection targets, which override testpaths (verified).
-    {"norecursedirs", "python_files", "python_classes", "python_functions"}
-)
-
-
-def _pytest_ini_overrides(pyproject: Path) -> list[str]:
-    """Collection-shaping pytest ini keys present (unit-testable)."""
-    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    ini = data.get("tool", {}).get("pytest", {}).get("ini_options", {})
-    return sorted(k for k in ini if k in _FORBIDDEN_PYTEST_INI)
-
-
-def test_pytest_config_has_no_collection_overrides(tmp_path: Path) -> None:
-    assert _pytest_ini_overrides(REPO_ROOT / "pyproject.toml") == []
-    dirty = tmp_path / "pyproject.toml"
-    dirty.write_text(
-        "[tool.pytest.ini_options]\ntestpaths = ['tests']\npython_files = 'test_*.py'\n",
-        encoding="utf-8",
+def test_guard_skip_tripwire_fails_loud(tmp_path: Path) -> None:
+    """P1 generalized: a module-level collection gate fails the guard by name."""
+    root = _write_fixture_repo(
+        tmp_path,
+        {
+            "test_ok.py": "def test_ok(): pass\n",
+            "test_gated.py": (
+                "import pytest\n"
+                'pytest.importorskip("pkcs11_check_nonexistent_backend_xyz")\n'
+                "def test_gated(): pass\n"
+            ),
+        },
     )
-    assert _pytest_ini_overrides(dirty) == ["python_files"]
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips != ()
+    assert any("test_gated.py" in skip for skip in got.skips)
+    assert not any("test_gated" in nid for nid in got.ids)
+    with pytest.raises(AssertionError, match="test_gated"):
+        _assert_no_collection_skips(got.skips)
 
 
-def _legacy_pytest_configs(root: Path) -> list[str]:
-    """pytest config files that would hijack the root pyproject (unit-testable).
-
-    pytest prefers `pytest.ini` over `pyproject.toml`, falls back to
-    `tox.ini`/`setup.cfg` with the pytest section, and takes addopts
-    from a `pyproject.toml` in the target dir itself: any of those
-    would silently replace the pinned addopts/ini (verified: a
-    `pytest.ini` with `addopts = -k one` deselects, as does a nested
-    `pyproject.toml`). The project uses the root pyproject
-    exclusively, so any occurrence flags.
-    """
-    hits: list[str] = []
-    for name in ("pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"):
-        for path in sorted(root.rglob(name)):
-            if name == "pyproject.toml" and path.parent == root:
-                continue  # the pinned root config itself
-            parts = path.relative_to(root).parts[:-1]
-            if any(p.startswith(".") or p in _SKIP_DIRS for p in parts):
-                continue
-            if name == "pytest.ini":
-                hits.append(str(path))
-                continue
-            if name == "pyproject.toml":
-                try:
-                    data = tomllib.loads(path.read_bytes().decode("utf-8"))
-                except (tomllib.TOMLDecodeError, UnicodeDecodeError):
-                    continue  # unparseable: pytest errors loudly too
-                tool = data.get("tool", {})
-                section = tool.get("pytest", {}) if isinstance(tool, dict) else {}
-                if isinstance(section, dict) and "ini_options" in section:
-                    hits.append(str(path))
-                continue
-            parser = configparser.ConfigParser()
-            try:
-                parser.read(path, encoding="utf-8")
-            except configparser.Error:
-                continue  # unparseable: pytest errors loudly too
-            section = "pytest" if name == "tox.ini" else "tool:pytest"
-            if parser.has_section(section):
-                hits.append(str(path))
-    return sorted(hits)
-
-
-def test_no_legacy_pytest_configs(tmp_path: Path) -> None:
-    assert _legacy_pytest_configs(REPO_ROOT) == []
-    proj = tmp_path / "proj"
-    (proj / "sub").mkdir(parents=True)
-    (proj / "sub2").mkdir(parents=True)
-    (proj / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-    (proj / "sub" / "tox.ini").write_text("[pytest]\naddopts = -k x\n", encoding="utf-8")
-    (proj / "setup.cfg").write_text("[flake8]\n", encoding="utf-8")
-    (proj / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
-    (proj / "sub" / "pyproject.toml").write_text(
-        "[tool.pytest.ini_options]\naddopts = '-k one'\n", encoding="utf-8"
+def test_guard_census_tripwire_fails_loud(tmp_path: Path) -> None:
+    """A file collecting zero ids fails the guard by name (no silent bare files)."""
+    root = _write_fixture_repo(
+        tmp_path,
+        {
+            "test_ok.py": "def test_ok(): pass\n",
+            "test_empty.py": "CONSTANT = 1\n",
+        },
     )
-    (proj / "sub2" / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
-    hits = _legacy_pytest_configs(proj)
-    assert len(hits) == 3, hits
-    assert any(h.endswith("pytest.ini") for h in hits), hits
-    assert any(h.endswith("tox.ini") for h in hits), hits
-    assert any(h.endswith("pyproject.toml") and "sub" in h for h in hits), hits
-    assert not any(h.endswith("setup.cfg") for h in hits), hits
-    assert not any("sub2" in h for h in hits), hits
-    assert sum(h.endswith("pyproject.toml") for h in hits) == 1, hits
+    testcases = root / "src" / "pkcs11_check" / "testcases"
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips == ()
+    assert len(got.ids) == 1
+    with pytest.raises(AssertionError, match="test_empty"):
+        _assert_no_bare_files(set(got.ids), testcases)
+
+
+def test_guard_ignores_printed_ids(tmp_path: Path) -> None:
+    """P4: ids printed to stdout are not collection; the removal is reported."""
+    stale = "testcases/stale.py::test_gone"
+    root = _write_fixture_repo(
+        tmp_path,
+        {
+            "test_ok.py": "def test_ok(): pass\n",
+            "conftest.py": (f'def pytest_collection_modifyitems(items):\n    print("{stale}")\n'),
+        },
+    )
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert stale not in got.ids
+    assert stale not in got.test_level_ids
+    assert undeclared_removals({stale}, set(got.test_level_ids), [], {}) == [stale]
 
 
 _FORBIDDEN_ADDOPTS_LONG = frozenset(
