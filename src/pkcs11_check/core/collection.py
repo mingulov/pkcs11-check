@@ -31,12 +31,13 @@ from pkcs11_check.core.nodeids import item_nodeid
 # drop or alter a test. The cache lives in a private owner-only dir (never /tmp,
 # which is world-writable) and is stored as plain JSON (no code-object surface).
 # Disable with PKCS11_CHECK_NO_COLLECTION_CACHE=1.
-_CACHE_FORMAT = 5
+_CACHE_FORMAT = 6
 _PACKAGE_DIR = Path(__file__).resolve().parents[1]
-# pytest args that name a per-run temp file and do NOT affect which items are
-# collected (the manifest is only consulted at runtime, never during
-# --collect-only). Excluded from the digest so a fresh manifest path each run
-# does not defeat the cache.
+# pytest args that name a per-run temp file: the PATH stays out of the digest
+# so a fresh path each run does not defeat the cache, but the manifest's
+# CONTENT is digested via its capability identity (CI1): pytest_generate_tests
+# parametrizes dynamic collection from the named manifest during --collect-only,
+# so reusing a cache entry across different catalogs would drop/alter tests.
 _VOLATILE_ARG_FLAGS = frozenset({"--p11-manifest"})
 
 
@@ -58,6 +59,69 @@ def _digest_args(pytest_args: list[str]) -> list[str]:
             continue
         out.append(arg)
     return out
+
+
+def _manifest_path_from_args(args: list[str]) -> str | None:
+    """Resolve the effective ``--p11-manifest`` value from pytest-style args.
+
+    Mirrors :func:`_digest_args` parsing (both ``--flag value`` and
+    ``--flag=value`` forms); the last occurrence wins, matching pytest's
+    store-action semantics. A dangling flag (no value) raises: the collecting
+    child unconditionally rejects such an invocation, so resolving it to
+    "no manifest" could serve a stale cache entry for a run that must fail.
+    """
+    found: str | None = None
+    pending = False
+    for arg in args:
+        if pending:
+            found = arg
+            pending = False
+            continue
+        flag, eq, value = arg.partition("=")
+        if flag in _VOLATILE_ARG_FLAGS:
+            if eq:
+                found = value
+            else:
+                pending = True
+    if pending:
+        raise ValueError("capability manifest flag --p11-manifest has no value")
+    return found
+
+
+def _capability_digest_part(pytest_args: list[str], addopts_args: list[str]) -> str:
+    """Digest part keying the named capability manifest's CONTENT (CI1).
+
+    Addopts are searched before CLI args (pytest prepends addopts, so a CLI
+    ``--p11-manifest`` wins). A named manifest that is missing, malformed, or
+    not ``ok`` raises ``ValueError`` -- it can never drive collection, so it
+    must fail here rather than serve an old cache entry or bypass to a child
+    that fails less clearly. No named manifest yields the explicit
+    ``capability=none`` part (a live-probing child: cache hits across live
+    probes are a pre-existing accepted residual, not a regression).
+    """
+    # Localised seam like the testcases.data import below: keeps a
+    # core<->preflight module-load edge out of the collection helper path.
+    from pkcs11_check.core.preflight import capability_identity_v1, load_manifest
+
+    manifest_path = _manifest_path_from_args([*addopts_args, *pytest_args])
+    if manifest_path is None:
+        return "capability=none"
+    try:
+        manifest = load_manifest(Path(manifest_path))
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError(
+            f"capability manifest {manifest_path!r} is missing or malformed: {exc}"
+        ) from exc
+    if manifest.status != "ok":
+        raise ValueError(
+            f"capability manifest {manifest_path!r} cannot drive collection: "
+            f"preflight status {manifest.status!r} ({manifest.error or 'no detail'})"
+        )
+    try:
+        identity = capability_identity_v1(manifest)
+    except ValueError as exc:
+        raise ValueError(f"capability manifest {manifest_path!r} is malformed: {exc}") from exc
+    return f"capability={identity.digest()}"
 
 
 def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
@@ -201,6 +265,11 @@ def _collection_inputs_digest(
     child's PYTEST_ADDOPTS for the same reason (it injects -k/-m/-c and
     more); its -c file's contents ride along, since flag text alone would
     miss an edited config (R22-2). Unparseable addopts bypass the cache.
+
+    Raises ``ValueError`` (never a silent bypass) when the args name a
+    capability manifest that is missing, malformed, or not ``ok``: such a
+    manifest can never drive collection, so neither a stale hit nor a
+    doomed child run is acceptable.
     """
     try:
         addopts_args = shlex.split(pytest_addopts) if pytest_addopts else []
@@ -218,6 +287,7 @@ def _collection_inputs_digest(
             f"args={_digest_args(pytest_args)}",
             f"data_dir={data_dir_override or ''}",
             f"addopts={pytest_addopts}",
+            _capability_digest_part(pytest_args, addopts_args),
         ]
         stats: list[str] = []
         for path in _iter_input_files(data_dir_override):

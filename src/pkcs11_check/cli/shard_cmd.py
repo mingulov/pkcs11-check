@@ -9,26 +9,54 @@ directories back into one combined result set. See docs/server-pool-design-*.md.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
 
 from pkcs11_check.core.merge import merge_shard_dirs
 from pkcs11_check.core.sharding import duration_by_unit_from_results, plan_shards
+from pkcs11_check.core.test_selection import get_testcases_root
 
 console = Console()
+
+#: Merged-summary outcomes that fail the merge exit code. Passed, skipped,
+#: xfailed, and xpassed (non-strict default) are clean; timeout and
+#: crash_limited already force ``incomplete`` via run_is_incomplete, and are
+#: listed explicitly so the policy does not depend on that recomputation.
+_MERGE_FAILURE_OUTCOMES: tuple[str, ...] = (
+    "failed",
+    "error",
+    "crashed",
+    "timeout",
+    "crash_limited",
+)
+
+
+def _merge_exit_code(summary: Mapping[str, Any]) -> int:
+    """Public exit code for a merged summary (CI1).
+
+    Incomplete evidence or any provider-failure outcome exits 1; a complete
+    clean run -- including xfail-only -- exits 0 (the XFAIL policy is
+    unchanged: expected deviations stay success).
+    """
+    if bool(summary.get("incomplete", False)):
+        return 1
+    for key in _MERGE_FAILURE_OUTCOMES:
+        if int(summary.get(key, 0) or 0) > 0:
+            return 1
+    return 0
 
 
 def _default_testcases_dir() -> Path:
     """U10: the shipped testcases dir, wherever the package is installed."""
-    import pkcs11_check
-
-    package_file = pkcs11_check.__file__
-    if package_file is None:  # pragma: no cover - namespace-package edge
-        console.print("[red]Error:[/red] cannot locate the installed pkcs11_check package")
-        raise typer.Exit(code=2)
-    return Path(package_file).resolve().parent / "testcases"
+    try:
+        return get_testcases_root()
+    except (ImportError, AttributeError, TypeError) as exc:
+        console.print(f"[red]Error:[/red] cannot locate the installed testcases: {exc}")
+        raise typer.Exit(code=2) from exc
 
 
 def shard_units_command(
@@ -62,7 +90,10 @@ def shard_units_command(
         raise typer.Exit(code=2)
 
     durations = None
-    if prior_results is not None and prior_results.exists():
+    if prior_results is not None:
+        if not prior_results.exists():
+            console.print(f"[red]Error:[/red] --prior-results not found: {prior_results}")
+            raise typer.Exit(code=2)
         durations = duration_by_unit_from_results(prior_results)
 
     groups = plan_shards(units, shards, duration_by_unit=durations)
@@ -111,3 +142,5 @@ def merge_shards_command(
         f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
         f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)}"
     )
+    if _merge_exit_code(summary):
+        raise typer.Exit(code=1)

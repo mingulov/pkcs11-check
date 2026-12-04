@@ -15,6 +15,7 @@ and allocates its own run-owned dir instead).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -67,6 +68,7 @@ from pkcs11_check.core.crash_codes import (
 from pkcs11_check.core.loader import load_module
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.bootstrap import resolve_slot_id
+from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 
 #: Env key carrying the retained preflight evidence path (parent-side only;
 #: never forwarded to the child). Set by the ``test`` CLI; recovery probes
@@ -726,6 +728,169 @@ def save_manifest(path: Path, manifest: CapabilityManifest) -> None:
     """Persist a capability manifest as JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(manifest), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _build_mechanism_name_to_id() -> dict[str, int]:
+    """Reverse mechanism map, mirroring MechanismCatalog.from_manifest exactly.
+
+    Both the full ``CKM_`` spelling and the short spelling resolve, in the
+    same iteration order, so an unknown name here is exactly the name the
+    catalog drops there. Kept in sync manually: core must not import
+    testcases (import cycle), so the tiny rule is duplicated, not shared.
+    """
+    name_to_id: dict[str, int] = {}
+    for mech_id, mech_name in MECHANISM_NAMES.items():
+        name_to_id[mech_name] = mech_id
+        short = mech_name.removeprefix("CKM_")
+        if short != mech_name:
+            name_to_id[short] = mech_id
+    return name_to_id
+
+
+_MECHANISM_NAME_TO_ID = _build_mechanism_name_to_id()
+
+
+@dataclass(frozen=True)
+class CapabilityCatalogEntryV1:
+    """One effective catalog row: a registered mechanism selection can see."""
+
+    mechanism_id: int
+    mechanism_name: str
+    flags: int
+    min_key_size: int
+    max_key_size: int
+    #: A per-mechanism probe error was observed (presence only: raw error
+    #: text is excluded from identity). An error entry is NOT equivalent to
+    #: default-zero flags -- the error means the values are unproven.
+    has_error: bool
+
+
+@dataclass(frozen=True)
+class CapabilityIdentityV1:
+    """Content identity over exactly the manifest fields selection consumes.
+
+    The spec's capability projection: resolved interface version, the
+    effective (registered) mechanism catalog with exact flags/sizes, the
+    advertised mechanism names, and the available function names. Excluded:
+    local module path, requested interface/slot, slot count, status and raw
+    error text, and process observation -- a renamed file with equal content
+    yields an equal identity. Construction normalizes to canonical form
+    (catalog sorted by ``(id, name)``, names unique sorted), so equal content
+    is always ``==`` regardless of input order.
+    """
+
+    schema: int = 1
+    resolved_interface_version: str | None = None
+    effective_catalog: tuple[CapabilityCatalogEntryV1, ...] = ()
+    advertised_mechanisms: tuple[str, ...] = ()
+    available_functions: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.schema != 1:
+            raise ValueError(f"unsupported capability identity schema: {self.schema!r}")
+        object.__setattr__(
+            self,
+            "effective_catalog",
+            tuple(sorted(self.effective_catalog, key=lambda e: (e.mechanism_id, e.mechanism_name))),
+        )
+        object.__setattr__(
+            self, "advertised_mechanisms", tuple(sorted(set(self.advertised_mechanisms)))
+        )
+        object.__setattr__(
+            self, "available_functions", tuple(sorted(set(self.available_functions)))
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """The spec's exact projection shape (plus error presence per entry)."""
+        return {
+            "schema": self.schema,
+            "resolved_interface_version": self.resolved_interface_version,
+            "effective_catalog": [
+                {
+                    "mechanism_id": entry.mechanism_id,
+                    "mechanism_name": entry.mechanism_name,
+                    "flags": entry.flags,
+                    "min_key_size": entry.min_key_size,
+                    "max_key_size": entry.max_key_size,
+                    "has_error": entry.has_error,
+                }
+                for entry in self.effective_catalog
+            ],
+            "advertised_mechanisms": list(self.advertised_mechanisms),
+            "available_functions": list(self.available_functions),
+        }
+
+    def digest(self) -> str:
+        """SHA-256 over canonical JSON of the projection (stable across runs)."""
+        canonical = json.dumps(
+            self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
+
+
+def _identity_str_list(value: Any, field_name: str) -> list[str]:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError(f"capability manifest field {field_name!r} must be a list of strings")
+    return list(value)
+
+
+def _identity_entry_int(info: dict[str, Any], key: str, mech_name: str) -> int:
+    value = info.get(key, 0)
+    if not isinstance(value, int):
+        raise ValueError(
+            f"capability manifest mechanism_info[{mech_name!r}][{key!r}] "
+            f"must be an int, got {type(value).__name__}"
+        )
+    return value
+
+
+def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1:
+    """Derive the content identity of a capability manifest (pure function).
+
+    Covers every manifest field ``pytest_generate_tests``/selection consumes
+    (resolved interface version, effective catalog names/flags/sizes, the
+    advertised names, the available functions); provenance (path, requested
+    interface/slot, status, error text, process data) is excluded, so
+    renamed-equal content yields an equal identity. ``status == "ok"`` is a
+    precondition the CALLER enforces (admission/collection refuse non-ok
+    manifests); this function only projects content. Malformed content
+    raises ``ValueError`` naming the field.
+    """
+    interface_version = manifest.interface_version
+    if interface_version is not None and not isinstance(interface_version, str):
+        raise ValueError("capability manifest field 'interface_version' must be a string or null")
+    advertised = _identity_str_list(manifest.mechanisms, "mechanisms")
+    functions = _identity_str_list(manifest.functions, "functions")
+    mechanism_info = manifest.mechanism_info
+    if not isinstance(mechanism_info, dict):
+        raise ValueError("capability manifest field 'mechanism_info' must be an object")
+    entries: list[CapabilityCatalogEntryV1] = []
+    for name, info in mechanism_info.items():
+        if not isinstance(name, str):
+            raise ValueError("capability manifest mechanism_info keys must be strings")
+        if not isinstance(info, dict):
+            raise ValueError(f"capability manifest mechanism_info[{name!r}] must be an object")
+        mech_id = _MECHANISM_NAME_TO_ID.get(name)
+        if mech_id is None:
+            # Dropped by catalog construction exactly as here; the advertised
+            # list still covers names the probe reported.
+            continue
+        entries.append(
+            CapabilityCatalogEntryV1(
+                mechanism_id=mech_id,
+                mechanism_name=name,
+                flags=_identity_entry_int(info, "flags", name),
+                min_key_size=_identity_entry_int(info, "min_key_size", name),
+                max_key_size=_identity_entry_int(info, "max_key_size", name),
+                has_error="error" in info,
+            )
+        )
+    return CapabilityIdentityV1(
+        resolved_interface_version=interface_version,
+        effective_catalog=tuple(entries),
+        advertised_mechanisms=tuple(advertised),
+        available_functions=tuple(functions),
+    )
 
 
 def run_preflight_subprocess(

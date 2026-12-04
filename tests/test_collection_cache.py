@@ -8,9 +8,11 @@ cache can never drop or alter a test.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -21,6 +23,8 @@ from pkcs11_check.core.collection import (
     _digest_args,
     collect_pytest_item_metadata,
 )
+from pkcs11_check.core.preflight import CapabilityManifest, capability_identity_v1
+from pkcs11_check.raw.types_std import CKF_DIGEST
 
 _SMALL_TARGET = ["src/pkcs11_check/testcases/test_session_info.py"]
 _ARGS = ["-p", "no:cacheprovider"]
@@ -137,3 +141,257 @@ def test_cwd_collections_do_not_share_cache_entries(
     second = collect_pytest_item_metadata(["test_one.py"], _ARGS, env=env, cwd=beta)
     assert [item.nodeid for item in first] == ["test_one.py::test_alpha"]
     assert [item.nodeid for item in second] == ["test_one.py::test_beta"]
+
+
+# -- capability identity (CI1: the --collect-only child consults --p11-manifest
+# via pytest_generate_tests, so manifest CONTENT is a digest input; only the
+# volatile per-run tmp PATH stays out of the digest) --
+
+
+def _synthetic_manifest(
+    *,
+    mechanisms: list[str],
+    mechanism_info: dict[str, dict[str, Any]],
+    interface_version: str | None = "3.0",
+    functions: list[str] | None = None,
+    **overrides: Any,
+) -> dict[str, Any]:
+    """A synthetic capability manifest payload (no provider needed)."""
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "module_path": "/fake/p11.so",
+        "requested_interface": "auto",
+        "interface_version": interface_version,
+        "slot_index": 0,
+        "slot_count": 1,
+        "mechanisms": list(mechanisms),
+        "functions": list(functions or []),
+        "mechanism_info": {name: dict(info) for name, info in mechanism_info.items()},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _write_manifest(tmp_path: Path, name: str, payload: dict[str, Any]) -> Path:
+    path = tmp_path / name
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _digest_flags(value: int) -> dict[str, dict[str, Any]]:
+    return {"CKM_SHA256": {"flags": value, "min_key_size": 0, "max_key_size": 0}}
+
+
+def test_digest_changes_when_capability_manifest_content_changes(tmp_path: Path) -> None:
+    """CI1: the digest keys on manifest content, not just the volatile path."""
+    base = _write_manifest(
+        tmp_path,
+        "a.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x400)),
+    )
+    changed = _write_manifest(
+        tmp_path,
+        "b.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x000)),
+    )
+    added = _write_manifest(
+        tmp_path,
+        "c.json",
+        _synthetic_manifest(
+            mechanisms=["CKM_SHA256", "CKM_SHA_1"],
+            mechanism_info={
+                "CKM_SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+                "CKM_SHA_1": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+            },
+        ),
+    )
+    renamed = _write_manifest(
+        tmp_path, "renamed.json", json.loads(base.read_text(encoding="utf-8"))
+    )
+    digest_base = _collection_inputs_digest(_SMALL_TARGET, [*_ARGS, "--p11-manifest", str(base)])
+    digest_changed = _collection_inputs_digest(
+        _SMALL_TARGET, [*_ARGS, "--p11-manifest", str(changed)]
+    )
+    digest_added = _collection_inputs_digest(_SMALL_TARGET, [*_ARGS, "--p11-manifest", str(added)])
+    digest_renamed = _collection_inputs_digest(
+        _SMALL_TARGET, [*_ARGS, "--p11-manifest", str(renamed)]
+    )
+    assert digest_base is not None
+    assert digest_changed != digest_base
+    assert digest_added != digest_base
+    assert digest_renamed == digest_base
+
+
+def test_digest_missing_manifest_fails_clearly(tmp_path: Path) -> None:
+    """CI1: a named-but-missing manifest must fail, never serve an old cache entry."""
+    with pytest.raises(ValueError, match="capability manifest"):
+        _collection_inputs_digest(
+            _SMALL_TARGET, [*_ARGS, "--p11-manifest", str(tmp_path / "absent.json")]
+        )
+
+
+def test_digest_malformed_manifest_fails_clearly(tmp_path: Path) -> None:
+    """CI1: a named-but-malformed manifest must fail, never serve an old cache entry."""
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="capability manifest"):
+        _collection_inputs_digest(_SMALL_TARGET, [*_ARGS, "--p11-manifest", str(bad)])
+
+
+def test_digest_error_manifest_fails_clearly(tmp_path: Path) -> None:
+    """CI1: a non-ok manifest cannot drive collection; fail before any cache lookup."""
+    failed = _write_manifest(
+        tmp_path,
+        "failed.json",
+        _synthetic_manifest(
+            mechanisms=[],
+            mechanism_info={},
+            status="error",
+            error="No token present",
+        ),
+    )
+    with pytest.raises(ValueError, match="capability manifest"):
+        _collection_inputs_digest(_SMALL_TARGET, [*_ARGS, "--p11-manifest", str(failed)])
+
+
+def test_cached_dynamic_collection_never_reuses_different_mechanism_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI1: two manifests with different catalogs must collect different node IDs.
+
+    End-to-end through a real --collect-only child: the target is parametrized
+    by the plugin's pytest_generate_tests from the named manifest, so serving
+    the first manifest's cache entry for the second would drop/alter tests.
+    """
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    target = tmp_path / "test_mech_probe.py"
+    target.write_text("def test_probe(mech_digest_entry):\n    pass\n", encoding="utf-8")
+    manifest_a = _write_manifest(
+        tmp_path,
+        "a.json",
+        _synthetic_manifest(
+            mechanisms=["CKM_SHA256"],
+            mechanism_info={
+                "CKM_SHA256": {"flags": int(CKF_DIGEST), "min_key_size": 0, "max_key_size": 0}
+            },
+        ),
+    )
+    manifest_b = _write_manifest(
+        tmp_path,
+        "b.json",
+        _synthetic_manifest(
+            mechanisms=["CKM_SHA_1"],
+            mechanism_info={
+                "CKM_SHA_1": {"flags": int(CKF_DIGEST), "min_key_size": 0, "max_key_size": 0}
+            },
+        ),
+    )
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    args_a = [*_ARGS, "--p11-module", "/nonexistent/p11.so", "--p11-manifest", str(manifest_a)]
+    args_b = [*_ARGS, "--p11-module", "/nonexistent/p11.so", "--p11-manifest", str(manifest_b)]
+    first = collect_pytest_item_metadata([str(target)], args_a, env=env)
+    second = collect_pytest_item_metadata([str(target)], args_b, env=env)
+    first_ids = [item.nodeid for item in first]
+    second_ids = [item.nodeid for item in second]
+    # Node IDs are rootdir-relative (as in test_cwd_collections...); the
+    # mechanism param IDs are what the manifest content decides.
+    assert first_ids == ["test_mech_probe.py::test_probe[CKM_SHA256]"]
+    assert second_ids == ["test_mech_probe.py::test_probe[CKM_SHA_1]"]
+
+
+def _identity_manifest(**overrides: Any) -> CapabilityManifest:
+    payload = _synthetic_manifest(
+        mechanisms=["CKM_SHA256"],
+        mechanism_info={
+            "CKM_SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+        },
+        functions=["C_Digest"],
+    )
+    payload.update(overrides)
+    return CapabilityManifest(**payload)
+
+
+def test_capability_identity_renamed_equal_content_is_equal() -> None:
+    """CI1: provenance renames (path/slot/process/error text) do not perturb identity."""
+    base = _identity_manifest()
+    renamed = _identity_manifest(
+        module_path="/other/slot/p11.so",
+        slot_index=3,
+        slot_count=7,
+        requested_interface="v3.0",
+        error="some probe text",
+        reason="module_unloadable",
+        process_observation={"pid": 1234},
+    )
+    assert capability_identity_v1(renamed) == capability_identity_v1(base)
+    assert capability_identity_v1(renamed).digest() == capability_identity_v1(base).digest()
+
+
+def test_capability_identity_consumed_content_change_differs() -> None:
+    """CI1: every consumed field (catalog/advertised/functions/interface) rekeys."""
+    base = capability_identity_v1(_identity_manifest())
+    variants = [
+        _identity_manifest(
+            mechanism_info={"CKM_SHA256": {"flags": 0x100, "min_key_size": 0, "max_key_size": 0}}
+        ),
+        _identity_manifest(
+            mechanism_info={"CKM_SHA256": {"flags": 0x400, "min_key_size": 8, "max_key_size": 0}}
+        ),
+        _identity_manifest(
+            mechanisms=["CKM_SHA256", "CKM_SHA_1"],
+            mechanism_info={
+                "CKM_SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+                "CKM_SHA_1": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+            },
+        ),
+        _identity_manifest(mechanisms=["CKM_SHA256", "CKM_VENDOR_X"]),
+        _identity_manifest(functions=["C_Digest", "C_Sign"]),
+        _identity_manifest(interface_version="3.1"),
+    ]
+    for variant in variants:
+        assert capability_identity_v1(variant) != base
+
+
+def test_capability_identity_key_spelling_is_consumed() -> None:
+    """CI1: "renamed" means the manifest file, not mechanism keys: the key
+    spelling feeds collected param IDs, so short vs CKM_ spellings differ."""
+    full = _identity_manifest()
+    short = _identity_manifest(
+        mechanisms=["SHA256"],
+        mechanism_info={"SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0}},
+    )
+    assert capability_identity_v1(short) != capability_identity_v1(full)
+
+
+def test_capability_identity_error_entry_is_not_equivalence() -> None:
+    """CI1: a per-mechanism probe error is not proof of default-zero flags;
+    error presence rekeys, error TEXT does not (raw text is excluded)."""
+    base = capability_identity_v1(_identity_manifest())
+    errored = capability_identity_v1(
+        _identity_manifest(
+            mechanism_info={"CKM_SHA256": {"error": "C_GetMechanismInfo crashed: boom"}}
+        )
+    )
+    reworded = capability_identity_v1(
+        _identity_manifest(mechanism_info={"CKM_SHA256": {"error": "totally different wording"}})
+    )
+    assert errored != base
+    assert reworded == errored
+
+
+def test_capability_identity_unconsumed_unknown_key_is_equal() -> None:
+    """CI1: an unknown mechanism_info key outside the advertised list is
+    dropped by catalog construction, so it cannot perturb identity."""
+    base = _identity_manifest()
+    with_unknown = _identity_manifest(
+        mechanism_info={
+            "CKM_SHA256": {"flags": 0x400, "min_key_size": 0, "max_key_size": 0},
+            "CKM_UNKNOWN_VENDOR_9Z": {"flags": 0x1, "min_key_size": 0, "max_key_size": 0},
+        }
+    )
+    assert capability_identity_v1(with_unknown) == capability_identity_v1(base)

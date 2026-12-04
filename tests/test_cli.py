@@ -7375,7 +7375,9 @@ def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path
 
     out_dir = tmp_path / "merged"
     res = runner.invoke(app, ["merge-shards", str(s0), str(s1), "-o", str(out_dir)])
-    assert res.exit_code == 0
+    # CI1 replaced the old incomplete-success expectation (this asserted
+    # exit 0 alongside incomplete=True): incomplete evidence now exits 1.
+    assert res.exit_code == 1
     assert (out_dir / "results.json").exists()
     merged_data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
     assert merged_data["summary"]["incomplete"] is True
@@ -7555,3 +7557,145 @@ def test_cli_resume_looped_recorded_dir_exits_2_before_preflight(
     assert "cannot be resolved" in output, result.output
     assert "cannot be resolved" in " ".join(adversarial.split())
     assert called == [], "barrier, preflight, and runner never start"
+
+
+# ---------------------------------------------------------------------------
+# CI1: shard/merge CLI defects (legacy roots, duration history, merge exits)
+# ---------------------------------------------------------------------------
+
+
+def _write_merge_shard(
+    shard_dir: Path,
+    units: list[dict[str, object]],
+    summary: dict[str, object],
+    records: list[dict[str, object]],
+) -> None:
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    (shard_dir / "results.json").write_text(
+        json.dumps(
+            {
+                "tool": "pkcs11-check",
+                "kind": "test-run",
+                "summary": summary,
+                "units": units,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (shard_dir / "report.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records),
+        encoding="utf-8",
+    )
+
+
+def test_shard_units_default_root_uses_installed_testcases_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI1: the legacy default root resolves via get_testcases_root().
+
+    Redirecting the installed testcases package must redirect the default
+    shard plan; the old inline `package.parent / "testcases"` spelling ignored
+    the helper entirely.
+    """
+    import pkcs11_check.testcases
+
+    fake_root = tmp_path / "installed-cases"
+    fake_root.mkdir()
+    (fake_root / "test_only.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(pkcs11_check.testcases, "__file__", str(fake_root / "__init__.py"))
+    result = runner.invoke(app, ["shard-units", "-n", "1", "--format", "json"])
+    assert result.exit_code == 0, result.output
+    groups = json.loads(result.output)["shards"]
+    assert groups != []
+    assert all(unit.startswith(str(fake_root)) for group in groups for unit in group), result.output
+
+
+def test_shard_units_missing_prior_results_is_config_error(tmp_path: Path) -> None:
+    """CI1: an explicitly named but missing duration history is exit 2, not
+    silent absence (the old code skipped a missing path without a word)."""
+    result = runner.invoke(
+        app, ["shard-units", "-n", "2", "--prior-results", str(tmp_path / "absent.json")]
+    )
+    assert result.exit_code == 2, result.output
+
+
+def test_merge_shards_incomplete_exits_one(tmp_path: Path) -> None:
+    """CI1: a merge with incomplete evidence exits 1, never 0."""
+    shard = tmp_path / "shard0"
+    shard.mkdir()
+    (shard / "results.json").write_text(
+        json.dumps(
+            {
+                "tool": "pkcs11-check",
+                "kind": "test-run",
+                "summary": {"passed": 1, "total": 1},
+                "units": [{"target": "test_a.py", "status": "passed", "returncode": 0}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # No report.jsonl: the F-013 short-stream warning marks the merge incomplete.
+    out_dir = tmp_path / "merged"
+    res = runner.invoke(app, ["merge-shards", str(shard), "-o", str(out_dir)])
+    merged = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+    assert merged["summary"]["incomplete"] is True
+    assert res.exit_code == 1, res.output
+
+
+def test_merge_shards_provider_failure_exits_one(tmp_path: Path) -> None:
+    """CI1: a complete merge with provider failures exits 1, never 0."""
+    shard = tmp_path / "shard0"
+    _write_merge_shard(
+        shard,
+        [{"target": "test_a.py", "status": "failed", "returncode": 1}],
+        {"passed": 1, "failed": 1, "total": 2},
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_ok",
+                "when": "call",
+                "outcome": "passed",
+            },
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_bad",
+                "when": "call",
+                "outcome": "failed",
+                "longrepr": "assert False",
+            },
+        ],
+    )
+    out_dir = tmp_path / "merged"
+    res = runner.invoke(app, ["merge-shards", str(shard), "-o", str(out_dir)])
+    merged = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+    assert merged["summary"]["incomplete"] is False
+    assert merged["summary"]["failed"] == 1
+    assert res.exit_code == 1, res.output
+
+
+def test_merge_shards_xfail_only_preserves_policy(tmp_path: Path) -> None:
+    """CI1: a complete xfail-only merge keeps the clean-XFAIL exit 0.
+
+    Only incomplete/failure exits change; expected deviations stay success.
+    """
+    shard = tmp_path / "shard0"
+    _write_merge_shard(
+        shard,
+        [{"target": "test_a.py", "status": "passed", "returncode": 0}],
+        {"xfailed": 1, "total": 1},
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_expected",
+                "when": "call",
+                "outcome": "skipped",
+                "wasxfail": "provider limitation",
+            },
+        ],
+    )
+    out_dir = tmp_path / "merged"
+    res = runner.invoke(app, ["merge-shards", str(shard), "-o", str(out_dir)])
+    merged = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
+    assert merged["summary"]["incomplete"] is False
+    assert merged["summary"]["xfailed"] == 1
+    assert res.exit_code == 0, res.output

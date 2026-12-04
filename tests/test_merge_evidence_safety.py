@@ -359,7 +359,9 @@ def test_merge_shards_cli_warns_on_unknown_dir(tmp_path: Path) -> None:
     out = tmp_path / "out"
     res = runner.invoke(app, ["merge-shards", str(good), str(bad), "-o", str(out)])
 
-    assert res.exit_code == 0
+    # CI1 replaced the old incomplete-success expectation (this asserted
+    # exit 0 alongside incomplete=True): incomplete evidence now exits 1.
+    assert res.exit_code == 1
     assert (out / "results.json").exists()
     merged = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert merged["summary"]["incomplete"] is True
