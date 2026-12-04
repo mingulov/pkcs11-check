@@ -28,8 +28,8 @@ Refusals (exit 1 with a message, never silent): an existing ``--out``
 (there is no ``--force``; delete the file yourself if you mean it), a
 non-v ``--tag``, a v-prefixed input that is not a literal tag (a branch
 or revision expression is refused even when it resolves), a tag that
-cannot map to a roster filename (a ``/`` maps to no single stem, a
-``_`` collides with the loader's ``.``-folding), an
+cannot map to a roster filename (a separator, ``..``, controls, or an
+empty body — ``_`` and ``-`` are legal stem characters), an
 unresolvable ``--tag``, a tag tree without ``testcases/``, a collection
 with skips or bare files, an empty id set, a tag whose own guard test
 fails or is skipped (a skipped guard certifies nothing; pre-guard tags
@@ -40,8 +40,8 @@ and the written file is roundtrip-verified (reload + canonical bytes
 + inputs + id-set equality; the suite's roundtrip test additionally
 proves the guard passes on it). Before the write, the exact payload
 bytes are certified through the canonical roster loader
-(``_load_rosters`` itself, under the canonical filename in a temp
-dir) — a payload the guard would reject never reaches ``--out``.
+(``nodeids.load_rosters`` itself, under the canonical filename in a
+temp dir) — a payload the guard would reject never reaches ``--out``.
 
 After regenerating, review the diff against the previous roster (the
 TEST-LEVEL delta must be covered by ``node-id-renames.json`` records),
@@ -63,10 +63,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+# The roster rule (loader + filename canonicalizer) lives in src and is
+# imported from this tree's own package: regen never imports the tests
+# tree (a bare env has no dev-only test imports, and an unrelated tests/
+# package on PYTHONPATH must not shadow the loader).
+sys.path.insert(0, str(REPO_ROOT / "src"))
+from pkcs11_check.core import nodeids  # noqa: E402
 
 
 def _safe_for_stream(message: str, stream: object) -> str:
@@ -117,64 +123,49 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _canonical_roster_stem(tag: str) -> str:
-    """Roster filename stem for TAG (the guard loader's fold: "." -> "_")."""
-    return "_node_id_roster.v" + tag[1:].replace(".", "_")
-
-
 def _tag_filename_blocker(tag: str) -> str | None:
     """Why TAG cannot map to a committable roster filename, or None.
 
-    Derived from the guard loader's tag/filename-agreement rule (the
-    same fold as the canonicalizer): a stem that is not one plain path
-    segment (a "/" in the tag) can never equal a file's stem, and a
-    literal "_" collides with a folded "." (v1_2 would claim v1.2's
-    file). Either would publish a roster the loader rejects.
+    Derived from the canonical roster-stem rule ("." folds to "_"):
+    the tag body must be non-empty and carry no path separators
+    (either platform's), no "..", and no controls; the folded stem
+    must be one plain path segment. "_" and "-" are legal stem
+    characters — a "_" tag loads under its own stem, so it accepts.
     """
-    stem = _canonical_roster_stem(tag)
+    body = tag[1:]
+    if not body:
+        return f"tag {tag!r} cannot map to a roster filename (empty tag body)"
+    if ".." in body:
+        return f"tag {tag!r} cannot map to a roster filename ('..' escapes the roster dir)"
+    if "/" in body or "\\" in body:
+        return f"tag {tag!r} cannot map to a roster filename (a separator is not one path segment)"
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in body):
+        return f"tag {tag!r} cannot map to a roster filename (control characters)"
+    stem = nodeids.canonical_roster_stem(tag)
     if Path(stem).name != stem:
         return (
             f"tag {tag!r} cannot map to a roster filename (stem {stem!r} is not one path segment)"
         )
-    if "_" in tag[1:]:
-        return (
-            f"tag {tag!r} cannot map to a roster filename "
-            f"(a '_' collides with the loader's '.'-folding)"
-        )
     return None
-
-
-def _load_guard_module() -> Any:
-    """Import the guard test module for the canonical roster loader.
-
-    The roster published here must satisfy the SAME loader the guard
-    enforces (tag/filename agreement, byte-canonical form, inputs
-    shape) — validated through ``_load_rosters`` itself, not a re-read.
-    """
-    import importlib.util
-
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-    spec = importlib.util.spec_from_file_location(
-        "node_id_guard_canonical", REPO_ROOT / "tests" / "test_node_id_stability.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 _GUARD_NODE = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
 def _parse_pytest_summary(stdout: str) -> dict[str, int] | None:
     """Counts from pytest's trailing summary line, or None when absent.
 
+    ANSI escapes are stripped before matching (a FORCE_COLOR=1 parent
+    would otherwise colorize "1 passed" into an unparsable line).
     Parses only "<n> <kind>" parts before " in <duration>" ("1 passed",
     "2 errors"); anything else — including "no tests ran" — yields None
     (fail closed at the call site).
     """
-    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+    clean = _ANSI_ESCAPE_RE.sub("", stdout)
+    lines = [line.strip() for line in clean.splitlines() if line.strip()]
     if not lines:
         return None
     head, sep, _rest = lines[-1].partition(" in ")
@@ -223,6 +214,10 @@ def _run_worktree_guard(worktree: Path) -> tuple[bool, str, str]:
         return (False, "absent", "")
     env = dict(os.environ)
     env.pop("PYTEST_ADDOPTS", None)
+    # Pin color off: an ambient FORCE_COLOR=1 must not colorize the
+    # summary line the verdict parses (the parser also strips ANSI).
+    env["FORCE_COLOR"] = "0"
+    env["NO_COLOR"] = "1"
     proc = subprocess.run(
         [
             sys.executable,
@@ -252,13 +247,10 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     if not testcases.is_dir():
         return _refuse(f"tag {tag} ({commit}) has no src/pkcs11_check/testcases/")
 
-    sys.path.insert(0, str(REPO_ROOT / "src"))
-    from pkcs11_check.core import nodeids
-
     # The collection grandchild inherits this env: it must import the TAG's
-    # package, not the installed one (see module docstring). Prepend keeps
-    # the worktree first while preserving any ambient extra entries. Set
-    # AFTER our own import: os.environ cannot move already-loaded modules.
+    # package, not this tree's (see module docstring). Prepend keeps the
+    # worktree first while preserving any ambient extra entries. (This
+    # script's own nodeids import above already resolved to this tree.)
     worktree_src = str(worktree / "src")
     inherited = os.environ.get("PYTHONPATH")
     os.environ["PYTHONPATH"] = worktree_src + (os.pathsep + inherited if inherited else "")
@@ -311,16 +303,18 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     payload = (json.dumps(roster, indent=1) + "\n").encode("utf-8")
 
     # Canonical-loader certification: the exact bytes about to be
-    # published must load under their canonical name via _load_rosters.
+    # published must load under their canonical name via the SAME loader
+    # the guard enforces (tag/filename agreement, byte-canonical form,
+    # inputs shape) — nodeids.load_rosters itself, not a re-read.
     # (main() already refused unmappable tags; the single-segment guard
     # below keeps a direct caller from escaping the staging dir.)
-    stem = _canonical_roster_stem(tag) + ".json"
+    stem = nodeids.canonical_roster_stem(tag) + ".json"
     if Path(stem).name != stem:
         return _refuse(f"tag {tag!r} cannot map to a roster filename (stem {stem!r})")
     with tempfile.TemporaryDirectory(prefix="roster-verify-") as td:
         (Path(td) / stem).write_bytes(payload)
         try:
-            loaded = _load_guard_module()._load_rosters(str(Path(td) / "_node_id_roster.v*.json"))
+            loaded = nodeids.load_rosters(str(Path(td) / "_node_id_roster.v*.json"))
         except AssertionError as exc:
             return _refuse(f"canonical loader rejects the {tag} payload ({exc})")
     if loaded != {tag: set(ids)}:
