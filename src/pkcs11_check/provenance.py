@@ -1,23 +1,110 @@
 """Assemble a structured provenance record for a test run.
 
-Records what was tested (provider + crypto backend + downloaded data) and by which
-test client (the framework version), plus a compact preflight environment summary.
-All IO (running git, reading the build-baked file) is funnelled through injectable
-parameters so the assembler is unit-testable without a real environment. Every field
-is optional: an absent source yields an absent key, never a fabricated value.
+Records what was tested (provider + crypto backend + downloaded data + module
+file identity) and by which test client (the framework version + platform), plus
+a compact preflight environment summary. All IO (running git, reading the
+build-baked file) is funnelled through injectable parameters so the assembler is
+unit-testable without a real environment. Every field is optional: an absent
+source yields an absent key, never a fabricated value.
+
+L0 PR-A field contract (issue #138; operator-asserted build file; no provider
+calls here):
+
+- ``contract_version`` lives TOP-LEVEL on results.json (major-only string,
+  currently ``"1"``; absent = legacy). It governs ``run`` too, so it cannot
+  live inside ``provenance`` (which vanishes when empty).
+- ``provenance.platform`` describes the CLIENT: ``system``, ``machine``
+  (aliases normalized, the rest lowercased pass-through), ``os`` (ID +
+  version ID), ``python`` (implementation + version), ``libc`` (positive
+  detection only: glibc via confstr, musl via ldd, else omitted), and the
+  ABI scalars ``byteorder`` / ``pointer_bits`` / ``ck_ulong_bits``.
+- ``provenance.module.file`` is ``{basename, size_bytes, sha256}``. The module
+  directory is never recorded (paths leak customer names); the digest is
+  recorded only after a complete verified read (regular file, byte budget,
+  stat-before/after identity), otherwise the block is omitted.
+- ``provenance.test_data[]`` keeps the pin fields and adds ``fetched`` receipts
+  (``repo``/``commit``/``archive_sha256``/``fetched_at``) from the active
+  ``versions.json``. A pin that disagrees with its receipt is a stale cache.
+- The build file (``$PKCS11_CHECK_BUILD_PROVENANCE`` or
+  ``/etc/pkcs11-check/build-provenance.json``) carries operator-asserted
+  ``provider`` / ``crypto_backend`` / ``extra`` blocks. Values are
+  type-checked only, never truth-checked; URLs must be credential-free
+  (userinfo is rejected loudly and never recorded).
+
+C4 deployment-fact classification (written for 0.4.0; no reserved keys are
+emitted by this release): slot/token detail is module-reported,
+non-contractual, and strippable. Instance identity (serials, labels, slot
+descriptions, hostnames) is omitted; a consented operator label can ride in
+``extra``. Endpoints, credentials-adjacent material, and config contents are
+never recorded.
+
+Volatility rules (0.4.0 applies these too): clocks, durations, fetch times,
+and other volatile run facts are informational only and never merge-gated.
+``fetched_at`` is the one documented exception that lives inside
+``provenance``: merges compare fetch identity IGNORING ``fetched_at``, and a
+merged receipt claims ``fetched_at`` only on unanimous support.
+
+Missing-value rules: an absent source yields an absent key (never null, never
+a guess). A merged block claims an identity fact only on unanimous support;
+anything else is unknown (whole-block: the existing mixed marker;
+``fetched_at``: dropped from the merged receipt).
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
+import os
+import platform
+import stat
+import struct
 import subprocess
-from collections.abc import Callable, Mapping
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
+from pkcs11_check.testcases.data import read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
+
+WarningCallback = Callable[[str], None]
+
+#: Major-only results contract stamped top-level on every results.json.
+RESULTS_CONTRACT_VERSION = "1"
+
+#: Normalized contract of payloads that predate the stamp (key absent).
+LEGACY_CONTRACT_VERSION = "legacy"
+
+#: Env var pointing at the operator-asserted build-provenance file.
+BUILD_PROVENANCE_ENV_VAR = "PKCS11_CHECK_BUILD_PROVENANCE"
+
+#: Default build-provenance path (baked into provider images).
+DEFAULT_BUILD_PROVENANCE_PATH = "/etc/pkcs11-check/build-provenance.json"
+
+#: Largest module file this collector will hash (providers are a few MB).
+MODULE_DIGEST_BUDGET_BYTES = 256 * 1024 * 1024
+
+#: os-release source for the coarse ``os`` fact (Linux only; else omitted).
+_OS_RELEASE_PATH = Path("/etc/os-release")
+
+#: machine aliases folded to one spelling; anything else lowercases through.
+_MACHINE_ALIASES = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}
+
+_RUN_MODES = frozenset({"fresh", "resume"})
+
+_FETCHED_KEYS = ("repo", "commit", "archive_sha256", "fetched_at")
+
+_PROVIDER_STR_FIELDS = frozenset(
+    {"name", "install", "repo", "ref", "commit", "version", "manifest_key"}
+)
+
+_CRYPTO_STR_FIELDS = frozenset({"name", "version", "source", "commit"})
 
 
 def _run_git(args: list[str], cwd: Path) -> str | None:
@@ -78,21 +165,407 @@ def build_provenance_record(*, env: Mapping[str, str], repo_root: Path | None) -
     return {"framework": framework_version(env=env, repo_root=repo_root)}
 
 
-def read_build_provenance(path: Path) -> dict[str, Any]:
-    """Load the build-baked provenance JSON (provider + crypto), or {} if absent/bad."""
+def _emit_warning(on_warning: WarningCallback | None, message: str) -> None:
+    if on_warning is not None:
+        on_warning(message)
+
+
+def normalize_machine(value: str) -> str:
+    """Fold machine aliases to one spelling; anything else lowercases through."""
+    lowered = value.strip().lower()
+    return _MACHINE_ALIASES.get(lowered, lowered)
+
+
+def parse_os_release(text: str) -> dict[str, str]:
+    """Parse os-release content into lowercase-keyed fields (quotes stripped)."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        value = raw.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if value:
+            out[key.strip().lower()] = value
+    return out
+
+
+def _read_os_release(path: Path) -> Mapping[str, str]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        return parse_os_release(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
 
 
-def test_data_provenance(manifest: Mapping[str, Any], data_dir: Path) -> list[dict[str, Any]]:
+def _gnu_libc_version() -> str | None:
+    """glibc version via confstr (runtime truth), else None."""
+    confstr = getattr(os, "confstr", None)
+    if confstr is None:
+        return None
+    try:
+        raw = confstr("CS_GNU_LIBC_VERSION")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, str):
+        return None
+    parts = raw.split()
+    if len(parts) == 2 and parts[0] == "glibc" and parts[1]:
+        return parts[1]
+    return None
+
+
+def _run_ldd_version() -> str | None:
+    """First chunk of ``ldd --version`` output, else None."""
+    try:
+        result = subprocess.run(
+            ["ldd", "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return (result.stdout or result.stderr or "").strip() or None
+
+
+def _parse_musl_version(ldd_text: str) -> str | None:
+    for line in ldd_text.splitlines():
+        words = line.strip().split()
+        if len(words) == 2 and words[0].lower() == "version" and words[1]:
+            return words[1]
+    return None
+
+
+def detect_libc() -> dict[str, str] | None:
+    """Positive libc detection: glibc via confstr, musl via ldd, else None.
+
+    ``platform.libc_ver()`` is deliberately unused: it reports link-time, not
+    runtime, and ``('','')`` on musl.
+    """
+    gnu = _gnu_libc_version()
+    if gnu:
+        return {"name": "glibc", "version": gnu, "source": "confstr"}
+    ldd = _run_ldd_version()
+    if ldd and "musl" in ldd.lower():
+        libc: dict[str, str] = {"name": "musl", "source": "ldd"}
+        version = _parse_musl_version(ldd)
+        if version:
+            libc = {"name": "musl", "version": version, "source": "ldd"}
+        return libc
+    return None
+
+
+def _ck_ulong_bits() -> int | None:
+    """Width of CK_ULONG on this client (LLP64: 32), else None."""
+    try:
+        import ctypes
+
+        from pkcs11_check.raw.types_std import CK_ULONG
+
+        return ctypes.sizeof(CK_ULONG)
+    except (ImportError, OSError, TypeError, AttributeError):
+        return None
+
+
+def collect_platform() -> dict[str, Any]:
+    """Collect client platform facts; omit whatever cannot be detected."""
+    out: dict[str, Any] = {}
+    system = platform.system()
+    if system:
+        out["system"] = system
+    machine = normalize_machine(platform.machine())
+    if machine:
+        out["machine"] = machine
+    os_release = _read_os_release(_OS_RELEASE_PATH)
+    os_id = os_release.get("id", "")
+    if os_id:
+        os_block: dict[str, str] = {"id": os_id}
+        version_id = os_release.get("version_id", "")
+        if version_id:
+            os_block["version_id"] = version_id
+        out["os"] = os_block
+    implementation = platform.python_implementation()
+    version = platform.python_version()
+    if implementation or version:
+        python_block: dict[str, str] = {}
+        if implementation:
+            python_block["implementation"] = implementation
+        if version:
+            python_block["version"] = version
+        out["python"] = python_block
+    libc = detect_libc()
+    if libc:
+        out["libc"] = libc
+    out["byteorder"] = sys.byteorder
+    out["pointer_bits"] = struct.calcsize("P") * 8
+    ck_ulong_bits = _ck_ulong_bits()
+    if ck_ulong_bits is not None:
+        out["ck_ulong_bits"] = ck_ulong_bits
+    return out
+
+
+def _stat_identity(path: Path) -> tuple[str, int, int, int] | None:
+    """(resolved path, size, mtime_ns, inode) for a path, else None."""
+    try:
+        resolved = path.resolve()
+        st = resolved.stat()
+    except (OSError, RuntimeError):
+        return None
+    return (str(resolved), st.st_size, st.st_mtime_ns, st.st_ino)
+
+
+def module_file_identity(module_path: str | Path | None) -> dict[str, Any] | None:
+    """Identify the module file as ``{basename, size_bytes, sha256}``, else None.
+
+    No provider calls: pure file metadata. The digest is recorded only after a
+    complete verified read (the file must be regular, within budget, and
+    stat-identical before and after the read); any failure omits the block.
+    The directory is never recorded. A bounded child is deliberately NOT used:
+    the resume fingerprint already hashes this same file in-process, so a
+    child would add no protection the run does not already risk.
+    """
+    if not module_path:
+        return None
+    try:
+        resolved = Path(module_path).resolve()
+        st = resolved.stat()
+    except (OSError, RuntimeError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size > MODULE_DIGEST_BUDGET_BYTES:
+        return None
+    before = _stat_identity(resolved)
+    if before is None:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with resolved.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    if _stat_identity(resolved) != before:
+        return None
+    return {"basename": resolved.name, "size_bytes": before[1], "sha256": digest.hexdigest()}
+
+
+def resolve_build_file(env: Mapping[str, str]) -> tuple[Path, bool]:
+    """Resolve the build-provenance path: (path, explicit).
+
+    ``explicit`` is True only when the operator pointed at a path via
+    ``$PKCS11_CHECK_BUILD_PROVENANCE``; an absent default path is the normal
+    direct-run case and stays silent, while an absent explicit path warns.
+    """
+    raw = env.get(BUILD_PROVENANCE_ENV_VAR)
+    if raw:
+        return Path(raw), True
+    return Path(DEFAULT_BUILD_PROVENANCE_PATH), False
+
+
+def _has_userinfo(value: str) -> bool:
+    """True when a string parses as a URL carrying userinfo (login material)."""
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return bool(parsed.netloc) and (parsed.username is not None or parsed.password is not None)
+
+
+def _redact_url(value: str) -> str:
+    """Credential-free rendering of a URL for warnings (never echoes userinfo)."""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname or "?"
+        try:
+            port = f":{parsed.port}" if parsed.port else ""
+        except ValueError:
+            port = ""
+        scheme = f"{parsed.scheme}://" if parsed.scheme else ""
+        return f"{scheme}{host}{port}/..."
+    except ValueError:
+        return "<redacted>"
+
+
+def _scrub_userinfo_urls(
+    node: Any, *, path: str, where: str, on_warning: WarningCallback | None
+) -> None:
+    """Drop userinfo-bearing URL strings in place (dicts and lists, recursive)."""
+    if isinstance(node, dict):
+        for key in list(node):
+            value = node[key]
+            child = f"{path}.{key}"
+            if isinstance(value, str) and _has_userinfo(value):
+                _emit_warning(
+                    on_warning,
+                    f"build-provenance{where}: credential-bearing URL at {child} "
+                    f"dropped (redacted: {_redact_url(value)}); "
+                    "URLs must be credential-free",
+                )
+                del node[key]
+            else:
+                _scrub_userinfo_urls(value, path=child, where=where, on_warning=on_warning)
+    elif isinstance(node, list):
+        for index in reversed(range(len(node))):
+            value = node[index]
+            child = f"{path}[{index}]"
+            if isinstance(value, str) and _has_userinfo(value):
+                _emit_warning(
+                    on_warning,
+                    f"build-provenance{where}: credential-bearing URL at {child} "
+                    f"dropped (redacted: {_redact_url(value)}); "
+                    "URLs must be credential-free",
+                )
+                del node[index]
+            else:
+                _scrub_userinfo_urls(value, path=child, where=where, on_warning=on_warning)
+
+
+def validate_build_provenance(
+    data: Any, *, path: Path | None = None, on_warning: WarningCallback | None = None
+) -> dict[str, Any]:
+    """Type-check an operator-asserted build file; never truth-check it.
+
+    Known fields keep their values when well-typed and are dropped with a loud
+    warning otherwise; unknown fields pass through verbatim (forward-compat).
+    Userinfo-bearing URLs are dropped loudly anywhere in the three blocks:
+    credentials-adjacent material is never recorded.
+    """
+    where = f" {path}" if path is not None else ""
+    if not isinstance(data, dict):
+        _emit_warning(
+            on_warning,
+            f"ignoring build-provenance{where}: top-level JSON is not an object",
+        )
+        return {}
+    out: dict[str, Any] = {}
+    for block in ("provider", "crypto_backend"):
+        raw = data.get(block)
+        if raw is None:
+            continue
+        if not isinstance(raw, dict):
+            _emit_warning(
+                on_warning,
+                f"ignoring build-provenance{where}: {block!r} is not an object; dropping the block",
+            )
+            continue
+        str_fields = _PROVIDER_STR_FIELDS if block == "provider" else _CRYPTO_STR_FIELDS
+        cleaned: dict[str, Any] = {}
+        for key, value in raw.items():
+            if key in str_fields:
+                if not isinstance(value, str):
+                    _emit_warning(
+                        on_warning,
+                        f"ignoring build-provenance{where}: {block}.{key} "
+                        f"is not a string; dropping the field",
+                    )
+                    continue
+                cleaned[key] = value
+            elif block == "provider" and key == "matches_manifest_pin":
+                if not isinstance(value, bool):
+                    _emit_warning(
+                        on_warning,
+                        f"ignoring build-provenance{where}: {block}.{key} "
+                        "is not a boolean; dropping the field",
+                    )
+                    continue
+                cleaned[key] = value
+            else:
+                cleaned[key] = value
+        out[block] = cleaned
+    extra = data.get("extra")
+    if extra is not None:
+        if not isinstance(extra, dict):
+            _emit_warning(
+                on_warning,
+                f"ignoring build-provenance{where}: 'extra' is not an object; dropping the block",
+            )
+        else:
+            out["extra"] = extra
+    for block in ("provider", "crypto_backend", "extra"):
+        if block in out:
+            _scrub_userinfo_urls(out[block], path=block, where=where, on_warning=on_warning)
+    return out
+
+
+def read_build_provenance(
+    path: Path, *, explicit: bool = False, on_warning: WarningCallback | None = None
+) -> dict[str, Any]:
+    """Load and validate the build-baked provenance JSON, or {} when unusable.
+
+    A missing file at the DEFAULT path is the normal direct-run case (silent);
+    anything else unusable (absent explicit path, unreadable bytes, invalid
+    JSON, non-object) warns loudly instead of today's silent ``{}``.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if explicit:
+            _emit_warning(
+                on_warning,
+                f"operator build-provenance file not found: {path}; "
+                "report will show build info absent",
+            )
+        return {}
+    except (OSError, ValueError) as exc:
+        _emit_warning(
+            on_warning,
+            f"ignoring build-provenance file {path} "
+            f"({exc.__class__.__name__}); report will show build info absent",
+        )
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        _emit_warning(
+            on_warning,
+            f"ignoring build-provenance file {path} (invalid JSON); "
+            "report will show build info absent",
+        )
+        return {}
+    if not isinstance(data, dict):
+        _emit_warning(
+            on_warning,
+            f"ignoring build-provenance file {path} (top-level JSON is not an "
+            "object); report will show build info absent",
+        )
+        return {}
+    return validate_build_provenance(data, path=path, on_warning=on_warning)
+
+
+def _fetched_receipt(entry: Any) -> dict[str, str] | None:
+    """A versions.json entry as a receipt, or None unless all four keys qualify."""
+    if not isinstance(entry, Mapping):
+        return None
+    values: dict[str, str] = {}
+    for key in _FETCHED_KEYS:
+        value = entry.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None
+        values[key] = value
+    return values
+
+
+def test_data_provenance(
+    manifest: Mapping[str, Any],
+    data_dir: Path,
+    *,
+    fetched_versions: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """One record per data package in the manifest: repo/commit/hash + presence in data_dir.
 
     Non-package top-level scalars (observed_at, policy strings) are skipped: a data entry
     is a table carrying ``commit`` or ``archive_sha256``. ``present`` is a heuristic - the
-    data dir contains a subtree named after the package.
+    data dir contains a subtree named after the package. When ``fetched_versions`` (the
+    active versions.json) carries a complete receipt for a package, it rides as
+    ``fetched`` so a pin that disagrees with its receipt reads as a stale cache.
     """
     out: list[dict[str, Any]] = []
     for name, entry in manifest.items():
@@ -100,16 +573,154 @@ def test_data_provenance(manifest: Mapping[str, Any], data_dir: Path) -> list[di
             continue
         if "archive_sha256" not in entry and "commit" not in entry:
             continue
-        out.append(
-            {
-                "name": name,
-                "repo": entry.get("repo"),
-                "commit": entry.get("commit"),
-                "archive_sha256": entry.get("archive_sha256"),
-                "present": (data_dir / name).exists(),
-            }
-        )
+        record: dict[str, Any] = {
+            "name": name,
+            "repo": entry.get("repo"),
+            "commit": entry.get("commit"),
+            "archive_sha256": entry.get("archive_sha256"),
+            "present": (data_dir / name).exists(),
+        }
+        if fetched_versions is not None:
+            receipt = _fetched_receipt(fetched_versions.get(name))
+            if receipt is not None:
+                record["fetched"] = receipt
+        out.append(record)
     return out
+
+
+def utc_now_z() -> str:
+    """Current UTC time as RFC 3339 ``Z``, whole seconds."""
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class RunClock:
+    """Carry block for one invocation's run timing (finalized by finalize_run_block)."""
+
+    started_at: str
+    mono_start: float
+    mode: str
+    isolation: str
+    selection: dict[str, Any]
+    prior_started_at: str | None = None
+    prior_segments: tuple[dict[str, Any], ...] = ()
+
+
+def finalize_run_block(clock: RunClock, *, finished_at: str, mono_end: float) -> dict[str, Any]:
+    """Build the top-level ``run`` block: volatile facts, never merge-gated.
+
+    ``started_at`` is the FIRST invocation's start on a resume chain;
+    ``wall_seconds`` sums every segment's monotonic wall; ``segments`` appears
+    only once a resume has happened (more than one invocation). ``mode``
+    covers this invocation only.
+    """
+    if clock.mode not in _RUN_MODES:
+        raise ValueError(f"unknown run mode {clock.mode!r}: expected 'fresh' or 'resume'")
+    if not isinstance(clock.started_at, str) or not clock.started_at:
+        raise ValueError("run started_at must be a non-empty timestamp string")
+    if not isinstance(finished_at, str) or not finished_at:
+        raise ValueError("run finished_at must be a non-empty timestamp string")
+    if mono_end < clock.mono_start:
+        raise ValueError("run mono_end precedes mono_start")
+    this_wall = round(mono_end - clock.mono_start, 3)
+    segments = [dict(segment) for segment in clock.prior_segments] + [
+        {"started_at": clock.started_at, "finished_at": finished_at, "wall_seconds": this_wall}
+    ]
+    wall_total = round(sum(float(segment["wall_seconds"]) for segment in segments), 3)
+    out: dict[str, Any] = {
+        "started_at": clock.prior_started_at or clock.started_at,
+        "finished_at": finished_at,
+        "wall_seconds": wall_total,
+        "mode": clock.mode,
+    }
+    if clock.isolation:
+        out["isolation"] = clock.isolation
+    if clock.selection:
+        out["selection"] = dict(clock.selection)
+    if len(segments) > 1:
+        out["segments"] = segments
+    return out
+
+
+def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None:
+    """Agree on one contract across payloads: version, or None when all-legacy.
+
+    Missing (or empty) stamps count as legacy; a non-string stamp fails loud;
+    disagreement refuses the merge. Merger-made payloads (evidence-less
+    synthetic shards and JSONL reconstructions, marked ``synthetic``) carry a
+    merger-made stamp rather than a shard claim, so they do not vote: a lost
+    shard warns instead of refusing its siblings' merge.
+    """
+    versions: set[str] = set()
+    for payload in payloads:
+        if payload.get("synthetic") is True:
+            continue
+        raw = payload.get("contract_version")
+        if raw is None or raw == "":
+            versions.add(LEGACY_CONTRACT_VERSION)
+        elif not isinstance(raw, str):
+            raise ValueError(f"shard contract_version is not a string: {raw!r}; refusing to merge")
+        else:
+            versions.add(raw)
+    if len(versions) > 1:
+        raise ValueError(
+            "shard contract_version differs across merged payloads: "
+            f"{sorted(versions)}; refusing to merge mismatched result contracts"
+        )
+    if not versions:
+        return None
+    agreed = next(iter(versions))
+    return None if agreed == LEGACY_CONTRACT_VERSION else agreed
+
+
+def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
+    """Provenance with ``fetched_at`` stripped: the merge-equality shape."""
+    normalized = copy.deepcopy(dict(prov))
+    test_data = normalized.get("test_data")
+    if isinstance(test_data, list):
+        for entry in test_data:
+            if isinstance(entry, dict):
+                fetched = entry.get("fetched")
+                if isinstance(fetched, dict):
+                    fetched.pop("fetched_at", None)
+    return normalized
+
+
+def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
+    """Drop merged ``fetched_at`` claims without unanimous support (in place).
+
+    Call only after the compare-key equality passed, so every side's
+    test_data list has the same length and order; anything else fails loud.
+    """
+    test_data = merged.get("test_data")
+    if not isinstance(test_data, list):
+        return
+    for index, entry in enumerate(test_data):
+        if not isinstance(entry, dict):
+            continue
+        fetched = entry.get("fetched")
+        if not isinstance(fetched, dict):
+            continue
+        stamps: set[str] = set()
+        for prov in known:
+            side = prov.get("test_data")
+            item: Any = side[index] if isinstance(side, list) and index < len(side) else None
+            stamp = None
+            if isinstance(item, dict) and isinstance(item.get("fetched"), dict):
+                stamp = item["fetched"].get("fetched_at")
+            stamps.add(repr(stamp))
+        if len(stamps) != 1 or "None" in stamps:
+            fetched.pop("fetched_at", None)
+
+
+def collect_shard_runs(payloads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Per-shard dict-valued ``run`` blocks, verbatim, in merge order."""
+    runs: list[dict[str, Any]] = []
+    for payload in payloads:
+        run = payload.get("run")
+        if isinstance(run, dict):
+            runs.append(run)
+    return runs
 
 
 def assemble(
@@ -121,17 +732,35 @@ def assemble(
     data_manifest: Mapping[str, Any],
     data_dir: Path,
     environment: dict[str, Any] | None,
+    module_path: str | Path | None = None,
+    build_file_explicit: bool = False,
+    on_warning: WarningCallback | None = None,
+    fetched_versions: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the full provenance dict from all sources; omit any absent source."""
     prov: dict[str, Any] = {
         "framework": framework_version(env=env, repo_root=repo_root, run_git=run_git)
     }
-    build = read_build_provenance(build_file)
+    try:
+        platform_block = collect_platform()
+    except Exception as exc:  # noqa: BLE001  # one bad block must not nuke the rest
+        _emit_warning(
+            on_warning,
+            f"platform provenance unavailable ({exc.__class__.__name__}); omitting",
+        )
+        platform_block = {}
+    if platform_block:
+        prov["platform"] = platform_block
+    module_identity = module_file_identity(module_path) if module_path else None
+    if module_identity is not None:
+        prov["module"] = {"file": module_identity}
+    build = read_build_provenance(build_file, explicit=build_file_explicit, on_warning=on_warning)
     if isinstance(build.get("provider"), dict):
         prov["provider"] = build["provider"]
     if isinstance(build.get("crypto_backend"), dict):
         prov["crypto_backend"] = build["crypto_backend"]
-    test_data = test_data_provenance(data_manifest, data_dir)
+    live_fetched = read_fetched_versions(data_dir) if fetched_versions is None else fetched_versions
+    test_data = test_data_provenance(data_manifest, data_dir, fetched_versions=live_fetched)
     if test_data:
         prov["test_data"] = test_data
     if environment:

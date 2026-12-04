@@ -23,7 +23,12 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
-from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
+from pkcs11_check.testcases.data import (
+    SOURCES_TOML,
+    VERSIONS_FILE,
+    read_fetched_versions,
+    resolve_data_dir,
+)
 
 console = Console()
 
@@ -35,9 +40,9 @@ _DISABLED_BASELINE_URL = (
 # fail loud instead of hanging fetch-data/fetch-disabled forever.
 _DOWNLOAD_TIMEOUT_S = 60
 
-# Record of what is actually fetched (sources.toml pins what to fetch; this
-# records what landed, so any data dir answers "which versions am I?").
-VERSIONS_FILE = "versions.json"
+# The fetch receipt reader lives in testcases.data (shared with provenance);
+# this alias keeps the private name importable for existing callers.
+_read_fetched_versions = read_fetched_versions
 
 
 def _validate_https_url(url: str) -> None:
@@ -172,17 +177,6 @@ def _locate_upstream_license_paths(dest: Path, license_files: list[str]) -> list
                 found.append(candidate)
                 break
     return found
-
-
-def _read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:
-    """Previously recorded fetch versions, or {} when absent/corrupt."""
-    try:
-        raw = json.loads((data_dir / VERSIONS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {k: v for k, v in raw.items() if isinstance(v, dict)}
 
 
 def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path) -> None:

@@ -309,6 +309,7 @@ from pkcs11_check.core.run_metrics import (
     compute_child_subprocess_counts,
     run_is_incomplete,
 )
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 
 def write_isolated_json_report(
@@ -322,6 +323,7 @@ def write_isolated_json_report(
     owner_aliases: _ReportOwnerAliases | None = None,
     selection: CaseSelection | None = None,
     disabled_baseline: Mapping[str, Any] | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     payload = _build_isolated_json_payload(
@@ -333,6 +335,7 @@ def write_isolated_json_report(
         owner_aliases=owner_aliases,
         selection=selection,
         disabled_baseline=disabled_baseline,
+        run=run,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -349,6 +352,7 @@ def _build_isolated_json_payload(
     owner_aliases: _ReportOwnerAliases | None = None,
     selection: CaseSelection | None = None,
     disabled_baseline: Mapping[str, Any] | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     details = per_unit_details or {}
 
@@ -555,6 +559,7 @@ def _build_isolated_json_payload(
     payload: dict[str, Any] = {
         "tool": "pkcs11-check",
         "kind": "test-run",
+        "contract_version": RESULTS_CONTRACT_VERSION,
         "summary": summary,
         "units": units_out,
     }
@@ -568,6 +573,8 @@ def _build_isolated_json_payload(
         payload["call_counters"] = call_counters
     if provenance:
         payload["provenance"] = provenance
+    if run:
+        payload["run"] = run
     if state.attempt_history:
         payload["attempt_history"] = state.attempt_history
     if recovery_events:

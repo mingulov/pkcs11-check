@@ -31,6 +31,7 @@ carried their own trace.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import shutil
@@ -40,6 +41,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
@@ -501,15 +503,23 @@ def _merged_shard_provenance(
     the merge mixed instead of inheriting the first-known stamp. The mixed
     marker keeps the shared known value subordinate for diagnosis -- readers
     must treat status:mixed as unattributed, never as identity.
+
+    Fetch receipts compare by identity IGNORING ``fetched_at`` (volatile
+    clock): shards fetched at different times still merge, and the merged
+    receipt claims ``fetched_at`` only on unanimous support.
     """
     known = [p["provenance"] for p in payloads if isinstance(p.get("provenance"), dict)]
     unknown = len(payloads) - len(known)
-    if known and any(provenance != known[0] for provenance in known[1:]):
-        raise ValueError("shard provenance differs; refusing to merge mismatched test inputs")
+    if known:
+        first_key = provenance_mod.provenance_compare_key(known[0])
+        if any(provenance_mod.provenance_compare_key(p) != first_key for p in known[1:]):
+            raise ValueError("shard provenance differs; refusing to merge mismatched test inputs")
     if not known:
         return None, False
     if unknown == 0:
-        return known[0], False
+        merged = copy.deepcopy(known[0])
+        provenance_mod.drop_non_unanimous_fetched_at(merged, known)
+        return merged, False
     return (
         {
             "status": "mixed",
@@ -801,7 +811,14 @@ def merge_results_payloads(
 
     ``call_counters`` (merged from the per-shard JSONL extracts by the caller)
     is attached when provided.
+
+    Contract gate first: shards must agree on one ``contract_version``
+    (missing counts as legacy); the merged payload stamps the agreed version
+    and stays unstamped for all-legacy merges. Per-shard ``run`` blocks are
+    never aggregated: each dict-valued one is retained verbatim under
+    ``shards.runs`` instead.
     """
+    agreed_contract = provenance_mod.check_contract_versions(payloads)
     _validate_selection_payloads(payloads, testcases_root=testcases_root, shard_dirs=shard_dirs)
     merged_provenance, provenance_mixed = _merged_shard_provenance(payloads)
 
@@ -826,16 +843,24 @@ def merge_results_payloads(
     merged: dict[str, Any] = {
         "tool": "pkcs11-check",
         "kind": "test-run",
-        "summary": summary,
-        "units": units,
     }
+    if agreed_contract is not None:
+        merged["contract_version"] = agreed_contract
+    merged["summary"] = summary
+    merged["units"] = units
     if merged_provenance:
         merged["provenance"] = merged_provenance
     if coverage:
         merged["coverage"] = coverage
     if call_counters:
         merged["call_counters"] = call_counters
-    if shard_meta is not None:
+    shard_runs = provenance_mod.collect_shard_runs(payloads)
+    if shard_runs:
+        if shard_meta is not None:
+            merged["shards"] = {**shard_meta, "runs": shard_runs}
+        else:
+            merged["shards"] = {"runs": shard_runs}
+    elif shard_meta is not None:
         merged["shards"] = shard_meta
     return merged
 
@@ -1005,6 +1030,9 @@ def _load_shard_payload(
     if report_path.exists():
         with tempfile.TemporaryDirectory() as tmp:
             payload = postprocess_jsonl_to_unified(report_path, Path(tmp) / "results.json")
+        # Merge-internal: a reconstruction makes no contract claim of its own
+        # (its stamp is merger-made), so it does not vote in the contract gate.
+        payload["synthetic"] = True
         payload["summary"]["incomplete"] = True
         total = int(payload.get("summary", {}).get("total", 0) or 0)
         if not results_path.exists() and total > 0:
@@ -1036,6 +1064,10 @@ def _load_shard_payload(
         synthetic: dict[str, Any] = {
             "tool": "pkcs11-check",
             "kind": "test-run",
+            "contract_version": provenance_mod.RESULTS_CONTRACT_VERSION,
+            # Merge-internal: this evidence-less shard makes no contract claim
+            # and does not vote in the contract gate (it warns instead).
+            "synthetic": True,
             "summary": {"incomplete": True, "total": 0},
             "units": [],
         }
@@ -1097,6 +1129,8 @@ def merge_shard_dirs(
         files_per_shard.append(len(payload.get("units", []) or []))
 
     # Cross-shard validation BEFORE any output writes or concatenation:
+    # (contract gate first: same helper and verdict as merge_results_payloads.)
+    provenance_mod.check_contract_versions(payloads)
     _validate_selection_payloads(payloads, testcases_root=testcases_root, shard_dirs=payload_dirs)
 
     # Same gate as merge_results_payloads (shared helper, same verdict), run

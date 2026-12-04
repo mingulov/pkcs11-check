@@ -25,6 +25,22 @@ KAT_DIR = DATA_DIR
 # Path to the bundled sources.toml manifest
 SOURCES_TOML = DATA_DIR / "sources.toml"
 
+# Record of what is actually fetched (sources.toml pins what to fetch; this
+# records what landed, so any data dir answers "which versions am I?").
+VERSIONS_FILE = "versions.json"
+
+
+def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:
+    """Previously recorded fetch versions, or {} when absent/corrupt."""
+    try:
+        raw = json.loads((data_dir / VERSIONS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+
+
 _XDG_DATA_DIR = Path.home() / ".local" / "share" / "pkcs11-check" / "data"
 
 

@@ -133,7 +133,12 @@ def test_assemble_merges_all_sources(tmp_path: Path) -> None:
     assert got["extra"] == {"note": "custom"}
 
 
-def test_assemble_omits_absent_sources(tmp_path: Path) -> None:
+def test_assemble_omits_absent_sources(  # type: ignore[no-untyped-def]
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Platform collection is pinned empty so this stays a deterministic
+    # omission pin (live collectors would add a platform block here).
+    monkeypatch.setattr(P, "collect_platform", lambda: {})
     got = P.assemble(
         env={"PKCS11_CHECK_FRAMEWORK_VERSION": "v1"},
         repo_root=None,

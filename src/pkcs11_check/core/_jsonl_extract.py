@@ -195,6 +195,7 @@ from pkcs11_check.core.run_metrics import (
     compute_child_subprocess_counts,
     run_is_incomplete,
 )
+from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 
 def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
@@ -1749,13 +1750,17 @@ _LIFECYCLE_UNIT = "<lifecycle>"
 
 
 def postprocess_jsonl_to_unified(
-    jsonl_path: Path, output_path: Path, provenance: dict[str, Any] | None = None
+    jsonl_path: Path,
+    output_path: Path,
+    provenance: dict[str, Any] | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Convert a pytest-reportlog JSONL file to pkcs11-check unified format.
 
     Groups tests by file and writes the unified JSON report.
     Used for ``--isolation none`` to produce consistent output.
     If ``provenance`` is provided, it is included in the output payload.
+    If ``run`` is provided, it is included as the top-level run block.
     """
     file_counts: dict[str, dict[str, int]] = {}
     completion = _SessionCompletionTracker()
@@ -1876,6 +1881,7 @@ def postprocess_jsonl_to_unified(
     payload: dict[str, Any] = {
         "tool": "pkcs11-check",
         "kind": "test-run",
+        "contract_version": RESULTS_CONTRACT_VERSION,
         "summary": summary,
         "units": units,
     }
@@ -1887,6 +1893,8 @@ def postprocess_jsonl_to_unified(
         payload["call_counters"] = call_counters
     if provenance:
         payload["provenance"] = provenance
+    if run:
+        payload["run"] = run
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

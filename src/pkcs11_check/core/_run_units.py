@@ -92,6 +92,13 @@ class FileRunState:
     # fingerprint gate would refuse downstream. None for legacy states, which
     # stay unverifiable and merge as before.
     module_snapshot: dict[str, Any] | None = None
+    # Run timing chain (issue #138 provenance): first invocation's start (UTC RFC 3339 Z)
+    # plus one segment per completed invocation
+    # ({started_at, finished_at, wall_seconds}). A resume keeps the first
+    # start and appends its segment; legacy states (both absent) restart the
+    # chain at the current invocation.
+    run_started_at: str | None = None
+    run_segments: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass

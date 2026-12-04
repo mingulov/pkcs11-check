@@ -388,6 +388,24 @@ def load_run_state(path: Path) -> FileRunState | None:
     )
     raw_counters_dir = raw.get("counters_dir")
     raw_module_snapshot = raw.get("module_snapshot")
+    raw_run_started = raw.get("run_started_at")
+    raw_run_segments = raw.get("run_segments", [])
+    run_segments: list[dict[str, Any]] = []
+    if isinstance(raw_run_segments, list):
+        for segment in raw_run_segments:
+            if not isinstance(segment, Mapping):
+                continue
+            wall = segment.get("wall_seconds")
+            if (
+                isinstance(segment.get("started_at"), str)
+                and segment["started_at"]
+                and isinstance(segment.get("finished_at"), str)
+                and segment["finished_at"]
+                and isinstance(wall, (int, float))
+                and not isinstance(wall, bool)
+                and wall >= 0
+            ):
+                run_segments.append(dict(segment))
     state = FileRunState(
         units=list(raw.get("units", [])),
         fingerprint=str(raw.get("fingerprint", "")),
@@ -405,6 +423,10 @@ def load_run_state(path: Path) -> FileRunState | None:
         module_snapshot=dict(raw_module_snapshot)
         if isinstance(raw_module_snapshot, Mapping)
         else None,
+        run_started_at=raw_run_started
+        if isinstance(raw_run_started, str) and raw_run_started
+        else None,
+        run_segments=run_segments,
     )
     _reconcile_recovery_attempts(path, state, _load_recovery_attempt_sidecar(path))
     return state
@@ -440,6 +462,10 @@ def save_run_state(path: Path, state: FileRunState) -> None:
         payload["counters_dir"] = state.counters_dir
     if state.module_snapshot is not None:
         payload["module_snapshot"] = state.module_snapshot
+    if state.run_started_at is not None:
+        payload["run_started_at"] = state.run_started_at
+    if state.run_segments:
+        payload["run_segments"] = state.run_segments
     if os.environ.get("PKCS11_CHECK_STATE_INLINE_RECORDS") == "1":
         # Opt-in legacy/debug behavior: embed the per-unit report records inline.
         # This is the O(n^2) re-serialization the default path deliberately

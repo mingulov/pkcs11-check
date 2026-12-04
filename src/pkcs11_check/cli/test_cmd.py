@@ -7,9 +7,10 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 import tomllib
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
@@ -96,6 +97,7 @@ from pkcs11_check.core.file_runner import (
     load_run_state,
     postprocess_jsonl_to_unified,
     run_isolated_pytest_units,
+    save_run_state,
     validate_subprocess_per_test_expansion,
     write_isolated_json_report,
     write_isolated_junit_report,
@@ -202,8 +204,21 @@ def _print_run_totals(state_file: Path) -> None:
         return
 
 
-def _build_run_provenance(manifest: Any, data_dir: Path) -> dict[str, Any]:
+def _build_run_provenance(
+    manifest: Any,
+    data_dir: Path,
+    *,
+    build_file: Path | None = None,
+    build_file_explicit: bool = False,
+    on_warning: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     """Assemble the provenance block for this run (best-effort; never raises)."""
+    if on_warning is None:
+
+        def _console_warn(message: str) -> None:
+            console.print(f"[yellow]Warning:[/yellow] {message}")
+
+        on_warning = _console_warn
     try:
         environment: dict[str, Any] | None = None
         if getattr(manifest, "interface_version", None) is not None:
@@ -217,18 +232,20 @@ def _build_run_provenance(manifest: Any, data_dir: Path) -> dict[str, Any]:
                 data_manifest: dict[str, Any] = tomllib.load(fh)
         except (OSError, tomllib.TOMLDecodeError):
             data_manifest = {}
-        build_file = Path(
-            os.environ.get(
-                "PKCS11_CHECK_BUILD_PROVENANCE", "/etc/pkcs11-check/build-provenance.json"
-            )
-        )
+        resolved_build_file = build_file
+        resolved_explicit = build_file_explicit
+        if resolved_build_file is None:
+            resolved_build_file, resolved_explicit = provenance_mod.resolve_build_file(os.environ)
         return provenance_mod.assemble(
             env=os.environ,
             repo_root=Path(__file__).resolve().parents[3],
-            build_file=build_file,
+            build_file=resolved_build_file,
+            build_file_explicit=resolved_explicit,
+            on_warning=on_warning,
             data_manifest=data_manifest,
             data_dir=data_dir,
             environment=environment,
+            module_path=getattr(manifest, "module_path", None),
         )
     except Exception as exc:  # noqa: BLE001  # best-effort: provenance must never abort the run
         # Never abort the run, but do not lose the error class either (house rule).
@@ -637,6 +654,9 @@ def _write_early_failure_results(
     refused_tail: bytes | None,
     resume: bool,
     console: Console,
+    run_clock: provenance_mod.RunClock | None = None,
+    run_finished_at: str | None = None,
+    run_mono_end: float | None = None,
 ) -> Path | None:
     """Write results.json for a JSON run dead on arrival (exit 1), else nothing.
 
@@ -802,6 +822,7 @@ def _write_early_failure_results(
         call_counters=counters,
         per_unit_details=details,
         provenance=report_provenance,
+        run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
     )
     payload["summary"]["incomplete"] = True
     results_path.write_text(
@@ -959,6 +980,129 @@ def _combine_marker(marker: str | None, *, skip_slow: bool, only_slow: bool) -> 
     if marker:
         return f"({marker}) and ({slow_expr})"
     return slow_expr
+
+
+def _effective_run_selection(
+    *,
+    marker: str | None,
+    skip_slow: bool,
+    only_slow: bool,
+    match: str | None,
+    category: str | None,
+    targets: list[str] | tuple[str, ...] | None,
+    slot: int,
+) -> dict[str, Any]:
+    """Effective test-selection facts for the run block (slow-expansion applied).
+
+    ``keyword`` mirrors the ``-k`` precedence in _build_pytest_args (match wins
+    over category); ``targets`` records only explicitly passed targets (an
+    omitted key means the default suite); ``slot_index`` is the effective
+    ``--slot`` value, already a zero-based token-present ordinal (never a raw
+    slot ID). Call with the RAW marker (test_command rebinds it combined).
+    """
+    selection: dict[str, Any] = {}
+    effective_marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
+    if effective_marker:
+        selection["marker"] = effective_marker
+    keyword = match or category
+    if keyword:
+        selection["keyword"] = keyword
+    if targets:
+        selection["targets"] = list(targets)
+    selection["slot_index"] = slot
+    return selection
+
+
+def _run_block_or_warn(
+    run_clock: provenance_mod.RunClock | None,
+    run_finished_at: str | None,
+    run_mono_end: float | None,
+) -> dict[str, Any] | None:
+    """Finalize a run block for a reporting site; None when not requested.
+
+    A present-but-unfinalizable clock warns loudly and yields None: run
+    timing must never break reporting.
+    """
+    if run_clock is None or run_finished_at is None or run_mono_end is None:
+        return None
+    try:
+        return provenance_mod.finalize_run_block(
+            run_clock, finished_at=run_finished_at, mono_end=run_mono_end
+        )
+    except Exception as exc:  # noqa: BLE001  # reporting beats timing
+        console.print(
+            f"[yellow]Warning:[/yellow] run block unavailable ({exc.__class__.__name__}); "
+            "report will show run timing absent"
+        )
+        return None
+
+
+def _stamp_completed_run(
+    *,
+    results_path: Path,
+    state_file: Path,
+    clock: provenance_mod.RunClock,
+    finished_at: str,
+    mono_end: float,
+    on_warning: Callable[[str], None] | None = None,
+) -> dict[str, Any] | None:
+    """Stamp the run block onto a completed results.json + extend the state chain.
+
+    Best-effort: any failure warns loudly and returns None, never disturbing
+    the runner's verdict or exit path. A missing results file is a silent
+    skip (the runner wrote no report); a corrupt state file warns and the
+    timing chain restarts at this invocation.
+    """
+    if on_warning is None:
+
+        def _console_warn(message: str) -> None:
+            console.print(f"[yellow]Warning:[/yellow] {message}")
+
+        on_warning = _console_warn
+    if not results_path.is_file():
+        return None
+    try:
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError(f"results file {results_path} is not a JSON object")
+        prior = None
+        if state_file.exists():
+            try:
+                prior = load_run_state(state_file)
+            except Exception as exc:  # noqa: BLE001  # corrupt state restarts the chain
+                on_warning(
+                    f"run state unreadable ({exc.__class__.__name__}); run timing starts fresh"
+                )
+                prior = None
+        full_clock = clock
+        if prior is not None and (prior.run_started_at or prior.run_segments):
+            full_clock = _dataclass_replace(
+                clock,
+                prior_started_at=prior.run_started_at,
+                prior_segments=tuple(prior.run_segments),
+            )
+        block = provenance_mod.finalize_run_block(
+            full_clock, finished_at=finished_at, mono_end=mono_end
+        )
+        payload["run"] = block
+        results_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        if prior is not None:
+            this_segment = {
+                "started_at": clock.started_at,
+                "finished_at": finished_at,
+                "wall_seconds": round(mono_end - clock.mono_start, 3),
+            }
+            prior.run_started_at = block["started_at"]
+            prior.run_segments = [*prior.run_segments, this_segment]
+            save_run_state(state_file, prior)
+        return block
+    except Exception as exc:  # noqa: BLE001  # stamping must never break the exit path
+        on_warning(
+            f"run block unavailable ({exc.__class__.__name__}): {exc}; results lack run timing"
+        )
+        return None
 
 
 def _build_pytest_args(
@@ -1152,6 +1296,9 @@ def _persist_collection_failure(
     provenance: dict[str, Any],
     module: Path,
     console: Console,
+    run_clock: provenance_mod.RunClock | None = None,
+    run_finished_at: str | None = None,
+    run_mono_end: float | None = None,
 ) -> bool:
     """Persist collection failure evidence before the isolated runner can start.
 
@@ -1281,6 +1428,7 @@ def _persist_collection_failure(
             provenance=provenance,
             selection=report_config.selection,
             disabled_baseline=report_config.disabled_baseline,
+            run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
         )
         if not prior_refused:
             # The separate report is the whole record; no derived
@@ -1315,6 +1463,9 @@ def _assemble_json_artifacts_from_jsonl(
     *,
     returncode: int = 0,
     completion_verified: bool | None = None,
+    run_clock: provenance_mod.RunClock | None = None,
+    run_finished_at: str | None = None,
+    run_mono_end: float | None = None,
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -1358,7 +1509,10 @@ def _assemble_json_artifacts_from_jsonl(
     else:
         (unified_path.parent / "provisioning.json").unlink(missing_ok=True)
     results_payload = postprocess_jsonl_to_unified(
-        report_path, unified_path, provenance=run_provenance
+        report_path,
+        unified_path,
+        provenance=run_provenance,
+        run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
     )
     if completion_verified is False or (completion_verified is None and returncode in {2, 3, 4}):
         for unit in results_payload.get("units", []):
@@ -1621,6 +1775,20 @@ def test_command(
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
+    # Run timing (issue #138 provenance): captured at CLI start, finalized at
+    # each reporting site. The selection spec is computed here too (raw
+    # marker: the rebind below must not double-apply the slow expansion).
+    run_wall_start = provenance_mod.utc_now_z()
+    run_mono_start = time.monotonic()
+    run_selection = _effective_run_selection(
+        marker=marker,
+        skip_slow=skip_slow,
+        only_slow=only_slow,
+        match=match,
+        category=category,
+        targets=targets,
+        slot=slot,
+    )
     if show_config:
         # H-10: report-only; exits before validation, module checks, preflight.
         # log_level belongs to the global callback, so read back its effective
@@ -2155,6 +2323,15 @@ def test_command(
                     refused_tail=refused_tail,
                     resume=resume,
                     console=console,
+                    run_clock=provenance_mod.RunClock(
+                        started_at=run_wall_start,
+                        mono_start=run_mono_start,
+                        mode="resume" if resume else "fresh",
+                        isolation=isolation,
+                        selection=run_selection,
+                    ),
+                    run_finished_at=provenance_mod.utc_now_z(),
+                    run_mono_end=time.monotonic(),
                 )
                 if prior_refused and written is not None:
                     console.print(
@@ -2278,6 +2455,15 @@ def test_command(
                     refused_tail=login_refused_tail,
                     resume=resume,
                     console=console,
+                    run_clock=provenance_mod.RunClock(
+                        started_at=run_wall_start,
+                        mono_start=run_mono_start,
+                        mode="resume" if resume else "fresh",
+                        isolation=isolation,
+                        selection=run_selection,
+                    ),
+                    run_finished_at=provenance_mod.utc_now_z(),
+                    run_mono_end=time.monotonic(),
                 )
                 if prior_refused and login_written is not None:
                     console.print(
@@ -2659,6 +2845,20 @@ def test_command(
                     **runner_kwargs,
                 )
                 _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
+                if report_config is not None and report_config.output_format == "json":
+                    _stamp_completed_run(
+                        results_path=report_config.output_path,
+                        state_file=state_file,
+                        clock=provenance_mod.RunClock(
+                            started_at=run_wall_start,
+                            mono_start=run_mono_start,
+                            mode="resume" if resume else "fresh",
+                            isolation=runner_granularity,
+                            selection=run_selection,
+                        ),
+                        finished_at=provenance_mod.utc_now_z(),
+                        mono_end=time.monotonic(),
+                    )
                 if output != "json":
                     _print_run_totals(state_file)
             except KeyboardInterrupt:
@@ -2701,6 +2901,15 @@ def test_command(
                         provenance=run_provenance,
                         module=module,
                         console=console,
+                        run_clock=provenance_mod.RunClock(
+                            started_at=run_wall_start,
+                            mono_start=run_mono_start,
+                            mode="resume" if resume else "fresh",
+                            isolation=isolation,
+                            selection=run_selection,
+                        ),
+                        run_finished_at=provenance_mod.utc_now_z(),
+                        run_mono_end=time.monotonic(),
                     )
                     if collection_refused:
                         if report_config is not None:
@@ -2801,6 +3010,15 @@ def test_command(
                 run_provenance,
                 returncode=int(exit_code),
                 completion_verified=completion_verified,
+                run_clock=provenance_mod.RunClock(
+                    started_at=run_wall_start,
+                    mono_start=run_mono_start,
+                    mode="resume" if resume else "fresh",
+                    isolation="none",
+                    selection=run_selection,
+                ),
+                run_finished_at=provenance_mod.utc_now_z(),
+                run_mono_end=time.monotonic(),
             )
         elif jsonl_path is not None:
             detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))
