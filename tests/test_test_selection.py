@@ -212,6 +212,226 @@ def test_build_disabled_selection_plan_rebuilds_from_saved_units(tmp_path: Path)
     assert first.deselect_by_file == {file_unit: {f"{file_path.as_posix()}::test_b"}}
 
 
+def test_build_disabled_selection_plan_matches_src_entries_to_installed_items(
+    tmp_path: Path,
+) -> None:
+    """GH #128: src-form baseline entries deselect installed-layout collected ids.
+
+    On a pip install, collected node-ids are absolute site-packages paths, so the
+    documented src/ entry form never matches exactly. The testcases/-rooted tail
+    fallback must deselect both class-qualified and bare test forms.
+    """
+    file_path = tmp_path / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128.py"
+    unit = str(file_path)
+    items = [
+        CollectedPytestItem(nodeid=f"{unit}::TestC::test_drop_cls", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_drop_bare", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_keep", file_path=unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[unit],
+        disabled_nodeids={
+            "src/pkcs11_check/testcases/test_fw128.py::TestC::test_drop_cls",
+            "src/pkcs11_check/testcases/test_fw128.py::test_drop_bare",
+        },
+        baseline_fingerprint="fp-128",
+        collected_items=items,
+    )
+
+    assert plan.units == [unit]
+    assert plan.deselect_by_file == {
+        unit: {
+            f"{file_path.as_posix()}::TestC::test_drop_cls",
+            f"{file_path.as_posix()}::test_drop_bare",
+        }
+    }
+    assert plan.matched_items == 2
+
+
+def test_build_disabled_selection_plan_matches_tail_for_test_units(tmp_path: Path) -> None:
+    """GH #128: the ::-unit branch falls back to tails too, and counts the match."""
+    unit_a = (
+        f"{tmp_path / 'site-packages' / 'pkcs11_check' / 'testcases' / 'test_fw128.py'}::test_a"
+    )
+    unit_b = (
+        f"{tmp_path / 'site-packages' / 'pkcs11_check' / 'testcases' / 'test_fw128.py'}::test_b"
+    )
+
+    plan = build_disabled_selection_plan(
+        units=[unit_a, unit_b],
+        disabled_nodeids={"src/pkcs11_check/testcases/test_fw128.py::test_b"},
+        baseline_fingerprint="fp-128u",
+        collected_items=None,
+    )
+
+    assert plan.units == [unit_a]
+    assert plan.matched_items == 1
+
+
+def test_build_disabled_selection_plan_exact_match_beats_tail(tmp_path: Path) -> None:
+    """GH #128, entry direction: an entry that matched exactly never tail-matches.
+
+    The src-form entry exactly hits the src-layout item; the installed-layout item
+    with the identical tail must keep running -- exact always wins over tail.
+    """
+    src_file = tmp_path / "src" / "pkcs11_check" / "testcases" / "test_fw128b.py"
+    inst_file = (
+        tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128b.py"
+    )
+    src_unit, inst_unit = str(src_file), str(inst_file)
+    # A source checkout collects relative src/ node-ids, so the src-form entry hits
+    # the src-layout item exactly while the installed-layout same-tail sibling runs.
+    items = [
+        CollectedPytestItem(
+            nodeid="src/pkcs11_check/testcases/test_fw128b.py::test_same",
+            file_path=src_unit,
+            markers=[],
+        ),
+        CollectedPytestItem(
+            nodeid="src/pkcs11_check/testcases/test_fw128b.py::test_keep_a",
+            file_path=src_unit,
+            markers=[],
+        ),
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_same", file_path=inst_unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_keep_b", file_path=inst_unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[src_unit, inst_unit],
+        disabled_nodeids={"src/pkcs11_check/testcases/test_fw128b.py::test_same"},
+        baseline_fingerprint="fp-128p",
+        collected_items=items,
+    )
+
+    assert plan.units == [src_unit, inst_unit]
+    assert plan.deselect_by_file == {
+        src_unit: {"src/pkcs11_check/testcases/test_fw128b.py::test_same"}
+    }
+    assert plan.matched_items == 1
+
+
+def test_build_disabled_selection_plan_exact_match_beats_tail_swapped_layouts(
+    tmp_path: Path,
+) -> None:
+    """GH #128, entry direction reversed: an installed-form exact hit pins the tail too."""
+    src_file = tmp_path / "src" / "pkcs11_check" / "testcases" / "test_fw128c.py"
+    inst_file = (
+        tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128c.py"
+    )
+    src_unit, inst_unit = str(src_file), str(inst_file)
+    items = [
+        CollectedPytestItem(nodeid=f"{src_unit}::test_same", file_path=src_unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{src_unit}::test_keep_a", file_path=src_unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_same", file_path=inst_unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_keep_b", file_path=inst_unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[src_unit, inst_unit],
+        disabled_nodeids={f"{inst_file.as_posix()}::test_same"},
+        baseline_fingerprint="fp-128q",
+        collected_items=items,
+    )
+
+    assert plan.units == [src_unit, inst_unit]
+    assert plan.deselect_by_file == {inst_unit: {f"{inst_file.as_posix()}::test_same"}}
+    assert plan.matched_items == 1
+
+
+def test_build_disabled_selection_plan_tail_ignores_ids_without_testcases_segment(
+    tmp_path: Path,
+) -> None:
+    """GH #128: ids with no testcases/ segment have no tail -- exact only.
+
+    A foreign-layout entry must not tail-match a different foreign-layout item;
+    without a testcases/ anchor the fallback is inapplicable.
+    """
+    file_path = tmp_path / "other" / "x.py"
+    unit = str(file_path)
+    items = [CollectedPytestItem(nodeid=f"{unit}::test_t", file_path=unit, markers=[])]
+
+    plan = build_disabled_selection_plan(
+        units=[unit],
+        disabled_nodeids={"/elsewhere/other/x.py::test_t"},
+        baseline_fingerprint="fp-128f",
+        collected_items=items,
+    )
+
+    assert plan.units == [unit]
+    assert plan.deselect_by_file == {}
+    assert plan.matched_items == 0
+
+
+def test_build_disabled_selection_plan_counts_fully_excluded_files(tmp_path: Path) -> None:
+    file_path = tmp_path / "test_demo.py"
+    unit = str(file_path)
+    items = [
+        CollectedPytestItem(nodeid=f"{unit}::test_a", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_b", file_path=unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[unit],
+        disabled_nodeids={f"{unit}::test_a", f"{unit}::test_b"},
+        baseline_fingerprint="fp-m",
+        collected_items=items,
+    )
+
+    assert plan.units == []
+    assert plan.matched_items == 2
+
+
+def test_disabled_selection_plan_matched_items_defaults_to_zero() -> None:
+    plan = DisabledSelectionPlan(units=[], deselect_by_file={}, baseline_fingerprint="x")
+    assert plan.matched_items == 0
+
+
+def test_all_matched_items_disabled_matches_tails(tmp_path: Path) -> None:
+    """GH #128: the M3b gate mirrors the plan builder's tail fallback exactly."""
+    unit = str(tmp_path / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128d.py")
+    items = [
+        CollectedPytestItem(nodeid=f"{unit}::test_a", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_b", file_path=unit, markers=[]),
+    ]
+
+    assert (
+        all_matched_items_disabled(
+            items,
+            {
+                "src/pkcs11_check/testcases/test_fw128d.py::test_a",
+                "src/pkcs11_check/testcases/test_fw128d.py::test_b",
+            },
+        )
+        is True
+    )
+    assert (
+        all_matched_items_disabled(items, {"src/pkcs11_check/testcases/test_fw128d.py::test_a"})
+        is False
+    )
+
+
+def test_all_matched_items_disabled_exact_match_beats_tail(tmp_path: Path) -> None:
+    """GH #128: the M3b gate honors exact-wins-over-tail like the plan builder."""
+    src_unit = str(tmp_path / "src" / "pkcs11_check" / "testcases" / "test_fw128e.py")
+    inst_unit = str(
+        tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128e.py"
+    )
+    items = [
+        CollectedPytestItem(
+            nodeid="src/pkcs11_check/testcases/test_fw128e.py::test_same",
+            file_path=src_unit,
+            markers=[],
+        ),
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_same", file_path=inst_unit, markers=[]),
+    ]
+
+    assert (
+        all_matched_items_disabled(items, {"src/pkcs11_check/testcases/test_fw128e.py::test_same"})
+        is False
+    )
+
+
 def test_collect_disabled_candidates_from_report_jsonl_supports_multiple_outcomes(
     tmp_path: Path,
 ) -> None:

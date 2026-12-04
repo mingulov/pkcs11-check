@@ -19,6 +19,7 @@ from pkcs11_check.core.disabled_baseline import (
     NO_BASELINE_FINGERPRINT,
     build_disabled_baseline_block,
     format_disabled_baseline_banner,
+    format_disabled_baseline_zero_match_warning,
 )
 
 
@@ -47,6 +48,23 @@ def test_banner_is_loud_when_baseline_matches_nothing() -> None:
     assert "12" in banner
     assert "0 unit(s) fully excluded" in banner
     assert "0 deselected in scheduled units" in banner
+
+
+def test_zero_match_warning_names_file_and_zero() -> None:
+    """GH #128: the zero-match warning pins only substrings, not the full string."""
+    warning = format_disabled_baseline_zero_match_warning(
+        source=Path("/tmp/ghost-disabled.txt"),
+        nodeid_count=20,
+    )
+    assert "disabled" in warning
+    assert "0" in warning
+    assert "ghost-disabled.txt" in warning
+
+
+def test_zero_match_warning_tolerates_unknown_source() -> None:
+    warning = format_disabled_baseline_zero_match_warning(source=None, nodeid_count=3)
+    assert "disabled" in warning
+    assert "0" in warning
 
 
 def test_block_carries_fingerprint_and_counts() -> None:

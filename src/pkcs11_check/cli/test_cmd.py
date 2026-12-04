@@ -70,6 +70,7 @@ from pkcs11_check.core.counters_schema import (
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
     format_disabled_baseline_banner,
+    format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
 )
 from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
@@ -2374,13 +2375,21 @@ def test_command(
                 external_provision_cmd=external_provision_cmd,
             )
             # Shared with list-tests so the two commands cannot disagree about which
-            # node-ids are in play (GH #6).
+            # node-ids are in play (GH #6). The auto-discovered path is recorded
+            # (not just announced) so the zero-match warning can name the file.
+            auto_discovered_baseline: list[Path] = []
+
+            def _announce_auto_discovered_baseline(path: Path) -> None:
+                auto_discovered_baseline.append(path)
+                console.print(f"[dim]Using auto-discovered disabled baseline: {path}[/dim]")
+
             disabled_nodeids, baseline_fingerprint = resolve_disabled_nodeids(
                 disabled_tests_file=runtime_config.disabled_tests_file,
                 ignore=ignore_disabled_tests,
-                on_auto_discover=lambda path: console.print(
-                    f"[dim]Using auto-discovered disabled baseline: {path}[/dim]"
-                ),
+                on_auto_discover=_announce_auto_discovered_baseline,
+            )
+            baseline_source_path = runtime_config.disabled_tests_file or (
+                auto_discovered_baseline[0] if auto_discovered_baseline else None
             )
         except FileNotFoundError as exc:
             console.print(f"[red]Error:[/red] {exc}")
@@ -2483,6 +2492,22 @@ def test_command(
                         deselect_by_file={},
                         baseline_fingerprint=baseline_fingerprint,
                     )
+
+                def _warn_baseline_zero_match() -> None:
+                    # GH #128: a non-empty baseline that matched zero collected
+                    # items is almost certainly a mistake (wrong layout or stale
+                    # ids); say so loudly in preflight and again in the summary.
+                    if disabled_nodeids and selection_plan.matched_items == 0:
+                        console.print(
+                            "[yellow]Warning:[/yellow] "
+                            + escape(
+                                format_disabled_baseline_zero_match_warning(
+                                    source=baseline_source_path,
+                                    nodeid_count=len(disabled_nodeids),
+                                )
+                            )
+                        )
+
                 if disabled_nodeids:
                     # H-7 loud deselected-count reporting: excluded units never
                     # run and per-file deselections hide in child output, so
@@ -2502,6 +2527,7 @@ def test_command(
                         )
                         + "[/yellow]"
                     )
+                    _warn_baseline_zero_match()
                     if report_config is not None:
                         report_config = _dataclass_replace(
                             report_config,
@@ -2695,6 +2721,7 @@ def test_command(
                 if resume and not collection_refused:
                     collection_exit_code = _resume_exit_code(state_file, collection_exit_code)
                 raise typer.Exit(code=collection_exit_code) from exc
+            _warn_baseline_zero_match()
             raise typer.Exit(code=exit_code)
 
         args = [*target_args, *pytest_args]

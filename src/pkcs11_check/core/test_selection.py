@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core.collection import CollectedPytestItem
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
@@ -40,6 +40,7 @@ class DisabledSelectionPlan:
     units: list[str]
     deselect_by_file: dict[str, set[str]]
     baseline_fingerprint: str
+    matched_items: int = 0
 
 
 @dataclass(frozen=True, order=True)
@@ -134,6 +135,33 @@ def _unit_file_key(unit: str) -> str:
     return str(Path(unit.split("::", 1)[0]).resolve())
 
 
+def _tail_fallback_index(
+    form_sets: Iterable[Iterable[str]], disabled_nodeids: set[str]
+) -> set[str]:
+    """``testcases/`` tails of disabled entries with no exact match anywhere (GH #128).
+
+    Exact always wins over tail on the entry side too: an entry that exactly matched
+    at least one collected form never tail-matches a same-tailed sibling elsewhere
+    (e.g. the same test collected in both a source and an installed layout).
+    """
+    seen_forms = {form for forms in form_sets for form in forms}
+    unmatched = disabled_nodeids - (seen_forms & disabled_nodeids)
+    return {testcases_tail(entry) for entry in unmatched}
+
+
+def _forms_match(forms: Iterable[str], disabled_nodeids: set[str], tail_index: set[str]) -> bool:
+    """True when equivalent node-id forms hit the baseline, exact-first (GH #128).
+
+    The tail fallback applies only when no form matched exactly; ids without a
+    ``testcases/`` segment pass through ``testcases_tail`` unchanged, so for them
+    the fallback is exactly equivalent to the exact comparison (never over-matches).
+    """
+    form_set = set(forms)
+    if form_set & disabled_nodeids:
+        return True
+    return any(testcases_tail(form) in tail_index for form in form_set)
+
+
 def build_disabled_selection_plan(
     *,
     units: list[str],
@@ -149,13 +177,23 @@ def build_disabled_selection_plan(
     ``parse_disabled_nodeids``, which made this an invisible unenforced precondition, and
     any future source of disabled node-ids (a resume state file, a manifest, a new flag)
     would silently match nothing on Windows.
+
+    Matching is exact-first with a ``testcases/``-rooted tail fallback (GH #128): on a
+    pip install, collected ids are absolute site-packages paths, so the documented
+    ``src/`` entry form never matches exactly -- reducing both sides to
+    ``testcases/...::...`` lets one baseline file work for both layouts. An entry that
+    exactly matched anywhere never tail-matches elsewhere (exact always wins).
+    ``matched_items`` counts every collected item (test units plus file members,
+    including fully excluded files) the baseline removed.
     """
     disabled_nodeids = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     planned_units: list[str] = []
     deselect_by_file: dict[str, set[str]] = {}
+    matched_items = 0
 
     items_by_file: dict[str, list[tuple[str, str]]] = {}
     raw_nodeids_by_unit: dict[str, set[str]] = {}
+    tail_form_sets: list[set[str]] = []
     if collected_items is not None:
         for item in collected_items:
             file_key = str(Path(item.file_path).resolve())
@@ -163,13 +201,24 @@ def build_disabled_selection_plan(
             canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
             items_by_file.setdefault(file_key, []).append((raw_nodeid, canonical_nodeid))
             raw_nodeids_by_unit.setdefault(canonical_nodeid, set()).add(raw_nodeid)
+            tail_form_sets.append({raw_nodeid, canonical_nodeid})
+    for unit in units:
+        if "::" in unit:
+            canonical_nodeid = normalize_nodeid(unit)
+            tail_form_sets.append(
+                {canonical_nodeid} | raw_nodeids_by_unit.get(canonical_nodeid, set())
+            )
+    tail_index = _tail_fallback_index(tail_form_sets, disabled_nodeids)
 
     for unit in units:
         if "::" in unit:
             canonical_nodeid = normalize_nodeid(unit)
-            if canonical_nodeid in disabled_nodeids or disabled_nodeids.intersection(
-                raw_nodeids_by_unit.get(canonical_nodeid, set())
+            if _forms_match(
+                (canonical_nodeid, *raw_nodeids_by_unit.get(canonical_nodeid, set())),
+                disabled_nodeids,
+                tail_index,
             ):
+                matched_items += 1
                 continue
             planned_units.append(unit)
             continue
@@ -183,8 +232,9 @@ def build_disabled_selection_plan(
         disabled_for_unit = {
             raw_nodeid
             for raw_nodeid, canonical_nodeid in unit_nodeids
-            if raw_nodeid in disabled_nodeids or canonical_nodeid in disabled_nodeids
+            if _forms_match((raw_nodeid, canonical_nodeid), disabled_nodeids, tail_index)
         }
+        matched_items += len(disabled_for_unit)
         if len(disabled_for_unit) == len(unit_nodeids):
             continue
         if disabled_for_unit:
@@ -195,6 +245,7 @@ def build_disabled_selection_plan(
         units=planned_units,
         deselect_by_file=deselect_by_file,
         baseline_fingerprint=baseline_fingerprint,
+        matched_items=matched_items,
     )
 
 
@@ -207,20 +258,21 @@ def all_matched_items_disabled(
     The M3b gate: a selection matched tests, units remain scheduled (a
     targeted file with zero matched nodes is still a unit), yet the
     disabled baseline removed everything runnable -- running on would
-    be vacuous. Mirrors the plan builder's normalized raw/canonical
-    comparison exactly; ``None``/empty input (manifest path, no match)
-    is never M3b.
+    be vacuous. Mirrors the plan builder's exact-first raw/canonical
+    comparison with its ``testcases/`` tail fallback (GH #128);
+    ``None``/empty input (manifest path, no match) is never M3b.
     """
     if not collected_items or not disabled_nodeids:
         return False
     normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
+    form_sets: list[set[str]] = []
     for item in collected_items:
         file_key = str(Path(item.file_path).resolve())
         raw_nodeid = normalize_nodeid(item.nodeid)
         canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
-        if raw_nodeid not in normalized and canonical_nodeid not in normalized:
-            return False
-    return True
+        form_sets.append({raw_nodeid, canonical_nodeid})
+    tail_index = _tail_fallback_index(form_sets, normalized)
+    return all(_forms_match(forms, normalized, tail_index) for forms in form_sets)
 
 
 def _load_report_log_records(path: Path) -> list[dict[str, object]]:

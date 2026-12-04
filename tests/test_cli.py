@@ -1687,6 +1687,185 @@ class TestTestCommand:
         assert "were excluded" not in result.output
         assert called == ["run"]
 
+    def test_test_disabled_baseline_zero_match_warns_in_preflight_and_summary(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GH #128: a non-empty baseline matching zero items warns loudly, twice."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        seed_file = tmp_path / "test_seed.py"
+        encrypt_file = tmp_path / "test_encrypt.py"
+        seed_file.write_text("", encoding="utf-8")
+        encrypt_file.write_text("", encoding="utf-8")
+        baseline_file = tmp_path / "ghost-disabled.txt"
+        baseline_file.write_text(
+            "src/pkcs11_check/testcases/test_ghost.py::test_nope\n"
+            "src/pkcs11_check/testcases/test_ghost.py::TestGhost::test_nope_cls\n",
+            encoding="utf-8",
+        )
+        matched = f"{seed_file}::test_seed_key_gen"
+        called: list[str] = []
+
+        def fake_run(*args: object, **kwargs: object) -> int:
+            called.append("run")
+            return 0
+
+        monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline_file))
+        monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)  # type: ignore[arg-type]
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [
+                str(seed_file),
+                str(encrypt_file),
+            ],
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "collect_pytest_items_with_skips",
+            lambda targets, args: (
+                [CollectedPytestItem(nodeid=matched, file_path=str(seed_file), markers=[])],
+                [],
+            ),
+        )
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                str(seed_file),
+                str(encrypt_file),
+                "--match",
+                "test_seed_key_gen",
+                "--isolation",
+                "file",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        # The test runner wraps long console lines, possibly mid-word; flatten
+        # before matching phrases, strip all whitespace for the file name.
+        flat = " ".join(result.output.split())
+        compact = "".join(result.output.split())
+        assert "disabled" in flat
+        assert "ghost-disabled.txt" in compact
+        assert flat.count("matched 0 collected items") == 2
+        assert called == ["run"]
+
+    def test_test_disabled_baseline_empty_file_is_silent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GH #128: an empty baseline (comments only) warns about nothing."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        seed_file = tmp_path / "test_seed.py"
+        seed_file.write_text("", encoding="utf-8")
+        baseline_file = tmp_path / "empty-disabled.txt"
+        baseline_file.write_text("# nothing disabled yet\n\n", encoding="utf-8")
+        matched = f"{seed_file}::test_seed_key_gen"
+        called: list[str] = []
+
+        def fake_run(*args: object, **kwargs: object) -> int:
+            called.append("run")
+            return 0
+
+        monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline_file))
+        monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)  # type: ignore[arg-type]
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [str(seed_file)],
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "collect_pytest_items_with_skips",
+            lambda targets, args: (
+                [CollectedPytestItem(nodeid=matched, file_path=str(seed_file), markers=[])],
+                [],
+            ),
+        )
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                str(seed_file),
+                "--match",
+                "test_seed_key_gen",
+                "--isolation",
+                "file",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "matched 0 collected items" not in result.output
+        assert "Disabled baseline" not in result.output
+        assert called == ["run"]
+
+    def test_test_disabled_baseline_matching_entries_are_silent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """GH #128 control: a baseline that matches something warns about nothing."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        seed_file = tmp_path / "test_seed.py"
+        seed_file.write_text("", encoding="utf-8")
+        baseline_file = tmp_path / "live-disabled.txt"
+        baseline_file.write_text(f"{seed_file}::test_dropped\n", encoding="utf-8")
+        called: list[str] = []
+
+        def fake_run(*args: object, **kwargs: object) -> int:
+            called.append("run")
+            return 0
+
+        monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline_file))
+        monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)  # type: ignore[arg-type]
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [str(seed_file)],
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "collect_pytest_items_with_skips",
+            lambda targets, args: (
+                [
+                    CollectedPytestItem(
+                        nodeid=f"{seed_file}::test_dropped",
+                        file_path=str(seed_file),
+                        markers=[],
+                    ),
+                    CollectedPytestItem(
+                        nodeid=f"{seed_file}::test_kept",
+                        file_path=str(seed_file),
+                        markers=[],
+                    ),
+                ],
+                [],
+            ),
+        )
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                str(seed_file),
+                "--match",
+                "test_dropped or test_kept",
+                "--isolation",
+                "file",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        flat = " ".join(result.output.split())
+        assert "1 deselected in scheduled units" in flat
+        assert "matched 0 collected items" not in flat
+        assert called == ["run"]
+
     def test_test_no_selection_zero_units_skips_fast_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

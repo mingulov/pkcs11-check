@@ -74,6 +74,27 @@ def format_disabled_baseline_banner(
     )
 
 
+def format_disabled_baseline_zero_match_warning(
+    *,
+    source: Path | None,
+    nodeid_count: int,
+) -> str:
+    """Format the loud warning for a baseline that matched zero items (GH #128).
+
+    A non-empty baseline that deselects nothing is almost certainly a mistake --
+    entries in the wrong layout (``src/`` ids on an installed run, or the reverse)
+    or fully stale ids -- and the banner's all-zeros line alone does not say it is
+    suspicious. Callers pin only the substrings ``disabled``, ``0``, and the file
+    name, never this full string.
+    """
+    name = str(source) if source is not None else "<unknown baseline file>"
+    return (
+        f"disabled baseline '{name}' matched 0 collected items "
+        f"({nodeid_count} entries): the file may list node-ids in the wrong "
+        "layout (source vs installed paths) or stale ids -- nothing was deselected"
+    )
+
+
 def build_disabled_baseline_block(
     *,
     fingerprint: str | None,
