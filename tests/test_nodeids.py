@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from pkcs11_check.core import nodeids
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 
@@ -3146,3 +3148,112 @@ def test_ast_ids_exclude_inherited_init(tmp_path: Path) -> None:
         "    def test_y(self): pass\n",
     )
     assert nodeids.ast_test_ids(src, "testcases/test_i.py") == []
+
+
+class TestGuardCollector:
+    """Stub-data guard collection: shared collector + stub recipe v1 (0.3.5)."""
+
+    @pytest.mark.timeout(300)
+    def test_collects_2423_test_level_ids_zero_skips(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.nodeids import STUB_RECIPE_VERSION, collect_guard_ids
+
+        assert STUB_RECIPE_VERSION == 1
+        repo_root = Path(__file__).resolve().parents[1]
+        got = collect_guard_ids(repo_root=repo_root)
+        assert len(got.test_level_ids) == 2423
+        assert got.skips == ()
+        # ACVP files census: every test module under testcases/acvp/ collects
+        # at least one id under the stub (21 on this tree; the on-disk
+        # cross-check below trips loudly if the subtree gains/loses a module).
+        assert len(got.files_collected) == 21
+        acvp_root = repo_root / "src" / "pkcs11_check" / "testcases" / "acvp"
+        on_disk = frozenset(
+            "testcases/acvp/" + path.relative_to(acvp_root).as_posix()
+            for path in nodeids.files_without_collected_ids(set(), acvp_root)
+        )
+        assert got.files_collected == on_disk
+
+    def test_stub_tree_is_deterministic_and_fileless(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.nodeids import build_stub_tree
+
+        first = build_stub_tree(tmp_path / "a")
+        second = build_stub_tree(tmp_path / "b")
+        assert first == tmp_path / "a"
+        assert second == tmp_path / "b"
+        expected = frozenset({Path("acvp"), Path("acvp/gen-val"), Path("acvp/gen-val/json-files")})
+        for root in (first, second):
+            entries = frozenset(p.relative_to(root) for p in root.rglob("*"))
+            assert entries == expected
+            assert all((root / entry).is_dir() for entry in entries)
+
+    def test_empty_parametrize_contributes_one_item(self, tmp_path: Path) -> None:
+        from pkcs11_check.core.collection import collect_pytest_items_with_skips
+        from pkcs11_check.core.nodeids import (
+            _guard_collection_args,
+            _guard_collection_env,
+            _test_level,
+            build_stub_tree,
+        )
+
+        module = tmp_path / "test_empty_param.py"
+        module.write_text(
+            "import pytest\n\n\n@pytest.mark.parametrize('x', [])\ndef test_empty(x):\n    pass\n",
+            encoding="utf-8",
+        )
+        stub = build_stub_tree(tmp_path / "stub")
+        items, skips = collect_pytest_items_with_skips(
+            [str(module)], _guard_collection_args(), env=_guard_collection_env(stub)
+        )
+        assert len(items) == 1
+        assert skips == []
+        head, _, _ = items[0].nodeid.partition("::")
+        assert _test_level(items[0].nodeid) == f"{head}::test_empty"
+        # Spelling tolerance is by normalization, never raw-string matching:
+        assert _test_level("a.py::test_x[NOTSET]") == "a.py::test_x"
+        assert _test_level("a.py::test_x[]") == "a.py::test_x"
+
+    def test_level_matches_guard_rule(self) -> None:
+        import importlib.util
+
+        from pkcs11_check.core.nodeids import _test_level as nodeids_rule
+
+        spec = importlib.util.spec_from_file_location(
+            "guard_stability",
+            Path(__file__).resolve().parent / "test_node_id_stability.py",
+        )
+        assert spec is not None and spec.loader is not None
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        samples = [
+            "testcases/a.py::TestC::test_m[rsa-2048]",
+            "testcases/dir[x]/test_demo.py::test_one",
+            "testcases/dir[x]/test_demo.py::test_two[p1]",
+            "testcases/a.py",
+            "testcases/dir[x]/a.py",
+            "a.py::t",
+        ]
+        for sample in samples:
+            assert nodeids_rule(sample) == guard._test_level(sample)
+
+    @pytest.mark.timeout(300)
+    def test_collection_hermetic_to_ambient_selection_and_autoload(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from pkcs11_check.core.nodeids import collect_guard_ids
+
+        repo_root = Path(__file__).resolve().parents[1]
+        # Poison every ambient input the collector pins: if any leaks into
+        # the child, collection errors or the acceptance pins below fail.
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-k definitely_no_such_test_zzz")
+        monkeypatch.setenv("PKCS11_CHECK_SELECTION_MANIFEST", str(tmp_path / "nope.json"))
+        monkeypatch.setenv("PKCS11_CHECK_DESELECT_FILE", str(tmp_path / "nope.txt"))
+        monkeypatch.setenv("PYTEST_PLUGINS", "no_such_plugin_xyz")
+        monkeypatch.setenv("PKCS11_CHECK_DATA_DIR", str(tmp_path / "ambient"))
+        monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+        autoload_off = collect_guard_ids(repo_root=repo_root)
+        monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
+        default = collect_guard_ids(repo_root=repo_root)
+        assert autoload_off == default
+        assert len(default.test_level_ids) == 2423
+        assert default.skips == ()
+        assert len(default.files_collected) == 21
