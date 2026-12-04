@@ -140,7 +140,7 @@ class TestGuardCollector:
     """Stub-data guard collection: shared collector + stub recipe v1 (0.3.5)."""
 
     @pytest.mark.timeout(300)
-    def test_collects_2423_test_level_ids_zero_skips(self, tmp_path: Path) -> None:
+    def test_collects_2423_test_level_ids_zero_skips(self) -> None:
         from pkcs11_check.core.nodeids import STUB_RECIPE_VERSION, collect_guard_ids
 
         assert STUB_RECIPE_VERSION == 1
@@ -177,8 +177,8 @@ class TestGuardCollector:
         from pkcs11_check.core.nodeids import (
             _guard_collection_args,
             _guard_collection_env,
-            _test_level,
             build_stub_tree,
+            test_level,
         )
 
         module = tmp_path / "test_empty_param.py"
@@ -193,33 +193,10 @@ class TestGuardCollector:
         assert len(items) == 1
         assert skips == []
         head, _, _ = items[0].nodeid.partition("::")
-        assert _test_level(items[0].nodeid) == f"{head}::test_empty"
+        assert test_level(items[0].nodeid) == f"{head}::test_empty"
         # Spelling tolerance is by normalization, never raw-string matching:
-        assert _test_level("a.py::test_x[NOTSET]") == "a.py::test_x"
-        assert _test_level("a.py::test_x[]") == "a.py::test_x"
-
-    def test_level_matches_guard_rule(self) -> None:
-        import importlib.util
-
-        from pkcs11_check.core.nodeids import _test_level as nodeids_rule
-
-        spec = importlib.util.spec_from_file_location(
-            "guard_stability",
-            Path(__file__).resolve().parent / "test_node_id_stability.py",
-        )
-        assert spec is not None and spec.loader is not None
-        guard = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guard)
-        samples = [
-            "testcases/a.py::TestC::test_m[rsa-2048]",
-            "testcases/dir[x]/test_demo.py::test_one",
-            "testcases/dir[x]/test_demo.py::test_two[p1]",
-            "testcases/a.py",
-            "testcases/dir[x]/a.py",
-            "a.py::t",
-        ]
-        for sample in samples:
-            assert nodeids_rule(sample) == guard._test_level(sample)
+        assert test_level("a.py::test_x[NOTSET]") == "a.py::test_x"
+        assert test_level("a.py::test_x[]") == "a.py::test_x"
 
     @pytest.mark.timeout(300)
     def test_collection_hermetic_to_ambient_selection_and_autoload(

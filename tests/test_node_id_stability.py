@@ -49,10 +49,15 @@ Records live as long as their ``old`` stays absent: the union keeps
 every historical id live, so dropping a record resurrects its
 ``missing`` entries -- but if a retired id returns to the tree (a
 reverted deletion), its stale record fails liveness (``old`` must be
-absent) and must be dropped. A re-rename (A->B shipped, later B->C)
-needs TWO edits: amend the original record's ``new`` to C (its B leg
-no longer exists) AND add a B->C record (B lives in the intermediate
-roster and would otherwise be flagged missing).
+absent) and must be dropped. Consolidation (two tests merging into
+one destination, or a re-rename A->B shipped, later B->C) is
+retire-loser + rename-winner: exactly ONE rename record claims the
+surviving destination (amend A->B to A->C), and every other absorbed
+id is retired (B lives only in the intermediate roster, so a B
+retire record covers it). Never A->C plus B->C: two historical
+sources claiming one destination fail the reverse check.
+Successive-release aliases need explicit adjudication when a real
+case appears; none exists in the tree.
 
 Regeneration (once per release, reviewed diff)::
 
@@ -90,6 +95,7 @@ from __future__ import annotations
 
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
@@ -98,6 +104,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+import uuid
 from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
@@ -119,14 +126,6 @@ _GENESIS_TAG = "v0.3.2"
 # resolved commit. No other keys are admitted in either shape.
 _EMPTY_INPUTS_KEYS = {"data_dir", "module", "include_disabled", "collector", "pytest"}
 _STUB_INPUTS_KEYS = _EMPTY_INPUTS_KEYS | {"stub_revision", "source_commit"}
-
-
-def _test_level(nodeid: str) -> str:
-    """Strip parametrization, preserving brackets in the path portion."""
-    path, sep, selector = nodeid.partition("::")
-    if not sep:
-        return path
-    return f"{path}::{selector.split('[', 1)[0]}"
 
 
 def _cooccurrence_tag(
@@ -201,9 +200,11 @@ def _move_claim_translation(
     """Translation claiming ``source``, or None if no leg claims it (R3+R4).
 
     Exactly one eligible leg → its translation. Two or more → loud
-    ambiguity naming the legs. None eligible but a live leg vetoed →
-    loud veto reporting the tag. No live leg at all → None (an
-    unclaimed source needs its own record: move-plus-retire).
+    ambiguity naming the legs. None eligible → None: a vetoed-only
+    source is NOT claimed (an independent valid record may still
+    excuse it — move-plus-retire-with-veto); when such a source ends
+    unexplained, the missing failure names the vetoed legs with their
+    tags (veto-as-diagnostic, ``record_label`` pins the record).
     """
     eligible = _eligible_move_legs(old_prefix, new_prefixes, source, current, rosters_by_tag)
     if len(eligible) == 1:
@@ -212,14 +213,6 @@ def _move_claim_translation(
         raise AssertionError(
             f"{record_label}: source {source!r} has {len(eligible)} eligible legs "
             f"{eligible} (exactly one required)"
-        )
-    vetoed = _vetoed_move_legs(old_prefix, new_prefixes, source, current, rosters_by_tag)
-    if vetoed:
-        leg, tag = vetoed[0]
-        dest = leg + source[len(old_prefix) :]
-        raise AssertionError(
-            f"co-occurrence veto: {source!r} -> {dest!r} both in roster {tag!r} "
-            f"({record_label}, leg {leg!r})"
         )
     return None
 
@@ -282,6 +275,19 @@ def undeclared_removals(
                             f"roster {tag!r} (record {idx})"
                         )
         if len(excusers) == 0:
+            vetoed: list[str] = []
+            for idx in range(len(records)):
+                rec = records[idx]
+                if rec.get("type") == "move" and old.startswith(rec["old"]):
+                    legs = _vetoed_move_legs(
+                        rec["old"], tuple(rec["new"]), old, current, rosters_by_tag
+                    )
+                    vetoed.extend(f"record {idx} leg {leg!r} (roster {tag!r})" for leg, tag in legs)
+            if vetoed:
+                raise AssertionError(
+                    f"{old!r} has no valid explanation, and its live move "
+                    f"translation(s) are vetoed: {'; '.join(vetoed)}"
+                )
             missing.append(old)
         elif len(excusers) == 1:
             idx = excusers[0]
@@ -320,8 +326,13 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
     byte-canonical ``json.dumps(indent=1)`` + newline form. Two inputs
     shapes read: historical (``data_dir == "empty"``, genesis five keys)
     and tag-bound (``"stub"`` plus ``stub_revision``/``source_commit``);
-    hybrids are rejected.
+    hybrids are rejected. The directory portion matches literally (a
+    ``review[2]``-style checkout must not read as glob syntax); only the
+    basename keeps its wildcard.
     """
+    directory, sep, basename = glob_pattern.rpartition(os.sep)
+    if sep:
+        glob_pattern = os.path.join(glob.escape(directory), basename)
     rosters: dict[str, set[str]] = {}
     for path in sorted(glob.glob(glob_pattern)):
         raw = Path(path).read_bytes()
@@ -341,6 +352,10 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
             assert type(revision) is int and revision >= 1, path
             commit = inputs["source_commit"]
             assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), path
+            # Stub rosters store test-level ids (no selector brackets
+            # survive regen); path brackets stay legal per R1. Legacy
+            # empty-recipe rosters keep the load-time projection below.
+            assert all(n == nodeids.test_level(n) for n in data["nodeids"]), path
         else:
             assert set(inputs.keys()) == _EMPTY_INPUTS_KEYS, path
         tag = data["tag"]
@@ -350,7 +365,7 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
         assert data["nodeids"], f"{path}: empty roster un-guards its history slice"
         assert data["nodeids"] == sorted(set(data["nodeids"])), path
         assert raw == (json.dumps(data, indent=1) + "\n").encode("utf-8"), path
-        rosters[tag] = {_test_level(nodeids.testcases_tail(nid)) for nid in data["nodeids"]}
+        rosters[tag] = {nodeids.test_level(nodeids.testcases_tail(nid)) for nid in data["nodeids"]}
     assert rosters, "no pinned node-id rosters found"
     return rosters
 
@@ -407,11 +422,13 @@ def check_record_live(
     rename/split pair is veto-checked first (R4). Moves must relocate
     a whole subtree (old prefix fully gone from the current tree),
     claim at least one actually-missing stored id through the shared
-    unique-leg rule (ambiguity and veto raise), and every declared leg
-    must explain at least one missing source -- a leg populated only by
-    unrelated tests is vacuous. A move whose old is still populated, or
-    that excuses nothing, is a pre-planted excuse for a future silent
-    deletion.
+    unique-leg rule (ambiguity raises; vetoed-only sources stay
+    unclaimed, and a move claiming nothing fails naming the vetoed
+    legs with their tags when veto is the cause), and every declared
+    leg must explain at least one missing source -- a leg populated
+    only by unrelated tests is vacuous. A move whose old is still
+    populated, or that excuses nothing, is a pre-planted excuse for a
+    future silent deletion.
     """
     if rec["type"] == "move":
         old_prefix = rec["old"]
@@ -420,6 +437,7 @@ def check_record_live(
         assert any(s.startswith(old_prefix) for s in stored_ids), rec
         assert not any(c.startswith(old_prefix) for c in current_ids), rec
         claimed: dict[str, str] = {}  # missing source -> its translation
+        vetoed: list[str] = []  # vetoed-only sources, for the diagnostic
         for sid in sorted(stored_ids - current_ids):
             if not sid.startswith(old_prefix):
                 continue
@@ -428,6 +446,14 @@ def check_record_live(
             )
             if dest is not None:
                 claimed[sid] = dest
+            else:
+                legs = _vetoed_move_legs(old_prefix, new_prefixes, sid, current_ids, rosters_by_tag)
+                vetoed.extend(f"{sid!r} leg {leg!r} (roster {tag!r})" for leg, tag in legs)
+        if not claimed and vetoed:
+            raise AssertionError(
+                f"{label} claims no missing source, and its live move "
+                f"translation(s) are vetoed: {'; '.join(vetoed)}"
+            )
         assert claimed, rec
         for leg in new_prefixes:
             explains = any(d == leg + s[len(old_prefix) :] for s, d in claimed.items())
@@ -587,18 +613,62 @@ def test_undeclared_removals_requires_move_counterpart() -> None:
 
 
 def test_test_level_preserves_bracketed_path() -> None:
-    assert _test_level("testcases/dir[x]/test_demo.py::test_one") == (
+    assert nodeids.test_level("testcases/dir[x]/test_demo.py::test_one") == (
         "testcases/dir[x]/test_demo.py::test_one"
     )
-    assert _test_level("testcases/dir[x]/test_demo.py::test_two[p1]") == (
+    assert nodeids.test_level("testcases/dir[x]/test_demo.py::test_two[p1]") == (
         "testcases/dir[x]/test_demo.py::test_two"
     )
-    assert _test_level("testcases/a.py::T::t[x]") == "testcases/a.py::T::t"
+    assert nodeids.test_level("testcases/a.py::T::t[x]") == "testcases/a.py::T::t"
+
+
+def test_test_level_preserves_bracketed_filename() -> None:
+    assert nodeids.test_level("testcases/test_[x].py::test_one") == (
+        "testcases/test_[x].py::test_one"
+    )
+    assert nodeids.test_level("testcases/test_[x].py::test_two[p1]") == (
+        "testcases/test_[x].py::test_two"
+    )
+
+
+def test_roster_load_keeps_bracketed_paths_distinct(tmp_path: Path) -> None:
+    """Bracketed dir + bracketed file survive roster load without collapsing."""
+    dir_id = "testcases/dir[x]/test_demo.py::test_one"
+    file_id = "testcases/test_[x].py::test_one"
+    _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=dict(_genesis_inputs()),
+        ids=sorted([dir_id, file_id]),
+    )
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    assert rosters["v9.9.9"] == {dir_id, file_id}
+    # And a simulated removal is reported, not collapsed away.
+    assert undeclared_removals({dir_id, file_id}, {file_id}, [], {}) == [dir_id]
+
+
+def test_live_projection_keeps_bracketed_paths_distinct(tmp_path: Path) -> None:
+    """Bracketed dir + bracketed file collect as distinct live test-level ids."""
+    root = _write_fixture_repo(
+        tmp_path,
+        {
+            "dir[x]/test_demo.py": "def test_one(): pass\n",
+            "test_[x].py": "def test_one(): pass\n",
+        },
+    )
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips == ()
+    assert set(got.test_level_ids) == {
+        "testcases/dir[x]/test_demo.py::test_one",
+        "testcases/test_[x].py::test_one",
+    }
+    testcases = root / "src" / "pkcs11_check" / "testcases"
+    _assert_no_bare_files(set(got.ids), testcases)
 
 
 def test_test_level_bare_paths_untouched() -> None:
-    assert _test_level("testcases/a.py") == "testcases/a.py"
-    assert _test_level("testcases/dir[x]/a.py") == "testcases/dir[x]/a.py"
+    assert nodeids.test_level("testcases/a.py") == "testcases/a.py"
+    assert nodeids.test_level("testcases/dir[x]/a.py") == "testcases/dir[x]/a.py"
 
 
 def test_record_allows_brackets_in_path_only() -> None:
@@ -617,6 +687,29 @@ def test_ledger_conflict_lists_stable_record_indexes() -> None:
     records = [
         {"old": "a.py::t1", "type": "retire", "new": []},
         {"old": "a.py::t1", "type": "rename", "new": ["a.py::t1b"]},
+    ]
+    with pytest.raises(AssertionError, match=r"\[0, 1\]"):
+        undeclared_removals(stored, current, records, {})
+
+
+def test_ledger_conflict_exact_plus_move_both_orders() -> None:
+    """An exact record and a claiming move conflict, in either record order."""
+    stored = {"b/old.py::t3"}
+    current = {"b/new.py::t3"}
+    exact = {"old": "b/old.py::t3", "type": "retire", "new": []}
+    move = {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}
+    for records in ([exact, move], [move, exact]):
+        with pytest.raises(AssertionError, match=r"\[0, 1\]"):
+            undeclared_removals(stored, current, records, {})
+
+
+def test_ledger_conflict_move_plus_move() -> None:
+    """Two moves claiming one source conflict with stable indexes."""
+    stored = {"x/old.py::t3"}
+    current = {"b/old.py::t3", "c/t3"}
+    records = [
+        {"old": "x/", "type": "move", "new": ["b/"]},
+        {"old": "x/old.py::", "type": "move", "new": ["c/"]},
     ]
     with pytest.raises(AssertionError, match=r"\[0, 1\]"):
         undeclared_removals(stored, current, records, {})
@@ -690,7 +783,7 @@ def test_ledger_rejects_canonical_roster_cooccurrence(tmp_path: Path) -> None:
         "roster_schema": 1,
     }
     probe = tmp_path / "_node_id_roster.v9_9_9.json"
-    probe.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    probe.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
     rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     rosters_by_tag = {t: frozenset(ids) for t, ids in rosters.items()}
     stored = set().union(*rosters.values())
@@ -756,6 +849,38 @@ def test_ledger_move_vetoed_leg_yields_to_clean_leg() -> None:
         check_record_live(records[0], stored, current, rosters_by_tag)
 
 
+def test_ledger_move_plus_retire_with_veto_passes() -> None:
+    """A vetoed-only move source is NOT claimed; an independent retire wins (R3).
+
+    Veto-as-diagnostic: the move explains t1 through its clean leg while
+    the vetoed t2 leg claims nothing, so the retire record excuses t2.
+    """
+    rosters_by_tag = {"v9.9.9": frozenset({"old/t1", "old/t2", "new/t2"})}
+    stored = {"old/t1", "old/t2", "new/t2"}
+    current = {"new/t1", "new/t2"}
+    records = [
+        {"old": "old/", "type": "move", "new": ["new/"]},
+        {"old": "old/t2", "type": "retire", "new": []},
+    ]
+    assert undeclared_removals(stored, current, records, rosters_by_tag) == []
+    for rec in records:
+        check_record_live(rec, stored, current, rosters_by_tag)
+
+
+def test_ledger_unexplained_veto_names_legs_and_tags() -> None:
+    """A vetoed-only source with no valid record fails naming legs + tags."""
+    src = "b/old.py::t3"
+    dst = "b/new.py::t3"
+    rosters_by_tag = {"v0.3.2": frozenset({src, dst})}
+    stored = {src, dst}
+    current = {dst}
+    records = [{"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}]
+    with pytest.raises(AssertionError, match="no valid explanation") as excinfo:
+        undeclared_removals(stored, current, records, rosters_by_tag)
+    assert "b/new.py::" in str(excinfo.value)
+    assert "v0.3.2" in str(excinfo.value)
+
+
 def test_ledger_rejects_reverse_collision() -> None:
     """Two historical sources claiming one destination fail with no exemption."""
     stored = {"a.py::t1", "b.py::t2"}
@@ -788,10 +913,13 @@ def _assert_tree_import() -> None:
     # The guard must run against the working tree: a stale non-editable
     # install would validate old code and pass. (tests/ never ships in
     # the wheel and CI installs editable, so this only fires on skewed
-    # manual setups -- loudly, as it should.) Both sides resolved: an
-    # unresolved __file__ false-reds on symlinked checkouts (macOS /tmp
-    # worktrees, symlinked $HOME, some CI mounts).
-    assert Path(nodeids.__file__).resolve().is_relative_to(REPO_ROOT), nodeids.__file__
+    # manual setups -- loudly, as it should.) Pinned to the actual src
+    # tree: a non-editable install under the checkout's own .venv is
+    # under the repo root too, and must fail just as loudly. Both sides
+    # resolved: an unresolved __file__ false-reds on symlinked checkouts
+    # (macOS /tmp worktrees, symlinked $HOME, some CI mounts).
+    src_tree = (REPO_ROOT / "src").resolve()
+    assert Path(nodeids.__file__).resolve().is_relative_to(src_tree), nodeids.__file__
 
 
 def test_assert_tree_import_survives_symlinked_checkout(
@@ -809,6 +937,15 @@ def test_assert_tree_import_survives_symlinked_checkout(
     monkeypatch.setattr(nodeids, "__file__", str(tmp_path / "elsewhere" / "nodeids.py"))
     with pytest.raises(AssertionError):
         _assert_tree_import()
+    # A non-editable install under the checkout's own .venv is NOT the
+    # working tree: the pin is the actual src tree, not the repo root.
+    monkeypatch.setattr(
+        nodeids,
+        "__file__",
+        str(tmp_path / "real" / ".venv" / "lib" / "site-packages" / "nodeids.py"),
+    )
+    with pytest.raises(AssertionError):
+        _assert_tree_import()
 
 
 def _copy_fixture_roster(tmp_path: Path, name: str) -> Path:
@@ -818,11 +955,71 @@ def _copy_fixture_roster(tmp_path: Path, name: str) -> Path:
     return dst
 
 
+def test_collection_survives_bracketed_checkout_dir(tmp_path: Path) -> None:
+    """A checkout dir named `review[2]` must not break guard collection.
+
+    The collection target is relative from the repo root (pinned child
+    cwd), so pytest never parses the absolute path's brackets as a
+    parametrization selector.
+    """
+    root = _write_fixture_repo(
+        tmp_path / "review[2]",
+        {"test_ok.py": "def test_ok(): pass\n"},
+    )
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips == ()
+    assert set(got.test_level_ids) == {"testcases/test_ok.py::test_ok"}
+
+
+def test_load_rosters_survives_bracketed_directory(tmp_path: Path) -> None:
+    """Roster lookup treats the checkout dir literally (`review[2]`-style)."""
+    d = tmp_path / "review[2]"
+    d.mkdir()
+    _write_roster(
+        d / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=dict(_genesis_inputs()),
+        ids=["testcases/a.py::t"],
+    )
+    rosters = _load_rosters(str(d / "_node_id_roster.v*.json"))
+    assert set(rosters) == {"v9.9.9"}
+
+
+def test_write_roster_emits_lf_exact_bytes(tmp_path: Path) -> None:
+    """Canonical fixtures are LF-exact bytes on every platform (no CRLF)."""
+    out = _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=dict(_genesis_inputs()),
+        ids=["testcases/a.py::t"],
+    )
+    raw = out.read_bytes()
+    assert b"\r" not in raw
+    assert raw.endswith(b"\n") and not raw.endswith(b"\r\n")
+
+
+def test_genesis_roster_digest_pinned() -> None:
+    """The frozen v0.3.2 bytes are tamper-evident (never updated by design)."""
+    raw = (Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json").read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == (
+        "5719ad009ae4c21b5fbe724e61b5a958228f53fa7d6fc33437caf2d3dbe78c68"
+    )
+
+
+def test_load_rosters_rejects_crlf_bytes(tmp_path: Path) -> None:
+    """CRLF roster bytes are rejected (justifies the LF gitattributes pin)."""
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    dst = tmp_path / "_node_id_roster.v0_3_2.json"
+    dst.write_bytes(src.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(AssertionError):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+
+
 def test_load_rosters_rejects_bad_inputs(tmp_path: Path) -> None:
     dst = _copy_fixture_roster(tmp_path, "_node_id_roster.v0_3_2.json")
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["inputs"]["module"] = "SoftHSM"
-    dst.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
@@ -836,7 +1033,7 @@ def test_load_rosters_rejects_tag_filename_mismatch(tmp_path: Path) -> None:
 def test_load_rosters_rejects_noncanonical_bytes(tmp_path: Path) -> None:
     dst = _copy_fixture_roster(tmp_path, "_node_id_roster.v0_3_2.json")
     data = json.loads(dst.read_text(encoding="utf-8"))
-    dst.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    dst.write_bytes((json.dumps(data, indent=2) + "\n").encode("utf-8"))
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
@@ -845,7 +1042,7 @@ def test_load_rosters_rejects_empty(tmp_path: Path) -> None:
     dst = _copy_fixture_roster(tmp_path, "_node_id_roster.v0_3_2.json")
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["nodeids"] = []
-    dst.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
@@ -854,7 +1051,7 @@ def test_load_rosters_rejects_unsorted_ids(tmp_path: Path) -> None:
     dst = _copy_fixture_roster(tmp_path, "_node_id_roster.v0_3_2.json")
     data = json.loads(dst.read_text(encoding="utf-8"))
     data["nodeids"] = sorted(set(data["nodeids"]), reverse=True)
-    dst.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    dst.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
@@ -895,7 +1092,8 @@ def _assert_no_bare_files(collected: set[str], testcases_root: Path) -> None:
     )
 
 
-def test_no_undeclared_test_removals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.timeout(300)
+def test_no_undeclared_test_removals() -> None:
     """Current tree vs pinned rosters: every removal is declared."""
     _assert_tree_import()
     got = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
@@ -906,17 +1104,64 @@ def test_no_undeclared_test_removals(tmp_path: Path, monkeypatch: pytest.MonkeyP
     rosters = _load_rosters()
     assert _GENESIS_TAG in rosters, "genesis roster deleted; earlier history un-guarded"
     records = _load_renames()["records"]
+    # Every record is validated before it can excuse anything: a malformed
+    # ledger must fail THIS node, not a droppable side test.
+    for rec in records:
+        check_record_wellformed(rec)
     stored_ids = set().union(*rosters.values())
     assert stored_ids, "pinned rosters are empty"
     rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
+    # Renames records must be live: each explains a real absence.
+    for rec in records:
+        check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
     missing = undeclared_removals(stored_ids, current_ids, records, rosters_by_tag)
     assert missing == [], (
         f"{len(missing)} test(s) removed/renamed without a node-id-renames.json "
         f"record: {missing[:10]}"
     )
-    # Renames records must be live: each explains a real absence.
-    for rec in records:
-        check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
+
+
+def test_guard_rejects_malformed_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The dedicated guard validates every record before counting excuses.
+
+    A ledger with a mistyped record and cleared destinations must fail
+    the EXACT dedicated node (wellformedness is not a droppable side
+    test): this invokes the real guard function with only the ledger
+    feed swapped.
+    """
+    data = _load_renames()
+    bad_type = [dict(rec, type="renmae", new=[]) for rec in data["records"]]
+    monkeypatch.setattr(sys.modules[__name__], "_load_renames", lambda: {"records": bad_type})
+    with pytest.raises(AssertionError, match="renmae"):
+        test_no_undeclared_test_removals()
+    cleared = [dict(rec, new=[]) for rec in data["records"]]
+    monkeypatch.setattr(sys.modules[__name__], "_load_renames", lambda: {"records": cleared})
+    with pytest.raises(AssertionError, match=re.escape(data["records"][0]["old"])):
+        test_no_undeclared_test_removals()
+
+
+def test_guard_wires_skip_and_census_tripwires(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Dropping the tripwire calls from the guard test fails this test.
+
+    The helpers are unit-pinned elsewhere; this pins the CALL SITES in
+    test_no_undeclared_test_removals (verified by temporary removal).
+    """
+    calls: list[str] = []
+    real_skips = _assert_no_collection_skips
+    real_bare = _assert_no_bare_files
+
+    def _record_skips(skips: tuple[str, ...]) -> None:
+        calls.append("skips")
+        real_skips(skips)
+
+    def _record_bare(collected: set[str], root: Path) -> None:
+        calls.append("bare")
+        real_bare(collected, root)
+
+    monkeypatch.setattr(sys.modules[__name__], "_assert_no_collection_skips", _record_skips)
+    monkeypatch.setattr(sys.modules[__name__], "_assert_no_bare_files", _record_bare)
+    test_no_undeclared_test_removals()
+    assert calls == ["skips", "bare"]
 
 
 def test_guard_skip_tripwire_fails_loud(tmp_path: Path) -> None:
@@ -1091,7 +1336,7 @@ def _canonical_roster_filename(tag: str) -> str:
 def _write_roster(path: Path, *, tag: str, inputs: dict[str, Any], ids: list[str]) -> Path:
     """Write a byte-canonical roster file (the form the loader requires)."""
     data = {"tag": tag, "inputs": inputs, "nodeids": ids, "roster_schema": 1}
-    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    path.write_bytes((json.dumps(data, indent=1) + "\n").encode("utf-8"))
     return path
 
 
@@ -1113,21 +1358,53 @@ def _rev_parse(rev: str) -> str:
     return proc.stdout.strip()
 
 
-@contextlib.contextmanager
-def _temporary_tag(name: str, target: str = "HEAD") -> Iterator[str]:
-    """Ephemeral `v9.9.9-probe-*` tag for tag-bound regen tests (deleted after).
-
-    Unreleasable name (no release is ever cut from v9.9.9), created at test
-    start and deleted in `finally`, with a delete-first sweep so a leftover
-    from a killed run cannot poison a retry.
-    """
-    subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "tag", "-d", name],
+def _rev_parse_ref_exists(ref: str) -> bool:
+    """Whether the literal ref ``ref`` exists (exact match, no rev parsing)."""
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "show-ref", "--verify", "--quiet", ref],
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=30,
     )
+    return proc.returncode == 0
+
+
+def _require_tag_or_skip(tag: str) -> str:
+    """Resolve ``tag`` to its commit, or skip honestly when unresolvable.
+
+    Exotic local clones (shallow, --no-tags) cannot run tag-bound
+    assertions; CI fetches full history, so a skip here never hides a
+    real failure there.
+    """
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    commit = proc.stdout.strip()
+    if proc.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", commit) is None:
+        pytest.skip(f"{tag} unresolvable in this clone (shallow/no-tags?); CI fetches it")
+    return commit
+
+
+def _unique_probe_name(prefix: str) -> str:
+    """A per-run unique probe ref name (fixed names collide across runs)."""
+    return f"{prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+
+@contextlib.contextmanager
+def _temporary_tag(prefix: str, target: str = "HEAD") -> Iterator[str]:
+    """Ephemeral `v9.9.9-probe-*` tag for tag-bound regen tests (deleted after).
+
+    Unreleasable prefix (no release is ever cut from v9.9.9); the yielded
+    name is unique per run, created at test start and deleted in
+    `finally`. No delete-first sweep: unique names cannot poison a
+    retry, and sweeping a pattern would endanger concurrent runs.
+    """
+    name = _unique_probe_name(prefix)
     proc = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "tag", name, target],
         capture_output=True,
@@ -1148,11 +1425,40 @@ def _temporary_tag(name: str, target: str = "HEAD") -> Iterator[str]:
         )
 
 
-def _run_regen(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+@contextlib.contextmanager
+def _temporary_branch(prefix: str, target: str = "HEAD") -> Iterator[str]:
+    """Ephemeral probe branch (deleted after; unique name, same rationale)."""
+    name = _unique_probe_name(prefix)
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "branch", name, target],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    try:
+        yield name
+    finally:
+        subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "branch", "-D", name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+
+def _run_regen(
+    *args: str, cwd: Path, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"), *args],
         cwd=cwd,
-        env=dict(os.environ),
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1170,6 +1476,114 @@ def test_regen_refuses_existing_out(tmp_path: Path) -> None:
     assert out.read_bytes() == b'{"sentinel": true}\n'
 
 
+def _load_regen_module() -> Any:
+    """Import scripts/regen_node_id_roster.py for white-box unit pins."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "regen_probe", REPO_ROOT / "scripts" / "regen_node_id_roster.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_publish_bytes_leaves_no_residue_when_link_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A crash before the publish link leaves no --out behind (unit pin).
+
+    The destination appears only via the link, with complete bytes: if
+    the link fails, neither --out nor the staging tmp may exist — a
+    retry is never blocked by an empty claim.
+    """
+    regen = _load_regen_module()
+    out = tmp_path / "claimed.json"
+
+    def _boom(_src: str, _dst: str) -> None:
+        raise OSError("simulated crash before publish")
+
+    monkeypatch.setattr(os, "link", _boom)
+    with pytest.raises(OSError, match="simulated crash"):
+        regen._publish_bytes(out, b'{"ids": []}\n')
+    assert not os.path.lexists(out)
+    assert list(tmp_path.glob("claimed.json.tmp-*")) == []
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_retry_after_interrupted_publish(tmp_path: Path) -> None:
+    """A stale publish tmp from a killed run never blocks a retry.
+
+    Crash shape: the staging tmp exists (fully or partially) while
+    --out never appeared. The retry stages its own tmp and links
+    complete bytes.
+    """
+    with _temporary_tag("v9.9.9-probe-retry") as tag:
+        out = tmp_path / "regen-retry.json"
+        (tmp_path / "regen-retry.json.tmp-1").write_bytes(b'{"stale": true}\n')
+        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(out.read_bytes().decode("utf-8"))
+        assert data["tag"] == tag
+        assert data["nodeids"], "published roster must carry complete bytes"
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_unicode_out_under_ascii_stdout(tmp_path: Path) -> None:
+    """A non-ASCII --out under an ASCII stdout still publishes (rc 0).
+
+    The status line escapes what the stream cannot encode instead of
+    failing the run with UnicodeEncodeError after publishing. (The
+    C-locale shape does NOT reproduce this: argv arrives as surrogates
+    and pipes use surrogateescape. Real-Unicode argv plus an ASCII
+    stdio — PYTHONIOENCODING=ascii, or a cp1252 console — does.)
+    """
+    out = tmp_path / "régén-unicode.json"
+    try:
+        os.fsencode(str(out))
+    except UnicodeEncodeError:
+        pytest.skip("this probe needs a non-ASCII argv; a C-locale parent cannot spawn it")
+    with _temporary_tag("v9.9.9-probe-unicode") as tag:
+        proc = _run_regen(
+            "--tag",
+            tag,
+            "--out",
+            str(out),
+            cwd=tmp_path,
+            env_extra={"PYTHONIOENCODING": "ascii"},
+        )
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(out.read_bytes().decode("utf-8"))
+        assert data["tag"] == tag
+
+
+def test_worktree_guard_failure_is_reported(tmp_path: Path) -> None:
+    """A tag whose own guard test fails is reported (regen refuses it)."""
+    regen = _load_regen_module()
+    worktree = tmp_path / "wt"
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "tests" / "test_node_id_stability.py").write_text(
+        "def test_no_undeclared_test_removals():\n"
+        '    raise AssertionError("probe guard failure")\n',
+        encoding="utf-8",
+    )
+    ran, rc, tail = regen._run_worktree_guard(worktree)
+    assert ran is True
+    assert rc != 0
+    assert "probe guard failure" in tail
+
+
+def test_worktree_guard_absent_skips(tmp_path: Path) -> None:
+    """A tag without the guard file (pre-guard tags) skips verification."""
+    regen = _load_regen_module()
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    assert regen._run_worktree_guard(worktree) == (False, 0, "")
+
+
 def test_regen_has_no_force_flag() -> None:
     """The overwrite refusal has no escape hatch: no --force flag exists."""
     proc = _run_regen("--help", cwd=REPO_ROOT)
@@ -1179,12 +1593,74 @@ def test_regen_has_no_force_flag() -> None:
 
 
 @requires_git_tracked_files
+@requires_git_tracked_files
+def test_require_tag_or_skip_skips_unresolvable() -> None:
+    with pytest.raises(pytest.skip.Exception, match="unresolvable"):
+        _require_tag_or_skip("v0.0.0-does-not-exist")
+    assert re.fullmatch(r"[0-9a-f]{40}", _require_tag_or_skip("v0.3.2")) is not None
+
+
+@requires_git_tracked_files
+def test_temporary_tags_are_unique_per_run() -> None:
+    """Nested probe tags coexist: the inner cleanup must not eat the outer."""
+    with _temporary_tag("v9.9.9-probe-nest") as outer:
+        with _temporary_tag("v9.9.9-probe-nest") as inner:
+            assert outer != inner
+            assert _rev_parse_ref_exists(f"refs/tags/{outer}")
+            assert _rev_parse_ref_exists(f"refs/tags/{inner}")
+        assert _rev_parse_ref_exists(f"refs/tags/{outer}")
+        assert not _rev_parse_ref_exists(f"refs/tags/{inner}")
+    assert not _rev_parse_ref_exists(f"refs/tags/{outer}")
+
+
 def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
     """A --tag that resolves to no commit refuses (never stamps blindly)."""
     out = tmp_path / "nope.json"
     proc = _run_regen("--tag", "v0.0.0-does-not-exist", "--out", str(out), cwd=tmp_path)
     assert proc.returncode != 0, proc.stdout
     assert not out.exists()
+
+
+@requires_git_tracked_files
+def test_regen_refuses_branch_not_tag(tmp_path: Path) -> None:
+    """--tag is anchored to literal refs/tags/: a v-prefixed branch refuses."""
+    out = tmp_path / "branch.json"
+    with _temporary_branch("v9.9.8-probe-branch") as branch:
+        assert not _rev_parse_ref_exists(f"refs/tags/{branch}")
+        proc = _run_regen("--tag", branch, "--out", str(out), cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "refs/tags" in proc.stderr, proc.stderr
+    assert not out.exists()
+
+
+@requires_git_tracked_files
+def test_regen_refuses_rev_expr_not_tag(tmp_path: Path) -> None:
+    """--tag is a literal tag name: a revision expression refuses."""
+    out = tmp_path / "revexpr.json"
+    proc = _run_regen("--tag", "v0.3.2~0", "--out", str(out), cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "refs/tags" in proc.stderr, proc.stderr
+    assert not out.exists()
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_ignores_cwd_package_shadow(tmp_path: Path) -> None:
+    """Tag collection imports the tag's package even run from the caller's src/.
+
+    Without a pinned child import context, the collection grandchild
+    imports the caller's newer package ahead of the tagged source and
+    dies loud with ImportPathMismatchError; with the pin, the v0.3.2
+    output is the exact frozen set.
+    """
+    _require_tag_or_skip("v0.3.2")
+    out = tmp_path / "regen-v032-src-cwd.json"
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=REPO_ROOT / "src")
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(out.read_text(encoding="utf-8"))
+    genesis = _load_rosters()[_GENESIS_TAG]
+    got = {nodeids.test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]}
+    assert got == genesis | _V032_STUB_DELTA_V1
 
 
 @requires_git_tracked_files
@@ -1199,10 +1675,12 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
         head = _rev_parse("HEAD")
         first = _run_regen("--tag", tag, "--out", "regen-r1.json", cwd=tmp_path)
         assert first.returncode == 0, first.stderr
+        assert "guard test passed" in first.stdout, first.stdout
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
         second = _run_regen("--tag", tag, "--out", str(tmp_path / "regen-r2.json"), cwd=elsewhere)
         assert second.returncode == 0, second.stderr
+        assert "guard test passed" in second.stdout, second.stdout
     raw1 = (tmp_path / "regen-r1.json").read_bytes()
     raw2 = (tmp_path / "regen-r2.json").read_bytes()
     assert raw1 == raw2, "regen must be byte-deterministic across cwds"
@@ -1230,7 +1708,7 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
     assert data["inputs"]["source_commit"] == head
     # New rosters store test-level ids (no selector brackets survive).
     assert data["nodeids"] == sorted(set(data["nodeids"]))
-    assert all(n == _test_level(n) for n in data["nodeids"])
+    assert all(n == nodeids.test_level(n) for n in data["nodeids"])
     # The loader accepts the fresh file under its canonical name ...
     named = _write_roster(
         tmp_path / _canonical_roster_filename(tag),
@@ -1253,6 +1731,83 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
     )
 
 
+# Frozen v0.3.2 stub-recipe delta (+66/-0 vs the genesis pin): the exact
+# test-level ids the stub recipe additionally collects on the v0.3.2 tree
+# (vector-gated ACVP modules the empty-dir pin skipped). Frozen subject
+# (immutable tag + locked collector): a pytest bump that changes
+# collection SHOULD break this pin for adjudication, never silently pass.
+_V032_STUB_DELTA_V1 = frozenset(
+    {
+        "testcases/acvp/aes/test_ccm.py::test_acvp_aes_ccm_decrypt",
+        "testcases/acvp/aes/test_ccm.py::test_acvp_aes_ccm_ecma_decrypt",
+        "testcases/acvp/aes/test_ccm.py::test_acvp_aes_ccm_ecma_encrypt",
+        "testcases/acvp/aes/test_ccm.py::test_acvp_aes_ccm_encrypt",
+        "testcases/acvp/aes/test_cfb1.py::test_acvp_aes_cfb1_decrypt",
+        "testcases/acvp/aes/test_cfb1.py::test_acvp_aes_cfb1_encrypt",
+        "testcases/acvp/aes/test_cfb128.py::test_acvp_aes_cfb128_decrypt",
+        "testcases/acvp/aes/test_cfb128.py::test_acvp_aes_cfb128_encrypt",
+        "testcases/acvp/aes/test_cfb128.py::test_acvp_aes_cfb128_multiblock_decrypt",
+        "testcases/acvp/aes/test_cfb128.py::test_acvp_aes_cfb128_multiblock_encrypt",
+        "testcases/acvp/aes/test_cfb8.py::test_acvp_aes_cfb8_decrypt",
+        "testcases/acvp/aes/test_cfb8.py::test_acvp_aes_cfb8_encrypt",
+        "testcases/acvp/aes/test_cfb8.py::test_acvp_aes_cfb8_multiblock_decrypt",
+        "testcases/acvp/aes/test_cfb8.py::test_acvp_aes_cfb8_multiblock_encrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs1_decrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs1_encrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs2_decrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs2_encrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs3_decrypt",
+        "testcases/acvp/aes/test_cts.py::test_acvp_aes_cbc_cs3_encrypt",
+        "testcases/acvp/aes/test_cts.py::test_cts_variant_detected",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_gcm_decrypt",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_gcm_encrypt",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_gcm_siv_decrypt",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_gcm_siv_encrypt",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_gmac",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_xpn_decrypt",
+        "testcases/acvp/aes/test_gcm.py::test_acvp_aes_xpn_encrypt",
+        "testcases/acvp/aes/test_ofb.py::test_acvp_aes_ofb_decrypt",
+        "testcases/acvp/aes/test_ofb.py::test_acvp_aes_ofb_encrypt",
+        "testcases/acvp/aes/test_ofb.py::test_acvp_aes_ofb_multiblock_decrypt",
+        "testcases/acvp/aes/test_ofb.py::test_acvp_aes_ofb_multiblock_encrypt",
+        "testcases/acvp/aes/test_wrap.py::test_acvp_aes_kw_unwrap",
+        "testcases/acvp/aes/test_wrap.py::test_acvp_aes_kw_wrap",
+        "testcases/acvp/aes/test_wrap.py::test_acvp_aes_kwp_unwrap",
+        "testcases/acvp/aes/test_wrap.py::test_acvp_aes_kwp_wrap",
+        "testcases/acvp/aes/test_xts.py::test_acvp_aes_xts_decrypt",
+        "testcases/acvp/aes/test_xts.py::test_acvp_aes_xts_encrypt",
+        "testcases/acvp/test_acvp_ecdsa.py::TestDetEcdsa::test_det_ecdsa_siggen",
+        "testcases/acvp/test_acvp_ecdsa.py::TestEcdsaKeyGen::test_ecdsa_keygen",
+        "testcases/acvp/test_acvp_ecdsa.py::TestEcdsaSigGen::test_ecdsa_siggen",
+        "testcases/acvp/test_acvp_ecdsa.py::test_acvp_ecdsa_sigver",
+        "testcases/acvp/test_acvp_eddsa.py::TestEdDsaKeyGen::test_eddsa_keygen",
+        "testcases/acvp/test_acvp_eddsa.py::TestEdDsaKeyVer::test_eddsa_keyver",
+        "testcases/acvp/test_acvp_eddsa.py::test_acvp_eddsa_siggen",
+        "testcases/acvp/test_acvp_eddsa.py::test_acvp_eddsa_sigver",
+        "testcases/acvp/test_acvp_hash.py::test_acvp_hash",
+        "testcases/acvp/test_acvp_hash.py::test_acvp_shake",
+        "testcases/acvp/test_acvp_hmac.py::test_acvp_hmac",
+        "testcases/acvp/test_acvp_mldsa.py::TestMlDsaKeyGen::test_mldsa_keygen",
+        "testcases/acvp/test_acvp_mldsa.py::TestMlDsaSigGen::test_mldsa_siggen",
+        "testcases/acvp/test_acvp_mldsa.py::TestMlDsaSigVer::test_acvp_mldsa_sigver",
+        "testcases/acvp/test_acvp_mlkem.py::TestMlKemDecapsulate::test_mlkem_decapsulate",
+        "testcases/acvp/test_acvp_mlkem.py::TestMlKemEncapsulate::test_mlkem_encapsulate",
+        "testcases/acvp/test_acvp_mlkem.py::TestMlKemKeyGen::test_mlkem_keygen",
+        "testcases/acvp/test_acvp_rsa.py::TestRsaPkcs15::test_rsa_pkcs15_sign_verify",
+        "testcases/acvp/test_acvp_rsa.py::TestRsaPss::test_rsa_pss_sign_verify",
+        "testcases/acvp/test_acvp_rsa.py::TestRsaSigVer::test_rsa_pkcs15_verify",
+        "testcases/acvp/test_acvp_rsa.py::TestRsaSigVer::test_rsa_pss_verify",
+        "testcases/acvp/test_acvp_rsa_keygen.py::TestRsaKeyGen::test_rsa_keygen_attributes",
+        "testcases/acvp/test_acvp_rsa_keygen.py::TestRsaKeyGen::test_rsa_keygen_basic",
+        "testcases/acvp/test_acvp_rsa_keygen.py::TestRsaKeyGenBySize::test_rsa_keygen_by_size",
+        "testcases/acvp/test_acvp_sha3.py::test_acvp_sha3",
+        "testcases/acvp/test_acvp_slhdsa.py::test_slhdsa_keygen",
+        "testcases/acvp/test_acvp_slhdsa.py::test_slhdsa_siggen",
+        "testcases/acvp/test_acvp_slhdsa.py::test_slhdsa_sigver",
+    }
+)
+
+
 @requires_git_tracked_files
 @pytest.mark.timeout(300)
 def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
@@ -1264,9 +1819,11 @@ def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     out) stamped with the tag's COMMIT (not HEAD, not the annotated-tag
     object).
     """
+    _require_tag_or_skip("v0.3.2")
     out = tmp_path / "regen-v032.json"
     proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
+    assert "skipping verification" in proc.stdout, proc.stdout
     data = json.loads(out.read_text(encoding="utf-8"))
     commit = _rev_parse("v0.3.2^{commit}")
     assert data["inputs"]["source_commit"] == commit
@@ -1279,14 +1836,10 @@ def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     genesis = _load_rosters()[_GENESIS_TAG]
     # Same tag tree, different recipes: genesis pins v0.3.2 under the
     # historical empty-dir recipe (vector-gated modules skipped), regen
-    # collects it under the stub recipe (they collect). Regen must
-    # therefore COVER genesis, not equal it; the delta is exactly the
-    # newly-collecting ACVP modules (proven: byte-identical to the
-    # pre-freeze checkpoint bytes minus genesis).
-    assert genesis <= rosters["v0.3.2"]
-    delta = rosters["v0.3.2"] - genesis
-    assert delta, "stub recipe collected nothing beyond the empty-dir pin?"
-    assert all(nid.startswith("testcases/acvp/") for nid in delta), sorted(delta)
+    # collects it under the stub recipe (they collect). The regen set is
+    # EXACTLY genesis plus the frozen delta (+66/-0): coverage alone
+    # could silently lose most of those ids.
+    assert rosters["v0.3.2"] == genesis | _V032_STUB_DELTA_V1
     old = (
         "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess"
     )
@@ -1302,14 +1855,18 @@ def test_roster_row_trim_breaks_guard(tmp_path: Path) -> None:
     """P6 row-trim: a silently dropped roster row breaks the ledger.
 
     The trimmed file stays byte-canonical (the loader accepts it — the
-    trim is invisible without the ledger), but the shipped split record's
-    liveness fails: its `old` must be stored.
+    trim is invisible without the ledger). The baseline current set is
+    VALID (post-split tree state: split old gone, both legs present),
+    so liveness passes on the complete roster and fails ONLY on the
+    trimmed id.
     """
     src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
     data = json.loads(src.read_text(encoding="utf-8"))
     rec = _load_renames()["records"][0]
     assert rec["type"] == "split"
-    trimmed = [n for n in data["nodeids"] if _test_level(nodeids.testcases_tail(n)) != rec["old"]]
+    trimmed = [
+        n for n in data["nodeids"] if nodeids.test_level(nodeids.testcases_tail(n)) != rec["old"]
+    ]
     assert 0 < len(trimmed) < len(data["nodeids"])
     _write_roster(
         tmp_path / "_node_id_roster.v0_3_2.json",
@@ -1319,10 +1876,15 @@ def test_roster_row_trim_breaks_guard(tmp_path: Path) -> None:
     )
     rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     stored = set().union(*rosters.values())
-    full = {_test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]}
+    full = {nodeids.test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]}
     assert stored == full - {rec["old"]}
-    with pytest.raises(AssertionError):
-        check_record_live(rec, stored, full, {t: frozenset(ids) for t, ids in rosters.items()})
+    current = (full - {rec["old"]}) | set(rec["new"])
+    by_tag = {t: frozenset(ids) for t, ids in rosters.items()}
+    # Control: the complete roster passes liveness on this baseline ...
+    check_record_live(rec, full, current, {_GENESIS_TAG: frozenset(full)})
+    # ... while the trimmed roster fails on exactly the trimmed id.
+    with pytest.raises(AssertionError, match=re.escape(rec["old"])):
+        check_record_live(rec, stored, current, by_tag)
 
 
 def test_roster_deletion_drops_unique_ids(tmp_path: Path) -> None:
@@ -1364,25 +1926,148 @@ def test_roster_deletion_drops_unique_ids(tmp_path: Path) -> None:
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
 
 
+def _dedicated_guard_step(ci: dict[str, Any]) -> str:
+    """The dedicated guard step's run string (fails loud if missing)."""
+    steps = ci["jobs"]["meta-tests"]["steps"]
+    guard = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
+    for step in steps:
+        if isinstance(step, dict) and guard in step.get("run", ""):
+            return str(step["run"])
+    raise AssertionError(f"dedicated guard step ({guard}) missing from meta-tests")
+
+
+def _assert_dedicated_command_exact(run: str) -> None:
+    """Pin the dedicated guard command's EXACT args (no weakening suffix)."""
+    assert shlex.split(run) == [
+        "uv",
+        "run",
+        "pytest",
+        "tests/test_node_id_stability.py::test_no_undeclared_test_removals",
+        "-q",
+        "--timeout=60",
+        "-o",
+        "addopts=",
+    ], run
+
+
 def test_ci_runs_guard_by_exact_nodeid() -> None:
     """P3 config-drop: CI runs the guard test by exact node id, addopts-free.
 
     A pytest-native config that ignores the guard file cannot drop a step
-    that names the test outright with `-o addopts=`; the step's presence
-    in the workflow file is the regression pin, plus the append-only step
-    that keeps roster history add-only.
+    that names the test outright with `-o addopts=`; the step's EXACT
+    command shape (not substrings) is the regression pin, plus the
+    append-only step that keeps roster history add-only.
     """
     ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
     ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    run = _dedicated_guard_step(ci)
+    _assert_dedicated_command_exact(run)
+    # The pin rejects execution-suppressing weakenings: --collect-only
+    # exits 0 while merely collecting the guard, and -k deselects it —
+    # both preserve the old substrings while dropping the protection.
+    with pytest.raises(AssertionError):
+        _assert_dedicated_command_exact(run + " --collect-only")
+    with pytest.raises(AssertionError):
+        _assert_dedicated_command_exact(run + " -k nomatch_zzz")
     steps = ci["jobs"]["meta-tests"]["steps"]
-    runs = [s.get("run", "") for s in steps if isinstance(s, dict)]
-    guard = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
-    assert any(guard in run and "-o addopts=" in run for run in runs), runs
     assert any(
         "append-only" in str(s.get("name", "")).lower() and "_node_id_roster" in s.get("run", "")
         for s in steps
         if isinstance(s, dict)
     ), [s.get("name") for s in steps if isinstance(s, dict)]
+
+
+def test_dedicated_invocation_survives_hostile_toml_addopts(tmp_path: Path) -> None:
+    """P3 live probe: native-TOML addopts drops broad runs, not the dedicated shape.
+
+    A pyproject [tool.pytest.ini_options] addopts deselecting everything
+    drops the probe from broad discovery (rc 5) AND from a naive
+    explicit run — only the dedicated shape (exact node + -o addopts=)
+    still executes it.
+    """
+    (tmp_path / "test_probe.py").write_text("def test_probe(): pass\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\naddopts = "-k no_such_test_zzz"\n', encoding="utf-8"
+    )
+    node = "test_probe.py::test_probe"
+
+    def _run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", *args, "-q", "-p", "no:cacheprovider"],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+
+    broad = _run(".")
+    assert broad.returncode == 5, broad.stdout
+    naive = _run(node)
+    assert naive.returncode == 5, naive.stdout
+    dedicated = _run(node, "-o", "addopts=")
+    assert dedicated.returncode == 0, dedicated.stdout
+    assert "1 passed" in dedicated.stdout, dedicated.stdout
+
+
+def test_ci_roster_append_only_is_whitelist() -> None:
+    """Append-only step: whitelist-A plus push two-dot / PR three-dot.
+
+    Every roster status other than Added fails (M/D/T/R/...) — a
+    typechange (file swapped for a symlink) reads T, not M/D. Pushes
+    compare before/after directly (two-dot) so a divergent push's
+    deletion reads D; PRs keep the three-dot merge-base diff.
+    """
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    steps = ci["jobs"]["meta-tests"]["steps"]
+    runs = [
+        str(s.get("run", ""))
+        for s in steps
+        if isinstance(s, dict) and "append-only" in str(s.get("name", "")).lower()
+    ]
+    assert len(runs) == 1, runs
+    run = runs[0]
+    assert "grep -Ev '^(A[[:space:]]|$)'" in run, run
+    assert '"$base" "HEAD"' in run, run
+    assert '"$base...HEAD"' in run, run
+    assert "grep -E '^[MD]" not in run, run
+
+
+def test_load_rosters_rejects_parametrized_stub_rows(tmp_path: Path) -> None:
+    """Stub rosters store test-level ids: a selector-bracket row is rejected."""
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    inputs = dict(data["inputs"])
+    inputs["data_dir"] = "stub"
+    inputs["stub_revision"] = 1
+    inputs["source_commit"] = "3d75c26411da4f033eff77c1b4acdce8b4e5e146"
+    _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=inputs,
+        ids=sorted(["testcases/a.py::t", "testcases/a.py::t[x]"]),
+    )
+    with pytest.raises(AssertionError):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+
+
+def test_load_rosters_accepts_path_brackets_in_stub_rows(tmp_path: Path) -> None:
+    """Path brackets stay legal in stub rows (R1); only selectors are pinned."""
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    inputs = dict(data["inputs"])
+    inputs["data_dir"] = "stub"
+    inputs["stub_revision"] = 1
+    inputs["source_commit"] = "3d75c26411da4f033eff77c1b4acdce8b4e5e146"
+    _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=inputs,
+        ids=sorted(["testcases/a.py::t", "testcases/dir[x]/a.py::t"]),
+    )
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    assert rosters["v9.9.9"] == {"testcases/a.py::t", "testcases/dir[x]/a.py::t"}
 
 
 def test_load_rosters_accepts_stub_shape_and_rejects_hybrids(tmp_path: Path) -> None:
@@ -1398,27 +2083,55 @@ def test_load_rosters_accepts_stub_shape_and_rejects_hybrids(tmp_path: Path) -> 
         inputs.update(over)
         return inputs
 
+    # Stub rows are test-level (parametrized rows are rejected, so the
+    # hybrids below must project to keep failing on their own defect).
+    level_ids = sorted({nodeids.test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]})[
+        :10
+    ]
     good = _write_roster(
         tmp_path / _canonical_roster_filename("v9.9.9"),
         tag="v9.9.9",
         inputs=stub_inputs(),
-        ids=data["nodeids"][:10],
+        ids=level_ids,
     )
     rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     assert set(rosters) == {"v9.9.9"}
     # Hybrid 1: historical data_dir plus stub keys.
-    _write_roster(
-        good, tag="v9.9.9", inputs=stub_inputs(data_dir="empty"), ids=data["nodeids"][:10]
-    )
+    _write_roster(good, tag="v9.9.9", inputs=stub_inputs(data_dir="empty"), ids=level_ids)
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     # Hybrid 2: stub shape missing source_commit.
     missing = stub_inputs()
     del missing["source_commit"]
-    _write_roster(good, tag="v9.9.9", inputs=missing, ids=data["nodeids"][:10])
+    _write_roster(good, tag="v9.9.9", inputs=missing, ids=level_ids)
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
     # Hybrid 3: non-positive stub_revision.
-    _write_roster(good, tag="v9.9.9", inputs=stub_inputs(stub_revision=0), ids=data["nodeids"][:10])
+    _write_roster(good, tag="v9.9.9", inputs=stub_inputs(stub_revision=0), ids=level_ids)
     with pytest.raises(AssertionError):
         _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+
+
+def test_load_rosters_accepts_noncurrent_stub_revision(tmp_path: Path) -> None:
+    """A stub roster from another recipe revision loads (forward-compat pin).
+
+    Guards against strictness regressions (e.g. pinning the loader to
+    STUB_RECIPE_VERSION): already-pinned rosters must survive a recipe bump.
+    """
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    inputs = dict(data["inputs"])
+    inputs["data_dir"] = "stub"
+    inputs["stub_revision"] = nodeids.STUB_RECIPE_VERSION + 1
+    inputs["source_commit"] = "3d75c26411da4f033eff77c1b4acdce8b4e5e146"
+    level_ids = sorted({nodeids.test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]})[
+        :10
+    ]
+    _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=inputs,
+        ids=level_ids,
+    )
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    assert set(rosters) == {"v9.9.9"}

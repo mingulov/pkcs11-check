@@ -388,6 +388,7 @@ def collect_pytest_item_metadata(
     pytest_args: list[str],
     *,
     env: dict[str, str] | None = None,
+    cwd: Path | str | None = None,
 ) -> list[CollectedPytestItem]:
     """Collect pytest item metadata in a fresh subprocess.
 
@@ -395,7 +396,7 @@ def collect_pytest_item_metadata(
     the ~13-18s --collect-only pass is skipped. Set
     PKCS11_CHECK_NO_COLLECTION_CACHE=1 to bypass it entirely.
     """
-    items, _ = collect_pytest_items_with_skips(targets, pytest_args, env=env)
+    items, _ = collect_pytest_items_with_skips(targets, pytest_args, env=env, cwd=cwd)
     return items
 
 
@@ -404,12 +405,14 @@ def collect_pytest_items_with_skips(
     pytest_args: list[str],
     *,
     env: dict[str, str] | None = None,
+    cwd: Path | str | None = None,
 ) -> tuple[list[CollectedPytestItem], list[CollectedSkip]]:
     """Collect pytest item metadata plus collection-skip records.
 
     Same cache contract as :func:`collect_pytest_item_metadata`; a cache
     hit carries no skips (only non-empty collections are cached, and
-    skips only matter when nothing was collected).
+    skips only matter when nothing was collected). ``cwd`` pins the
+    helper child's working directory (for relative targets).
     """
     effective_env = env if env is not None else os.environ
     cache_enabled = effective_env.get("PKCS11_CHECK_NO_COLLECTION_CACHE") not in {"1", "true"}
@@ -489,6 +492,7 @@ def collect_pytest_items_with_skips(
             # F18: a stray provider byte must not lose the collection result.
             errors="replace",
             env=dict(env if env is not None else os.environ),
+            cwd=cwd,
         )
 
         if completed.returncode not in {0, 5}:

@@ -105,12 +105,11 @@ def item_nodeid(item: Any) -> str:
     return Path(path).as_posix() + sep + tail
 
 
-def _test_level(nodeid: str) -> str:
-    """Strip parametrization, preserving brackets in the path portion.
+def test_level(nodeid: str) -> str:
+    """Strip parametrization, preserving brackets in the path portion (spec R1).
 
-    Same rule as tests/test_node_id_stability.py::_test_level (spec R1),
-    duplicated here because core/ must not import from tests/. The sync test
-    TestGuardCollector::test_level_matches_guard_rule fails if they diverge.
+    The single implementation: roster loading and live collection both
+    funnel through it (the guard test calls it as ``nodeids.test_level``).
     """
     path, sep, selector = nodeid.partition("::")
     if not sep:
@@ -165,6 +164,10 @@ def _guard_collection_env(stub: Path) -> dict[str, str]:
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     env["PKCS11_CHECK_DATA_DIR"] = str(stub)
     env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    # No cwd package shadowing: the grandchild must import the pinned
+    # tree's package (installed env, or the tag worktree via PYTHONPATH),
+    # never whatever pkcs11_check/ the invocation cwd happens to hold.
+    env["PYTHONSAFEPATH"] = "1"
     return env
 
 
@@ -188,15 +191,20 @@ def collect_guard_ids(*, repo_root: Path) -> GuardCollection:
     (``include_disabled=True`` semantics: the collector has no disabled
     handling and the deselection inputs are scrubbed). Ids are
     ``testcases/``-rooted tails, so regen in a temp worktree compares equal.
+    The target is relative from the pinned child cwd (``repo_root``): an
+    absolute target would make pytest parse brackets in the checkout path
+    (``review[2]``-style) as a parametrization selector (exit 4).
     """
     # Local import: collection.py imports this module (item_nodeid).
     from pkcs11_check.core.collection import collect_pytest_items_with_skips
 
-    testcases = repo_root / "src" / "pkcs11_check" / "testcases"
     with tempfile.TemporaryDirectory(prefix="pkcs11-guard-stub-") as td:
         stub = build_stub_tree(Path(td))
         items, skips = collect_pytest_items_with_skips(
-            [str(testcases)], _guard_collection_args(), env=_guard_collection_env(stub)
+            ["src/pkcs11_check/testcases"],
+            _guard_collection_args(),
+            env=_guard_collection_env(stub),
+            cwd=repo_root,
         )
     ids = frozenset(testcases_tail(item.nodeid) for item in items)
     acvp_files = {
@@ -204,7 +212,7 @@ def collect_guard_ids(*, repo_root: Path) -> GuardCollection:
     }
     return GuardCollection(
         ids=ids,
-        test_level_ids=frozenset(_test_level(nid) for nid in ids),
+        test_level_ids=frozenset(test_level(nid) for nid in ids),
         files_collected=frozenset(acvp_files),
         skips=tuple(sorted(f"{skip.nodeid}: {skip.reason}" for skip in skips)),
     )
