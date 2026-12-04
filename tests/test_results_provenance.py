@@ -1304,6 +1304,17 @@ def test_smoke_softhsm_without_build_file(tmp_path: Path, monkeypatch: pytest.Mo
     assert prov["platform"]["system"] == std_platform.system()
     assert prov["module"]["file"]["basename"] == module.name
     assert prov["module"]["file"]["sha256"] == hashlib.sha256(module.read_bytes()).hexdigest()
+    assert prov["module"]["manufacturer_id"] == "SoftHSM"
+    assert prov["module"]["library_description"] == "Implementation of PKCS11"
+    assert re.fullmatch(r"\d+\.\d+", prov["module"]["cryptoki_version"])
+    assert re.fullmatch(r"\d+\.\d+", prov["module"]["library_version"])
+    assert set(prov["module"]) <= {
+        "file",
+        "manufacturer_id",
+        "library_description",
+        "library_version",
+        "cryptoki_version",
+    }
     assert "provider" not in prov
 
 

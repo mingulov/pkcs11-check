@@ -33,6 +33,7 @@ from pkcs11_check.config_layers import (
     read_toml_settings,
     resolve_config_rows,
 )
+from pkcs11_check.core import metadata_probe
 from pkcs11_check.core._counters_durability import (
     COUNTERS_DIR_ENV,
     CountersBarrierPlan,
@@ -204,6 +205,82 @@ def _print_run_totals(state_file: Path) -> None:
         return
 
 
+def _collect_module_reported_info(
+    manifest: Any,
+    *,
+    on_warning: Callable[[str], None],
+) -> dict[str, Any] | None:
+    """Run the bounded metadata child; return its raw payload or None (best-effort).
+
+    Skipped (no spawn) when the module path is unknown, when the census
+    already proved the module dead (crashed/timed out: probing again would
+    duplicate the crash evidence or double a hang), or when the module file
+    itself is unusable (the file block already records that absence). Never
+    raises: a failure warns (clean refusals + process anomalies) or stays
+    silent (load/query failures the census already characterizes) and the
+    run proceeds without module-reported keys. ``KeyboardInterrupt``
+    propagates.
+    """
+    module_path = getattr(manifest, "module_path", None)
+    if not module_path:
+        return None
+    try:
+        if getattr(manifest, "status", "ok") in {"crashed", "timeout"}:
+            return None
+        if provenance_mod.module_file_identity(module_path) is None:
+            return None
+        interface = (
+            getattr(manifest, "interface_version", None)
+            or getattr(manifest, "requested_interface", None)
+            or "auto"
+        )
+        if not isinstance(interface, str):
+            interface = "auto"
+        counters = metadata_probe.engaged_metadata_counters()
+        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as handle:
+            output_path = Path(handle.name)
+        try:
+            result = metadata_probe.run_metadata_child(
+                Path(module_path),
+                interface=interface,
+                timeout=metadata_probe.METADATA_CHILD_TIMEOUT_SECONDS,
+                output_path=output_path,
+                counters=counters,
+            )
+        finally:
+            try:
+                output_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError as exc:
+        on_warning(
+            f"module metadata child failed to launch ({exc}); "
+            "continuing without module-reported provenance"
+        )
+        return None
+    except Exception as exc:  # noqa: BLE001 -- best-effort: metadata never aborts the run
+        on_warning(
+            f"module metadata unavailable ({exc.__class__.__name__}); "
+            "continuing without module-reported provenance"
+        )
+        return None
+    if result.status == "ok" and result.info is not None:
+        return result.info
+    if result.status == "non_ok":
+        rv = f"0x{result.rv:08x}" if isinstance(result.rv, int) else "unknown"
+        on_warning(f"C_GetInfo refused with {rv}; module-reported provenance omitted")
+    elif result.status == "timeout":
+        tail = " (abandoned after kill: still alive)" if result.abandoned else ""
+        on_warning(f"module metadata child timed out{tail}; module-reported provenance omitted")
+    elif result.status == "crashed":
+        on_warning(
+            f"{result.error or 'module metadata child crashed'}; module-reported provenance omitted"
+        )
+    # "error" (load/query failure) stays silent: the census already
+    # characterizes module health; a second report would double-count it.
+    return None
+
+
 def _build_run_provenance(
     manifest: Any,
     data_dir: Path,
@@ -246,6 +323,7 @@ def _build_run_provenance(
             data_dir=data_dir,
             environment=environment,
             module_path=getattr(manifest, "module_path", None),
+            module_reported=_collect_module_reported_info(manifest, on_warning=on_warning),
         )
     except Exception as exc:  # noqa: BLE001  # best-effort: provenance must never abort the run
         # Never abort the run, but do not lose the error class either (house rule).

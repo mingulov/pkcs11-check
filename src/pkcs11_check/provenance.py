@@ -38,6 +38,19 @@ descriptions, hostnames) is omitted; a consented operator label can ride in
 ``extra``. Endpoints, credentials-adjacent material, and config contents are
 never recorded.
 
+L0 PR-B field contract (issue #138; module-reported executor facts): the
+``provenance.module`` block gains ``manufacturer_id`` / ``library_description``
+/ ``library_version`` / ``cryptoki_version`` from a bounded crash-isolated
+metadata child (``core.metadata_probe``; this module spawns nothing and makes
+no provider calls -- the CLI collects the raw payload and passes it to
+:meth:`assemble`). These four are module-reported executor facts: recorded as
+observed opaque strings (versions compared by equality, never ordered),
+non-contractual, and strippable by a publisher. CK strings are sanitized
+(blank+NUL padding stripped, strict UTF-8, blank/invalid/controls omitted,
+leading spaces + case kept); ``CK_VERSION`` renders ``"major.minor"`` decimal
+with no patch inference. A refused/unreadable field omits its key; a
+structurally garbage payload warns loudly and omits all four.
+
 Volatility rules (0.4.0 applies these too): clocks, durations, fetch times,
 and other volatile run facts are informational only and never merge-gated.
 ``fetched_at`` is the one documented exception that lives inside
@@ -61,6 +74,7 @@ import stat
 import struct
 import subprocess
 import sys
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -308,6 +322,86 @@ def collect_platform() -> dict[str, Any]:
     ck_ulong_bits = _ck_ulong_bits()
     if ck_ulong_bits is not None:
         out["ck_ulong_bits"] = ck_ulong_bits
+    return out
+
+
+def sanitize_ck_string(raw: bytes) -> str | None:
+    """Sanitize a blank-padded CK string field, or None when it must be omitted.
+
+    Trailing blank+NUL padding is stripped, the rest decodes as strict UTF-8,
+    and blank / undecodable / control-carrying values are omitted. Leading
+    spaces and case are kept verbatim. Controls are ``unicodedata`` category
+    ``Cc`` (this also catches interior NULs, which strict UTF-8 accepts).
+    """
+
+    try:
+        decoded = raw.rstrip(b" \x00").decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if not decoded:
+        return None
+    if any(unicodedata.category(char) == "Cc" for char in decoded):
+        return None
+    return decoded
+
+
+def format_ck_version(major: int, minor: int) -> str:
+    """Format a ``CK_VERSION`` as ``"major.minor"`` decimal, no patch inference.
+
+    Both halves must be ``CK_BYTE`` values (0..255); anything else raises
+    ``ValueError`` instead of guessing.
+    """
+    for value in (major, minor):
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFF:
+            raise ValueError(f"CK_VERSION half out of CK_BYTE range: {value!r}")
+    return f"{major}.{minor}"
+
+
+def _version_string(node: Any, name: str) -> str:
+    """A child ``{"major", "minor"}`` node as ``"major.minor"``, or ValueError."""
+    if not isinstance(node, Mapping):
+        raise ValueError(f"module-reported {name} is not an object: {node!r}")
+    try:
+        major, minor = node["major"], node["minor"]
+    except KeyError as exc:
+        raise ValueError(f"module-reported {name} lacks {exc}") from exc
+    try:
+        return format_ck_version(major, minor)
+    except ValueError as exc:
+        raise ValueError(f"module-reported {name} is not a CK_VERSION: {exc}") from exc
+
+
+def module_reported_info(payload: Mapping[str, Any]) -> dict[str, str]:
+    """Validate + sanitize the metadata child's raw payload into 0-4 keys.
+
+    The JSON structure is ours, so structural garbage (missing keys,
+    non-hex strings, malformed versions) raises ``ValueError`` -- fail loud,
+    never guess. Field VALUES are the module's: an undecodable or refused
+    string omits its own key while the surviving fields still record.
+    """
+    if not isinstance(payload, Mapping):
+        raise ValueError(f"module-reported payload is not an object: {type(payload).__name__}")
+    out: dict[str, str] = {}
+    for key in ("manufacturer_id", "library_description"):
+        try:
+            encoded = payload[key]
+        except KeyError as exc:
+            raise ValueError(f"module-reported payload lacks {exc}") from exc
+        if not isinstance(encoded, str):
+            raise ValueError(f"module-reported {key} is not a string: {encoded!r}")
+        try:
+            raw = bytes.fromhex(encoded)
+        except ValueError as exc:
+            raise ValueError(f"module-reported {key} is not hex: {exc}") from exc
+        cleaned = sanitize_ck_string(raw)
+        if cleaned is not None:
+            out[key] = cleaned
+    try:
+        cryptoki_node, library_node = payload["cryptoki_version"], payload["library_version"]
+    except KeyError as exc:
+        raise ValueError(f"module-reported payload lacks {exc}") from exc
+    out["cryptoki_version"] = _version_string(cryptoki_node, "cryptoki_version")
+    out["library_version"] = _version_string(library_node, "library_version")
     return out
 
 
@@ -736,6 +830,7 @@ def assemble(
     build_file_explicit: bool = False,
     on_warning: WarningCallback | None = None,
     fetched_versions: Mapping[str, Any] | None = None,
+    module_reported: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the full provenance dict from all sources; omit any absent source."""
     prov: dict[str, Any] = {
@@ -752,8 +847,21 @@ def assemble(
     if platform_block:
         prov["platform"] = platform_block
     module_identity = module_file_identity(module_path) if module_path else None
-    if module_identity is not None:
-        prov["module"] = {"file": module_identity}
+    reported: dict[str, str] = {}
+    if module_reported is not None:
+        try:
+            reported = module_reported_info(module_reported)
+        except ValueError as exc:
+            _emit_warning(
+                on_warning,
+                f"module-reported info unusable ({exc}); omitting module-reported keys",
+            )
+    if module_identity is not None or reported:
+        module_block: dict[str, Any] = {}
+        if module_identity is not None:
+            module_block["file"] = module_identity
+        module_block.update(reported)
+        prov["module"] = module_block
     build = read_build_provenance(build_file, explicit=build_file_explicit, on_warning=on_warning)
     if isinstance(build.get("provider"), dict):
         prov["provider"] = build["provider"]
