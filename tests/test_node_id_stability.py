@@ -52,23 +52,25 @@ Regeneration (once per release, reviewed diff)::
     uv run --frozen --no-sync python scripts/regen_node_id_roster.py \\
         --tag vX.Y.Z --out tests/_node_id_roster.vX_Y_Z.json
 
-from a clean tree at the tag (the script runs the same shared collector
-as the guard), then review the diff (param-id
-churn across pytest versions or collection paths is expected and
-unenforced: the v0.3.2 roster normalized backslashes across the
-whole id, turning pytest's ``\\xNN`` param escapes into ``/xNN``,
-while the script normalizes only the path portion -- the 4 ids that
-differ are the same tests; the TEST-LEVEL delta must be covered by
-renames records), commit the new file, and verify the guard passes.
+from anywhere: the script resolves the tag to its commit and collects
+in a detached temp worktree at that commit with the same shared collector
+as the guard (a dirty tree cannot masquerade as a tag), refuses unknown
+tags and an existing ``--out`` (no ``--force``), writes atomically, and
+stamps the resolved commit. Then review the diff (the TEST-LEVEL delta
+must be covered by renames records), commit the new file WITHOUT touching
+historical rosters (CI enforces append-only), and verify the guard passes.
 Roster format: keys ``tag``/``inputs``/``nodeids``/``roster_schema``,
-``json.dumps(indent=1)`` + trailing newline, sorted unique ids;
-``inputs`` carries the semantic triple (``data_dir == "empty"``,
-``module is None``, ``include_disabled is True``) plus informational
-``collector``/``pytest`` provenance. The guard asserts all of this
-about every committed roster (including byte-canonical form and
-tag/filename agreement), not just about script output. The v0.3.2
-genesis roster must always be present: deleting it would silently
-un-guard the earlier history.
+``json.dumps(indent=1)`` + trailing newline, sorted unique TEST-LEVEL ids;
+new ``inputs`` carry ``data_dir == "stub"`` plus ``stub_revision`` (the
+``nodeids.STUB_RECIPE_VERSION`` that collected them) and ``source_commit``
+(the tag's commit), ``module is None``, ``include_disabled is True``, and
+informational ``collector``/``pytest`` provenance. The loader also reads
+the historical shape (``data_dir == "empty"``, the genesis five keys, full
+parametrized ids with whole-id backslash normalization): the v0.3.2 genesis
+roster stays valid and pinned. The guard asserts all of this about every
+committed roster (including byte-canonical form and tag/filename agreement),
+not just about script output. The v0.3.2 genesis roster must always be
+present: deleting it would silently un-guard the earlier history.
 
 Known limitations (documented, not gaps): vector-param ids
 regenerate with data (the pinned stub-data state excludes them);
@@ -79,39 +81,37 @@ adopters pinning full parametrized ids against data churn.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from pkcs11_check.core import nodeids
+from tests._git_guard import requires_git_tracked_files
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTCASES_ROOT = REPO_ROOT / "src" / "pkcs11_check" / "testcases"
 ROSTER_GLOB = str(Path(__file__).resolve().parent / "_node_id_roster.v*.json")
 ROSTER_KEYS = ["tag", "inputs", "nodeids", "roster_schema"]
 _GENESIS_TAG = "v0.3.2"
-# Ambient variables that reshape pytest collection. The shared collector pins
-# its inputs internally (scrubbed selection env, explicit -p plugin set,
-# stub data dir); this tuple survives only for the regen roundtrip parity
-# pin below (script._SCRUBBED vs guard). Task 5 owns its removal.
-_SCRUBBED_COLLECTION_ENV = (
-    "PKCS11_CHECK_DATA_DIR",
-    "PYTEST_ADDOPTS",
-    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
-    "PYTEST_PLUGINS",
-    "PKCS11_CHECK_SELECTION_MANIFEST",
-    "PKCS11_CHECK_DESELECT_FILE",
-)
+# Inputs keys per roster shape. Historical ("empty") rosters carry exactly the
+# genesis five; tag-bound ("stub") rosters add the recipe revision and the
+# resolved commit. No other keys are admitted in either shape.
+_EMPTY_INPUTS_KEYS = {"data_dir", "module", "include_disabled", "collector", "pytest"}
+_STUB_INPUTS_KEYS = _EMPTY_INPUTS_KEYS | {"stub_revision", "source_commit"}
 
 
 def _test_level(nodeid: str) -> str:
@@ -310,7 +310,10 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
     Every committed roster must be self-canonical: exact key set, exact
     semantic inputs, tag/filename agreement (which subsumes duplicate-tag
     rejection: one tag admits exactly one filename), sorted unique ids,
-    byte-canonical ``json.dumps(indent=1)`` + newline form.
+    byte-canonical ``json.dumps(indent=1)`` + newline form. Two inputs
+    shapes read: historical (``data_dir == "empty"``, genesis five keys)
+    and tag-bound (``"stub"`` plus ``stub_revision``/``source_commit``);
+    hybrids are rejected.
     """
     rosters: dict[str, set[str]] = {}
     for path in sorted(glob.glob(glob_pattern)):
@@ -319,9 +322,20 @@ def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
         assert data["roster_schema"] == 1, path
         assert list(data.keys()) == ROSTER_KEYS, path
         inputs = data["inputs"]
-        assert inputs["data_dir"] == "empty", path
+        assert inputs["data_dir"] in ("empty", "stub"), path
         assert inputs["module"] is None, path
         assert inputs["include_disabled"] is True, path
+        if inputs["data_dir"] == "stub":
+            assert set(inputs.keys()) == _STUB_INPUTS_KEYS, path
+            # Any positive revision reads (a recipe bump must not invalidate
+            # already-pinned stub rosters); only FRESH regen output is pinned
+            # to STUB_RECIPE_VERSION, by the roundtrip test.
+            revision = inputs["stub_revision"]
+            assert type(revision) is int and revision >= 1, path
+            commit = inputs["source_commit"]
+            assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), path
+        else:
+            assert set(inputs.keys()) == _EMPTY_INPUTS_KEYS, path
         tag = data["tag"]
         assert tag.startswith("v"), path
         expected_stem = "_node_id_roster.v" + tag[1:].replace(".", "_")
@@ -790,24 +804,6 @@ def test_assert_tree_import_survives_symlinked_checkout(
         _assert_tree_import()
 
 
-def _collect_current_ids(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, data_dir_name: str = "nodata"
-) -> tuple[set[str], set[str]]:
-    """Collect the live id sets: (full tails, test-level ids).
-
-    Thin shim over the shared collector for the regen roundtrip parity
-    check (script output must equal live guard collection). The
-    tmp/monkeypatch/data-dir parameters are vestigial (the collector
-    pins its own inputs); the signature stays so the roundtrip test is
-    untouched. Task 5 owns this shim's removal.
-    """
-    _assert_tree_import()
-    got = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
-    _assert_no_collection_skips(got.skips)
-    _assert_no_bare_files(set(got.ids), TESTCASES_ROOT)
-    return set(got.ids), set(got.test_level_ids)
-
-
 def _copy_fixture_roster(tmp_path: Path, name: str) -> Path:
     src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
     dst = tmp_path / name
@@ -1073,73 +1069,332 @@ def test_pytest_addopts_has_no_selection_flags(tmp_path: Path) -> None:
     assert _addopts_selection_flags(_read_addopts(dirty)) == ["-k"]
 
 
-def test_regen_script_roundtrip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The documented regen command works and matches the guard's collection."""
-    # Pin the script's scrub tuple to the guard's: output comparison alone
-    # cannot catch tuple drift (both agree in a clean env), and a script
-    # missing a var the guard has would write a subset roster in a dirty
-    # release env, permanently unguarding ids.
-    import importlib.util
+def _canonical_roster_filename(tag: str) -> str:
+    """Committed-roster filename for ``tag`` (mirrors the loader's rule)."""
+    assert tag.startswith("v"), tag
+    return "_node_id_roster.v" + tag[1:].replace(".", "_") + ".json"
 
-    spec = importlib.util.spec_from_file_location(
-        "regen_node_id_roster", REPO_ROOT / "scripts" / "regen_node_id_roster.py"
-    )
-    assert spec is not None and spec.loader is not None
-    script = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(script)
-    assert set(script._SCRUBBED) == set(_SCRUBBED_COLLECTION_ENV) - {"PKCS11_CHECK_DATA_DIR"}
-    out = tmp_path / "regen.json"
+
+def _write_roster(path: Path, *, tag: str, inputs: dict[str, Any], ids: list[str]) -> Path:
+    """Write a byte-canonical roster file (the form the loader requires)."""
+    data = {"tag": tag, "inputs": inputs, "nodeids": ids, "roster_schema": 1}
+    path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    return path
+
+
+def _genesis_inputs() -> dict[str, Any]:
+    """The historical ("empty") inputs shape, verbatim from the genesis roster."""
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    return json.loads(src.read_text(encoding="utf-8"))["inputs"]
+
+
+def _rev_parse(rev: str) -> str:
     proc = subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
-            "--tag",
-            "v9.9.9-probe",
-            "--out",
-            str(out),
-        ],
-        cwd=tmp_path,  # the script must be cwd-independent
+        ["git", "-C", str(REPO_ROOT), "rev-parse", rev],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+@contextlib.contextmanager
+def _temporary_tag(name: str, target: str = "HEAD") -> Iterator[str]:
+    """Ephemeral `v9.9.9-probe-*` tag for tag-bound regen tests (deleted after).
+
+    Unreleasable name (no release is ever cut from v9.9.9), created at test
+    start and deleted in `finally`, with a delete-first sweep so a leftover
+    from a killed run cannot poison a retry.
+    """
+    subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "tag", "-d", name],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "tag", name, target],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    try:
+        yield name
+    finally:
+        subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "tag", "-d", name],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+
+
+def _run_regen(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"), *args],
+        cwd=cwd,
         env=dict(os.environ),
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=300,
     )
+
+
+def test_regen_refuses_existing_out(tmp_path: Path) -> None:
+    """P6: claiming a tag never overwrites — an existing --out is refused."""
+    out = tmp_path / "claimed.json"
+    out.write_bytes(b'{"sentinel": true}\n')
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "refus" in proc.stderr.lower(), proc.stderr
+    assert out.read_bytes() == b'{"sentinel": true}\n'
+
+
+def test_regen_has_no_force_flag() -> None:
+    """The overwrite refusal has no escape hatch: no --force flag exists."""
+    proc = _run_regen("--help", cwd=REPO_ROOT)
+    assert proc.returncode == 0, proc.stderr
+    assert "--force" not in proc.stdout
+    assert "--tag" in proc.stdout and "--out" in proc.stdout
+
+
+@requires_git_tracked_files
+def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
+    """A --tag that resolves to no commit refuses (never stamps blindly)."""
+    out = tmp_path / "nope.json"
+    proc = _run_regen("--tag", "v0.0.0-does-not-exist", "--out", str(out), cwd=tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert not out.exists()
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
+    """Tag-bound regen at HEAD: loader accepts, inputs exact, ids match live.
+
+    Also pins byte-determinism (two runs, different cwds → identical bytes)
+    and relative --out resolution against the caller's cwd.
+    """
+    with _temporary_tag("v9.9.9-probe-roundtrip") as tag:
+        head = _rev_parse("HEAD")
+        first = _run_regen("--tag", tag, "--out", "regen-r1.json", cwd=tmp_path)
+        assert first.returncode == 0, first.stderr
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        second = _run_regen("--tag", tag, "--out", str(tmp_path / "regen-r2.json"), cwd=elsewhere)
+        assert second.returncode == 0, second.stderr
+    raw1 = (tmp_path / "regen-r1.json").read_bytes()
+    raw2 = (tmp_path / "regen-r2.json").read_bytes()
+    assert raw1 == raw2, "regen must be byte-deterministic across cwds"
+    data = json.loads(raw1.decode("utf-8"))
+    assert list(data.keys()) == ["tag", "inputs", "nodeids", "roster_schema"]
+    assert data["tag"] == tag
+    assert data["roster_schema"] == 1
+    # Exact new inputs shape (kills the Task-4 transient: stub-collected
+    # output stamped "empty"). Key ORDER pinned: byte-reproducibility.
+    assert list(data["inputs"].keys()) == [
+        "data_dir",
+        "stub_revision",
+        "module",
+        "include_disabled",
+        "collector",
+        "pytest",
+        "source_commit",
+    ]
+    assert data["inputs"]["data_dir"] == "stub"
+    assert data["inputs"]["stub_revision"] == nodeids.STUB_RECIPE_VERSION
+    assert data["inputs"]["module"] is None
+    assert data["inputs"]["include_disabled"] is True
+    assert data["inputs"]["collector"] == "pytest --collect-only"
+    assert data["inputs"]["pytest"] == pytest.__version__
+    assert data["inputs"]["source_commit"] == head
+    # New rosters store test-level ids (no selector brackets survive).
+    assert data["nodeids"] == sorted(set(data["nodeids"]))
+    assert all(n == _test_level(n) for n in data["nodeids"])
+    # The loader accepts the fresh file under its canonical name ...
+    named = _write_roster(
+        tmp_path / _canonical_roster_filename(tag),
+        tag=tag,
+        inputs=data["inputs"],
+        ids=data["nodeids"],
+    )
+    assert named.read_bytes() == raw1
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    assert set(rosters) == {tag}
+    # ... and the pinned ids match the guard's live collection exactly.
+    # (A dirty testcases/ tree fails this loudly by design: regen pins the
+    # committed tag state, live collection sees the worktree.)
+    _assert_tree_import()
+    live = nodeids.collect_guard_ids(repo_root=REPO_ROOT)
+    _assert_no_collection_skips(live.skips)
+    _assert_no_bare_files(set(live.ids), TESTCASES_ROOT)
+    assert set(data["nodeids"]) == set(live.test_level_ids), (
+        "regen output (tag commit) != live collection (worktree): uncommitted testcases/ changes?"
+    )
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
+    """P6 mismatched-tag: regen follows --tag, never the dirty worktree.
+
+    At v0.3.2 the output must be the v0.3.2 tree (test-level-equal to the
+    genesis roster, split-old in, new legs out) stamped with the tag's
+    COMMIT (not HEAD, not the annotated-tag object).
+    """
+    out = tmp_path / "regen-v032.json"
+    proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
     assert proc.returncode == 0, proc.stderr
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert list(data.keys()) == ["tag", "inputs", "nodeids", "roster_schema"]
-    assert data["tag"] == "v9.9.9-probe"
-    assert data["roster_schema"] == 1
-    # Provenance mechanism name must match the genesis roster (the
-    # guard asserts only the semantic triple, so without this pin a
-    # script-side rename would silently break byte-reproducibility).
-    assert data["inputs"]["collector"] == "pytest --collect-only"
-    assert data["nodeids"] == sorted(set(data["nodeids"]))
-    assert (json.dumps(data, indent=1) + "\n") == out.read_text(encoding="utf-8")
-    script_ids = {_test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]}
-    _, guard_ids = _collect_current_ids(tmp_path, monkeypatch, "nodata2")
-    assert script_ids == guard_ids
-    # A relative --out resolves against the caller's cwd, not the repo root
-    # the script chdirs to. The finally keeps the tree clean if this ever
-    # regresses (the stray file would land in the repo root).
-    try:
-        rel_proc = subprocess.run(
-            [
-                sys.executable,
-                str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
-                "--tag",
-                "v9.9.9-rel",
-                "--out",
-                "rel-regen.json",
-            ],
-            cwd=tmp_path,
-            env=dict(os.environ),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=300,
-        )
-        assert rel_proc.returncode == 0, rel_proc.stderr
-        assert (tmp_path / "rel-regen.json").exists()
-    finally:
-        (REPO_ROOT / "rel-regen.json").unlink(missing_ok=True)
+    commit = _rev_parse("v0.3.2^{commit}")
+    assert data["inputs"]["source_commit"] == commit
+    assert commit != _rev_parse("HEAD")
+    assert re.fullmatch(r"[0-9a-f]{40}", commit) is not None
+    subdir = tmp_path / "v032"
+    subdir.mkdir()
+    (subdir / _canonical_roster_filename("v0.3.2")).write_bytes(out.read_bytes())
+    rosters = _load_rosters(str(subdir / "_node_id_roster.v*.json"))
+    genesis = _load_rosters()[_GENESIS_TAG]
+    assert rosters["v0.3.2"] == genesis
+    old = (
+        "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess"
+    )
+    new_legs = {
+        "testcases/test_v30_session.py::TestSessionCancel::test_cancel_digest_flag_after_digest_init_subprocess",
+        "testcases/test_v30_session.py::TestSessionCancel::test_cancel_flags_zero_leaves_digest_active_subprocess",
+    }
+    assert old in rosters["v0.3.2"]
+    assert not (new_legs & rosters["v0.3.2"])
+
+
+def test_roster_row_trim_breaks_guard(tmp_path: Path) -> None:
+    """P6 row-trim: a silently dropped roster row breaks the ledger.
+
+    The trimmed file stays byte-canonical (the loader accepts it — the
+    trim is invisible without the ledger), but the shipped split record's
+    liveness fails: its `old` must be stored.
+    """
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+    rec = _load_renames()["records"][0]
+    assert rec["type"] == "split"
+    trimmed = [n for n in data["nodeids"] if _test_level(nodeids.testcases_tail(n)) != rec["old"]]
+    assert 0 < len(trimmed) < len(data["nodeids"])
+    _write_roster(
+        tmp_path / "_node_id_roster.v0_3_2.json",
+        tag=data["tag"],
+        inputs=data["inputs"],
+        ids=trimmed,
+    )
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    stored = set().union(*rosters.values())
+    full = {_test_level(nodeids.testcases_tail(n)) for n in data["nodeids"]}
+    assert stored == full - {rec["old"]}
+    with pytest.raises(AssertionError):
+        check_record_live(rec, stored, full, {t: frozenset(ids) for t, ids in rosters.items()})
+
+
+def test_roster_deletion_drops_unique_ids(tmp_path: Path) -> None:
+    """P6 roster-deletion: a deleted roster un-guards its unique ids.
+
+    While both rosters are present, deleting a test unique to one is
+    REPORTED; after deleting that roster file, its ids leave the stored
+    union and the same deletion goes silent — the silence the genesis
+    pin and the CI append-only step exist to prevent.
+    """
+    shared = "testcases/shared.py::test_shared"
+    a_only = "testcases/a.py::test_a_only"
+    b_only = "testcases/b.py::test_b_only"
+    _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.10"),
+        tag="v9.9.10",
+        inputs=dict(_genesis_inputs()),
+        ids=sorted([shared, a_only]),
+    )
+    doomed = _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.11"),
+        tag="v9.9.11",
+        inputs=dict(_genesis_inputs()),
+        ids=sorted([shared, b_only]),
+    )
+    both = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    stored_both = set().union(*both.values())
+    current = {shared, a_only}  # b_only's test deleted from the tree
+    assert undeclared_removals(stored_both, current, [], {}) == [b_only]
+    doomed.unlink()
+    after = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    stored_after = set().union(*after.values())
+    assert b_only not in stored_after
+    assert undeclared_removals(stored_after, current, [], {}) == []
+    # And deleting every roster is loud, not an empty (vacuous) guard.
+    for path in tmp_path.glob("_node_id_roster.v*.json"):
+        path.unlink()
+    with pytest.raises(AssertionError, match="no pinned node-id rosters"):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+
+
+def test_ci_runs_guard_by_exact_nodeid() -> None:
+    """P3 config-drop: CI runs the guard test by exact node id, addopts-free.
+
+    A pytest-native config that ignores the guard file cannot drop a step
+    that names the test outright with `-o addopts=`; the step's presence
+    in the workflow file is the regression pin, plus the append-only step
+    that keeps roster history add-only.
+    """
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    steps = ci["jobs"]["meta-tests"]["steps"]
+    runs = [s.get("run", "") for s in steps if isinstance(s, dict)]
+    guard = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
+    assert any(guard in run and "-o addopts=" in run for run in runs), runs
+    assert any(
+        "append-only" in str(s.get("name", "")).lower() and "_node_id_roster" in s.get("run", "")
+        for s in steps
+        if isinstance(s, dict)
+    ), [s.get("name") for s in steps if isinstance(s, dict)]
+
+
+def test_load_rosters_accepts_stub_shape_and_rejects_hybrids(tmp_path: Path) -> None:
+    """The loader reads the new stub shape and rejects malformed hybrids."""
+    src = Path(__file__).resolve().parent / "_node_id_roster.v0_3_2.json"
+    data = json.loads(src.read_text(encoding="utf-8"))
+
+    def stub_inputs(**over: Any) -> dict[str, Any]:
+        inputs = dict(data["inputs"])
+        inputs["data_dir"] = "stub"
+        inputs["stub_revision"] = 1
+        inputs["source_commit"] = "3d75c26411da4f033eff77c1b4acdce8b4e5e146"
+        inputs.update(over)
+        return inputs
+
+    good = _write_roster(
+        tmp_path / _canonical_roster_filename("v9.9.9"),
+        tag="v9.9.9",
+        inputs=stub_inputs(),
+        ids=data["nodeids"][:10],
+    )
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    assert set(rosters) == {"v9.9.9"}
+    # Hybrid 1: historical data_dir plus stub keys.
+    _write_roster(
+        good, tag="v9.9.9", inputs=stub_inputs(data_dir="empty"), ids=data["nodeids"][:10]
+    )
+    with pytest.raises(AssertionError):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    # Hybrid 2: stub shape missing source_commit.
+    missing = stub_inputs()
+    del missing["source_commit"]
+    _write_roster(good, tag="v9.9.9", inputs=missing, ids=data["nodeids"][:10])
+    with pytest.raises(AssertionError):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    # Hybrid 3: non-positive stub_revision.
+    _write_roster(good, tag="v9.9.9", inputs=stub_inputs(stub_revision=0), ids=data["nodeids"][:10])
+    with pytest.raises(AssertionError):
+        _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
