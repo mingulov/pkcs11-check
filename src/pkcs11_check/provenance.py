@@ -263,13 +263,13 @@ def detect_libc() -> dict[str, str] | None:
 
 
 def _ck_ulong_bits() -> int | None:
-    """Width of CK_ULONG on this client (LLP64: 32), else None."""
+    """Width of CK_ULONG on this client, in bits (LLP64: 32), else None."""
     try:
         import ctypes
 
         from pkcs11_check.raw.types_std import CK_ULONG
 
-        return ctypes.sizeof(CK_ULONG)
+        return ctypes.sizeof(CK_ULONG) * 8
     except (ImportError, OSError, TypeError, AttributeError):
         return None
 

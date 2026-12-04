@@ -244,7 +244,7 @@ def test_collect_platform_live_shape() -> None:
     assert plat["pointer_bits"] == struct.calcsize("P") * 8
     from pkcs11_check.raw.types_std import CK_ULONG
 
-    assert plat["ck_ulong_bits"] == ctypes.sizeof(CK_ULONG)
+    assert plat["ck_ulong_bits"] == ctypes.sizeof(CK_ULONG) * 8
 
 
 def test_collect_platform_omits_os_when_unavailable(
