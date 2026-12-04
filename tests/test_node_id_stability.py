@@ -1584,6 +1584,44 @@ def test_worktree_guard_absent_skips(tmp_path: Path) -> None:
     assert regen._run_worktree_guard(worktree) == (False, 0, "")
 
 
+def test_regen_refuses_red_tree_guard_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regen refuses to publish a roster for a red tree (white-box pin).
+
+    Drives _collect_and_write directly against a synthetic worktree whose
+    collection is green but whose own guard test fails: the publish must
+    refuse (rc 1, guard message on stderr) and leave --out unpublished.
+    Fixture dirs only: the tag/commit/out are synthetic values, no git
+    tags or commits are created.
+    """
+    regen = _load_regen_module()
+    worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
+    guard = worktree / "tests" / "test_node_id_stability.py"
+    guard.parent.mkdir(parents=True)
+    guard.write_text(
+        "def test_no_undeclared_test_removals():\n"
+        '    raise AssertionError("probe guard failure")\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "regen-red.json"
+    old_path = list(sys.path)
+    old_pythonpath = os.environ.get("PYTHONPATH")
+    try:
+        rc = regen._collect_and_write("v9.9.9-probe-red", "0" * 40, worktree, out)
+    finally:
+        sys.path[:] = old_path
+        if old_pythonpath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pythonpath
+    assert rc == 1
+    assert not os.path.lexists(out)
+    err = capsys.readouterr().err
+    assert "own guard test failed" in err
+    assert "probe guard failure" in err
+
+
 def test_regen_has_no_force_flag() -> None:
     """The overwrite refusal has no escape hatch: no --force flag exists."""
     proc = _run_regen("--help", cwd=REPO_ROOT)
