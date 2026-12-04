@@ -194,36 +194,185 @@ def _test_level(nodeid: str) -> str:
     return f"{path}::{selector.split('[', 1)[0]}"
 
 
-def _move_counterpart_exists(
-    old_prefix: str, new_prefixes: tuple[str, ...], missing_id: str, current: set[str]
-) -> bool:
-    """Whether some move leg's translated counterpart of ``missing_id`` lives."""
-    remainder = missing_id[len(old_prefix) :]
-    return any(new_prefix + remainder in current for new_prefix in new_prefixes)
+def _cooccurrence_tag(
+    source: str, dest: str, rosters_by_tag: dict[str, frozenset[str]]
+) -> str | None:
+    """Tag of one roster holding both ids as distinct entries, else None (R4).
+
+    Deterministic: the lowest tag in sorted order. A pair needs two
+    distinct ids: ``source == dest`` never vetoes.
+    """
+    if source == dest:
+        return None
+    for tag in sorted(rosters_by_tag):
+        roster = rosters_by_tag[tag]
+        if source in roster and dest in roster:
+            return tag
+    return None
 
 
-def _move_excused(old: str, moves: set[tuple[str, tuple[str, ...]]], current: set[str]) -> bool:
-    """Whether a move record excuses ``old``: some leg's translated counterpart lives."""
-    return any(
-        old.startswith(old_prefix)
-        and _move_counterpart_exists(old_prefix, new_prefixes, old, current)
-        for old_prefix, new_prefixes in moves
-    )
+def _eligible_move_legs(
+    old_prefix: str,
+    new_prefixes: tuple[str, ...],
+    source: str,
+    current: set[str],
+    rosters_by_tag: dict[str, frozenset[str]],
+) -> list[str]:
+    """Move legs with a live, non-vetoed translation of ``source`` (R3+R4).
+
+    A leg is live iff its translated counterpart is in ``current``;
+    eligible iff live and the (source, counterpart) pair never coexisted
+    as distinct ids in one pinned roster. Stable order: ``new_prefixes``.
+    """
+    remainder = source[len(old_prefix) :]
+    eligible: list[str] = []
+    for leg in new_prefixes:
+        dest = leg + remainder
+        if dest not in current:
+            continue
+        if _cooccurrence_tag(source, dest, rosters_by_tag) is None:
+            eligible.append(leg)
+    return eligible
+
+
+def _vetoed_move_legs(
+    old_prefix: str,
+    new_prefixes: tuple[str, ...],
+    source: str,
+    current: set[str],
+    rosters_by_tag: dict[str, frozenset[str]],
+) -> list[tuple[str, str]]:
+    """Live legs whose translation coexisted with ``source``: (leg, tag) (R4)."""
+    remainder = source[len(old_prefix) :]
+    vetoed: list[tuple[str, str]] = []
+    for leg in new_prefixes:
+        dest = leg + remainder
+        if dest not in current:
+            continue
+        tag = _cooccurrence_tag(source, dest, rosters_by_tag)
+        if tag is not None:
+            vetoed.append((leg, tag))
+    return vetoed
+
+
+def _move_claim_translation(
+    old_prefix: str,
+    new_prefixes: tuple[str, ...],
+    source: str,
+    current: set[str],
+    rosters_by_tag: dict[str, frozenset[str]],
+    record_label: str,
+) -> str | None:
+    """Translation claiming ``source``, or None if no leg claims it (R3+R4).
+
+    Exactly one eligible leg → its translation. Two or more → loud
+    ambiguity naming the legs. None eligible but a live leg vetoed →
+    loud veto reporting the tag. No live leg at all → None (an
+    unclaimed source needs its own record: move-plus-retire).
+    """
+    eligible = _eligible_move_legs(old_prefix, new_prefixes, source, current, rosters_by_tag)
+    if len(eligible) == 1:
+        return eligible[0] + source[len(old_prefix) :]
+    if len(eligible) >= 2:
+        raise AssertionError(
+            f"{record_label}: source {source!r} has {len(eligible)} eligible legs "
+            f"{eligible} (exactly one required)"
+        )
+    vetoed = _vetoed_move_legs(old_prefix, new_prefixes, source, current, rosters_by_tag)
+    if vetoed:
+        leg, tag = vetoed[0]
+        dest = leg + source[len(old_prefix) :]
+        raise AssertionError(
+            f"co-occurrence veto: {source!r} -> {dest!r} both in roster {tag!r} "
+            f"({record_label}, leg {leg!r})"
+        )
+    return None
 
 
 def undeclared_removals(
-    stored: set[str], current: set[str], records: list[dict[str, Any]]
+    stored: set[str],
+    current: set[str],
+    records: list[dict[str, Any]],
+    rosters_by_tag: dict[str, frozenset[str]],
 ) -> list[str]:
-    """Stored test-level ids that vanished without a renames record."""
-    moves = {(rec["old"], tuple(rec["new"])) for rec in records if rec.get("type") == "move"}
-    declared = {rec["old"] for rec in records if rec.get("type") != "move"}
+    """Stored test-level ids that vanished without exactly one record (R2+R3+R4).
+
+    Per missing id, excusers are exact-type records with ``old ==`` plus
+    move records claiming it (exactly one eligible leg, R3, veto-aware
+    R4): 0 → reported missing, 1 → excused, 2+ → loud conflict listing
+    the record indexes in stable order. Records are never collapsed
+    into sets before counting. Duplicate records are rejected outright.
+    After forward validation, the reverse check fails loud when two
+    distinct historical sources claim one destination (no exemption).
+    The union ``stored`` finds missing ids; ``rosters_by_tag`` keeps the
+    per-roster sets the veto needs (same-roster coexistence only).
+    """
+    seen: dict[tuple[str, str, tuple[str, ...]], int] = {}
+    for idx, rec in enumerate(records):
+        key = (rec.get("type", ""), rec.get("old", ""), tuple(rec.get("new", [])))
+        if key in seen:
+            raise AssertionError(
+                f"duplicate node-id records {seen[key]} and {idx}: {rec!r} (declare once)"
+            )
+        seen[key] = idx
+    claimed: list[tuple[str, str, int]] = []  # (source, dest, record idx), for reverse
     missing: list[str] = []
     for old in sorted(stored - current):
-        if old in declared:
-            continue
-        if _move_excused(old, moves, current):
-            continue
-        missing.append(old)
+        excusers: list[int] = []
+        translations: dict[int, str] = {}  # move idx -> claimed translation
+        for idx, rec in enumerate(records):
+            if rec.get("type") == "move":
+                if old.startswith(rec["old"]):
+                    dest = _move_claim_translation(
+                        rec["old"],
+                        tuple(rec["new"]),
+                        old,
+                        current,
+                        rosters_by_tag,
+                        f"record {idx}",
+                    )
+                    if dest is not None:
+                        excusers.append(idx)
+                        translations[idx] = dest
+            elif rec.get("old") == old:
+                excusers.append(idx)
+        for idx in excusers:
+            rec = records[idx]
+            if rec.get("type") in ("rename", "split"):
+                for new_id in rec["new"]:
+                    tag = _cooccurrence_tag(old, new_id, rosters_by_tag)
+                    if tag is not None:
+                        raise AssertionError(
+                            f"co-occurrence veto: {old!r} -> {new_id!r} both in "
+                            f"roster {tag!r} (record {idx})"
+                        )
+        if len(excusers) == 0:
+            missing.append(old)
+        elif len(excusers) == 1:
+            idx = excusers[0]
+            rec = records[idx]
+            if rec.get("type") == "move":
+                claimed.append((old, translations[idx], idx))
+            elif rec.get("type") in ("rename", "split"):
+                for new_id in rec["new"]:
+                    claimed.append((old, new_id, idx))
+        else:
+            raise AssertionError(
+                f"node-id record conflict for {old!r}: explained by records "
+                f"{sorted(excusers)} (exactly one explanation required)"
+            )
+    by_dest: dict[str, list[tuple[str, int]]] = {}
+    for source, dest, idx in claimed:
+        by_dest.setdefault(dest, []).append((source, idx))
+    for dest in sorted(by_dest):
+        sources = by_dest[dest]
+        distinct = sorted({s for s, _ in sources})
+        if len(distinct) >= 2:
+            idxs = sorted({i for _, i in sources})
+            raise AssertionError(
+                f"reverse collision: destination {dest!r} claimed by "
+                f"{len(distinct)} historical sources {distinct} (records {idxs})"
+            )
     return missing
 
 
@@ -297,27 +446,52 @@ def check_record_wellformed(rec: dict[str, Any]) -> None:
     assert isinstance(rec["reassess"], bool), rec
 
 
-def check_record_live(rec: dict[str, Any], stored_ids: set[str], current_ids: set[str]) -> None:
+def check_record_live(
+    rec: dict[str, Any],
+    stored_ids: set[str],
+    current_ids: set[str],
+    rosters_by_tag: dict[str, frozenset[str]],
+) -> None:
     """Assert one renames record explains a real absence (unit-testable).
 
-    Non-move olds must be stored yet gone, with live news. Moves must
-    relocate a whole subtree (old prefix fully gone from the current
-    tree) and excuse at least one actually-missing stored id -- a move
-    whose old is still populated, or that excuses nothing, is a
-    pre-planted excuse for a future silent deletion.
+    Non-move olds must be stored yet gone, with live news; every
+    rename/split pair is veto-checked first (R4). Moves must relocate
+    a whole subtree (old prefix fully gone from the current tree),
+    claim at least one actually-missing stored id through the shared
+    unique-leg rule (ambiguity and veto raise), and every declared leg
+    must explain at least one missing source -- a leg populated only by
+    unrelated tests is vacuous. A move whose old is still populated, or
+    that excuses nothing, is a pre-planted excuse for a future silent
+    deletion.
     """
     if rec["type"] == "move":
-        assert any(s.startswith(rec["old"]) for s in stored_ids), rec
-        for new_prefix in rec["new"]:
-            assert any(c.startswith(new_prefix) for c in current_ids), rec
-        assert not any(c.startswith(rec["old"]) for c in current_ids), rec
-        assert any(
-            s.startswith(rec["old"])
-            and s not in current_ids
-            and _move_counterpart_exists(rec["old"], tuple(rec["new"]), s, current_ids)
-            for s in stored_ids
-        ), rec
+        old_prefix = rec["old"]
+        new_prefixes = tuple(rec["new"])
+        label = f"move record {old_prefix!r} -> {list(new_prefixes)!r}"
+        assert any(s.startswith(old_prefix) for s in stored_ids), rec
+        assert not any(c.startswith(old_prefix) for c in current_ids), rec
+        claimed: dict[str, str] = {}  # missing source -> its translation
+        for sid in sorted(stored_ids - current_ids):
+            if not sid.startswith(old_prefix):
+                continue
+            dest = _move_claim_translation(
+                old_prefix, new_prefixes, sid, current_ids, rosters_by_tag, label
+            )
+            if dest is not None:
+                claimed[sid] = dest
+        assert claimed, rec
+        for leg in new_prefixes:
+            explains = any(d == leg + s[len(old_prefix) :] for s, d in claimed.items())
+            assert explains, f"vacuous leg {leg!r} in {rec!r} explains no missing source"
         return
+    if rec["type"] in ("rename", "split"):
+        for new_id in rec["new"]:
+            tag = _cooccurrence_tag(rec["old"], new_id, rosters_by_tag)
+            if tag is not None:
+                raise AssertionError(
+                    f"co-occurrence veto: {rec['old']!r} -> {new_id!r} both in "
+                    f"roster {tag!r} (record {rec!r})"
+                )
     assert rec["old"] in stored_ids, rec
     assert rec["old"] not in current_ids, rec
     if rec["type"] == "retire":
@@ -374,9 +548,12 @@ def test_record_liveness_accepts_honest_records() -> None:
         {"old": "a.py::t1", "type": "split", "new": ["a.py::t1b", "a.py::t1c"]},
         stored,
         current,
+        {},
     )
-    check_record_live({"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}, stored, current)
-    check_record_live({"old": "c.py::t4", "type": "retire", "new": []}, stored, current)
+    check_record_live(
+        {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}, stored, current, {}
+    )
+    check_record_live({"old": "c.py::t4", "type": "retire", "new": []}, stored, current, {})
 
 
 def test_record_liveness_rejects_populated_move() -> None:
@@ -385,10 +562,10 @@ def test_record_liveness_rejects_populated_move() -> None:
     current = {"f.py::TestB::t", "f.py::TestA::u"}
     rec = {"old": "f.py::TestA::", "type": "move", "new": ["f.py::TestB::"]}
     # The excuse mechanics still fire (counterpart TestB::t lives) ...
-    assert undeclared_removals(stored, current, [rec]) == []
+    assert undeclared_removals(stored, current, [rec], {}) == []
     # ... but liveness rejects the record: TestA::u keeps the old populated.
     with pytest.raises(AssertionError):
-        check_record_live(rec, stored, current)
+        check_record_live(rec, stored, current, {})
 
 
 def test_record_liveness_rejects_move_excusing_nothing() -> None:
@@ -396,7 +573,7 @@ def test_record_liveness_rejects_move_excusing_nothing() -> None:
     current = {"b/new.py::t9"}
     with pytest.raises(AssertionError):
         check_record_live(
-            {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}, stored, current
+            {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}, stored, current, {}
         )
 
 
@@ -404,13 +581,13 @@ def test_record_liveness_rejects_preplanted_nonmove() -> None:
     stored = {"a.py::t1", "a.py::t2"}
     current = {"a.py::t1", "a.py::t2"}
     with pytest.raises(AssertionError):
-        check_record_live({"old": "a.py::t1", "type": "retire", "new": []}, stored, current)
+        check_record_live({"old": "a.py::t1", "type": "retire", "new": []}, stored, current, {})
 
 
 def test_undeclared_removals_flags_bare_deletes() -> None:
     stored = {"a.py::t1", "a.py::t2"}
     current = {"a.py::t2"}
-    assert undeclared_removals(stored, current, []) == ["a.py::t1"]
+    assert undeclared_removals(stored, current, [], {}) == ["a.py::t1"]
     assert (
         undeclared_removals(
             stored,
@@ -425,6 +602,7 @@ def test_undeclared_removals_flags_bare_deletes() -> None:
                     "reassess": False,
                 }
             ],
+            {},
         )
         == []
     )
@@ -439,7 +617,7 @@ def test_undeclared_removals_covers_all_record_types() -> None:
         {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]},
         {"old": "c.py::t4", "type": "retire", "new": []},
     ]
-    assert undeclared_removals(stored, current, records) == []
+    assert undeclared_removals(stored, current, records, {}) == []
 
 
 def test_undeclared_removals_rejects_overbroad_move() -> None:
@@ -447,7 +625,7 @@ def test_undeclared_removals_rejects_overbroad_move() -> None:
     stored = {"testcases/s.py::old_split", "testcases/s.py::stays"}
     current = {"testcases/s.py::stays", "testcases/s.py::leg_a", "testcases/s.py::leg_b"}
     records = [{"old": "testcases/", "type": "move", "new": ["testcases/"]}]
-    assert undeclared_removals(stored, current, records) == ["testcases/s.py::old_split"]
+    assert undeclared_removals(stored, current, records, {}) == ["testcases/s.py::old_split"]
 
 
 def test_undeclared_removals_requires_move_counterpart() -> None:
@@ -456,7 +634,7 @@ def test_undeclared_removals_requires_move_counterpart() -> None:
     records = [{"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}]
     # t3 moved (counterpart lives), t4 deleted under the move prefix (no
     # counterpart) -> t4 stays missing and needs its own retire record.
-    assert undeclared_removals(stored, counterpart_live, records) == ["b/old.py::t4"]
+    assert undeclared_removals(stored, counterpart_live, records, {}) == ["b/old.py::t4"]
 
 
 def test_test_level_preserves_bracketed_path() -> None:
@@ -481,6 +659,180 @@ def test_record_allows_brackets_in_path_only() -> None:
     bad = {**base, "old": "testcases/a.py::t[x]", "type": "retire", "new": []}
     with pytest.raises(ValueError, match=r"selector"):
         check_record_wellformed(bad)
+
+
+def test_ledger_conflict_lists_stable_record_indexes() -> None:
+    """Two records excusing one id fail loud with their indexes in order."""
+    stored = {"a.py::t1"}
+    current = {"a.py::t1b"}
+    records = [
+        {"old": "a.py::t1", "type": "retire", "new": []},
+        {"old": "a.py::t1", "type": "rename", "new": ["a.py::t1b"]},
+    ]
+    with pytest.raises(AssertionError, match=r"\[0, 1\]"):
+        undeclared_removals(stored, current, records, {})
+
+
+def test_ledger_rejects_exact_duplicate_records() -> None:
+    stored = {"a.py::t1"}
+    rec = {"old": "a.py::t1", "type": "retire", "new": []}
+    with pytest.raises(AssertionError, match="duplicate node-id records 0 and 1"):
+        undeclared_removals(stored, set(), [rec, dict(rec)], {})
+
+
+def test_ledger_rejects_ambiguous_move_translation() -> None:
+    """One source, two live legs: loud ambiguity naming the legs."""
+    stored = {"b/old.py::t3"}
+    current = {"b/new1.py::t3", "b/new2.py::t3"}
+    records = [{"old": "b/old.py::", "type": "move", "new": ["b/new1.py::", "b/new2.py::"]}]
+    with pytest.raises(AssertionError, match=r"b/new1\.py::.*b/new2\.py::"):
+        undeclared_removals(stored, current, records, {})
+
+
+def test_move_liveness_rejects_vacuous_leg() -> None:
+    """A leg populated only by an unrelated test explains nothing: fail."""
+    stored = {"b/old.py::t3"}
+    current = {"b/new1.py::t3", "b/new2.py::unrelated"}
+    rec = {"old": "b/old.py::", "type": "move", "new": ["b/new1.py::", "b/new2.py::"]}
+    with pytest.raises(AssertionError, match=r"b/new2\.py::"):
+        check_record_live(rec, stored, current, {})
+
+
+def test_ledger_move_plus_retire_needs_own_record() -> None:
+    """Untranslated sources under a move prefix need their own record."""
+    stored = {"b/old.py::t3", "b/old.py::t4"}
+    current = {"b/new.py::t3"}
+    move_rec = {"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}
+    assert undeclared_removals(stored, current, [move_rec], {}) == ["b/old.py::t4"]
+    retire_rec = {"old": "b/old.py::t4", "type": "retire", "new": []}
+    assert undeclared_removals(stored, current, [move_rec, retire_rec], {}) == []
+    check_record_live(move_rec, stored, current, {})
+    check_record_live(retire_rec, stored, current, {})
+
+
+def test_ledger_allows_nested_prefixes_with_disjoint_claims() -> None:
+    """Overlapping move prefixes are legal when claimed ids stay disjoint."""
+    stored = {"a/x.py::t1", "a/sub/y.py::t2"}
+    current = {"b/x.py::t1", "c/y.py::t2"}
+    records = [
+        {"old": "a/", "type": "move", "new": ["b/"]},
+        {"old": "a/sub/", "type": "move", "new": ["c/"]},
+    ]
+    assert undeclared_removals(stored, current, records, {}) == []
+    for rec in records:
+        check_record_live(rec, stored, current, {})
+
+
+def test_ledger_rejects_canonical_roster_cooccurrence(tmp_path: Path) -> None:
+    """A rename pair coexisting in one pinned roster fails, reporting the tag."""
+    old = "testcases/a.py::t1"
+    new = "testcases/a.py::t1b"
+    tag = "v9.9.9"
+    data = {
+        "tag": tag,
+        "inputs": {
+            "data_dir": "empty",
+            "module": None,
+            "include_disabled": True,
+            "collector": "pytest --collect-only",
+            "pytest": "probe",
+        },
+        "nodeids": sorted([old, new]),
+        "roster_schema": 1,
+    }
+    probe = tmp_path / "_node_id_roster.v9_9_9.json"
+    probe.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+    rosters = _load_rosters(str(tmp_path / "_node_id_roster.v*.json"))
+    rosters_by_tag = {t: frozenset(ids) for t, ids in rosters.items()}
+    stored = set().union(*rosters.values())
+    current = {new}
+    records = [{"old": old, "type": "rename", "new": [new]}]
+    with pytest.raises(AssertionError, match=r"v9\.9\.9"):
+        undeclared_removals(stored, current, records, rosters_by_tag)
+    with pytest.raises(AssertionError, match=r"v9\.9\.9"):
+        check_record_live(records[0], stored, current, rosters_by_tag)
+
+
+def test_ledger_rejects_rename_variant_cooccurrence() -> None:
+    """A rename onto a coexisting variant id is a veto, not an excuse."""
+    old = "a.py::TestOld::t"
+    new = "a.py::TestNew::t"
+    rosters_by_tag = {"v0.3.2": frozenset({old, new})}
+    stored = {old, new}
+    current = {new}
+    records = [{"old": old, "type": "rename", "new": [new]}]
+    with pytest.raises(AssertionError, match=r"v0\.3\.2"):
+        undeclared_removals(stored, current, records, rosters_by_tag)
+
+
+def test_ledger_accepts_pair_split_across_rosters() -> None:
+    """Veto needs one roster holding both ids; split history is not the rule."""
+    old = "o.py::t"
+    new = "n.py::t"
+    rosters_by_tag = {"v0.3.2": frozenset({old}), "v0.3.3": frozenset({new})}
+    stored = {old, new}
+    current = {new}
+    records = [{"old": old, "type": "rename", "new": [new]}]
+    assert undeclared_removals(stored, current, records, rosters_by_tag) == []
+    check_record_live(records[0], stored, current, rosters_by_tag)
+
+
+def test_ledger_move_veto_reports_tag_when_last_leg_vetoed() -> None:
+    """A move onto a coexisting id fails with the tag, not silent unclaim."""
+    src = "b/old.py::t3"
+    dst = "b/new.py::t3"
+    rosters_by_tag = {"v0.3.2": frozenset({src, dst})}
+    stored = {src, dst}
+    current = {dst}
+    records = [{"old": "b/old.py::", "type": "move", "new": ["b/new.py::"]}]
+    with pytest.raises(AssertionError, match=r"v0\.3\.2"):
+        undeclared_removals(stored, current, records, rosters_by_tag)
+    with pytest.raises(AssertionError, match=r"v0\.3\.2"):
+        check_record_live(records[0], stored, current, rosters_by_tag)
+
+
+def test_ledger_move_vetoed_leg_yields_to_clean_leg() -> None:
+    """A vetoed leg only disqualifies itself; a clean leg still claims."""
+    src = "b/old.py::t3"
+    decoy = "b/decoy.py::t3"
+    real = "b/real.py::t3"
+    rosters_by_tag = {"v0.3.2": frozenset({src, decoy})}
+    stored = {src, decoy}
+    current = {decoy, real}
+    records = [{"old": "b/old.py::", "type": "move", "new": ["b/decoy.py::", "b/real.py::"]}]
+    assert undeclared_removals(stored, current, records, rosters_by_tag) == []
+    # Forward-excused, but the record is not live: the decoy leg explains
+    # nothing, and every declared leg must explain at least one source.
+    with pytest.raises(AssertionError, match="vacuous"):
+        check_record_live(records[0], stored, current, rosters_by_tag)
+
+
+def test_ledger_rejects_reverse_collision() -> None:
+    """Two historical sources claiming one destination fail with no exemption."""
+    stored = {"a.py::t1", "b.py::t2"}
+    current = {"c.py::merged"}
+    records = [
+        {"old": "a.py::t1", "type": "rename", "new": ["c.py::merged"]},
+        {"old": "b.py::t2", "type": "rename", "new": ["c.py::merged"]},
+    ]
+    with pytest.raises(AssertionError, match=r"c\.py::merged"):
+        undeclared_removals(stored, current, records, {})
+
+
+def test_ledger_shipped_split_passes_strict() -> None:
+    """The shipped split record passes the strict ledger unchanged (spec acceptance)."""
+    rosters = _load_rosters()
+    records = _load_renames()["records"]
+    assert len(records) == 1 and records[0]["type"] == "split"
+    stored_ids = set().union(*rosters.values())
+    rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
+    old = records[0]["old"]
+    news = records[0]["new"]
+    assert old in stored_ids and not set(news) & stored_ids
+    current_ids = (stored_ids - {old}) | set(news)
+    assert undeclared_removals(stored_ids, current_ids, records, rosters_by_tag) == []
+    for rec in records:
+        check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
 
 
 def _assert_tree_import() -> None:
@@ -693,14 +1045,15 @@ def test_no_undeclared_test_removals(tmp_path: Path, monkeypatch: pytest.MonkeyP
     records = _load_renames()["records"]
     stored_ids = set().union(*rosters.values())
     assert stored_ids, "pinned rosters are empty"
-    missing = undeclared_removals(stored_ids, current_ids, records)
+    rosters_by_tag = {tag: frozenset(ids) for tag, ids in rosters.items()}
+    missing = undeclared_removals(stored_ids, current_ids, records, rosters_by_tag)
     assert missing == [], (
         f"{len(missing)} test(s) removed/renamed without a node-id-renames.json "
         f"record: {missing[:10]}"
     )
     # Renames records must be live: each explains a real absence.
     for rec in records:
-        check_record_live(rec, stored_ids, current_ids)
+        check_record_live(rec, stored_ids, current_ids, rosters_by_tag)
 
 
 def test_bare_subset_rejects_unexpected() -> None:
