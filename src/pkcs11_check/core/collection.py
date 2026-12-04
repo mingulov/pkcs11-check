@@ -412,7 +412,10 @@ def collect_pytest_items_with_skips(
     Same cache contract as :func:`collect_pytest_item_metadata`; a cache
     hit carries no skips (only non-empty collections are cached, and
     skips only matter when nothing was collected). ``cwd`` pins the
-    helper child's working directory (for relative targets).
+    helper child's working directory (for relative targets) and bypasses
+    the cache: the child resolves relative targets against it, which the
+    parent-side digest cannot see, so sharing an entry across cwds would
+    serve one tree's ids for another.
     """
     effective_env = env if env is not None else os.environ
     cache_enabled = effective_env.get("PKCS11_CHECK_NO_COLLECTION_CACHE") not in {"1", "true"}
@@ -438,7 +441,12 @@ def collect_pytest_items_with_skips(
             for var in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
         )
     )
-    cache_usable = cache_enabled and not drops_data_override and not shifts_home_root
+    # A supplied cwd bypasses the cache: the collecting child resolves
+    # relative targets against it, outside the parent-side digest's view
+    # (same target, two cwds, one entry would serve stale first-tree ids).
+    cache_usable = (
+        cache_enabled and not drops_data_override and not shifts_home_root and cwd is None
+    )
     cache_dir = _collection_cache_dir() if cache_usable else None
     digest = (
         _collection_inputs_digest(

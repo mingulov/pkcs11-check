@@ -382,6 +382,16 @@ def _assert_no_selector_brackets(nodeid: str, rec: dict[str, Any]) -> None:
         raise ValueError(f"brackets forbidden in selector portion: {nodeid!r} ({rec!r})")
 
 
+def check_ledger_schema(data: dict[str, Any]) -> None:
+    """Assert the renames ledger carries schema 1 (fail-closed evolution).
+
+    Shared by the dedicated guard node and the standalone schema test:
+    a schema the code cannot read must fail the dedicated node, never
+    pass it by being ignored.
+    """
+    assert data.get("schema") == 1, data.get("schema")
+
+
 def check_record_wellformed(rec: dict[str, Any]) -> None:
     """Assert one renames record is well-formed (unit-testable rule set)."""
     assert rec["type"] in ("rename", "split", "move", "retire"), rec
@@ -477,7 +487,7 @@ def check_record_live(
 
 def test_renames_records_are_wellformed() -> None:
     data = _load_renames()
-    assert data["schema"] == 1
+    check_ledger_schema(data)
     for rec in data["records"]:
         check_record_wellformed(rec)
 
@@ -738,6 +748,40 @@ def test_move_liveness_rejects_vacuous_leg() -> None:
     rec = {"old": "b/old.py::", "type": "move", "new": ["b/new1.py::", "b/new2.py::"]}
     with pytest.raises(AssertionError, match=r"b/new2\.py::"):
         check_record_live(rec, stored, current, {})
+
+
+# The six test-level ids of the CCM-shaped move fixture: the four real
+# test_ccm.py names verbatim plus encrypt/decrypt multiblock twins (the
+# same variant shape the cfb8/ofb modules carry in the frozen delta).
+_CCM_SIX = (
+    "test_acvp_aes_ccm_encrypt",
+    "test_acvp_aes_ccm_decrypt",
+    "test_acvp_aes_ccm_ecma_encrypt",
+    "test_acvp_aes_ccm_ecma_decrypt",
+    "test_acvp_aes_ccm_multiblock_encrypt",
+    "test_acvp_aes_ccm_multiblock_decrypt",
+)
+
+
+def test_six_id_move_fails_before_record_passes_after(tmp_path: Path) -> None:
+    """Six-ID move control (spec §9): all six missing before, excused after.
+
+    A CCM-shaped test_ccm.py collected at its new path: with the old
+    path in the stored set, every one of the six ids is reported
+    missing BEFORE the move record exists; adding the record excuses
+    all six and the record is live. Both directions in one test.
+    """
+    body = "".join(f"def {name}(): pass\n" for name in _CCM_SIX)
+    root = _write_fixture_repo(tmp_path, {"new/test_ccm.py": body})
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips == ()
+    current = set(got.test_level_ids)
+    assert len(current) == 6
+    stored = {f"testcases/old/test_ccm.py::{name}" for name in _CCM_SIX}
+    assert undeclared_removals(stored, current, [], {}) == sorted(stored)
+    move = {"old": "testcases/old/", "type": "move", "new": ["testcases/new/"]}
+    assert undeclared_removals(stored, current, [move], {}) == []
+    check_record_live(move, stored, current, {})
 
 
 def test_ledger_move_plus_retire_needs_own_record() -> None:
@@ -1103,7 +1147,9 @@ def test_no_undeclared_test_removals() -> None:
     assert current_ids, "collection produced no ids (broken inputs?)"
     rosters = _load_rosters()
     assert _GENESIS_TAG in rosters, "genesis roster deleted; earlier history un-guarded"
-    records = _load_renames()["records"]
+    ledger = _load_renames()
+    check_ledger_schema(ledger)
+    records = ledger["records"]
     # Every record is validated before it can excuse anything: a malformed
     # ledger must fail THIS node, not a droppable side test.
     for rec in records:
@@ -1121,6 +1167,29 @@ def test_no_undeclared_test_removals() -> None:
     )
 
 
+def test_ledger_schema_check_rejects_non_one() -> None:
+    """The shared ledger-schema rule admits exactly schema 1."""
+    check_ledger_schema({"schema": 1, "records": []})  # must not raise
+    with pytest.raises(AssertionError):
+        check_ledger_schema({"schema": 2, "records": []})
+    with pytest.raises(AssertionError):
+        check_ledger_schema({"records": []})
+
+
+def test_guard_rejects_future_ledger_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A schema-2 ledger fails the EXACT dedicated node (fail-closed evolution).
+
+    The guard cannot read a future schema, so the dedicated node must
+    fail on it — not a droppable side test. Same swapped-feed shape as
+    the malformed-ledger test.
+    """
+    data = _load_renames()
+    future = {"schema": 2, "records": data["records"]}
+    monkeypatch.setattr(sys.modules[__name__], "_load_renames", lambda: future)
+    with pytest.raises(AssertionError):
+        test_no_undeclared_test_removals()
+
+
 def test_guard_rejects_malformed_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
     """The dedicated guard validates every record before counting excuses.
 
@@ -1131,11 +1200,15 @@ def test_guard_rejects_malformed_ledger(monkeypatch: pytest.MonkeyPatch) -> None
     """
     data = _load_renames()
     bad_type = [dict(rec, type="renmae", new=[]) for rec in data["records"]]
-    monkeypatch.setattr(sys.modules[__name__], "_load_renames", lambda: {"records": bad_type})
+    monkeypatch.setattr(
+        sys.modules[__name__], "_load_renames", lambda: {"schema": 1, "records": bad_type}
+    )
     with pytest.raises(AssertionError, match="renmae"):
         test_no_undeclared_test_removals()
     cleared = [dict(rec, new=[]) for rec in data["records"]]
-    monkeypatch.setattr(sys.modules[__name__], "_load_renames", lambda: {"records": cleared})
+    monkeypatch.setattr(
+        sys.modules[__name__], "_load_renames", lambda: {"schema": 1, "records": cleared}
+    )
     with pytest.raises(AssertionError, match=re.escape(data["records"][0]["old"])):
         test_no_undeclared_test_removals()
 
@@ -1216,6 +1289,36 @@ def test_guard_ignores_printed_ids(tmp_path: Path) -> None:
     assert stale not in got.ids
     assert stale not in got.test_level_ids
     assert undeclared_removals({stale}, set(got.test_level_ids), [], {}) == [stale]
+
+
+def test_property_shadow_absent_and_reported(tmp_path: Path) -> None:
+    """P2 control: a property-shadowed inherited id is absent AND reported.
+
+    The child shadows the inherited test with a non-callable property,
+    so its id never collects (half 1); with the id in the stored set,
+    the guard reports exactly it missing (half 2). The unshadowed base
+    id pins that the fixture collected normally.
+    """
+    root = _write_fixture_repo(
+        tmp_path,
+        {
+            "test_shadow.py": (
+                "class TestBase:\n"
+                "    def test_inherited(self): pass\n"
+                "class TestChild(TestBase):\n"
+                "    @property\n"
+                "    def test_inherited(self):\n"
+                '        raise AssertionError("shadowed: must never run")\n'
+            ),
+        },
+    )
+    got = nodeids.collect_guard_ids(repo_root=root)
+    assert got.skips == ()
+    shadowed = "testcases/test_shadow.py::TestChild::test_inherited"
+    assert shadowed not in got.test_level_ids
+    assert "testcases/test_shadow.py::TestBase::test_inherited" in got.test_level_ids
+    stored = set(got.test_level_ids) | {shadowed}
+    assert undeclared_removals(stored, set(got.test_level_ids), [], {}) == [shadowed]
 
 
 _FORBIDDEN_ADDOPTS_LONG = frozenset(
@@ -1373,12 +1476,21 @@ def _rev_parse_ref_exists(ref: str) -> bool:
 def _require_tag_or_skip(tag: str) -> str:
     """Resolve ``tag`` to its commit, or skip honestly when unresolvable.
 
-    Exotic local clones (shallow, --no-tags) cannot run tag-bound
-    assertions; CI fetches full history, so a skip here never hides a
-    real failure there.
+    "Tag" means a literal refs/tags/ entry (regen's definition — a
+    version-named branch must not satisfy it). Exotic local clones
+    (shallow, --no-tags) cannot run tag-bound assertions; CI fetches
+    full history, so a skip here never hides a real failure there.
     """
     proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}"],
+        [
+            "git",
+            "-C",
+            str(REPO_ROOT),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/tags/{tag}^{{commit}}",
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1570,9 +1682,9 @@ def test_worktree_guard_failure_is_reported(tmp_path: Path) -> None:
         '    raise AssertionError("probe guard failure")\n',
         encoding="utf-8",
     )
-    ran, rc, tail = regen._run_worktree_guard(worktree)
+    ran, verdict, tail = regen._run_worktree_guard(worktree)
     assert ran is True
-    assert rc != 0
+    assert verdict == "failed"
     assert "probe guard failure" in tail
 
 
@@ -1581,7 +1693,24 @@ def test_worktree_guard_absent_skips(tmp_path: Path) -> None:
     regen = _load_regen_module()
     worktree = tmp_path / "wt"
     worktree.mkdir()
-    assert regen._run_worktree_guard(worktree) == (False, 0, "")
+    assert regen._run_worktree_guard(worktree) == (False, "absent", "")
+
+
+def test_worktree_guard_skip_is_reported(tmp_path: Path) -> None:
+    """A skipped worktree guard reports "skipped", never a pass."""
+    regen = _load_regen_module()
+    worktree = tmp_path / "wt"
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "tests" / "test_node_id_stability.py").write_text(
+        "import pytest\n"
+        "def test_no_undeclared_test_removals():\n"
+        '    pytest.skip("verification never ran")\n',
+        encoding="utf-8",
+    )
+    ran, verdict, tail = regen._run_worktree_guard(worktree)
+    assert ran is True
+    assert verdict == "skipped"
+    assert "1 skipped" in tail
 
 
 def test_regen_refuses_red_tree_guard_failure(
@@ -1622,6 +1751,43 @@ def test_regen_refuses_red_tree_guard_failure(
     assert "probe guard failure" in err
 
 
+def test_regen_refuses_skipped_tree_guard(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regen refuses to publish when the tag's guard test is skipped.
+
+    White-box pin through _collect_and_write (Devin's shape: green
+    collection, guard body `pytest.skip`): the publish must refuse (rc
+    1, skip message on stderr) and leave --out unpublished.
+    """
+    regen = _load_regen_module()
+    worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
+    guard = worktree / "tests" / "test_node_id_stability.py"
+    guard.parent.mkdir(parents=True)
+    guard.write_text(
+        "import pytest\n"
+        "def test_no_undeclared_test_removals():\n"
+        '    pytest.skip("verification never ran")\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "regen-skipped.json"
+    old_path = list(sys.path)
+    old_pythonpath = os.environ.get("PYTHONPATH")
+    try:
+        rc = regen._collect_and_write("v9.9.9-probe-skipped", "0" * 40, worktree, out)
+    finally:
+        sys.path[:] = old_path
+        if old_pythonpath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pythonpath
+    assert rc == 1
+    assert not os.path.lexists(out)
+    err = capsys.readouterr().err
+    assert "SKIPPED" in err
+    assert "verification never ran" in err
+
+
 def test_regen_has_no_force_flag() -> None:
     """The overwrite refusal has no escape hatch: no --force flag exists."""
     proc = _run_regen("--help", cwd=REPO_ROOT)
@@ -1631,11 +1797,23 @@ def test_regen_has_no_force_flag() -> None:
 
 
 @requires_git_tracked_files
-@requires_git_tracked_files
 def test_require_tag_or_skip_skips_unresolvable() -> None:
     with pytest.raises(pytest.skip.Exception, match="unresolvable"):
         _require_tag_or_skip("v0.0.0-does-not-exist")
     assert re.fullmatch(r"[0-9a-f]{40}", _require_tag_or_skip("v0.3.2")) is not None
+
+
+@requires_git_tracked_files
+def test_require_tag_or_skip_ignores_branch_namesakes() -> None:
+    """A version-named branch (no tag) is unresolvable: fidelity skips.
+
+    The helper shares regen's tag definition (literal refs/tags/): a
+    branch that merely looks like a version must not satisfy it.
+    """
+    with _temporary_branch("v8.8.8-probe-branchname") as branch:
+        assert not _rev_parse_ref_exists(f"refs/tags/{branch}")
+        with pytest.raises(pytest.skip.Exception, match="unresolvable"):
+            _require_tag_or_skip(branch)
 
 
 @requires_git_tracked_files
@@ -1651,6 +1829,7 @@ def test_temporary_tags_are_unique_per_run() -> None:
     assert not _rev_parse_ref_exists(f"refs/tags/{outer}")
 
 
+@requires_git_tracked_files
 def test_regen_refuses_unknown_tag(tmp_path: Path) -> None:
     """A --tag that resolves to no commit refuses (never stamps blindly)."""
     out = tmp_path / "nope.json"
@@ -1679,6 +1858,63 @@ def test_regen_refuses_rev_expr_not_tag(tmp_path: Path) -> None:
     assert proc.returncode != 0, proc.stdout
     assert "refs/tags" in proc.stderr, proc.stderr
     assert not out.exists()
+
+
+@requires_git_tracked_files
+def test_regen_refuses_unmappable_tag(tmp_path: Path) -> None:
+    """Tags that cannot map to a roster filename refuse BEFORE publishing.
+
+    Derived from the loader's tag/filename rule ("." folds to "_"): a
+    tag with a "/" maps to no single filename, and a "_" collides with
+    a folded "." twin — either would publish a roster the canonical
+    loader rejects.
+    """
+    with _temporary_tag("v9.9.14/review-probe") as slash:
+        out = tmp_path / "slash.json"
+        proc = _run_regen("--tag", slash, "--out", str(out), cwd=tmp_path)
+        assert proc.returncode != 0, proc.stdout
+        assert "not one path segment" in proc.stderr, proc.stderr
+        assert not out.exists()
+    with _temporary_tag("v9.9.9-probe_under") as under:
+        out = tmp_path / "under.json"
+        proc = _run_regen("--tag", under, "--out", str(out), cwd=tmp_path)
+        assert proc.returncode != 0, proc.stdout
+        assert "collides" in proc.stderr, proc.stderr
+        assert not out.exists()
+
+
+def test_regen_verifies_canonical_loader_before_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regen certifies its payload through the canonical roster loader.
+
+    The bytes about to be published must load under their canonical name
+    via _load_rosters (not a bare-json re-read): a loader rejection
+    refuses with no output. Proven by a stub loader that rejects.
+    """
+    regen = _load_regen_module()
+    worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
+
+    class _Rejects:
+        @staticmethod
+        def _load_rosters(_glob: str) -> dict[str, set[str]]:
+            raise AssertionError("probe loader rejection")
+
+    monkeypatch.setattr(regen, "_load_guard_module", lambda: _Rejects())
+    out = tmp_path / "regen-loader.json"
+    old_path = list(sys.path)
+    old_pythonpath = os.environ.get("PYTHONPATH")
+    try:
+        rc = regen._collect_and_write("v9.9.9-probe-loader", "0" * 40, worktree, out)
+    finally:
+        sys.path[:] = old_path
+        if old_pythonpath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = old_pythonpath
+    assert rc == 1
+    assert not os.path.lexists(out)
+    assert "canonical loader" in capsys.readouterr().err
 
 
 @requires_git_tracked_files
@@ -2015,24 +2251,32 @@ def test_ci_runs_guard_by_exact_nodeid() -> None:
     ), [s.get("name") for s in steps if isinstance(s, dict)]
 
 
-def test_dedicated_invocation_survives_hostile_toml_addopts(tmp_path: Path) -> None:
-    """P3 live probe: native-TOML addopts drops broad runs, not the dedicated shape.
+def test_dedicated_invocation_survives_native_ignore_of_guard(tmp_path: Path) -> None:
+    """P3 live probe: a native-TOML ignore of the guard drops broad runs only.
 
-    A pyproject [tool.pytest.ini_options] addopts deselecting everything
-    drops the probe from broad discovery (rc 5) AND from a naive
-    explicit run — only the dedicated shape (exact node + -o addopts=)
-    still executes it.
+    A real [tool.pytest] table (typed list form) ignoring the guard file
+    drops it from broad discovery (rc 5); the bundled -k keeps a naive
+    explicit run dropped too (rc 5 — --ignore alone does not touch
+    explicit nodes, so without it the -o pin would be unproven). Only
+    the exact dedicated command from CI still executes the guard.
     """
-    (tmp_path / "test_probe.py").write_text("def test_probe(): pass\n", encoding="utf-8")
+    guard = tmp_path / "tests" / "test_node_id_stability.py"
+    guard.parent.mkdir(parents=True)
+    guard.write_text("def test_no_undeclared_test_removals(): pass\n", encoding="utf-8")
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.pytest.ini_options]\naddopts = "-k no_such_test_zzz"\n', encoding="utf-8"
+        "[tool.pytest]\n"
+        'addopts = ["--ignore=tests/test_node_id_stability.py", "-k", "no_such_test_zzz"]\n',
+        encoding="utf-8",
     )
-    node = "test_probe.py::test_probe"
+    node = "tests/test_node_id_stability.py::test_no_undeclared_test_removals"
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
 
     def _run(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-m", "pytest", *args, "-q", "-p", "no:cacheprovider"],
             cwd=tmp_path,
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -2043,7 +2287,22 @@ def test_dedicated_invocation_survives_hostile_toml_addopts(tmp_path: Path) -> N
     assert broad.returncode == 5, broad.stdout
     naive = _run(node)
     assert naive.returncode == 5, naive.stdout
-    dedicated = _run(node, "-o", "addopts=")
+    # The dedicated leg runs the EXACT CI command (node + flags verbatim,
+    # validated by the argv pin — no fixture-only extras), with only the
+    # `uv run pytest` launcher swapped for this interpreter.
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    ci = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    run = _dedicated_guard_step(ci)
+    _assert_dedicated_command_exact(run)
+    dedicated = subprocess.run(
+        [sys.executable, "-m", "pytest", *shlex.split(run)[3:]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
     assert dedicated.returncode == 0, dedicated.stdout
     assert "1 passed" in dedicated.stdout, dedicated.stdout
 
