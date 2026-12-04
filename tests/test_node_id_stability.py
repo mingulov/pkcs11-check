@@ -187,8 +187,11 @@ _SCRUBBED_COLLECTION_ENV = (
 
 
 def _test_level(nodeid: str) -> str:
-    """Strip parametrization: ``a.py::T::t[p]`` -> ``a.py::T::t``."""
-    return nodeid.split("[", 1)[0]
+    """Strip parametrization, preserving brackets in the path portion."""
+    path, sep, selector = nodeid.partition("::")
+    if not sep:
+        return path
+    return f"{path}::{selector.split('[', 1)[0]}"
 
 
 def _move_counterpart_exists(
@@ -259,16 +262,24 @@ def _load_renames() -> dict[str, Any]:
     return json.loads(ref.read_text(encoding="utf-8"))
 
 
+def _assert_no_selector_brackets(nodeid: str, rec: dict[str, Any]) -> None:
+    """Reject ``[`` in the selector portion (path brackets are legal)."""
+    _path, sep, selector = nodeid.partition("::")
+    if sep and "[" in selector:
+        raise ValueError(f"brackets forbidden in selector portion: {nodeid!r} ({rec!r})")
+
+
 def check_record_wellformed(rec: dict[str, Any]) -> None:
     """Assert one renames record is well-formed (unit-testable rule set)."""
     assert rec["type"] in ("rename", "split", "move", "retire"), rec
     assert isinstance(rec["old"], str) and rec["old"], rec
-    assert "[" not in rec["old"], rec
+    _assert_no_selector_brackets(rec["old"], rec)
     if rec["type"] == "retire":
         assert rec["new"] == [], rec
     else:
         assert isinstance(rec["new"], list) and rec["new"], rec
-        assert all("[" not in n for n in rec["new"]), rec
+        for new_id in rec["new"]:
+            _assert_no_selector_brackets(new_id, rec)
     if rec["type"] == "rename":
         assert len(rec["new"]) == 1, rec
         assert rec["new"][0] != rec["old"], rec
@@ -331,7 +342,6 @@ def test_record_rules_reject_malformed() -> None:
         {**base, "type": "move", "old": "a/old", "new": ["a/new/"]},
         {**base, "type": "move", "old": "a/old/", "new": ["a/new"]},
         {**base, "type": "retire", "old": "a.py::t", "new": ["b.py::t"]},
-        {**base, "type": "rename", "old": "a.py::t[x]", "new": ["b.py::t"]},
         {**base, "type": "rename", "old": "a.py::t", "new": ["a.py::t"]},
         {**base, "type": "move", "old": "a/old/", "new": ["a/old/"]},
         {
@@ -345,6 +355,11 @@ def test_record_rules_reject_malformed() -> None:
     for rec in bad:
         with pytest.raises(AssertionError):
             check_record_wellformed(rec)
+    # Selector brackets raise ValueError (path brackets are legal since R1).
+    with pytest.raises(ValueError, match="selector"):
+        check_record_wellformed({**base, "type": "rename", "old": "a.py::t[x]", "new": ["b.py::t"]})
+    with pytest.raises(ValueError, match="selector"):
+        check_record_wellformed({**base, "type": "rename", "old": "a.py::t", "new": ["b.py::t[x]"]})
     good_split = {**base, "type": "split", "old": "a.py::t", "new": ["b.py::t", "c.py::t"]}
     good_split["reassess"] = True
     check_record_wellformed(good_split)
@@ -442,6 +457,30 @@ def test_undeclared_removals_requires_move_counterpart() -> None:
     # t3 moved (counterpart lives), t4 deleted under the move prefix (no
     # counterpart) -> t4 stays missing and needs its own retire record.
     assert undeclared_removals(stored, counterpart_live, records) == ["b/old.py::t4"]
+
+
+def test_test_level_preserves_bracketed_path() -> None:
+    assert _test_level("testcases/dir[x]/test_demo.py::test_one") == (
+        "testcases/dir[x]/test_demo.py::test_one"
+    )
+    assert _test_level("testcases/dir[x]/test_demo.py::test_two[p1]") == (
+        "testcases/dir[x]/test_demo.py::test_two"
+    )
+    assert _test_level("testcases/a.py::T::t[x]") == "testcases/a.py::T::t"
+
+
+def test_test_level_bare_paths_untouched() -> None:
+    assert _test_level("testcases/a.py") == "testcases/a.py"
+    assert _test_level("testcases/dir[x]/a.py") == "testcases/dir[x]/a.py"
+
+
+def test_record_allows_brackets_in_path_only() -> None:
+    base = {"reason": "r", "release": "x", "reassess": False}
+    ok = {**base, "old": "testcases/dir[x]/a.py::t", "type": "retire", "new": []}
+    check_record_wellformed(ok)  # must not raise
+    bad = {**base, "old": "testcases/a.py::t[x]", "type": "retire", "new": []}
+    with pytest.raises(ValueError, match=r"selector"):
+        check_record_wellformed(bad)
 
 
 def _assert_tree_import() -> None:
