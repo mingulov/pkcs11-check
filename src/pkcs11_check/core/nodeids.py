@@ -9,7 +9,10 @@ and parametrization portion after ``::`` is left byte-identical.
 
 from __future__ import annotations
 
+import glob
+import json
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -179,6 +182,72 @@ class GuardCollection:
     test_level_ids: frozenset[str]
     files_collected: frozenset[str]
     skips: tuple[str, ...]
+
+
+ROSTER_KEYS = ["tag", "inputs", "nodeids", "roster_schema"]
+# Inputs keys per roster shape. Historical ("empty") rosters carry exactly the
+# genesis five; tag-bound ("stub") rosters add the recipe revision and the
+# resolved commit. No other keys are admitted in either shape.
+ROSTER_EMPTY_INPUTS_KEYS = {"data_dir", "module", "include_disabled", "collector", "pytest"}
+ROSTER_STUB_INPUTS_KEYS = ROSTER_EMPTY_INPUTS_KEYS | {"stub_revision", "source_commit"}
+
+
+def canonical_roster_stem(tag: str) -> str:
+    """Roster filename stem for TAG (the guard loader's fold: "." -> "_")."""
+    return "_node_id_roster.v" + tag[1:].replace(".", "_")
+
+
+def load_rosters(glob_pattern: str) -> dict[str, set[str]]:
+    """Map roster tag -> test-level id set (every historical roster).
+
+    Every committed roster must be self-canonical: exact key set, exact
+    semantic inputs, tag/filename agreement (which subsumes duplicate-tag
+    rejection: one tag admits exactly one filename), sorted unique ids,
+    byte-canonical ``json.dumps(indent=1)`` + newline form. Two inputs
+    shapes read: historical (``data_dir == "empty"``, genesis five keys)
+    and tag-bound (``"stub"`` plus ``stub_revision``/``source_commit``);
+    hybrids are rejected. The directory portion matches literally (a
+    ``review[2]``-style checkout must not read as glob syntax); only the
+    basename keeps its wildcard.
+    """
+    directory, sep, basename = glob_pattern.rpartition(os.sep)
+    if sep:
+        glob_pattern = os.path.join(glob.escape(directory), basename)
+    rosters: dict[str, set[str]] = {}
+    for path in sorted(glob.glob(glob_pattern)):
+        raw = Path(path).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+        assert data["roster_schema"] == 1, path
+        assert list(data.keys()) == ROSTER_KEYS, path
+        inputs = data["inputs"]
+        assert inputs["data_dir"] in ("empty", "stub"), path
+        assert inputs["module"] is None, path
+        assert inputs["include_disabled"] is True, path
+        if inputs["data_dir"] == "stub":
+            assert set(inputs.keys()) == ROSTER_STUB_INPUTS_KEYS, path
+            # Any positive revision reads (a recipe bump must not invalidate
+            # already-pinned stub rosters); only FRESH regen output is pinned
+            # to STUB_RECIPE_VERSION, by the roundtrip test.
+            revision = inputs["stub_revision"]
+            assert type(revision) is int and revision >= 1, path
+            commit = inputs["source_commit"]
+            assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), path
+            # Stub rosters store test-level ids (no selector brackets
+            # survive regen); path brackets stay legal per R1. Legacy
+            # empty-recipe rosters keep the load-time projection below.
+            assert all(n == test_level(n) for n in data["nodeids"]), path
+        else:
+            assert set(inputs.keys()) == ROSTER_EMPTY_INPUTS_KEYS, path
+        tag = data["tag"]
+        assert tag.startswith("v"), path
+        expected_stem = canonical_roster_stem(tag)
+        assert Path(path).stem == expected_stem, path
+        assert data["nodeids"], f"{path}: empty roster un-guards its history slice"
+        assert data["nodeids"] == sorted(set(data["nodeids"])), path
+        assert raw == (json.dumps(data, indent=1) + "\n").encode("utf-8"), path
+        rosters[tag] = {test_level(testcases_tail(nid)) for nid in data["nodeids"]}
+    assert rosters, "no pinned node-id rosters found"
+    return rosters
 
 
 def collect_guard_ids(*, repo_root: Path) -> GuardCollection:

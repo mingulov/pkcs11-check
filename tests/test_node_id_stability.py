@@ -94,7 +94,6 @@ adopters pinning full parametrized ids against data churn.
 from __future__ import annotations
 
 import contextlib
-import glob
 import hashlib
 import json
 import os
@@ -119,13 +118,7 @@ from tests._git_guard import requires_git_tracked_files
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TESTCASES_ROOT = REPO_ROOT / "src" / "pkcs11_check" / "testcases"
 ROSTER_GLOB = str(Path(__file__).resolve().parent / "_node_id_roster.v*.json")
-ROSTER_KEYS = ["tag", "inputs", "nodeids", "roster_schema"]
 _GENESIS_TAG = "v0.3.2"
-# Inputs keys per roster shape. Historical ("empty") rosters carry exactly the
-# genesis five; tag-bound ("stub") rosters add the recipe revision and the
-# resolved commit. No other keys are admitted in either shape.
-_EMPTY_INPUTS_KEYS = {"data_dir", "module", "include_disabled", "collector", "pytest"}
-_STUB_INPUTS_KEYS = _EMPTY_INPUTS_KEYS | {"stub_revision", "source_commit"}
 
 
 def _cooccurrence_tag(
@@ -318,56 +311,13 @@ def undeclared_removals(
 
 
 def _load_rosters(glob_pattern: str = ROSTER_GLOB) -> dict[str, set[str]]:
-    """Map roster tag -> test-level id set (every historical roster).
+    """Map roster tag -> test-level id set (default: the committed rosters).
 
-    Every committed roster must be self-canonical: exact key set, exact
-    semantic inputs, tag/filename agreement (which subsumes duplicate-tag
-    rejection: one tag admits exactly one filename), sorted unique ids,
-    byte-canonical ``json.dumps(indent=1)`` + newline form. Two inputs
-    shapes read: historical (``data_dir == "empty"``, genesis five keys)
-    and tag-bound (``"stub"`` plus ``stub_revision``/``source_commit``);
-    hybrids are rejected. The directory portion matches literally (a
-    ``review[2]``-style checkout must not read as glob syntax); only the
-    basename keeps its wildcard.
+    Thin wrapper over the canonical loader in src
+    (``nodeids.load_rosters``): the guard test and regen share one
+    implementation, so regen never imports the tests tree.
     """
-    directory, sep, basename = glob_pattern.rpartition(os.sep)
-    if sep:
-        glob_pattern = os.path.join(glob.escape(directory), basename)
-    rosters: dict[str, set[str]] = {}
-    for path in sorted(glob.glob(glob_pattern)):
-        raw = Path(path).read_bytes()
-        data = json.loads(raw.decode("utf-8"))
-        assert data["roster_schema"] == 1, path
-        assert list(data.keys()) == ROSTER_KEYS, path
-        inputs = data["inputs"]
-        assert inputs["data_dir"] in ("empty", "stub"), path
-        assert inputs["module"] is None, path
-        assert inputs["include_disabled"] is True, path
-        if inputs["data_dir"] == "stub":
-            assert set(inputs.keys()) == _STUB_INPUTS_KEYS, path
-            # Any positive revision reads (a recipe bump must not invalidate
-            # already-pinned stub rosters); only FRESH regen output is pinned
-            # to STUB_RECIPE_VERSION, by the roundtrip test.
-            revision = inputs["stub_revision"]
-            assert type(revision) is int and revision >= 1, path
-            commit = inputs["source_commit"]
-            assert isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), path
-            # Stub rosters store test-level ids (no selector brackets
-            # survive regen); path brackets stay legal per R1. Legacy
-            # empty-recipe rosters keep the load-time projection below.
-            assert all(n == nodeids.test_level(n) for n in data["nodeids"]), path
-        else:
-            assert set(inputs.keys()) == _EMPTY_INPUTS_KEYS, path
-        tag = data["tag"]
-        assert tag.startswith("v"), path
-        expected_stem = "_node_id_roster.v" + tag[1:].replace(".", "_")
-        assert Path(path).stem == expected_stem, path
-        assert data["nodeids"], f"{path}: empty roster un-guards its history slice"
-        assert data["nodeids"] == sorted(set(data["nodeids"])), path
-        assert raw == (json.dumps(data, indent=1) + "\n").encode("utf-8"), path
-        rosters[tag] = {nodeids.test_level(nodeids.testcases_tail(nid)) for nid in data["nodeids"]}
-    assert rosters, "no pinned node-id rosters found"
-    return rosters
+    return nodeids.load_rosters(glob_pattern)
 
 
 def _load_renames() -> dict[str, Any]:
@@ -387,9 +337,11 @@ def check_ledger_schema(data: dict[str, Any]) -> None:
 
     Shared by the dedicated guard node and the standalone schema test:
     a schema the code cannot read must fail the dedicated node, never
-    pass it by being ignored.
+    pass it by being ignored. Exact int match: ``==`` would admit
+    ``True`` and ``1.0`` as schema 1.
     """
-    assert data.get("schema") == 1, data.get("schema")
+    schema = data.get("schema")
+    assert type(schema) is int and schema == 1, schema
 
 
 def check_record_wellformed(rec: dict[str, Any]) -> None:
@@ -1168,10 +1120,11 @@ def test_no_undeclared_test_removals() -> None:
 
 
 def test_ledger_schema_check_rejects_non_one() -> None:
-    """The shared ledger-schema rule admits exactly schema 1."""
+    """The shared ledger-schema rule admits exactly int 1 (no bool/float/str)."""
     check_ledger_schema({"schema": 1, "records": []})  # must not raise
-    with pytest.raises(AssertionError):
-        check_ledger_schema({"schema": 2, "records": []})
+    for bad in (True, 1.0, "1", 2, None):
+        with pytest.raises(AssertionError):
+            check_ledger_schema({"schema": bad, "records": []})
     with pytest.raises(AssertionError):
         check_ledger_schema({"records": []})
 
@@ -1431,9 +1384,9 @@ def test_pytest_addopts_has_no_selection_flags(tmp_path: Path) -> None:
 
 
 def _canonical_roster_filename(tag: str) -> str:
-    """Committed-roster filename for ``tag`` (mirrors the loader's rule)."""
+    """Committed-roster filename for ``tag`` (the canonical stem + .json)."""
     assert tag.startswith("v"), tag
-    return "_node_id_roster.v" + tag[1:].replace(".", "_") + ".json"
+    return nodeids.canonical_roster_stem(tag) + ".json"
 
 
 def _write_roster(path: Path, *, tag: str, inputs: dict[str, Any], ids: list[str]) -> Path:
@@ -1477,10 +1430,15 @@ def _require_tag_or_skip(tag: str) -> str:
     """Resolve ``tag`` to its commit, or skip honestly when unresolvable.
 
     "Tag" means a literal refs/tags/ entry (regen's definition — a
-    version-named branch must not satisfy it). Exotic local clones
-    (shallow, --no-tags) cannot run tag-bound assertions; CI fetches
-    full history, so a skip here never hides a real failure there.
+    version-named branch must not satisfy it). The literal ref is
+    verified with ``show-ref --verify`` first (the same primitive
+    regen uses): rev-parse alone would follow ``~``/``^`` operators
+    to another commit. Exotic local clones (shallow, --no-tags)
+    cannot run tag-bound assertions; CI fetches full history, so a
+    skip here never hides a real failure there.
     """
+    if not _rev_parse_ref_exists(f"refs/tags/{tag}"):
+        pytest.skip(f"{tag} unresolvable in this clone (shallow/no-tags?); CI fetches it")
     proc = subprocess.run(
         [
             "git",
@@ -1713,6 +1671,54 @@ def test_worktree_guard_skip_is_reported(tmp_path: Path) -> None:
     assert "1 skipped" in tail
 
 
+def test_parse_pytest_summary_strips_ansi() -> None:
+    """Colored summaries parse like plain ones (skipped/failed still refuse)."""
+    regen = _load_regen_module()
+    colored_pass = "\x1b[32m\x1b[1m1 passed\x1b[0m\x1b[32m in 0.00s\x1b[0m"
+    assert regen._parse_pytest_summary(colored_pass) == {"passed": 1}
+    assert regen._worktree_guard_verdict(0, colored_pass) == "passed"
+    colored_skip = "\x1b[33m1 skipped\x1b[0m in 0.48s"
+    assert regen._worktree_guard_verdict(0, colored_skip) == "skipped"
+    colored_fail = "\x1b[31m1 failed\x1b[0m in 0.12s"
+    assert regen._worktree_guard_verdict(1, colored_fail) == "failed"
+
+
+def test_worktree_guard_pins_color_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard child runs with color pinned off (FORCE_COLOR=0, NO_COLOR=1)."""
+    regen = _load_regen_module()
+    worktree = tmp_path / "wt"
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "tests" / "test_node_id_stability.py").write_text(
+        "def test_no_undeclared_test_removals(): pass\n", encoding="utf-8"
+    )
+    seen: dict[str, str] = {}
+
+    def _capture(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs["env"])
+        return subprocess.CompletedProcess(args[0], 0, "1 passed in 0.01s\n", "")
+
+    monkeypatch.setattr(regen.subprocess, "run", _capture)
+    assert regen._run_worktree_guard(worktree)[:2] == (True, "passed")
+    assert seen["FORCE_COLOR"] == "0"
+    assert seen["NO_COLOR"] == "1"
+
+
+def test_worktree_guard_passes_under_force_color(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FORCE_COLOR=1 in the parent still yields a parsed pass (reported repro)."""
+    regen = _load_regen_module()
+    worktree = tmp_path / "wt"
+    (worktree / "tests").mkdir(parents=True)
+    (worktree / "tests" / "test_node_id_stability.py").write_text(
+        "def test_no_undeclared_test_removals(): pass\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    ran, verdict, _tail = regen._run_worktree_guard(worktree)
+    assert ran is True
+    assert verdict == "passed"
+
+
 def test_regen_refuses_red_tree_guard_failure(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1796,11 +1802,106 @@ def test_regen_has_no_force_flag() -> None:
     assert "--tag" in proc.stdout and "--out" in proc.stdout
 
 
+# Dev-only distribution -> its importable top-level modules (ruff ships no
+# module: it is a binary). Regen's documented bare-env flow must need none
+# of these; the blockade test fails closed on an unmapped dev dependency.
+_DEV_DIST_MODULES = {
+    "pytest-cov": ("pytest_cov",),
+    "mypy": ("mypy", "mypyc"),
+    "pyyaml": ("yaml", "_yaml"),
+    "ruff": (),
+}
+
+
+def test_regen_runs_without_dev_imports(tmp_path: Path) -> None:
+    """Regen needs no dev-only modules: import + --help + publish, all blocked.
+
+    A fresh interpreter poisons every dev-extra top-level module (the
+    pyproject mapping above), then imports regen, runs --help, and
+    publishes a fixture roster through the canonical loader — the
+    deterministic stand-in for the documented bare-env flow (no venv
+    building). A new dev dependency fails closed here until mapped.
+    """
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    dev_reqs = pyproject["project"]["optional-dependencies"]["dev"]
+    dists = {
+        re.split(r"[<>=!;,\s\[]", req, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for req in dev_reqs
+    }
+    assert dists == set(_DEV_DIST_MODULES), dists
+    blocked = sorted({mod for dist in dists for mod in _DEV_DIST_MODULES[dist]})
+    assert "yaml" in blocked
+    fixture = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
+    out = tmp_path / "regen-blockade.json"
+    driver = tmp_path / "blockade_driver.py"
+    driver.write_text(
+        "import importlib.util\n"
+        "import runpy\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "\n"
+        "regen_path, fixture_root, out_path, blocked_csv = sys.argv[1:5]\n"
+        "for _name in blocked_csv.split(','):\n"
+        "    if _name:\n"
+        "        sys.modules[_name] = None\n"
+        "sys.argv = ['regen_node_id_roster.py', '--help']\n"
+        "try:\n"
+        "    runpy.run_path(regen_path, run_name='__main__')\n"
+        "except SystemExit as _exc:\n"
+        "    assert _exc.code == 0, _exc.code\n"
+        "else:\n"
+        "    raise AssertionError('regen --help did not exit')\n"
+        "spec = importlib.util.spec_from_file_location('regen_blockaded', regen_path)\n"
+        "assert spec is not None and spec.loader is not None\n"
+        "regen = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(regen)\n"
+        "rc = regen._collect_and_write(\n"
+        "    'v9.9.9-probe-blockade', '0' * 40, Path(fixture_root), Path(out_path)\n"
+        ")\n"
+        "assert rc == 0, rc\n"
+        "print('blockade-ok')\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(driver),
+            str(REPO_ROOT / "scripts" / "regen_node_id_roster.py"),
+            str(fixture),
+            str(out),
+            ",".join(blocked),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "blockade-ok" in proc.stdout, proc.stdout
+    data = json.loads(out.read_bytes().decode("utf-8"))
+    assert data["tag"] == "v9.9.9-probe-blockade"
+
+
 @requires_git_tracked_files
 def test_require_tag_or_skip_skips_unresolvable() -> None:
     with pytest.raises(pytest.skip.Exception, match="unresolvable"):
         _require_tag_or_skip("v0.0.0-does-not-exist")
     assert re.fullmatch(r"[0-9a-f]{40}", _require_tag_or_skip("v0.3.2")) is not None
+
+
+@requires_git_tracked_files
+def test_require_tag_or_skip_skips_rev_expr() -> None:
+    """A revision expression is not a tag: operators skip, never resolve.
+
+    ``show-ref --verify`` checks the literal ref before rev-parse runs,
+    so ``~``/``^`` suffixes (which rev-parse would follow to another
+    commit) skip like any unresolvable tag.
+    """
+    with pytest.raises(pytest.skip.Exception, match="unresolvable"):
+        _require_tag_or_skip("v0.3.2~1")
+    with pytest.raises(pytest.skip.Exception, match="unresolvable"):
+        _require_tag_or_skip("v0.3.2^{commit}")
 
 
 @requires_git_tracked_files
@@ -1860,26 +1961,52 @@ def test_regen_refuses_rev_expr_not_tag(tmp_path: Path) -> None:
     assert not out.exists()
 
 
+def test_tag_filename_blocker_matrix() -> None:
+    """The tag/filename rule mirrors the loader: `_`/`-` legal, escapes refused.
+
+    Derived from the canonical roster-stem rule ("." folds to "_"): a
+    tag whose stem is one plain segment loads under its own name, so
+    "_" and "-" accept. Path separators, "..", controls, and an empty
+    body refuse — none of those can name a committable roster file.
+    """
+    blocker = _load_regen_module()._tag_filename_blocker
+    assert blocker("v9.9.14-review_custom") is None
+    assert blocker("v0.3.5") is None
+    assert blocker("v9.9.14/review") is not None
+    assert blocker("v9.9.14\\review") is not None
+    assert blocker("v9..9") is not None
+    assert blocker("v9.9.9\x00") is not None
+    assert blocker("v9.9.9\n") is not None
+    assert blocker("v") is not None
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_accepts_underscore_tag(tmp_path: Path) -> None:
+    """A `_` tag publishes: it loads under its own stem (over-refusal fix)."""
+    with _temporary_tag("v9.9.14-review_custom") as tag:
+        assert "_" in tag
+        out = tmp_path / "under.json"
+        proc = _run_regen("--tag", tag, "--out", str(out), cwd=tmp_path)
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(out.read_bytes().decode("utf-8"))
+        assert data["tag"] == tag
+        assert data["nodeids"]
+
+
 @requires_git_tracked_files
 def test_regen_refuses_unmappable_tag(tmp_path: Path) -> None:
     """Tags that cannot map to a roster filename refuse BEFORE publishing.
 
     Derived from the loader's tag/filename rule ("." folds to "_"): a
-    tag with a "/" maps to no single filename, and a "_" collides with
-    a folded "." twin — either would publish a roster the canonical
-    loader rejects.
+    tag with a "/" maps to no single filename, so it refuses with a
+    clear message and no output.
     """
     with _temporary_tag("v9.9.14/review-probe") as slash:
         out = tmp_path / "slash.json"
         proc = _run_regen("--tag", slash, "--out", str(out), cwd=tmp_path)
         assert proc.returncode != 0, proc.stdout
         assert "not one path segment" in proc.stderr, proc.stderr
-        assert not out.exists()
-    with _temporary_tag("v9.9.9-probe_under") as under:
-        out = tmp_path / "under.json"
-        proc = _run_regen("--tag", under, "--out", str(out), cwd=tmp_path)
-        assert proc.returncode != 0, proc.stdout
-        assert "collides" in proc.stderr, proc.stderr
         assert not out.exists()
 
 
@@ -1889,18 +2016,17 @@ def test_regen_verifies_canonical_loader_before_publish(
     """Regen certifies its payload through the canonical roster loader.
 
     The bytes about to be published must load under their canonical name
-    via _load_rosters (not a bare-json re-read): a loader rejection
-    refuses with no output. Proven by a stub loader that rejects.
+    via nodeids.load_rosters (not a bare-json re-read): a loader
+    rejection refuses with no output. Proven by a stub loader that
+    rejects.
     """
     regen = _load_regen_module()
     worktree = _write_fixture_repo(tmp_path, {"test_ok.py": "def test_ok(): pass\n"})
 
-    class _Rejects:
-        @staticmethod
-        def _load_rosters(_glob: str) -> dict[str, set[str]]:
-            raise AssertionError("probe loader rejection")
+    def _reject(_glob: str) -> dict[str, set[str]]:
+        raise AssertionError("probe loader rejection")
 
-    monkeypatch.setattr(regen, "_load_guard_module", lambda: _Rejects())
+    monkeypatch.setattr(nodeids, "load_rosters", _reject)
     out = tmp_path / "regen-loader.json"
     old_path = list(sys.path)
     old_pythonpath = os.environ.get("PYTHONPATH")
@@ -1915,6 +2041,35 @@ def test_regen_verifies_canonical_loader_before_publish(
     assert rc == 1
     assert not os.path.lexists(out)
     assert "canonical loader" in capsys.readouterr().err
+
+
+@requires_git_tracked_files
+@pytest.mark.timeout(300)
+def test_regen_ignores_hostile_tests_on_pythonpath(tmp_path: Path) -> None:
+    """An unrelated `tests` package on PYTHONPATH cannot break regen.
+
+    Regen loads its roster rule from src (``pkcs11_check.core.nodeids``),
+    never from the tests tree: a regular ``tests`` package earlier on
+    the path (which shadows this repo's namespace tests/ dir) must not
+    affect publication.
+    """
+    _require_tag_or_skip("v0.3.2")
+    hostile = tmp_path / "hostile"
+    (hostile / "tests").mkdir(parents=True)
+    (hostile / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    out = tmp_path / "regen-hostile.json"
+    proc = _run_regen(
+        "--tag",
+        "v0.3.2",
+        "--out",
+        str(out),
+        cwd=tmp_path,
+        env_extra={"PYTHONPATH": str(hostile)},
+    )
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(out.read_bytes().decode("utf-8"))
+    assert data["tag"] == "v0.3.2"
+    assert data["nodeids"]
 
 
 @requires_git_tracked_files
