@@ -12,7 +12,10 @@ from __future__ import annotations
 import ast
 import importlib.metadata
 import importlib.util
+import os
+import tempfile
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -2411,3 +2414,108 @@ def item_nodeid(item: Any) -> str:
     if path is None:
         return nodeid
     return Path(path).as_posix() + sep + tail
+
+
+def _test_level(nodeid: str) -> str:
+    """Strip parametrization, preserving brackets in the path portion.
+
+    Same rule as tests/test_node_id_stability.py::_test_level (spec R1),
+    duplicated here because core/ must not import from tests/. The sync test
+    TestGuardCollector::test_level_matches_guard_rule fails if they diverge.
+    """
+    path, sep, selector = nodeid.partition("::")
+    if not sep:
+        return path
+    return f"{path}::{selector.split('[', 1)[0]}"
+
+
+STUB_RECIPE_VERSION = 1
+
+
+def build_stub_tree(tmp_path: Path) -> Path:
+    """Create the stub recipe v1 skeleton under ``tmp_path`` and return it.
+
+    Recipe v1 is the minimal fileless tree under which every ACVP module
+    collects: empty ``acvp/gen-val/json-files/`` subdirs (the loader gate is
+    ``ACVP_DIR.exists()``; with no vector files every loader returns ``[]``
+    and each module collects its non-vector tests). If a future tree needs
+    more skeleton, bump STUB_RECIPE_VERSION and record it in the roster
+    inputs -- never silently extend v1.
+    """
+    (tmp_path / "acvp" / "gen-val" / "json-files").mkdir(parents=True, exist_ok=True)
+    return tmp_path
+
+
+def _guard_collection_args() -> list[str]:
+    """Pinned pytest args for guard collection (addopts cleared, plugins explicit)."""
+    # Local import: file_runner (transitively) imports this module.
+    from pkcs11_check.core.file_runner import _BASE_SUBPROCESS_PLUGINS
+
+    args = ["-o", "addopts="]
+    # The in-suite plugin set from _unit_plugin_addopts: the base triple plus
+    # both conditional plugins, whose file conditions both fire somewhere in
+    # the whole-tree collection (test_fuzz.py, test_benchmark.py). pytest's
+    # own cache is disabled: the guard tracks no run state in it.
+    for name in (*_BASE_SUBPROCESS_PLUGINS, "hypothesispytest", "benchmark"):
+        args.extend(["-p", name])
+    args.extend(["-p", "no:cacheprovider"])
+    return args
+
+
+def _guard_collection_env(stub: Path) -> dict[str, str]:
+    """Child env for guard collection: pinned inputs, ambient selection gone."""
+    env = dict(os.environ)
+    for var in (
+        "PYTEST_ADDOPTS",
+        "PKCS11_CHECK_SELECTION_MANIFEST",
+        "PKCS11_CHECK_DESELECT_FILE",
+        "PYTEST_PLUGINS",
+    ):
+        env.pop(var, None)
+    # Pinned (not scrubbed): the child must not depend on ambient state.
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    env["PKCS11_CHECK_DATA_DIR"] = str(stub)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    return env
+
+
+@dataclass(frozen=True)
+class GuardCollection:
+    """One pinned guard collection: full tails, test-level ids, ACVP census, skips."""
+
+    ids: frozenset[str]
+    test_level_ids: frozenset[str]
+    files_collected: frozenset[str]
+    skips: tuple[str, ...]
+
+
+def collect_guard_ids(*, repo_root: Path) -> GuardCollection:
+    """Collect the tree's test ids under the pinned guard inputs.
+
+    Wraps the existing structured collector (core/collection.py) with: a
+    fresh temp-dir stub data tree (recipe v1), cache disabled, ``-o
+    addopts=``, selection env scrubbed, the in-suite plugin set loaded
+    explicitly via ``-p`` with autoload off, and nothing excluded
+    (``include_disabled=True`` semantics: the collector has no disabled
+    handling and the deselection inputs are scrubbed). Ids are
+    ``testcases/``-rooted tails, so regen in a temp worktree compares equal.
+    """
+    # Local import: collection.py imports this module (item_nodeid).
+    from pkcs11_check.core.collection import collect_pytest_items_with_skips
+
+    testcases = repo_root / "src" / "pkcs11_check" / "testcases"
+    with tempfile.TemporaryDirectory(prefix="pkcs11-guard-stub-") as td:
+        stub = build_stub_tree(Path(td))
+        items, skips = collect_pytest_items_with_skips(
+            [str(testcases)], _guard_collection_args(), env=_guard_collection_env(stub)
+        )
+    ids = frozenset(testcases_tail(item.nodeid) for item in items)
+    acvp_files = {
+        head for nid in ids if (head := nid.split("::", 1)[0]).startswith("testcases/acvp/")
+    }
+    return GuardCollection(
+        ids=ids,
+        test_level_ids=frozenset(_test_level(nid) for nid in ids),
+        files_collected=frozenset(acvp_files),
+        skips=tuple(sorted(f"{skip.nodeid}: {skip.reason}" for skip in skips)),
+    )
