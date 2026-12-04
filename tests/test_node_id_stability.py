@@ -26,14 +26,21 @@ structured channel ignores them); a removal stays reported.
 Record semantics: ``rename`` (old -> exactly one new id),
 ``split`` (old -> 2+ new ids, assertions differ, reassess True),
 ``move`` (old/new are PREFIXES, each ending in ``/`` (a directory)
-or ``::`` (a file stem), mapping a WHOLE relocated subtree: the old
-prefix must be fully gone from the current tree -- relocate part of
-a subtree with per-test renames -- and the record must excuse at
-least one actually-missing stored id; every missing id under a move
-prefix is excused only if its translated counterpart exists in the
-current tree), ``retire`` (old gone, ``new`` empty). Non-move ``old``
-must be absent from the current tree (a record must explain a real
-absence, never pre-authorize a future deletion). ``reassess`` marks
+or ``::`` (a file stem), mapping a WHOLE relocated subtree),
+``retire`` (old gone, ``new`` empty). Every missing id needs exactly
+one explanation: none is an undeclared removal, two or more is a loud
+conflict naming the record indexes in stable order. A move leg
+translates a missing source only when its counterpart exists in the
+current tree, and each claimed source must resolve to exactly one live
+leg (ambiguity fails loud); every declared leg must explain at least
+one missing source, and a missing source with no live translation needs
+its own record (move-plus-retire). A move's old prefix must be fully
+gone from the current tree (relocate part of a subtree with per-test
+renames), and non-move ``old`` must be absent too: a record explains a
+real absence, never pre-authorizes a future deletion. A
+source->destination pair that coexisted as distinct ids in any one
+pinned roster is vetoed with the tag reported, and two historical
+sources claiming one destination fail loud. ``reassess`` marks
 records whose new legs need human re-baselining; ``release`` names
 the first release carrying the change. All ``old``/``new`` ids are
 test-level (no ``[params]``) ``testcases/``-rooted tails.
@@ -991,8 +998,14 @@ _FORBIDDEN_ADDOPTS_LONG = frozenset(
 def _addopts_selection_flags(addopts: object) -> list[str]:
     """Selection/shrink flags inside addopts (unit-testable).
 
-    Any of these in pyproject addopts would silently reshape guard
-    collection (verified: `-k nomatch` yields zero collected, rc 5).
+    Guard collection itself pins `-o addopts=` with the selection env
+    scrubbed (and the dedicated CI step repeats the pin), so pyproject
+    addopts can no longer reshape the guard's own collection. The scan
+    remains as the outer layer: a selection flag here would still reshape
+    every plain suite invocation (dev runs, the main CI suite step) and
+    could silently drop the guard or the ledger tests from those runs
+    (the guarded-against shape is verified: `-k nomatch` yields zero
+    collected, rc 5).
     Single-dash clusters scan every letter: the first value-taking
     short (k/m/c/o/p) acts (consuming the rest); `-p` matches unless
     its value disables (`no:...`). Unknown letters take no value and
@@ -1245,9 +1258,11 @@ def test_regen_roundtrip_at_head_tag(tmp_path: Path) -> None:
 def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     """P6 mismatched-tag: regen follows --tag, never the dirty worktree.
 
-    At v0.3.2 the output must be the v0.3.2 tree (test-level-equal to the
-    genesis roster, split-old in, new legs out) stamped with the tag's
-    COMMIT (not HEAD, not the annotated-tag object).
+    At v0.3.2 the output must be the v0.3.2 tree (covering the genesis
+    roster -- the stub recipe additionally collects the vector-gated
+    ACVP modules the empty-dir pin skipped -- split-old in, new legs
+    out) stamped with the tag's COMMIT (not HEAD, not the annotated-tag
+    object).
     """
     out = tmp_path / "regen-v032.json"
     proc = _run_regen("--tag", "v0.3.2", "--out", str(out), cwd=tmp_path)
@@ -1262,7 +1277,16 @@ def test_regen_collects_tag_commit_not_worktree(tmp_path: Path) -> None:
     (subdir / _canonical_roster_filename("v0.3.2")).write_bytes(out.read_bytes())
     rosters = _load_rosters(str(subdir / "_node_id_roster.v*.json"))
     genesis = _load_rosters()[_GENESIS_TAG]
-    assert rosters["v0.3.2"] == genesis
+    # Same tag tree, different recipes: genesis pins v0.3.2 under the
+    # historical empty-dir recipe (vector-gated modules skipped), regen
+    # collects it under the stub recipe (they collect). Regen must
+    # therefore COVER genesis, not equal it; the delta is exactly the
+    # newly-collecting ACVP modules (proven: byte-identical to the
+    # pre-freeze checkpoint bytes minus genesis).
+    assert genesis <= rosters["v0.3.2"]
+    delta = rosters["v0.3.2"] - genesis
+    assert delta, "stub recipe collected nothing beyond the empty-dir pin?"
+    assert all(nid.startswith("testcases/acvp/") for nid in delta), sorted(delta)
     old = (
         "testcases/test_v30_session.py::TestSessionCancel::test_cancel_after_digest_init_subprocess"
     )
