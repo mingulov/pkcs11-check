@@ -33,6 +33,9 @@ jobs:
       PKCS11_CHECK_REQUIRE_GIT_GUARDS: "1"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # Full history: the roster append-only step diffs against the base ref.
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v8.1.0
       - run: uv sync --frozen --extra dev
       - run: uv run pytest tests/ -v --timeout=60
@@ -44,6 +47,34 @@ jobs:
         env:
           PKCS11_CHECK_SIM_LLP64: "1"
         run: uv run pytest $(cat tests/_llp64_sim_files.txt) -q --timeout=60
+      - name: Node-id guard (exact invocation, config-proof)
+        # Names the guard test outright with addopts cleared, so no
+        # pytest-native config can silently drop it from this step.
+        run: uv run pytest tests/test_node_id_stability.py::test_no_undeclared_test_removals -q --timeout=60 -o addopts=
+      - name: Node-id rosters append-only (new files only)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            echo "append-only check: new ref, nothing to compare"
+            exit 0
+          fi
+          if ! git cat-file -e "$base" 2>/dev/null; then
+            git fetch origin "$base" --depth=50 || { echo "append-only check: base $base unavailable"; exit 1; }
+          fi
+          # --no-renames: a renamed roster must read as D+A (the delete
+          # fails), never as a silently allowed R.
+          diff_out=$(git diff --no-renames --name-status "$base...HEAD" -- 'tests/_node_id_roster.*.json' 2>&1) || { echo "append-only check: cannot diff against base $base:"; echo "$diff_out"; exit 1; }
+          bad=$(printf '%s\n' "$diff_out" | grep -E '^[MD]' || true)
+          if [ -n "$bad" ]; then
+            echo "node-id rosters are append-only: modified/deleted files:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "node-id rosters append-only: OK"
 
   meta-tests-ascii-locale:
     # Catch locale-dependent text I/O on LINUX, where it is cheap and deterministic.
