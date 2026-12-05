@@ -1274,19 +1274,100 @@ class TestOutputSiblingCollision:
         assert "policy" in result.output
         assert victim.read_text(encoding="utf-8") == "sentinel"
 
-    def test_junit_state_at_derived_quality_path_is_kept(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("sibling", ["coverage.json", "provisioning.json"])
+    def test_state_file_at_derived_sibling_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
     ) -> None:
-        """A JUnit run with --state-file at quality.json still runs (OX2).
+        """--state-file at a derived coverage/provisioning path is refused (OX3).
 
-        No quality writer exists in JUnit mode, so the
-        derived-sibling refusal is JSON-only: this layout must run
-        the suite (the stub fails, hence exit 1), not false-reject.
+        Same hole as the derived quality path (OX2): the run's own
+        sibling writer lands beside the summary (and unlinks the
+        sibling when its data is absent), so a state file sitting AT
+        that derived path is destroyed on success. Refuse at entry
+        with the prior bytes untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / sibling
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--state-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_ox3_s_{sibling.split('.')[0]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "state" in result.output
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    @pytest.mark.parametrize("sibling", ["coverage.json", "provisioning.json"])
+    def test_policy_file_at_derived_sibling_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+    ) -> None:
+        """--policy-file at a derived coverage/provisioning path is refused (OX3)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / sibling
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_ox3_p_{sibling.split('.')[0]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    @pytest.mark.parametrize("sibling", ["quality.json", "coverage.json", "provisioning.json"])
+    def test_junit_state_at_derived_sibling_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+    ) -> None:
+        """A JUnit run with --state-file at a derived sibling still runs (OX2/OX3).
+
+        No quality/coverage/provisioning writer exists in JUnit
+        mode, so the derived-sibling refusal is JSON-only: these
+        layouts must run the suite (the stub fails, hence exit 1),
+        not false-reject.
         """
         module = tmp_path / "dummy.so"
         module.write_text("", encoding="utf-8")
         requested = tmp_path / "results.xml"
-        victim = tmp_path / "quality.json"
+        victim = tmp_path / sibling
         victim.write_text("sentinel", encoding="utf-8")
         monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
         monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
@@ -1306,7 +1387,7 @@ class TestOutputSiblingCollision:
                 "--isolation",
                 "none",
                 "--ignore-disabled-tests",
-                str(_write_stub(tmp_path, "test_stub_ox2_qkeep.py")),
+                str(_write_stub(tmp_path, f"test_stub_ox3_k_{sibling.split('.')[0]}.py")),
             ],
         )
 
