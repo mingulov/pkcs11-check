@@ -10660,6 +10660,90 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
     assert list(shard.glob("pkcs11-check-jsonl-*")) == []
 
 
+def test_cli_none_failed_stream_replace_relink_warning_names_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed LX2 relink warns the entry may be absent, not kept (RX3).
+
+    coverage.json is a dangling link (gone.json missing): the run drops
+    the entry and the denied stream replace must recreate it. When the
+    relink itself fails, the warning must say the entry may be absent
+    -- the created file it would claim the shard "keeps" was already
+    unlinked. The original replace error still propagates (exit 1).
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    coverage = shard / "coverage.json"
+    try:
+        coverage.symlink_to("gone.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    orig_symlink = os.symlink
+
+    def _denied_coverage_symlink(
+        src: str | os.PathLike[str],
+        dst: str | os.PathLike[str],
+        *args: object,
+        **kwargs: object,
+    ) -> None:
+        if os.path.basename(os.fspath(dst)) == "coverage.json":
+            raise PermissionError("denied-symlink")
+        orig_symlink(src, dst, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "symlink", _denied_coverage_symlink)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert "may be absent" in result.output
+    assert "keeps this run's file" not in result.output
+    assert not os.path.lexists(coverage)
+    assert not os.path.lexists(shard / "gone.json")
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
 def test_cli_none_failed_stream_replace_restores_prior_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -2436,12 +2436,26 @@ def _assemble_json_artifacts_from_jsonl(
                 # and before ANY write-through).
                 pass
         except OSError as restore_exc:
-            console.print(
-                "[yellow]Warning:[/yellow] prior "
-                f"{label} could not be restored "
-                f"({path}: {restore_exc}); the shard keeps this run's "
-                "file beside the prior stream"
-            )
+            if prior is None and prior_link is None:
+                # Removal-only arm: a failed unlink leaves the run's
+                # file in place -- nothing was removed, so absence is
+                # impossible and the old text stays accurate.
+                console.print(
+                    "[yellow]Warning:[/yellow] prior "
+                    f"{label} could not be restored "
+                    f"({path}: {restore_exc}); the shard keeps this run's "
+                    "file beside the prior stream"
+                )
+            else:
+                # RX3: entry surgery unlinks before it relinks, so a
+                # failed relink leaves the entry ABSENT -- "keeps
+                # this run's file" would be false.
+                console.print(
+                    "[yellow]Warning:[/yellow] prior "
+                    f"{label} entry could not be restored "
+                    f"({path}: {restore_exc}); the entry may be absent "
+                    "beside the prior stream"
+                )
 
     def _restore_prior_file(path: Path, label: str) -> None:
         # RX1 phase 2a: plain-file contents via temp-file + rename for
@@ -2490,8 +2504,8 @@ def _assemble_json_artifacts_from_jsonl(
                     # the restored file keeps it (a chmod failure
                     # ABORTS the restore -- the except below
                     # unlinks the staging file and the outer
-                    # handler warns: the shard keeps this run's
-                    # file, never prior bytes at the wrong mode).
+                    # handler warns (RX3 text): never prior bytes
+                    # at the wrong mode.
                     os.chmod(tmp_path, prior_mode)
                 os.replace(tmp_path, path)
             except OSError:
@@ -2501,11 +2515,14 @@ def _assemble_json_artifacts_from_jsonl(
                     pass
                 raise
         except OSError as restore_exc:
+            # RX3: a missing or flip-dropped entry stays absent when
+            # the replace fails, so "keeps this run's file" would be
+            # false -- the entry may be absent.
             console.print(
                 "[yellow]Warning:[/yellow] prior "
                 f"{label} could not be restored "
-                f"({path}: {restore_exc}); the shard keeps this run's "
-                "file beside the prior stream"
+                f"({path}: {restore_exc}); the entry may be absent "
+                "beside the prior stream"
             )
 
     def _restore_prior_through(path: Path, label: str) -> None:
