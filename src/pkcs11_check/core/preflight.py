@@ -865,6 +865,7 @@ def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1
     if not isinstance(mechanism_info, dict):
         raise ValueError("capability manifest field 'mechanism_info' must be an object")
     entries: list[CapabilityCatalogEntryV1] = []
+    seen_ids: dict[int, str] = {}
     for name, info in mechanism_info.items():
         if not isinstance(name, str):
             raise ValueError("capability manifest mechanism_info keys must be strings")
@@ -875,6 +876,16 @@ def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1
             # Dropped by catalog construction exactly as here; the advertised
             # list still covers names the probe reported.
             continue
+        if mech_id in seen_ids:
+            # Two spellings of one mechanism (e.g. AES_CBC + CKM_AES_CBC):
+            # the sorted identity cannot see input order but catalog
+            # construction lets the last spelling win, so equal identities
+            # would serve different effective flags. Fail loud (CX10).
+            raise ValueError(
+                f"capability manifest mechanism_info has ambiguous aliases for "
+                f"mechanism 0x{mech_id:08x}: {seen_ids[mech_id]!r} and {name!r}"
+            )
+        seen_ids[mech_id] = name
         entries.append(
             CapabilityCatalogEntryV1(
                 mechanism_id=mech_id,

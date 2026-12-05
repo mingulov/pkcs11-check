@@ -384,6 +384,28 @@ def test_capability_identity_error_entry_is_not_equivalence() -> None:
     assert reworded == errored
 
 
+def test_capability_identity_rejects_ambiguous_dual_spelling() -> None:
+    """CX10: two spellings of one mechanism fail loud (input order would decide flags)."""
+    conflicting = _identity_manifest(
+        mechanisms=["AES_CBC", "CKM_AES_CBC"],
+        mechanism_info={
+            "AES_CBC": {"flags": 0x100, "min_key_size": 16, "max_key_size": 32},
+            "CKM_AES_CBC": {"flags": 0x400, "min_key_size": 16, "max_key_size": 32},
+        },
+    )
+    with pytest.raises(ValueError, match="ambiguous"):
+        capability_identity_v1(conflicting)
+    identical = _identity_manifest(
+        mechanisms=["AES_CBC", "CKM_AES_CBC"],
+        mechanism_info={
+            "AES_CBC": {"flags": 0x100, "min_key_size": 16, "max_key_size": 32},
+            "CKM_AES_CBC": {"flags": 0x100, "min_key_size": 16, "max_key_size": 32},
+        },
+    )
+    with pytest.raises(ValueError, match="ambiguous"):
+        capability_identity_v1(identical)
+
+
 def test_capability_identity_unconsumed_unknown_key_is_equal() -> None:
     """CI1: an unknown mechanism_info key outside the advertised list is
     dropped by catalog construction, so it cannot perturb identity."""
