@@ -1912,17 +1912,23 @@ def _assemble_json_artifacts_from_jsonl(
 
     Used by the non-isolated (``--isolation none``) path; the isolated path produces the same
     artifacts inside ``run_isolated_pytest_units``. Moves the raw JSONL to the documented
-    ``report.jsonl`` artifact when done. ``on_summary_saved`` fires once the replacement
-    summary is durable, before the quality.json/JUnit secondaries (KX1): a failing
-    secondary must not skip the stale-sidecar drop.
+    ``report.jsonl`` artifact once the replacement summary is durable (KX3), not before.
+    ``on_summary_saved`` fires once the replacement summary is durable, before the
+    quality.json/JUnit secondaries (KX1): a failing secondary must not skip the
+    stale-sidecar drop.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
     report_path = unified_path.parent / "report.jsonl"
-    jsonl_p.replace(report_path)
+    # KX3: the raw JSONL replaces report.jsonl only AFTER the replacement
+    # summary below is durable (same commit rule as the sidecar drop): a
+    # failed summary write leaves the prior shard fully intact instead of
+    # a new stream beside the old summary+sidecar (which the loader would
+    # salvage as the old batch). Until the replace, every read below
+    # targets the staged temp file.
     if returncode in {2, 3, 4} or (returncode == 1 and completion_verified is not False):
         ensure_failed_collection_report(
-            report_path,
+            jsonl_p,
             # Non-isolated output contains one session for all selected targets;
             # any native collection report in it is sufficient evidence for the run.
             target=None,
@@ -1931,18 +1937,18 @@ def _assemble_json_artifacts_from_jsonl(
             stdout="",
             stderr="",
         )
-    coverage_data = extract_coverage_from_jsonl(report_path)
-    quality_records = extract_quality_report_records_from_jsonl(report_path)
+    coverage_data = extract_coverage_from_jsonl(jsonl_p)
+    quality_records = extract_quality_report_records_from_jsonl(jsonl_p)
     # The single-run raw report.jsonl IS the declared authoritative source for this run's
     # classification observability.
-    quality_report_evidence = extract_quality_report_evidence_from_jsonl([report_path])
+    quality_report_evidence = extract_quality_report_evidence_from_jsonl([jsonl_p])
     if coverage_data:
         (unified_path.parent / "coverage.json").write_text(
             json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
         )
     else:
         (unified_path.parent / "coverage.json").unlink(missing_ok=True)
-    provisioning_data = extract_provisioning_from_jsonl(report_path)
+    provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
     if provisioning_data is not None:
         (unified_path.parent / "provisioning.json").write_text(
             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
@@ -1952,7 +1958,7 @@ def _assemble_json_artifacts_from_jsonl(
     else:
         (unified_path.parent / "provisioning.json").unlink(missing_ok=True)
     results_payload = postprocess_jsonl_to_unified(
-        report_path,
+        jsonl_p,
         unified_path,
         provenance=run_provenance,
         run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
@@ -1972,6 +1978,13 @@ def _assemble_json_artifacts_from_jsonl(
         # above; the incomplete re-write just refreshed it) -- drop the
         # stale sidecar now, before the secondaries below can fail.
         on_summary_saved()
+    # KX3: the summary is durable, so the new stream may replace the
+    # prior report now -- before the secondaries (a failed secondary
+    # must still leave the matching stream beside the new summary).
+    # Ordered after the hook: a failed replace then leaves a new
+    # summary beside the OLD stream with no stale sidecar, which the
+    # loader reads from the valid summary instead of aborting.
+    jsonl_p.replace(report_path)
     write_quality_json_report(
         unified_path.parent / "quality.json",
         results_payload,
