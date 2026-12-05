@@ -9896,6 +9896,241 @@ def test_cli_none_failed_stream_replace_restores_dangling_symlinked_summary(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+def test_cli_none_failed_stream_replace_restores_symlink_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback through a symlink CHAIN restores exact pre-run state (OX1).
+
+    NX1 records only the first hop, so with current.json -> active.json
+    -> results.json (results.json absent pre-run) the rollback unlinked
+    the operator's middle link and left the created target holding the
+    new summary beside the old stream (silent-complete again). Rollback
+    must remove the fully-resolved created target, recreate the
+    recorded link exactly, and leave the middle link untouched -- then
+    the merge salvages the prior failure with a warning instead.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root, load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    # The final target is absent pre-run: that absence is what makes
+    # the requested output path a DANGLING chain, not a plain one.
+    (shard / "results.json").unlink()
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (shard / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    current = shard / "current.json"
+    middle = shard / "active.json"
+    try:
+        middle.symlink_to("results.json")
+        current.symlink_to("active.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(current),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    # Post-rollback state equals pre-run exactly: the first hop is
+    # back, the middle link is untouched, and the target the run's
+    # write created is gone.
+    assert current.is_symlink()
+    assert os.readlink(current) == "active.json"
+    assert middle.is_symlink()
+    assert os.readlink(middle) == "results.json"
+    assert not os.path.lexists(shard / "results.json")
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "coverage.json").read_bytes() == prior_coverage
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["summary"].get("passed", 0) == 0
+    assert payload["summary"]["incomplete"] is True
+    assert payload["selection"]["batch_id"] == batch_a
+    assert any("results.json missing" in warning for warning in warnings)
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
+def test_cli_none_failed_stream_replace_restores_link_in_symlinked_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback restores a dangling link inside a symlinked dir (OX1).
+
+    The chain fix resolves the created target fully: that must keep
+    working when the output directory itself is reached through a
+    symlink (the unlink removes the created file under the real dir,
+    never follows the last component, and the recreated link keeps
+    its raw relative target). Green before and after -- a
+    characterization pin for the OX1 snapshot change.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root, load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    real = shard / "real"
+    _plant_prior_batch_shard(real, manifest_a)
+    (real / "results.json").unlink()
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (real / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (real / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (real / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (real / "provisioning.json").write_bytes(prior_provisioning)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    linkdir = shard / "linkdir"
+    try:
+        linkdir.symlink_to("real", target_is_directory=True)
+        current = linkdir / "current.json"
+        current.symlink_to("results.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(current),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert current.is_symlink()
+    assert os.readlink(current) == "results.json"
+    assert not os.path.lexists(real / "results.json")
+    assert (real / "report.jsonl").read_bytes() == prior_jsonl
+    assert (real / "selection.json").read_bytes() == prior_selection
+    assert (real / "coverage.json").read_bytes() == prior_coverage
+    assert (real / "provisioning.json").read_bytes() == prior_provisioning
+    assert list(real.glob("pkcs11-check-jsonl-*")) == []
+    warnings: list[str] = []
+    payload = _load_shard_payload(real, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["summary"].get("passed", 0) == 0
+    assert payload["summary"]["incomplete"] is True
+    assert payload["selection"]["batch_id"] == batch_a
+    assert any("results.json missing" in warning for warning in warnings)
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
 def test_cli_none_failed_stream_replace_restores_prior_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

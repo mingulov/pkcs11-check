@@ -2046,7 +2046,13 @@ def _assemble_json_artifacts_from_jsonl(
     # target. Record the raw link target alongside the bytes (None
     # when the path is no link) so rollback can remove the created
     # target and recreate the link exactly.
+    # OX1: chains (A->B->C) need the FULLY-RESOLVED final target
+    # too: the run's write lands there, so unlinking the recorded
+    # first hop would delete the operator's middle link and strand
+    # the new bytes. Recorded at snapshot time (never re-resolved
+    # at rollback -- a planted link must not divert the unlink).
     _prior_links: dict[Path, str | None] = {}
+    _prior_targets: dict[Path, str | None] = {}
     # NX3: record the permission bits beside the bytes so the
     # plain-file restore can chmod back to the prior mode before
     # the replace (DX4 stamper precedent) instead of publishing
@@ -2057,6 +2063,7 @@ def _assemble_json_artifacts_from_jsonl(
     _prior_modes: dict[Path, int | None] = {}
     for _snap_path in (unified_path, coverage_path, provisioning_path):
         _prior_links[_snap_path] = None
+        _prior_targets[_snap_path] = None
         _prior_modes[_snap_path] = None
         try:
             _prior_bytes[_snap_path] = _snap_path.read_bytes()
@@ -2070,6 +2077,14 @@ def _assemble_json_artifacts_from_jsonl(
                     # the entry is effectively absent now (plain
                     # unlink arm).
                     pass
+                else:
+                    try:
+                        _prior_targets[_snap_path] = os.path.realpath(_snap_path)
+                    except OSError:
+                        # Unresolvable (a vanished cwd under a
+                        # relative path): the rollback falls back
+                        # to the lexical first hop (NX1 shape).
+                        pass
         else:
             try:
                 _prior_modes[_snap_path] = stat.S_IMODE(_snap_path.stat().st_mode)
@@ -2085,7 +2100,9 @@ def _assemble_json_artifacts_from_jsonl(
         # we wrote); None bytes WITH a recorded link is a dangling
         # pre-run link (NX1: remove the target the run's write
         # created, then recreate the link exactly -- post-rollback
-        # state equals pre-run: dangling link, no target file); a
+        # state equals pre-run: dangling link, no target file; OX1:
+        # the removed target is the FULLY-RESOLVED one, so chains
+        # restore exactly with the middle links untouched); a
         # linked name restores by writing THROUGH it (MX1: same
         # write-through semantics as the run's writers, so the link
         # target/sibling holds the prior bytes too -- atomicity not
@@ -2099,10 +2116,22 @@ def _assemble_json_artifacts_from_jsonl(
         # error it runs under.
         prior = _prior_bytes[path]
         prior_link = _prior_links[path]
+        prior_target = _prior_targets[path]
         prior_mode = _prior_modes[path]
         try:
             if prior is None and prior_link is not None:
-                (path.parent / prior_link).unlink(missing_ok=True)
+                # OX1: remove what the run's write created (the
+                # resolved final target -- dangling at snapshot, so
+                # anything there now is ours; the middle links are
+                # the operator's and stay untouched), then recreate
+                # the recorded first hop exactly. os.unlink never
+                # follows the final component, and the target was
+                # resolved at snapshot (never re-resolved here), so
+                # a planted link cannot divert this off the shard.
+                created = (
+                    Path(prior_target) if prior_target is not None else (path.parent / prior_link)
+                )
+                created.unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
                 os.symlink(prior_link, path)
             elif prior is None:
