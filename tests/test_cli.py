@@ -9007,6 +9007,180 @@ def test_cli_fresh_manifest_less_run_with_unreadable_sidecar_refuses_before_unli
     assert real_read_bytes(shard / "selection.json") == prior_selection
 
 
+def _fresh_none_shard_argv(
+    module: Path, shard: Path, state_file: Path, junit_file: Path | None = None
+) -> list[str]:
+    """Fresh none+JSON argv over a planted shard dir, with optional JUnit (KX1)."""
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "none",
+        "--ignore-disabled-tests",
+    ]
+    if junit_file is not None:
+        argv.extend(["--junit-file", str(junit_file)])
+    argv.append(target)
+    return argv
+
+
+def _passing_pytest_main(nodeid: str = "test_demo.py::test_ok") -> Callable[[list[str]], int]:
+    """Fake pytest.main writing one passed TestReport to the --report-log (KX1)."""
+
+    def fake_main(args: list[str]) -> int:
+        report_path = Path(args[args.index("--report-log") + 1])
+        report_path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"$report_type": "SessionStart"}),
+                    json.dumps(
+                        {
+                            "$report_type": "TestReport",
+                            "nodeid": nodeid,
+                            "when": "call",
+                            "outcome": "passed",
+                        }
+                    ),
+                    json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    return fake_main
+
+
+def test_cli_none_assembly_quality_error_still_drops_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing quality.json after none assembly still drops the sidecar (KX1).
+
+    The drop fires from the summary-saved hook (JX3 shape), not on
+    writer return: the new selection-free summary lands first, so a
+    PermissionError in the quality.json secondary must not leave it
+    beside the stale manifest (the merge would abort the whole merge
+    on the selection-free summary).
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "write_quality_json_report", _denied_quality)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
+def test_cli_none_assembly_junit_error_still_drops_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing JUnit sidecar after none assembly still drops the sidecar (KX1).
+
+    Same hook as the quality.json pin, one secondary later: the JUnit
+    render is last, so its failure must not skip the drop either.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _denied_junit)
+    result = runner.invoke(
+        app, _fresh_none_shard_argv(module, shard, state_file, shard / "results.xml")
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
+def test_cli_none_early_failure_junit_error_still_drops_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing JUnit sidecar after an early summary still drops it (KX1).
+
+    Manifest-less crashed-preflight run: the early writer saves the
+    selection-free results.json before rendering JUnit, so the drop
+    rides the same summary-saved callback as the manifest commit --
+    a denied JUnit write must not leave the stale sidecar behind.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _denied_junit)
+    result = runner.invoke(
+        app, _fresh_none_shard_argv(module, shard, state_file, shard / "results.xml")
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

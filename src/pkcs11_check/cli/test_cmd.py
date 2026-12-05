@@ -1025,7 +1025,8 @@ def _write_early_failure_results(
     the shared evidence file, which holds the other provider's scopes again.
     ``on_summary_saved`` fires once the canonical summary is durable,
     before the JUnit secondary below (JX3): a failing sidecar must not
-    roll the new manifest back. Never fired for the separate refused
+    roll the new manifest back. The caller hook also drops the none-path
+    stale sidecar there (KX1). Never fired for the separate refused
     report.
     """
     if output != "json":
@@ -1893,12 +1894,15 @@ def _assemble_json_artifacts_from_jsonl(
     run_finished_at: str | None = None,
     run_mono_end: float | None = None,
     junit_path: Path | None = None,
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
     Used by the non-isolated (``--isolation none``) path; the isolated path produces the same
     artifacts inside ``run_isolated_pytest_units``. Moves the raw JSONL to the documented
-    ``report.jsonl`` artifact when done.
+    ``report.jsonl`` artifact when done. ``on_summary_saved`` fires once the replacement
+    summary is durable, before the quality.json/JUnit secondaries (KX1): a failing
+    secondary must not skip the stale-sidecar drop.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1951,6 +1955,11 @@ def _assemble_json_artifacts_from_jsonl(
         unified_path.write_text(
             json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+    if on_summary_saved is not None:
+        # KX1: the replacement summary is durable (postprocess wrote it
+        # above; the incomplete re-write just refreshed it) -- drop the
+        # stale sidecar now, before the secondaries below can fail.
+        on_summary_saved()
     write_quality_json_report(
         unified_path.parent / "quality.json",
         results_payload,
@@ -2392,6 +2401,24 @@ def test_command(
         # their canonical summary is durable (before secondaries).
         nonlocal selection_manifest_committed
         selection_manifest_committed = True
+
+    def _on_summary_saved() -> None:
+        # KX1: summary-saved hook for the early writers and the none
+        # assembly (JX3 shape): selection runs commit the staged
+        # manifest, fresh manifest-less none+JSON runs drop the stale
+        # sidecar -- both scoped inside their helpers, so every other
+        # mode no-ops. Fires once the canonical summary is durable,
+        # before any secondary write can fail and skip the commit.
+        if canonical_selection_path is not None:
+            _commit_selection_manifest()
+        _drop_none_stale_sidecar(
+            output_file,
+            isolation=isolation,
+            output=output,
+            resume=resume,
+            canonical_selection_path=canonical_selection_path,
+            console=console,
+        )
 
     def restore_caller_environment() -> None:
         if had_original_pin:
@@ -2959,10 +2986,9 @@ def test_command(
                     ),
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
-                    # JX3: commit at summary save, before secondaries.
-                    on_summary_saved=(
-                        _commit_selection_manifest if canonical_selection_path is not None else None
-                    ),
+                    # JX3/KX1: commit (and drop the none stale sidecar)
+                    # at summary save, before secondaries.
+                    on_summary_saved=_on_summary_saved,
                 )
                 if written is not None and not prior_refused:
                     # HX1: the canonical summary now carries the incoming
@@ -3113,10 +3139,9 @@ def test_command(
                     ),
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
-                    # JX3: commit at summary save, before secondaries.
-                    on_summary_saved=(
-                        _commit_selection_manifest if canonical_selection_path is not None else None
-                    ),
+                    # JX3/KX1: commit (and drop the none stale sidecar)
+                    # at summary save, before secondaries.
+                    on_summary_saved=_on_summary_saved,
                 )
                 if login_written is not None and not prior_refused:
                     # HX1: committed, same rule as the manifest-crash path.
@@ -3761,6 +3786,9 @@ def test_command(
                 run_finished_at=provenance_mod.utc_now_z(),
                 run_mono_end=time.monotonic(),
                 junit_path=Path(junit_file) if junit_file is not None else None,
+                # KX1: drop the stale sidecar at summary save, before
+                # the quality.json/JUnit secondaries can fail.
+                on_summary_saved=_on_summary_saved,
             )
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).
