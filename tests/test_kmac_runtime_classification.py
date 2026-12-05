@@ -55,3 +55,18 @@ def test_kmac_roundtrip_rejects_tampered_message(
         b"pkcs11-check KMAC parameterized signing!",
         b"s" * 32,
     ) in verify_calls
+
+
+def test_kmac_limitation_is_documented() -> None:
+    """The KMAC vendor-range limitation lives in configuration.md (issue #22)."""
+    text = (
+        Path(__file__)
+        .resolve()
+        .parents[1]
+        .joinpath("docs", "configuration.md")
+        .read_text(encoding="utf-8")
+    )
+
+    assert "no OASIS-assigned code point" in text
+    assert "--vendor-mechanism" in text
+    assert "no code point known to pkcs11-check" in text

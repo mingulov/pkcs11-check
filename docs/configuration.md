@@ -61,6 +61,38 @@ $ pkcs11-check list-tests --match "rsa_signature" > disabled-tests.txt
 
 A configured path that does not exist is an error (exit 2), never a silent full run.
 
+## Vendor-range mechanisms (KMAC)
+
+KMAC (Keccak MAC, NIST SP 800-185) has no OASIS-assigned code point in
+PKCS#11 through v3.2: no KMAC of any spelling appears in the v3.2
+`pkcs11t.h` header. A module exposing KMAC can only be doing so in its
+vendor range. This bit once in practice: FreeHSM advertised
+`CKM_KMAC128 = 0x4080` and `CKM_KMAC256 = 0x4081`, which are
+vendor-range values, not standard mechanisms (framework issue #22).
+
+Because there is no standard name to key off, `TestKMAC` in
+`test_extended_mechanisms.py` runs only via explicit vendor opt-in.
+Register the module's code points with the repeatable flag:
+
+```console
+$ pkcs11-check test --vendor-mechanism KMAC_128=0x80001234 --vendor-mechanism KMAC_256=0x80001235 ...
+```
+
+(The pytest plugin spelling is `--p11-vendor-mechanism`; both spellings
+feed the same registry.) Registered names feed `has_mechanism`, so the
+KMAC roundtrips execute against the module's vendor values.
+
+Skip-reporting semantics keep the two failure modes distinct, so a
+report never reads a harness limitation as a module gap:
+
+- No code point known to pkcs11-check at all (neither standard metadata
+  nor a vendor registration): the skip names the mechanism and the feed,
+  e.g. `CKM_KMAC_128: no code point known to pkcs11-check (pass
+  --p11-vendor-mechanism KMAC_128=0x... for a vendor mechanism)`.
+- Known code point the module does not advertise (standard or
+  vendor-registered): the plain `CKM_<name> not supported` skip, i.e.
+  genuine lack of support.
+
 ## Timeouts
 
 | Setting | Env | Default | Layers | Meaning |
