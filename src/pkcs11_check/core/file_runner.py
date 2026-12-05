@@ -1809,9 +1809,10 @@ def _recovery_attempts_path(state_file: Path) -> Path:
     return state_file.with_name(f"{state_file.name}.recovery.jsonl")
 
 
-# Report sidecars reset (and therefore guarded) beside the outputs. The jsonl
-# parent omits report.jsonl/quality.json (quality lives with the output; the
-# jsonl itself is named explicitly) -- mirrored exactly by the guard set.
+# Report sidecars reset beside JSON outputs (JUnit-only runs own just their
+# XML, JX2) and guarded for every format. The jsonl parent omits
+# report.jsonl/quality.json (quality lives with the output; the jsonl itself
+# is named explicitly) -- mirrored exactly by the guard set.
 _OUTPUT_SIDECAR_NAMES = ("report.jsonl", "quality.json", "coverage.json", "provisioning.json")
 _JSONL_SIDECAR_NAMES = ("coverage.json", "provisioning.json")
 
@@ -2017,7 +2018,16 @@ def _reset_fresh_run_artifacts(
             shutil.rmtree(report_cache_dir)
         if report_config is None:
             return True
-        sidecar_paths = {report_config.output_path.parent / name for name in _OUTPUT_SIDECAR_NAMES}
+        if report_config.output_format == "json":
+            sidecar_paths: set[Path] = {
+                report_config.output_path.parent / name for name in _OUTPUT_SIDECAR_NAMES
+            }
+        else:
+            # JX2: a JUnit-only run owns only its XML -- JSON siblings
+            # beside it belong to a prior shard and stay for salvage (a
+            # truncated results.json still reconstructs from a surviving
+            # report.jsonl). The guard set stays broad on purpose.
+            sidecar_paths = set()
         if report_config.jsonl_path is not None:
             report_config.jsonl_path.unlink(missing_ok=True)
             sidecar_paths.update(

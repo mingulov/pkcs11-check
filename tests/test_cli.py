@@ -8748,6 +8748,82 @@ def test_cli_fresh_none_json_run_drops_stale_selection_on_assembly(
     assert _load_shard_payload(shard, warnings) is not None
 
 
+def test_cli_fresh_junit_run_interrupted_in_preflight_keeps_json_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight Ctrl-C on a fresh JUnit run keeps the JSON siblings (JX2).
+
+    A JUnit-only run owns only its XML: the fresh reset must not strip
+    a prior shard's report.jsonl (the salvage source when results.json
+    is truncated), results.json, selection.json, or the other JSON
+    sidecars -- an interrupted run leaves them byte-identical and the
+    failure stays recoverable from the JSONL.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    for name in ("quality.json", "coverage.json", "provisioning.json"):
+        (shard / name).write_text("stale", encoding="utf-8")
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+
+    def _interrupting_preflight(*args: object, **kwargs: object) -> CapabilityManifest:
+        del args, kwargs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _interrupting_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "junit",
+            "--output-file",
+            str(shard / "results.xml"),
+            "--state-file",
+            str(shard / "junit-state.json"),
+            "--isolation",
+            "file",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    for name in ("quality.json", "coverage.json", "provisioning.json"):
+        assert (shard / name).read_text(encoding="utf-8") == "stale"
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
