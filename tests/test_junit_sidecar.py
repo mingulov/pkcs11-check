@@ -125,7 +125,7 @@ class TestJunitFileCli:
         assert int(suite.get("tests", "-1")) == summary["total"]
         assert int(suite.get("failures", "-1")) == summary["failed"]
         assert int(suite.get("errors", "-1")) == (
-            summary["error"] + summary["crashed"] + summary["timeout"]
+            summary["error"] + summary["crashed"] + summary["timeout"] + summary["crash_limited"]
         )
         assert int(suite.get("skipped", "-1")) == summary["skipped"] + summary["xfailed"]
         assert len(suite.findall("testcase")) == summary["total"]
@@ -471,6 +471,83 @@ class TestJunitFromPayloadRenderer:
         assert int(suite.get("errors", "-1")) == 3
         assert int(suite.get("skipped", "-1")) == 0
 
+    def test_control_chars_are_stripped(self, tmp_path: Path) -> None:
+        """\\x00/\\x1b in diagnostics or names must not break XML well-formedness."""
+        out = tmp_path / "report.xml"
+        nodeid = "tests/test_ansi.py::test_\x1b[31mred\x1b[0m"
+        payload = {
+            "summary": {
+                "passed": 0,
+                "failed": 1,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 1,
+            },
+            "units": [
+                {
+                    "target": "tests/test_ansi.py",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"failed": 1},
+                    "tests": [
+                        {
+                            "nodeid": nodeid,
+                            "outcome": "failed",
+                            "longrepr": "E assert \x1b[31mred\x1b[0m \x00 nul",
+                        }
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        (case,) = suite.findall("testcase")
+        assert "\x1b" not in str(case.get("name"))
+        failure = case.find("failure")
+        assert failure is not None
+        assert "\x00" not in (failure.text or "")
+        assert "\x1b" not in (failure.text or "")
+        assert "red" in (failure.text or "")
+
+    def test_synthetic_cases_have_unique_identities(self, tmp_path: Path) -> None:
+        """Count-only deficits render distinct cases CI cannot dedup."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 0,
+                "failed": 0,
+                "skipped": 3,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 3,
+            },
+            "units": [
+                {
+                    "target": "tests/test_gone.py",
+                    "status": "skipped",
+                    "returncode": 0,
+                    "duration_s": 0.0,
+                    "counts": {"skipped": 3},
+                    "tests": [],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        cases = suite.findall("testcase")
+        assert len(cases) == 3
+        assert len({(case.get("classname"), case.get("name")) for case in cases}) == 3
+
     def test_count_only_unit_gets_synthetic_case(self, tmp_path: Path) -> None:
         """A crashed unit with no test records still counts (JSON bumps counts)."""
         out = tmp_path / "report.xml"
@@ -678,6 +755,34 @@ class TestJunitSidecarPlumbing:
         suite = ET.parse(str(junit_path)).getroot()
         assert int(suite.get("tests", "-1")) == payload["summary"]["total"]
         assert int(suite.get("errors", "-1")) == 1
+
+    def test_refused_results_mirror_sidecar(self, tmp_path: Path) -> None:
+        """A refused run mirrors the sidecar beside the summary (never over it)."""
+        out = tmp_path / "results.json"
+        junit_path = tmp_path / "report.xml"
+        test_cmd._write_early_failure_results(
+            output="json",
+            output_file=str(out),
+            module=tmp_path / "m.so",
+            status="crashed",
+            legacy_returncode=1,
+            observation=None,
+            case_selection=None,
+            preflight_evidence_path=None,
+            state_file=tmp_path / "state.json",
+            prior_state=None,
+            provenance=None,
+            retain=(True, b""),
+            refused_tail=b"quarantined",
+            resume=True,
+            console=test_cmd.console,
+            junit_file=str(junit_path),
+        )
+        assert (tmp_path / "results.refused.json").is_file()
+        assert (tmp_path / "report.refused.xml").is_file()
+        assert not junit_path.exists()
+        suite = ET.parse(str(tmp_path / "report.refused.xml")).getroot()
+        assert int(suite.get("tests", "-1")) == 1
 
     def test_guard_paths_cover_sidecar(self, tmp_path: Path) -> None:
         """Two runs sharing the JUnit path must not overlap (artifact guard)."""

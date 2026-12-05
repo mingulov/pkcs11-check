@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1168,6 +1169,17 @@ def _junit_first_line(detail: str, fallback: str) -> str:
     return stripped.splitlines()[0]
 
 
+# Outside the XML 1.0 Char production: tab/LF/CR plus #x20-#xD7FF,
+# #xE000-#xFFFD, #x10000-#x10FFFF survive; everything else (notably
+# NUL and ANSI escapes from captured diagnostics) is dropped.
+_JUNIT_XML_BAD_CHARS = re.compile("[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+def _junit_sanitize_xml_text(text: str) -> str:
+    """Drop characters that would make the sidecar not well-formed (CX6a)."""
+    return _JUNIT_XML_BAD_CHARS.sub("", text)
+
+
 def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
     """Attach the JUnit outcome child for one testcase; return its bucket.
 
@@ -1175,26 +1187,26 @@ def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
     crash_limited, plus anything unrecognized -- an unknown outcome must
     stay loud, never render as a pass), ``skipped``
     (skipped/xfailed), or ``passed`` (passed/xpassed: a strict xpass
-    never survives as xpassed, it fails upstream).
+    never survives as xpassed, it fails upstream). Buckets match on the
+    raw outcome; every rendered string is sanitized for XML (CX6a).
     """
+    clean_detail = _junit_sanitize_xml_text(detail)
+    message = _junit_first_line(clean_detail, _junit_sanitize_xml_text(outcome))
+    xml_type = _junit_sanitize_xml_text(outcome)
     if outcome == "failed":
-        failure = ET.SubElement(
-            case, "failure", {"message": _junit_first_line(detail, outcome), "type": outcome}
-        )
-        if detail:
-            failure.text = detail
+        failure = ET.SubElement(case, "failure", {"message": message, "type": xml_type})
+        if clean_detail:
+            failure.text = clean_detail
         return "failure"
     if outcome in _JUNIT_ERROR_OUTCOMES or outcome not in RESULT_OUTCOME_KEYS:
-        error = ET.SubElement(
-            case, "error", {"message": _junit_first_line(detail, outcome), "type": outcome}
-        )
-        if detail:
-            error.text = detail
+        error = ET.SubElement(case, "error", {"message": message, "type": xml_type})
+        if clean_detail:
+            error.text = clean_detail
         return "error"
     if outcome in _JUNIT_SKIPPED_OUTCOMES:
-        skipped = ET.SubElement(case, "skipped", {"message": _junit_first_line(detail, outcome)})
-        if detail:
-            skipped.text = detail
+        skipped = ET.SubElement(case, "skipped", {"message": message})
+        if clean_detail:
+            skipped.text = clean_detail
         return "skipped"
     return "passed"
 
@@ -1218,13 +1230,15 @@ def write_junit_from_results_payload(
     count when a verified-complete unit carries no matching evidence --
     e.g. a crashed unit with zero records -- and daemon-recovery
     pseudo-units, which are counts-only by construction) gain synthetic
-    ``<name>::<outcome>`` cases so the XML stays self-consistent with
-    the JSON totals. Records are never dropped: a surplus renders in
-    full and the counts follow the rendered cases.
+    ``<name>::<outcome>#<n>`` cases so the XML stays self-consistent with
+    the JSON totals; the index suffix keeps each synthetic identity
+    unique so CI cannot dedup them (CX6b). Records are never dropped: a
+    surplus renders in full and the counts follow the rendered cases.
+    Every rendered string is stripped of non-XML characters (CX6a).
     """
     raw_units = payload.get("units")
     units = raw_units if isinstance(raw_units, list) else []
-    suite = ET.Element("testsuite", {"name": suite_name})
+    suite = ET.Element("testsuite", {"name": _junit_sanitize_xml_text(suite_name)})
     failures = errors = skipped = 0
     duration_s = 0.0
     for unit in units:
@@ -1245,6 +1259,8 @@ def write_junit_from_results_payload(
             outcome = str(record.get("outcome", ""))
             nodeid = record.get("nodeid")
             class_name, case_name = _junit_case_identity(str(nodeid) if nodeid else target)
+            class_name = _junit_sanitize_xml_text(class_name)
+            case_name = _junit_sanitize_xml_text(case_name)
             case = ET.SubElement(
                 suite,
                 "testcase",
@@ -1262,14 +1278,16 @@ def write_junit_from_results_payload(
             expected = counts.get(outcome, 0)
             if not isinstance(expected, int) or expected <= 0:
                 continue
-            for _ in range(expected - rendered.get(outcome, 0)):
+            for index in range(expected - rendered.get(outcome, 0)):
                 class_name, base_name = _junit_case_identity(target)
+                class_name = _junit_sanitize_xml_text(class_name)
+                base_name = _junit_sanitize_xml_text(base_name)
                 case = ET.SubElement(
                     suite,
                     "testcase",
                     {
                         "classname": class_name,
-                        "name": f"{base_name}::{outcome}",
+                        "name": f"{base_name}::{outcome}#{index + 1}",
                         "time": "0.000000",
                     },
                 )
