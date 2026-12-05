@@ -86,6 +86,15 @@ def test_no_rng_token_returns_host_bytes_with_note() -> None:
     assert notes[0].reference == "pkcs11-check#126"
 
 
+def test_host_bytes_come_from_os_urandom(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel = bytes((i * 31 + 7) % 256 for i in range(32))
+    monkeypatch.setattr(recipes.os, "urandom", lambda n: sentinel[:n])
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
+    data, from_host = recipes.input_random_bytes(raw, 1, 32, context=_context())
+    assert from_host is True
+    assert data == sentinel
+
+
 def test_host_note_recorded_once_per_test() -> None:
     raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
     ctx = _context()
