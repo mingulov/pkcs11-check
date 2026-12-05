@@ -1922,10 +1922,11 @@ def _assemble_json_artifacts_from_jsonl(
     report_path = unified_path.parent / "report.jsonl"
     # KX3: the raw JSONL replaces report.jsonl only AFTER the replacement
     # summary below is durable (same commit rule as the sidecar drop): a
-    # failed summary write leaves the prior shard fully intact instead of
-    # a new stream beside the old summary+sidecar (which the loader would
-    # salvage as the old batch). Until the replace, every read below
-    # targets the staged temp file.
+    # failed summary write leaves the prior loader-visible triple
+    # (summary+stream+sidecar) intact instead of a new stream beside the
+    # old summary+sidecar (which the loader would salvage as the old
+    # batch). Until the replace, every read below targets the staged
+    # temp file.
     if returncode in {2, 3, 4} or (returncode == 1 and completion_verified is not False):
         ensure_failed_collection_report(
             jsonl_p,
