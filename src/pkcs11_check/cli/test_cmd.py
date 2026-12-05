@@ -1976,8 +1976,10 @@ def _assemble_json_artifacts_from_jsonl(
     quality.json/JUnit secondaries (KX1): a failing secondary must not skip the
     stale-sidecar drop. A failed summary write (MX3) or stream replace
     rolls the summary, coverage, and provisioning files back to their
-    pre-run bytes and re-raises (LX2): the hook fires only after the
-    stream commits, so the sidecar is never dropped on that path.
+    pre-run bytes -- dangling pre-run links recreated with the created
+    target removed (NX1) -- and re-raises (LX2): the hook fires only
+    after the stream commits, so the sidecar is never dropped on that
+    path.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2014,24 +2016,49 @@ def _assemble_json_artifacts_from_jsonl(
     # -- clobbering bytes we cannot restore is refused
     # (HX1-manifest precedent), with nothing clobbered yet.
     _prior_bytes: dict[Path, bytes | None] = {}
+    # NX1: a DANGLING symlink reads as FileNotFoundError but is NOT
+    # plain "absent" -- the run's write through it CREATES the
+    # target. Record the raw link target alongside the bytes (None
+    # when the path is no link) so rollback can remove the created
+    # target and recreate the link exactly.
+    _prior_links: dict[Path, str | None] = {}
     for _snap_path in (unified_path, coverage_path, provisioning_path):
+        _prior_links[_snap_path] = None
         try:
             _prior_bytes[_snap_path] = _snap_path.read_bytes()
         except FileNotFoundError:
             _prior_bytes[_snap_path] = None
+            if _snap_path.is_symlink():
+                try:
+                    _prior_links[_snap_path] = os.readlink(_snap_path)
+                except OSError:
+                    # Raced away between the read and the readlink:
+                    # the entry is effectively absent now (plain
+                    # unlink arm).
+                    pass
 
-    def _restore_prior(path: Path, prior: bytes | None, label: str) -> None:
-        # Best-effort HX1-shaped restore: None means absent (delete
-        # what we wrote); a linked name restores by writing THROUGH
-        # it (MX1: same write-through semantics as the run's writers,
-        # so the link target/sibling holds the prior bytes too --
-        # atomicity not required on that arm); a plain file restores
-        # via temp-file + rename (a direct rewrite dying mid-write
-        # would tear the restored file). Never raises: a failed
-        # restore warns loudly and never masks the error it runs
-        # under.
+    def _restore_prior(path: Path, label: str) -> None:
+        # Best-effort HX1-shaped restore from the snapshots above:
+        # None bytes with no recorded link means absent (delete what
+        # we wrote); None bytes WITH a recorded link is a dangling
+        # pre-run link (NX1: remove the target the run's write
+        # created, then recreate the link exactly -- post-rollback
+        # state equals pre-run: dangling link, no target file); a
+        # linked name restores by writing THROUGH it (MX1: same
+        # write-through semantics as the run's writers, so the link
+        # target/sibling holds the prior bytes too -- atomicity not
+        # required on that arm); a plain file restores via temp-file
+        # + rename (a direct rewrite dying mid-write would tear the
+        # restored file). Never raises: a failed restore warns loudly
+        # and never masks the error it runs under.
+        prior = _prior_bytes[path]
+        prior_link = _prior_links[path]
         try:
-            if prior is None:
+            if prior is None and prior_link is not None:
+                (path.parent / prior_link).unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
+                os.symlink(prior_link, path)
+            elif prior is None:
                 path.unlink(missing_ok=True)
             elif _path_is_linked(path):
                 path.write_bytes(prior)
@@ -2092,9 +2119,9 @@ def _assemble_json_artifacts_from_jsonl(
         # denied summary write rolls the output-dir artifacts back to
         # the same snapshot as a failed replace (same loud exit) --
         # not just the loader-visible triple.
-        _restore_prior(unified_path, _prior_bytes[unified_path], "summary")
-        _restore_prior(coverage_path, _prior_bytes[coverage_path], "coverage")
-        _restore_prior(provisioning_path, _prior_bytes[provisioning_path], "provisioning")
+        _restore_prior(unified_path, "summary")
+        _restore_prior(coverage_path, "coverage")
+        _restore_prior(provisioning_path, "provisioning")
         raise
 
     # KX3: the summary is durable, so the new stream may replace the
@@ -2129,9 +2156,9 @@ def _assemble_json_artifacts_from_jsonl(
         try:
             jsonl_p.replace(report_path)
         except OSError:
-            _restore_prior(unified_path, _prior_bytes[unified_path], "summary")
-            _restore_prior(coverage_path, _prior_bytes[coverage_path], "coverage")
-            _restore_prior(provisioning_path, _prior_bytes[provisioning_path], "provisioning")
+            _restore_prior(unified_path, "summary")
+            _restore_prior(coverage_path, "coverage")
+            _restore_prior(provisioning_path, "provisioning")
             try:
                 jsonl_p.unlink(missing_ok=True)
             except OSError:
