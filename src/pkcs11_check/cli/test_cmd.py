@@ -207,6 +207,12 @@ def _print_run_totals(state_file: Path) -> None:
         return
 
 
+# Metadata-child error reasons the census already characterizes (load +
+# query failures): the CLI stays silent on these and warns on every other
+# error reason (CX7a). Mirrors metadata_probe.collect_library_info.
+_CENSUS_OWNED_METADATA_REASONS = frozenset({"module_unloadable", "c_get_info_failed"})
+
+
 def _collect_module_reported_info(
     manifest: Any,
     *,
@@ -283,7 +289,14 @@ def _collect_module_reported_info(
         on_warning(
             f"{result.error or 'module metadata child crashed'}; module-reported provenance omitted"
         )
-    # "error" (load/query failure) stays silent: the census already
+    elif result.status == "error" and result.reason not in _CENSUS_OWNED_METADATA_REASONS:
+        # Harness-integrity errors (traceback exit, exit without output,
+        # unusable output, counter-persistence failure): no other component
+        # reports them, so silence would lose the diagnostic (CX7a).
+        on_warning(
+            f"{result.error or 'module metadata child failed'}; module-reported provenance omitted"
+        )
+    # Census-owned load/query failures stay silent: the census already
     # characterizes module health; a second report would double-count it.
     return None
 

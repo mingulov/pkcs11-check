@@ -1007,6 +1007,105 @@ def test_build_provenance_hashes_module_once(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("reason", "error"),
+    [
+        ("metadata_output_unusable", "metadata output is not valid JSON: boom"),
+        ("metadata_child_exit_without_output", "metadata child exited 0 without output"),
+        ("metadata_child_exit_nonzero", "metadata child exited with code 1"),
+        (None, "RuntimeError: boom"),
+    ],
+)
+def test_collect_harness_integrity_errors_warn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str | None, error: str
+) -> None:
+    """Parent-side metadata anomalies warn: nothing else reports them (CX7a)."""
+    from pkcs11_check.cli import test_cmd
+
+    fake = tmp_path / "fake.so"
+    fake.write_bytes(b"not a library")
+    monkeypatch.setattr(
+        metadata_probe,
+        "run_metadata_child",
+        lambda *args, **kwargs: metadata_probe.MetadataResult(
+            status="error", error=error, reason=reason
+        ),
+    )
+    warnings: list[str] = []
+    got = test_cmd._collect_module_reported_info(
+        _collect_manifest(str(fake)), on_warning=warnings.append
+    )
+    assert got is None
+    assert len(warnings) == 1
+    assert "module-reported provenance omitted" in warnings[0]
+
+
+@pytest.mark.parametrize("reason", ["module_unloadable", "c_get_info_failed"])
+def test_collect_census_owned_errors_stay_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Load/query failures stay silent: the census already characterizes them."""
+    from pkcs11_check.cli import test_cmd
+
+    fake = tmp_path / "fake.so"
+    fake.write_bytes(b"not a library")
+    monkeypatch.setattr(
+        metadata_probe,
+        "run_metadata_child",
+        lambda *args, **kwargs: metadata_probe.MetadataResult(
+            status="error", error="boom", reason=reason
+        ),
+    )
+    warnings: list[str] = []
+    got = test_cmd._collect_module_reported_info(
+        _collect_manifest(str(fake)), on_warning=warnings.append
+    )
+    assert got is None
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"status": "bogus"}, "metadata_output_unusable"),
+        ({"status": "ok", "rv": 0}, "metadata_output_unusable"),
+        ({"status": "non_ok", "rv": "5"}, "metadata_output_unusable"),
+        ({"status": "error", "error": "x", "reason": "module_unloadable"}, "module_unloadable"),
+        ({"status": "error", "error": "x"}, None),
+    ],
+)
+def test_metadata_child_error_reasons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], reason: str | None
+) -> None:
+    """Parent anomalies carry harness reasons; child reasons pass through."""
+    output = tmp_path / "metadata.json"
+    output.write_text(json.dumps(payload), encoding="utf-8")
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "error"
+    assert result.reason == reason
+
+
+def test_metadata_child_exit_anomaly_reasons(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clean-exit-no-output and traceback exits carry distinct harness reasons."""
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=tmp_path / "absent.json", counters=None
+    )
+    assert result.status == "error"
+    assert result.reason == "metadata_child_exit_without_output"
+    _patch_popen(monkeypatch, _FakePopen(wait_results=1))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=tmp_path / "out.json", counters=None
+    )
+    assert result.status == "error"
+    assert result.reason == "metadata_child_exit_nonzero"
+
+
 def test_collect_garbage_module_path_warns_without_raising(tmp_path: Path) -> None:
     """A truthy non-path module value warns once; collection never raises."""
     from pkcs11_check.cli import test_cmd

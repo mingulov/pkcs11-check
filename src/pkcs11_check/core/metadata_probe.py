@@ -145,7 +145,11 @@ def collect_library_info(module_path: str | Path, *, interface: str = "auto") ->
             "reason": COUNTER_PERSISTENCE_REASON,
         }
     except Exception as exc:  # noqa: BLE001 -- provider failures are payloads, not crashes
-        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        return {
+            "status": "error",
+            "error": f"{type(exc).__name__}: {exc}",
+            "reason": "c_get_info_failed",
+        }
     if rv != _CKR_OK_INT:
         return {"status": "non_ok", "rv": rv}
     return {
@@ -174,6 +178,11 @@ class MetadataResult:
     error: str | None = None
     observation: dict[str, Any] | None = None
     abandoned: bool = False
+    # Machine reason for status="error": the child's reason verbatim, or the
+    # parent's diagnosis for anomalies it detected itself (output unusable,
+    # exit without output, nonzero exit). The CLI warns on every error
+    # reason except the census-owned load/query pair (CX7a).
+    reason: str | None = None
 
 
 class _OutputError(ValueError):
@@ -328,14 +337,18 @@ def run_metadata_child(
             # Exit-0 collection cannot prove never-entered, so it stays
             # loud even though the output itself is unusable.
             _retain("error", None, returncode=returncode, timed_out=False)
-            return MetadataResult(status="error", error=str(exc))
+            return MetadataResult(status="error", error=str(exc), reason="metadata_output_unusable")
         child_status = data.get("status")
         if child_status == "ok":
             try:
                 info = {key: data[key] for key in _INFO_KEYS}
             except KeyError as exc:
                 _retain("error", None, returncode=returncode, timed_out=False)
-                return MetadataResult(status="error", error=f"metadata output lacks {exc}")
+                return MetadataResult(
+                    status="error",
+                    error=f"metadata output lacks {exc}",
+                    reason="metadata_output_unusable",
+                )
             rv = data.get("rv")
             _retain("ok", None, returncode=returncode, timed_out=False)
             return MetadataResult(status="ok", info=info, rv=rv if isinstance(rv, int) else None)
@@ -343,7 +356,11 @@ def run_metadata_child(
             rv = data.get("rv")
             if not isinstance(rv, int) or isinstance(rv, bool):
                 _retain("error", None, returncode=returncode, timed_out=False)
-                return MetadataResult(status="error", error="metadata non_ok lacks an int rv")
+                return MetadataResult(
+                    status="error",
+                    error="metadata non_ok lacks an int rv",
+                    reason="metadata_output_unusable",
+                )
             _retain("error", "c_get_info_non_ok", returncode=returncode, timed_out=False)
             return MetadataResult(status="non_ok", rv=rv)
         if child_status == "error":
@@ -358,14 +375,23 @@ def run_metadata_child(
             return MetadataResult(
                 status="error",
                 error=error if isinstance(error, str) else "metadata child reported an error",
+                reason=reason if isinstance(reason, str) else None,
             )
         _retain("error", None, returncode=returncode, timed_out=False)
-        return MetadataResult(status="error", error=f"unknown metadata status {child_status!r}")
+        return MetadataResult(
+            status="error",
+            error=f"unknown metadata status {child_status!r}",
+            reason="metadata_output_unusable",
+        )
 
     if returncode == 0:
         # Clean exit, no output: the child lied (or the file vanished).
         _retain("error", None, returncode=returncode, timed_out=False)
-        return MetadataResult(status="error", error="metadata child exited 0 without output")
+        return MetadataResult(
+            status="error",
+            error="metadata child exited 0 without output",
+            reason="metadata_child_exit_without_output",
+        )
 
     if is_crash_returncode(returncode):
         _retain("crashed", None, returncode=returncode, timed_out=False)
@@ -375,7 +401,11 @@ def run_metadata_child(
             observation=dict(build_process_observation(str(module), METADATA_PHASE, 0, returncode)),
         )
     _retain("error", None, returncode=returncode, timed_out=False)
-    return MetadataResult(status="error", error=f"metadata child exited with code {returncode}")
+    return MetadataResult(
+        status="error",
+        error=f"metadata child exited with code {returncode}",
+        reason="metadata_child_exit_nonzero",
+    )
 
 
 def _parse_args() -> argparse.Namespace:
