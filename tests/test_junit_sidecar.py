@@ -1734,6 +1734,114 @@ class TestOutputSiblingCollision:
         assert os.readlink(configured) == "policy.json"
         assert policy_file.read_text(encoding="utf-8") == "sentinel"
 
+    def test_policy_file_through_selection_link_chain_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A configured policy path chained through the selection entry refuses (RX2).
+
+        policy-alias.json -> selection.json -> policy.json with
+        --policy-file policy-alias.json: the alias's link chain
+        CONTAINS the derived entry, so the exemption (behind-the-link
+        only) does not apply -- the fresh manifest-less none run would
+        unlink selection.json and leave the configured alias dangling,
+        and later runs would load an empty policy. Same lost-configured
+        path outcome as QX2, one hop further out.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        configured = tmp_path / "policy-alias.json"
+        try:
+            derived.symlink_to("policy.json")
+            configured.symlink_to("selection.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(configured),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_rx2_chain.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "derived selection.json" in result.output.replace("\n", "")
+        assert configured.is_symlink()
+        assert os.readlink(configured) == "selection.json"
+        assert derived.is_symlink()
+        assert os.readlink(derived) == "policy.json"
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_policy_link_in_front_of_selection_entry_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A configured policy link in front of the derived entry refuses (RX2).
+
+        policy.json -> selection.json -> real.json with --policy-file
+        policy.json: the configured path's own link resolves THROUGH
+        the derived entry, so same-entry is not the direct spelling
+        but the chain still depends on it -- the run's entry unlink
+        would dangle it. Refuses with the whole chain intact.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        target = tmp_path / "real.json"
+        target.write_text("sentinel", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        configured = tmp_path / "policy.json"
+        try:
+            derived.symlink_to("real.json")
+            configured.symlink_to("selection.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(configured),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_rx2_front.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "derived selection.json" in result.output.replace("\n", "")
+        assert configured.is_symlink()
+        assert os.readlink(configured) == "selection.json"
+        assert derived.is_symlink()
+        assert os.readlink(derived) == "real.json"
+        assert target.read_text(encoding="utf-8") == "sentinel"
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:

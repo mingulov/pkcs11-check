@@ -486,19 +486,44 @@ def _path_is_linked(path: Path) -> bool:
         return False
 
 
-def _is_same_entry(first: Path, second: Path) -> bool:
-    """True when two paths name the same directory entry (QX2).
+def _chain_contains_entry(configured: Path, derived: Path) -> bool:
+    """True when the derived entry is any hop of the configured path's chain (RX2).
 
-    lstat-identity, never following the final component: a configured
-    path naming the derived link ENTRY itself shares its (st_ino,
-    st_dev), while a path behind the link (its target) does not -- so
-    spelling variants (relative, symlinked parents) still detect. Any
-    stat fault reads as same-entry: the refusal is the safe direction.
+    Walks the configured path's final-component symlink chain hop by
+    hop, comparing lstat-identity per hop (never following the final
+    component for the compare itself): the configured path depends on
+    the derived ENTRY itself when any hop shares its (st_ino, st_dev)
+    -- directly (--policy-file selection.json, QX2) or behind other
+    hops (--policy-file alias.json with alias.json -> selection.json).
+    Either way the run's entry unlink would destroy the operator's
+    configured path, so the PX2 exemption must not apply; spelling
+    variants (relative, symlinked parents) still detect since lstat
+    resolves parents. A hop that is merely the derived TARGET (behind
+    the link) shares no entry identity and still exempts. Any stat
+    fault (including a dangling hop or a loop past the limit) reads
+    as contained: the refusal is the safe direction (QX2 precedent).
     """
     try:
-        return os.path.samestat(os.lstat(first), os.lstat(second))
+        derived_stat = os.lstat(derived)
     except OSError:
         return True
+    current = configured
+    for _ in range(41):
+        try:
+            hop_stat = os.lstat(current)
+        except OSError:
+            return True
+        if os.path.samestat(hop_stat, derived_stat):
+            return True
+        if not stat.S_ISLNK(hop_stat.st_mode):
+            return False
+        try:
+            target = os.readlink(current)
+        except OSError:
+            return True
+        resolved = Path(target)
+        current = resolved if resolved.is_absolute() else current.parent / resolved
+    return True
 
 
 def _strict_created_target(link_path: Path) -> Path | None:
@@ -829,7 +854,7 @@ def _refuse_output_sibling_collision(
                     if (
                         derived_name == "selection.json"
                         and derived.is_symlink()
-                        and not _is_same_entry(derived, protected)
+                        and not _chain_contains_entry(protected, derived)
                     ):
                         # PX2: every selection writer only swaps the
                         # directory entry (atomic stage, pre-reset
@@ -844,7 +869,11 @@ def _refuse_output_sibling_collision(
                         # the target): a same-entry configured path
                         # (--policy-file selection.json) would have
                         # its entry unlinked by the run, so it falls
-                        # through to the refusal below.
+                        # through to the refusal below. RX2: same-entry
+                        # is chain-aware -- the configured path's link
+                        # chain must contain NO hop that IS the derived
+                        # entry (an alias in front of it dangles the
+                        # same way when the entry is unlinked).
                         continue
                     console.print(
                         f"[red]Error:[/red] --output-file's derived {derived_name} "
