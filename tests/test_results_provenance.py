@@ -1224,6 +1224,49 @@ def test_stamp_completed_run_failed_write_preserves_results(
     assert len(seen) == 1
 
 
+def test_stamp_completed_run_state_failure_says_results_were_stamped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """os.replace succeeded but save_run_state failed: the warning must say
+    the results WERE stamped (DX9), not that they lack run timing."""
+    from pkcs11_check.cli import test_cmd
+
+    results = tmp_path / "results.json"
+    results.write_text(
+        json.dumps({"tool": "pkcs11-check", "summary": {}, "units": []}), encoding="utf-8"
+    )
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _empty_state())
+    clock = provenance_mod.RunClock(
+        started_at="2026-12-04T10:00:00Z",
+        mono_start=100.0,
+        mode="fresh",
+        isolation="file",
+        selection={"slot_index": 0},
+    )
+
+    def _boom(path: Path, state: FileRunState) -> None:
+        raise OSError("state disk full")
+
+    monkeypatch.setattr(test_cmd, "save_run_state", _boom)
+    seen, on_warning = _warnings()
+    assert (
+        test_cmd._stamp_completed_run(
+            results_path=results,
+            state_file=state_file,
+            clock=clock,
+            finished_at="2026-12-04T10:00:05Z",
+            mono_end=105.0,
+            on_warning=on_warning,
+        )
+        is None
+    )
+    assert "run" in json.loads(results.read_text(encoding="utf-8"))
+    assert len(seen) == 1
+    assert "were stamped" in seen[0]
+    assert "lack run timing" not in seen[0]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
 def test_stamp_completed_run_preserves_report_mode(tmp_path: Path) -> None:
     """Atomic stamping keeps the existing report's mode (0600 stays 0600, DX4)."""

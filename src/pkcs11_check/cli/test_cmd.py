@@ -1240,6 +1240,7 @@ def _stamp_completed_run(
         on_warning = _console_warn
     if not results_path.is_file():
         return None
+    stamped = False
     try:
         payload = json.loads(results_path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):
@@ -1282,6 +1283,7 @@ def _stamp_completed_run(
             except OSError:
                 pass
             os.replace(tmp_path, results_path)
+            stamped = True
         except Exception:
             try:
                 tmp_path.unlink(missing_ok=True)
@@ -1299,9 +1301,16 @@ def _stamp_completed_run(
             save_run_state(state_file, prior)
         return block
     except Exception as exc:  # noqa: BLE001  # stamping must never break the exit path
-        on_warning(
-            f"run block unavailable ({exc.__class__.__name__}): {exc}; results lack run timing"
-        )
+        if stamped:
+            # The results carry the run block; only the state chain
+            # update failed. Say so: "lack run timing" would be wrong (DX9).
+            on_warning(
+                f"run state update failed ({exc.__class__.__name__}): {exc}; results were stamped"
+            )
+        else:
+            on_warning(
+                f"run block unavailable ({exc.__class__.__name__}): {exc}; results lack run timing"
+            )
         return None
 
 
