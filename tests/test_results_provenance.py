@@ -1300,6 +1300,110 @@ def test_stamp_completed_run_preserves_report_mode(tmp_path: Path) -> None:
     assert seen == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_stamp_completed_run_staging_never_exceeds_report_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staging file holds report bytes at a restrictive mode from
+    creation: with umask 022 and a 0600 report, a chmod spy must observe
+    the temp at 0600 (never 0644) with content already staged (EX3)."""
+    from pkcs11_check.cli import test_cmd
+
+    results = tmp_path / "results.json"
+    results.write_text(
+        json.dumps({"tool": "pkcs11-check", "summary": {}, "units": []}), encoding="utf-8"
+    )
+    os.chmod(results, 0o600)
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _empty_state())
+    clock = provenance_mod.RunClock(
+        started_at="2026-12-04T10:00:00Z",
+        mono_start=100.0,
+        mode="fresh",
+        isolation="file",
+        selection={"slot_index": 0},
+    )
+    real_chmod = os.chmod
+    observed: list[tuple[str, int, int]] = []
+
+    def _spy(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+        staged = Path(os.fspath(path))
+        if ".tmp-" in staged.name:
+            observed.append(
+                (staged.name, stat.S_IMODE(os.stat(staged).st_mode), staged.stat().st_size)
+            )
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(test_cmd.os, "chmod", _spy)
+    old_umask = os.umask(0o022)
+    try:
+        seen, on_warning = _warnings()
+        block = test_cmd._stamp_completed_run(
+            results_path=results,
+            state_file=state_file,
+            clock=clock,
+            finished_at="2026-12-04T10:00:05Z",
+            mono_end=105.0,
+            on_warning=on_warning,
+        )
+    finally:
+        os.umask(old_umask)
+    assert block is not None
+    assert seen == []
+    assert len(observed) == 1
+    _, staged_mode, staged_size = observed[0]
+    assert staged_size > 0
+    assert staged_mode == 0o600
+    assert stat.S_IMODE(os.stat(results).st_mode) == 0o600
+
+
+def test_stamp_completed_run_chmod_failure_keeps_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chmod failure aborts the stamp: the original report is preserved
+    byte-identical (never published at the wider mode), the staging file
+    is cleaned up, and exactly one warning fires (EX3)."""
+    from pkcs11_check.cli import test_cmd
+
+    before = json.dumps({"tool": "pkcs11-check", "summary": {}, "units": []})
+    results = tmp_path / "results.json"
+    results.write_text(before, encoding="utf-8")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _empty_state())
+    clock = provenance_mod.RunClock(
+        started_at="2026-12-04T10:00:00Z",
+        mono_start=100.0,
+        mode="fresh",
+        isolation="file",
+        selection={"slot_index": 0},
+    )
+    real_chmod = os.chmod
+
+    def _boom(path: Any, mode: int, *args: Any, **kwargs: Any) -> None:
+        if ".tmp-" in Path(os.fspath(path)).name:
+            raise OSError("chmod denied")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(test_cmd.os, "chmod", _boom)
+    seen, on_warning = _warnings()
+    assert (
+        test_cmd._stamp_completed_run(
+            results_path=results,
+            state_file=state_file,
+            clock=clock,
+            finished_at="2026-12-04T10:00:05Z",
+            mono_end=105.0,
+            on_warning=on_warning,
+        )
+        is None
+    )
+    assert results.read_text(encoding="utf-8") == before
+    assert "run" not in json.loads(results.read_text(encoding="utf-8"))
+    assert list(tmp_path.glob("results.json.tmp-*")) == []
+    assert len(seen) == 1
+    assert "lack run timing" in seen[0]
+
+
 def test_early_failure_results_carry_run_block(tmp_path: Path) -> None:
     from pkcs11_check.cli import test_cmd
 

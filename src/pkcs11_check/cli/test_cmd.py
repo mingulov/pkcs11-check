@@ -1301,15 +1301,36 @@ def _stamp_completed_run(
             f"{results_path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
         )
         try:
-            tmp_path.write_text(text, encoding="utf-8")
+            report_mode: int | None = stat.S_IMODE(results_path.stat().st_mode)
+        except OSError:
+            # Raced deletion: the rename will create the report fresh.
+            # Keep the restrictive staging mode (tighter than umask).
+            report_mode = None
+        try:
+            # Created restrictive BEFORE any byte lands: write_text would
+            # stage the full report under the process umask (0644 with
+            # umask 022), readable to other local users until the chmod
+            # below -- the exposure DX4 set out to prevent (EX3).
+            # Path chmod after close, not fchmod: the staged file is
+            # 0600-or-tighter from creation, so no wider instant exists,
+            # and os.chmod is the win32-safe spelling already in use.
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
+                handle = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
+                handle.write(text)
+            if report_mode is not None:
                 # The rename swaps the file for a new one: carry the
                 # existing report's mode over first so stamping a 0600
                 # report under a permissive umask cannot widen it (DX4).
-                # A raced deletion falls back to umask, as for new files.
-                os.chmod(tmp_path, stat.S_IMODE(results_path.stat().st_mode))
-            except OSError:
-                pass
+                # A chmod failure ABORTS the stamp (the except below
+                # unlinks the staging file and the outer handler warns):
+                # the original is preserved, never published at the
+                # wider mode (EX3).
+                os.chmod(tmp_path, report_mode)
             os.replace(tmp_path, results_path)
             stamped = True
         except Exception:
