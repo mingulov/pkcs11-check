@@ -15,3 +15,6 @@ from typing import Literal
 InterfaceChoice = Literal["auto", "2.40", "3.0", "3.1", "3.2"]
 
 LogLevelChoice = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+# fetch-data --status output: human report vs machine-readable JSON.
+StatusOutputChoice = Literal["rich", "json"]

@@ -10,6 +10,8 @@ import tomllib
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -23,6 +25,7 @@ from rich.progress import (
     TransferSpeedColumn,
 )
 
+from pkcs11_check.cli._choices import StatusOutputChoice
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
@@ -39,6 +42,11 @@ _DISABLED_BASELINE_URL = (
 # M-20: socket timeout (connect + each recv) for urlopen. A stalled server must
 # fail loud instead of hanging fetch-data/fetch-disabled forever.
 _DOWNLOAD_TIMEOUT_S = 60
+
+# #132: transient download failures are retried with backoff: 1 initial
+# attempt plus len(_RETRY_BACKOFF_S) retries, one delay per retry.
+_DOWNLOAD_MAX_ATTEMPTS = 3
+_RETRY_BACKOFF_S: tuple[float, ...] = (1.0, 2.0)
 
 # The fetch receipt reader lives in testcases.data (shared with provenance);
 # this alias keeps the private name importable for existing callers.
@@ -59,9 +67,55 @@ def _load_manifest() -> dict[str, dict[str, object]]:
         return tomllib.load(f)
 
 
+def _manifest_sha256() -> str:
+    """SHA-256 of the sources.toml bytes: the CI cache key (#132)."""
+    return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()
+
+
+def _source_state(
+    name: str, entry: dict[str, object], fetched: dict[str, dict[str, str]], data_dir: Path
+) -> str:
+    """Freshness state of one source: current|stale|missing|unrecorded."""
+    if not (data_dir / name).exists():
+        return "missing"
+    got = fetched.get(name, {}).get("commit", "")
+    if not got:
+        return "unrecorded"
+    return "current" if got == str(entry.get("commit", "")) else "stale"
+
+
+def _is_transient_download_error(exc: BaseException) -> bool:
+    """True when a failed download is worth retrying.
+
+    Timeouts, resets, HTTP 429 and 5xx are transient. Any other HTTP status
+    (notably 4xx) and every non-network error fail fast on the first attempt.
+    HTTPError subclasses URLError, so it is classified before the broad check.
+    """
+    if isinstance(exc, HTTPError):
+        return exc.code == 429 or exc.code >= 500
+    return isinstance(exc, URLError | TimeoutError | ConnectionError)
+
+
 def _download_with_progress(url: str, dest: Path, label: str) -> None:
-    """Download a URL to a file with a rich progress bar."""
+    """Download a URL to a file with a rich progress bar.
+
+    Transient errors are retried with backoff up to _DOWNLOAD_MAX_ATTEMPTS;
+    anything else (bad URL, HTTP 4xx, disk errors) raises immediately.
+    """
     _validate_https_url(url)
+    for attempt in range(_DOWNLOAD_MAX_ATTEMPTS):
+        try:
+            _download_once(url, dest, label)
+            return
+        except Exception as exc:
+            last = attempt == _DOWNLOAD_MAX_ATTEMPTS - 1
+            if last or not _is_transient_download_error(exc):
+                raise
+            sleep(_RETRY_BACKOFF_S[attempt])
+
+
+def _download_once(url: str, dest: Path, label: str) -> None:
+    """One download attempt; the caller owns validation and retry."""
     # _validate_https_url rejects local and non-HTTPS schemes before urlopen.
     with urlopen(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:  # nosec B310
         total = int(resp.headers.get("Content-Length", 0))
@@ -194,10 +248,18 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
     )
 
 
-def _fetch_one(name: str, entry: dict[str, object], data_dir: Path) -> bool:
+def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False) -> bool:
     """Fetch a single source. Returns True on success."""
-    repo = str(entry["repo"])
     commit = str(entry["commit"])
+    if not force:
+        state = _source_state(name, entry, _read_fetched_versions(data_dir), data_dir)
+        if state == "current":
+            console.print(
+                f"{name}: already at pinned commit @{commit[:8]} "
+                "— skipping (use --force to re-fetch)"
+            )
+            return True
+    repo = str(entry["repo"])
     sha256 = str(entry.get("archive_sha256", ""))
     include_raw = entry.get("include")
     include = [str(i) for i in include_raw] if isinstance(include_raw, list) else None
@@ -241,6 +303,29 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path) -> bool:
     return True
 
 
+def _status_payload(data_dir: Path) -> dict[str, object]:
+    """Machine-readable status of each source (#132)."""
+    sources = _load_manifest()
+    fetched = _read_fetched_versions(data_dir)
+    return {
+        "data_dir": str(data_dir),
+        "manifest_sha256": _manifest_sha256(),
+        "sources": {
+            name: {
+                "pinned": str(entry.get("commit", "")),
+                "fetched": fetched.get(name, {}).get("commit") or None,
+                "state": _source_state(name, entry, fetched, data_dir),
+            }
+            for name, entry in sources.items()
+        },
+    }
+
+
+def _show_status_json(data_dir: Path) -> None:
+    """Print the status payload as JSON (stdout carries JSON only)."""
+    typer.echo(json.dumps(_status_payload(data_dir), indent=2))
+
+
 def _show_status(data_dir: Path) -> None:
     """Show status of each source."""
     sources = _load_manifest()
@@ -253,14 +338,15 @@ def _show_status(data_dir: Path) -> None:
         if dest.exists():
             pinned = str(entry.get("commit", ""))
             got = fetched.get(name, {}).get("commit", "")
-            if got and got != pinned:
-                state = f" [yellow]@{got[:8]} stale (pinned @{pinned[:8]})[/yellow]"
-            elif got:
-                state = f"  [dim]@{got[:8]}[/dim]"
+            state = _source_state(name, entry, fetched, data_dir)
+            if state == "stale":
+                suffix = f" [yellow]@{got[:8]} stale (pinned @{pinned[:8]})[/yellow]"
+            elif state == "current":
+                suffix = f"  [dim]@{got[:8]}[/dim]"
             else:
-                state = "  [dim](unrecorded — re-fetch to stamp versions.json)[/dim]"
+                suffix = "  [dim](unrecorded — re-fetch to stamp versions.json)[/dim]"
             console.print(
-                f"  [green]\u2713[/green] {name:<14} {desc}  [dim][{license_id}][/dim]{state}"
+                f"  [green]\u2713[/green] {name:<14} {desc}  [dim][{license_id}][/dim]{suffix}"
             )
         else:
             console.print(
@@ -299,12 +385,21 @@ def fetch_data_command(
         help="Download and print SHA-256 checksums",
     ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help="Override data directory"),
+    force: bool = typer.Option(
+        False, "--force", help="Re-fetch even sources already at the pinned commit"
+    ),
+    output: StatusOutputChoice = typer.Option(
+        "rich", "--output", "-o", help="Status output: rich or json (only with --status)"
+    ),
 ) -> None:
     """Download third-party test vectors."""
     target = data_dir or resolve_data_dir()
 
     if status:
-        _show_status(target)
+        if output == "json":
+            _show_status_json(target)
+        else:
+            _show_status(target)
         return
 
     if checksums:
@@ -321,7 +416,7 @@ def fetch_data_command(
         target.mkdir(parents=True, exist_ok=True)
         failed: list[str] = []
         for name, entry in sources.items():
-            if not _fetch_one(name, entry, target):
+            if not _fetch_one(name, entry, target, force=force):
                 failed.append(name)
         if failed:
             console.print(f"\n[red]Failed:[/red] {', '.join(failed)}")
@@ -333,7 +428,7 @@ def fetch_data_command(
             console.print(f"Available: {', '.join(sources.keys())}")
             raise typer.Exit(code=2)
         target.mkdir(parents=True, exist_ok=True)
-        if not _fetch_one(source, sources[source], target):
+        if not _fetch_one(source, sources[source], target, force=force):
             raise typer.Exit(code=1)
 
 
