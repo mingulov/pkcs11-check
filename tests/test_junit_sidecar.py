@@ -441,6 +441,48 @@ class TestJunitFileCli:
         assert "selection.json" in result.output.replace("\n", "")
         assert manifest.read_text(encoding="utf-8") == "sentinel"
 
+    def test_junit_file_colliding_with_policy_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Aliasing the isolation policy file would destroy adaptive state (NX2).
+
+        Same gap as the MX2 policy admission, through the JUnit
+        sidecar: rendering XML over the policy file silently drops
+        the learned promotions on the next run.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--junit-file",
+                str(policy_file),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_nx2_jpol.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
     def test_junit_refused_path_colliding_with_state_file_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -555,6 +597,46 @@ class TestJunitFileCli:
         assert "refused" in result.output
         assert "state" in result.output
         assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_json_only_output_refused_path_colliding_with_policy_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """JSON-only runs guard the refused summary against the policy file (NX2).
+
+        FX1 shape for the policy admission: --output-file s.json +
+        --policy-file s.refused.json would otherwise let a refused
+        run clobber learned adaptive state with its summary.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "s.refused.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "s.json"),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_nx2_fxpol.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert "policy" in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
 
     def test_default_junit_output_refused_path_colliding_with_state_file_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -891,6 +973,266 @@ class TestOutputSiblingCollision:
         # Rich wraps the long path: compare against the unwrapped text.
         assert journal in result.output.replace("\n", "")
         assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_state_file_is_refused_junit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """JUnit-mode --output-file at the state file would destroy resume state (NX2).
+
+        The MX2 refusal covered JSON runs only, but the JUnit writer
+        uses --output-file too: requesting the XML report AT the
+        state file exits 0 with XML where the resume state belonged,
+        and the next resume dies parsing it. Refuse at entry with
+        the prior bytes untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(state_file),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_nx2_jstate.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    @pytest.mark.parametrize(
+        "journal",
+        [
+            "state.json.collection.jsonl",
+            "state.json.recovery.jsonl",
+            "state.json.preflight-counters.jsonl",
+        ],
+    )
+    def test_output_file_at_state_derived_journal_is_refused_junit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str
+    ) -> None:
+        """JUnit-mode --output-file at a state-derived journal is refused (NX2)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        victim = tmp_path / journal
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(victim),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_nx2_jj_{journal.split('.')[2]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert journal in result.output.replace("\n", "")
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_state_file_is_refused_junit_isolated(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The JUnit/state refusal gates the isolated writer too (NX2).
+
+        R12-F2 shape: an isolated JUnit run with --output-file and
+        --state-file naming the same file replaced live resume state
+        with XML on a successful command. Admission precedes every
+        isolation, so the isolated leg refuses identically (the
+        runner is mocked only so a regressed refusal fails fast
+        instead of running real isolation).
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "run_isolated_pytest_units",
+            lambda units, pytest_args, *args, **kwargs: 0,  # type: ignore[arg-type]
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [  # type: ignore[arg-type]
+                str(default_root / "test_alpha.py")
+            ],
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(state_file),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "file",
+                "--ignore-disabled-tests",
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_policy_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--output-file at the policy file would destroy adaptive state (NX2).
+
+        Same silent-loss class as the state file: the summary write
+        lands where the learned promotions lived, and the next run
+        reads the summary as ``backends = {}`` (the learned state is
+        silently gone). Refuse at entry with the prior bytes
+        untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(policy_file),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_nx2_polj.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_policy_file_is_refused_junit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """JUnit-mode --output-file at the policy file is refused (NX2)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(policy_file),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_nx2_poljj.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
+    @pytest.mark.parametrize("sibling", ["quality.json", "coverage.json", "provisioning.json"])
+    def test_junit_output_at_sibling_path_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+    ) -> None:
+        """A JUnit report requested AT a JSON sibling path still runs (NX2).
+
+        No quality/coverage/provisioning writer exists in JUnit mode,
+        so the JUnit arm refuses only the state side: requesting the
+        XML report at a sibling path must run the suite (the stub
+        fails, hence exit 1 -- the same argv under --output json
+        refuses with exit 2), not false-reject.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        requested = tmp_path / sibling
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(requested),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_nx2_keep_{sibling.split('.')[0]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "must not overwrite" not in result.output
+        # Real pytest's --junit-xml wraps the suite (unlike the
+        # sidecar renderer): the report landed where requested.
+        root = ET.parse(str(requested)).getroot()
+        assert root.tag == "testsuites"
+        assert root.find("testsuite") is not None
 
 
 class TestJunitFromPayloadRenderer:

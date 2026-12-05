@@ -482,18 +482,23 @@ def _path_is_linked(path: Path) -> bool:
         return False
 
 
-def _protected_run_artifacts(results_path: Path, state_file: Path) -> list[tuple[Path, str]]:
-    """Evidence paths a JUnit-family writer must never alias (CX1/DX1/EX1).
+def _protected_run_artifacts(
+    results_path: Path, state_file: Path, policy_file: Path
+) -> list[tuple[Path, str]]:
+    """Evidence paths a JUnit-family writer must never alias (CX1/DX1/EX1/NX2).
 
-    The summary's sidecar siblings, the isolation state file, every
-    state-derived journal (from the owning helpers, never hardcoded
-    suffixes), and the canonical batch-selection manifest the run
-    writes beside the summary (which the merge reads back as JSON).
-    The primary outputs are NOT in this list; callers add the summary
-    and JUnit paths explicitly with their own labels.
+    The summary's sidecar siblings, the isolation state file, the
+    adaptive isolation policy file (NX2: ``load_isolation_policy``
+    reads a clobbered policy as empty -- learned promotions silently
+    lost), every state-derived journal (from the owning helpers,
+    never hardcoded suffixes), and the canonical batch-selection
+    manifest the run writes beside the summary (which the merge reads
+    back as JSON). The primary outputs are NOT in this list; callers
+    add the summary and JUnit paths explicitly with their own labels.
     """
     others = [(results_path.parent / name, name) for name in _OUTPUT_SIDECAR_NAMES]
     others.append((state_file, "isolation state file"))
+    others.append((policy_file, "isolation policy file"))
     others.extend(state_derived_sibling_paths(state_file))
     # No owning helper exists: test_cmd writes this beside the summary
     # and merge reads it beside results.json, both inline, so the name
@@ -503,14 +508,15 @@ def _protected_run_artifacts(results_path: Path, state_file: Path) -> list[tuple
 
 
 def _refuse_junit_artifact_collision(
-    junit_file: str, output_file: str | None, state_file: Path
+    junit_file: str, output_file: str | None, state_file: Path, policy_file: Path
 ) -> None:
     """Refuse a --junit-file aliasing any artifact the run itself writes (CX1).
 
     The sidecar renders after the evidence, so aliasing the summary, a
-    sibling evidence file, the isolation state, a state-derived
-    journal, or the batch-selection manifest would silently clobber
-    it. A refused cross-provider run relocates the JUnit writer to its
+    sibling evidence file, the isolation state, the isolation policy
+    file (NX2), a state-derived journal, or the batch-selection
+    manifest would silently clobber it. A refused cross-provider run
+    relocates the JUnit writer to its
     ``*.refused`` derivative while the requested paths still hold the
     prior run's artifacts, so the derivative is checked against the
     FULL protected set too: a refused JUnit landing on the state file
@@ -528,7 +534,7 @@ def _refuse_junit_artifact_collision(
             "(both name the same file)"
         )
         raise typer.Exit(code=2)
-    protected = _protected_run_artifacts(results_path, state_file)
+    protected = _protected_run_artifacts(results_path, state_file, policy_file)
     for candidate, label in protected:
         if _same_file(junit_path, candidate):
             console.print(
@@ -559,6 +565,8 @@ def _refuse_output_refused_collision(
     state_file: Path,
     isolation: str,
     junit_file: str | None = None,
+    *,
+    policy_file: Path,
 ) -> None:
     """Refuse an --output-file whose refused derivative aliases a run artifact (FX1).
 
@@ -585,7 +593,7 @@ def _refuse_output_refused_collision(
         summary_label = "JUnit output path"
     else:
         return
-    protected = _protected_run_artifacts(results_path, state_file)
+    protected = _protected_run_artifacts(results_path, state_file, policy_file)
     refuse_targets = [(results_path, summary_label)]
     if junit_file is not None:
         refuse_targets.append((Path(junit_file), "JUnit path"))
@@ -603,9 +611,9 @@ def _refuse_output_refused_collision(
 
 
 def _refuse_output_sibling_collision(
-    output: str, output_file: str | None, state_file: Path
+    output: str, output_file: str | None, state_file: Path, policy_file: Path
 ) -> None:
-    """Refuse an --output-file aliasing a sibling the run overwrites past the summary (MX2).
+    """Refuse an --output-file aliasing a sibling the run overwrites past the summary (MX2/NX2).
 
     ``quality.json`` renders AFTER the summary in every JSON path (the
     none assembly, both isolated merge legs, the collection-failure
@@ -613,24 +621,41 @@ def _refuse_output_sibling_collision(
     the quality audit where the results belonged -- pre-existing silent
     results loss with nothing good to restore, hence refusal, not a
     skip. The state file and the state-derived journals (DX1 family)
-    are likewise clobbered by the summary write itself. The remaining
-    output-dir aliases stay legal: report.jsonl keeps its LX1 skip and
-    coverage/provisioning/selection keep their summary-wins write
-    order (KX2), all pinned. Only a PROVEN alias refuses (KX2/IX1
-    precedent): an unresolvable compare is not same-path, and the
-    writer then faults loudly itself. JSON runs only (GX1): modes
-    without the summary writer cannot collide. Raises typer.Exit(2)
-    naming the artifact.
+    are likewise clobbered by the summary write itself, as is the
+    adaptive isolation policy file (a summary over it reads back as
+    ``backends = {}``: the learned promotions silently gone). The
+    remaining output-dir aliases stay legal: report.jsonl keeps its
+    LX1 skip and coverage/provisioning/selection keep their
+    summary-wins write order (KX2), all pinned. Only a PROVEN alias
+    refuses (KX2/IX1 precedent): an unresolvable compare is not
+    same-path, and the writer then faults loudly itself.
+
+    NX2: JUnit runs collide too -- the JUnit writer uses
+    --output-file as well (isolated and none), so the state side
+    (state file, journals, policy) refuses there under the XML
+    default name. No quality writer exists in JUnit mode, so
+    quality.json stays legal there (keep-pinned). Rich has no
+    report writer and skips. Raises typer.Exit(2) naming the
+    artifact.
     """
-    if output != "json":
+    if output == "json":
+        results_path = Path(output_file or "pkcs11-check-results.json")
+        # No owning helper exists for the quality path (four inline
+        # writers), so the name is pinned here with the writers cited
+        # (EX1 precedent); the journals come from their owning helper.
+        quality: list[tuple[Path, str]] = [(results_path.parent / "quality.json", "quality.json")]
+    elif output == "junit":
+        # GX1 precedent: the JUnit default name, not the JSON one.
+        results_path = Path(output_file or "pkcs11-check-results.xml")
+        quality = []
+    else:
         return
-    results_path = Path(output_file or "pkcs11-check-results.json")
-    # No owning helper exists for the quality path (four inline
-    # writers), so the name is pinned here with the writers cited
-    # (EX1 precedent); the journals come from their owning helper.
-    targets: list[tuple[Path, str]] = [(results_path.parent / "quality.json", "quality.json")]
-    targets.append((state_file, "isolation state file"))
-    targets.extend(state_derived_sibling_paths(state_file))
+    targets: list[tuple[Path, str]] = [
+        *quality,
+        (state_file, "isolation state file"),
+        (policy_file, "isolation policy file"),
+        *state_derived_sibling_paths(state_file),
+    ]
     for candidate, label in targets:
         try:
             collides = _same_file(results_path, candidate)
@@ -2486,18 +2511,22 @@ def test_command(
         console.print("[red]Error:[/red] --junit-file requires --output json")
         raise typer.Exit(code=2)
     if junit_file is not None:
-        _refuse_junit_artifact_collision(junit_file, output_file, state_file)
+        _refuse_junit_artifact_collision(junit_file, output_file, state_file, policy_file)
     # GX1: the refused summary derives from the actual report config
     # (the early-failure writer on every JSON run, the
     # collection-failure writer on every isolated JSON/JUnit run), so
     # its admission runs unconditionally here; modes with no report
     # writer skip inside the check.
-    _refuse_output_refused_collision(output, output_file, state_file, isolation, junit_file)
-    # MX2: the primary summary must not alias a sibling the run
+    _refuse_output_refused_collision(
+        output, output_file, state_file, isolation, junit_file, policy_file=policy_file
+    )
+    # MX2/NX2: the primary summary must not alias a sibling the run
     # overwrites at or past the summary write (quality.json, the
-    # state file, the state-derived journals); modes without the
-    # summary writer skip inside the check (GX1).
-    _refuse_output_sibling_collision(output, output_file, state_file)
+    # state file, the policy file, the state-derived journals);
+    # JUnit runs refuse the state side only (no quality writer
+    # there); modes without a report writer skip inside the check
+    # (GX1).
+    _refuse_output_sibling_collision(output, output_file, state_file, policy_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
         if output != "json":
