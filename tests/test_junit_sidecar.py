@@ -519,6 +519,43 @@ class TestJunitFileCli:
         assert "state" in result.output
         assert state_file.read_text(encoding="utf-8") == "sentinel"
 
+    def test_json_only_output_refused_path_colliding_with_state_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """JSON-only runs guard the refused summary too (FX1): --output-file
+        s.json + --state-file s.refused.json with NO --junit-file would
+        otherwise let a refused run clobber live resume state."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "s.refused.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "s.json"),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_fx1_rostate.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
     def test_no_junit_without_flag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A plain --output json run writes no XML (no behavior change)."""
         module = tmp_path / "dummy.so"

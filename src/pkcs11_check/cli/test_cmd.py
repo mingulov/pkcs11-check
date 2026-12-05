@@ -494,13 +494,15 @@ def _refuse_junit_artifact_collision(
     The sidecar renders after the evidence, so aliasing the summary, a
     sibling evidence file, the isolation state, a state-derived
     journal, or the batch-selection manifest would silently clobber
-    it. A refused cross-provider run relocates BOTH writers to their
-    ``*.refused`` derivatives while the requested paths still hold the
-    prior run's artifacts, so the derivatives are checked against the
+    it. A refused cross-provider run relocates the JUnit writer to its
+    ``*.refused`` derivative while the requested paths still hold the
+    prior run's artifacts, so the derivative is checked against the
     FULL protected set too: a refused JUnit landing on the state file
     would destroy resume state just as surely as one landing on the
-    requested summary (DX1, EX1). Raises typer.Exit(2) naming the
-    artifact.
+    requested summary (DX1, EX1). The summary's own refused derivative
+    is checked separately by :func:`_refuse_output_refused_collision`,
+    which runs even without JUnit (FX1). Raises typer.Exit(2) naming
+    the artifact.
     """
     junit_path = Path(junit_file)
     results_path = Path(output_file or "pkcs11-check-results.json")
@@ -533,6 +535,26 @@ def _refuse_junit_artifact_collision(
                 "would overwrite it)"
             )
             raise typer.Exit(code=2)
+
+
+def _refuse_output_refused_collision(
+    output_file: str | None, state_file: Path, junit_file: str | None = None
+) -> None:
+    """Refuse an --output-file whose refused derivative aliases a run artifact (FX1).
+
+    A refused cross-provider run relocates the summary writer to its
+    ``*.refused`` derivative while the requested paths still hold the
+    prior run's artifacts -- without JUnit too (the early-failure and
+    collection-failure writers derive from --output-file alone), so
+    this check runs whenever a refused summary can exist, not only
+    with --junit-file. Raises typer.Exit(2) naming the artifact.
+    """
+    results_path = Path(output_file or "pkcs11-check-results.json")
+    protected = _protected_run_artifacts(results_path, state_file)
+    refuse_targets = [(results_path, "JSON output path")]
+    if junit_file is not None:
+        refuse_targets.append((Path(junit_file), "JUnit path"))
+    refuse_targets.extend(protected)
     refused_results = _refused_results_path(output_file)
     for candidate, label in refuse_targets:
         if _same_file(refused_results, candidate):
@@ -2114,6 +2136,13 @@ def test_command(
         raise typer.Exit(code=2)
     if junit_file is not None:
         _refuse_junit_artifact_collision(junit_file, output_file, state_file)
+    if output == "json" or isolation != "none":
+        # FX1: the refused summary derives from --output-file alone (the
+        # early-failure writer on every JSON run, the collection-failure
+        # writer on every isolated run), so its admission runs without
+        # JUnit too. Only --isolation none text/junit runs derive no
+        # refused summary and skip it.
+        _refuse_output_refused_collision(output_file, state_file, junit_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
         if output != "json":
