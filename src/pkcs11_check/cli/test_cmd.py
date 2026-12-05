@@ -486,6 +486,21 @@ def _path_is_linked(path: Path) -> bool:
         return False
 
 
+def _is_same_entry(first: Path, second: Path) -> bool:
+    """True when two paths name the same directory entry (QX2).
+
+    lstat-identity, never following the final component: a configured
+    path naming the derived link ENTRY itself shares its (st_ino,
+    st_dev), while a path behind the link (its target) does not -- so
+    spelling variants (relative, symlinked parents) still detect. Any
+    stat fault reads as same-entry: the refusal is the safe direction.
+    """
+    try:
+        return os.path.samestat(os.lstat(first), os.lstat(second))
+    except OSError:
+        return True
+
+
 def _strict_created_target(link_path: Path) -> Path | None:
     """Resolve a dangling symlink to the exact target a write would create (PX1).
 
@@ -738,8 +753,13 @@ def _refuse_output_sibling_collision(
     post-assembly drop, and the refused-reset restore (unlink or
     tmp + replace) -- so a stale link there never exposes its
     target bytes (only reads go through the link, and reads
-    destroy nothing). The other arms keep refusing links:
-    quality.json (write_text), coverage/provisioning.json
+    destroy nothing). QX2: the exemption holds ONLY behind the
+    link (the configured path names the target): a same-entry
+    configured path (--policy-file selection.json) would have
+    its entry unlinked by the run and later runs would load an
+    empty policy, so it refuses like every other arm (lstat
+    identity, never the spelling). The other arms keep refusing
+    links: quality.json (write_text), coverage/provisioning.json
     (write_text when their data is present), and the report.jsonl
     stream -- whose reset/replace arms are entry-only too, but
     whose retain (fresh write_bytes, rb+ append) and preflight
@@ -806,7 +826,11 @@ def _refuse_output_sibling_collision(
                 except (OSError, RuntimeError):
                     derived_collides = False
                 if derived_collides:
-                    if derived_name == "selection.json" and derived.is_symlink():
+                    if (
+                        derived_name == "selection.json"
+                        and derived.is_symlink()
+                        and not _is_same_entry(derived, protected)
+                    ):
                         # PX2: every selection writer only swaps the
                         # directory entry (atomic stage, pre-reset
                         # unlink, none drop, refused-reset restore),
@@ -815,7 +839,12 @@ def _refuse_output_sibling_collision(
                         # proceeds (keep-pinned). is_symlink is
                         # lstat-based (never follows) and False on
                         # error, so a fault still refuses -- the safe
-                        # direction.
+                        # direction. QX2: the exemption holds ONLY
+                        # behind the link (the configured path names
+                        # the target): a same-entry configured path
+                        # (--policy-file selection.json) would have
+                        # its entry unlinked by the run, so it falls
+                        # through to the refusal below.
                         continue
                     console.print(
                         f"[red]Error:[/red] --output-file's derived {derived_name} "

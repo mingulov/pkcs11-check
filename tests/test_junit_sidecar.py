@@ -1630,6 +1630,110 @@ class TestOutputSiblingCollision:
         assert f"derived {sibling}" in result.output.replace("\n", "")
         assert policy_file.read_text(encoding="utf-8") == "sentinel"
 
+    def test_policy_file_at_selection_symlink_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A configured policy path naming the selection link itself refuses (QX2).
+
+        selection.json -> policy.json with --policy-file selection.json:
+        the PX2 exemption applies only BEHIND the link (its target),
+        never to the derived entry itself. Same-entry, the fresh
+        manifest-less none run would unlink the operator's configured
+        entry after committing its report (the target bytes survive,
+        but the configured path is gone) and later runs would load an
+        empty policy -- so this layout refuses up front with both the
+        link and the target intact.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        configured = tmp_path / "selection.json"
+        try:
+            configured.symlink_to("policy.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(configured),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_qx2_selentry.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert "derived selection.json" in result.output.replace("\n", "")
+        assert configured.is_symlink()
+        assert os.readlink(configured) == "policy.json"
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_policy_file_at_selection_symlink_relative_spelling_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same-entry detection is lstat-identity, not spelling (QX2).
+
+        Same layout as the absolute-spelling pin, but the configured
+        path is passed bare-relative (selection.json) from the output
+        directory: the spelling differs from the derived absolute
+        path, yet both name the same link entry, so the run still
+        refuses with the configured path intact.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        configured = tmp_path / "selection.json"
+        try:
+            configured.symlink_to("policy.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                "selection.json",
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_qx2_selrel.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "derived selection.json" in result.output.replace("\n", "")
+        assert configured.is_symlink()
+        assert os.readlink(configured) == "policy.json"
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
