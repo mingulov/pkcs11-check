@@ -2564,6 +2564,17 @@ def test_command(
                 except FileNotFoundError:
                     # No prior manifest: the handler deletes what we wrote.
                     prior_canonical_selection = None
+                except OSError as exc:
+                    # GX2-R: an unreadable prior manifest is not an
+                    # absent one -- proceeding would clobber bytes we
+                    # cannot restore. Fail stop (nothing is clobbered
+                    # yet) with a clean exit-2 error.
+                    console.print(
+                        "[red]Error:[/red] prior selection manifest unreadable "
+                        f"({canonical_selection_path}: {exc}); refusing to run "
+                        "rather than risk clobbering it"
+                    )
+                    raise typer.Exit(code=2) from exc
                 canonical_selection_path.write_text(
                     case_selection.canonical_json() + "\n", encoding="utf-8"
                 )
@@ -3248,10 +3259,46 @@ def test_command(
                 # results.json survives. Restore the prior bytes (or
                 # absence) so the shard still merges.
                 if canonical_selection_path is not None:
-                    if prior_canonical_selection is None:
-                        canonical_selection_path.unlink(missing_ok=True)
-                    else:
-                        canonical_selection_path.write_bytes(prior_canonical_selection)
+                    try:
+                        if prior_canonical_selection is None:
+                            canonical_selection_path.unlink(missing_ok=True)
+                        else:
+                            # Temp-file + rename (CM6, as in
+                            # _stamp_completed_run): a direct rewrite
+                            # dying mid-write would truncate the prior
+                            # shard's manifest; a failed rename leaves
+                            # this run's manifest in place and warns
+                            # below.
+                            tmp_path = canonical_selection_path.with_name(
+                                f"{canonical_selection_path.name}"
+                                f".tmp-{os.getpid()}-{mint_filename_nonce()}"
+                            )
+                            try:
+                                tmp_path.write_bytes(prior_canonical_selection)
+                                os.replace(tmp_path, canonical_selection_path)
+                            except OSError:
+                                try:
+                                    tmp_path.unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                                raise
+                    except OSError as restore_exc:
+                        # GX2-R re-review: a failed restore must never
+                        # mask the refusal (nor skip the quarantine).
+                        # Warn loudly, in _quarantine_refused_evidence
+                        # style: the shard keeps this run's manifest
+                        # and the merge may report a selection
+                        # mismatch. (Named restore_exc: rebinding exc
+                        # here would unbind the refusal at block end --
+                        # except-targets are deleted on exit -- and
+                        # break the raise ... from exc below.)
+                        console.print(
+                            "[yellow]Warning:[/yellow] prior selection manifest "
+                            "could not be restored "
+                            f"({canonical_selection_path}: {restore_exc}); "
+                            "the shard keeps this run's manifest and the "
+                            "merge may report a selection mismatch"
+                        )
                 _quarantine_refused_evidence(
                     preflight_evidence_path,
                     preflight_evidence_pre_size,

@@ -7904,6 +7904,204 @@ def test_cli_selection_manifest_restored_on_refused_same_provider_batch_resume(
     _assert_prior_shard_loads(shard)
 
 
+def _gx2r_refusal_argv(module: Path, shard: Path, state_file: Path, manifest: Path) -> list[str]:
+    """Stubbed-runner argv reaching the fingerprint-refusal handler (GX2-R)."""
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    return [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--resume",
+        "--state-file",
+        str(state_file),
+        "--selection-manifest",
+        str(manifest),
+        "--isolation",
+        "file",
+        "--ignore-disabled-tests",
+        target,
+    ]
+
+
+def _gx2r_prior_shard(tmp_path: Path, *, with_manifest: bool) -> tuple[Path, Path, Path, Path]:
+    """Prior batch shard + module + state; returns (shard, module, state, manifest_b)."""
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    if not with_manifest:
+        (shard / "selection.json").unlink()
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module)),
+        ),
+    )
+    return shard, module, state_file, manifest_b
+
+
+def _gx2r_refusing_runner(*args: object, **kwargs: object) -> int:
+    """Stand in for the runner's fingerprint gate (GX2-R)."""
+    from pkcs11_check.core.file_runner import StateFingerprintMismatchError
+
+    del args, kwargs
+    raise StateFingerprintMismatchError("state belongs to a different isolated run")
+
+
+def test_cli_selection_manifest_restore_write_failure_keeps_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing manifest restore never masks the fingerprint refusal (GX2-R).
+
+    The restore's write arm raises OSError: the run must still exit 2
+    with the refusal message, quarantine the refused evidence scope,
+    and warn loudly that the shard keeps this run's manifest (the
+    merge may report a selection mismatch).
+    """
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    prior_results = (shard / "results.json").read_bytes()
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    prior_evidence = b"prior-scope\n"
+    evidence_path.write_bytes(prior_evidence)
+
+    def _appending_ok_preflight(module_arg: object, **kwargs: object) -> CapabilityManifest:
+        with open(evidence_path, "a", encoding="utf-8") as handle:
+            handle.write("refused-scope\n")
+        return _ok_preflight(module_arg, **kwargs)  # type: ignore[arg-type]
+
+    real_write_bytes = Path.write_bytes
+
+    def _failing_write_bytes(self: Path, *args: object, **kwargs: object) -> int:
+        if self.name == "selection.json" or self.name.startswith("selection.json.tmp-"):
+            raise OSError("disk full")
+        return real_write_bytes(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    quarantine_calls: list[tuple[object, ...]] = []
+    real_quarantine = test_cmd._quarantine_refused_evidence
+
+    def _recording_quarantine(*args: object, **kwargs: object) -> bytes:
+        quarantine_calls.append(args)
+        return real_quarantine(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _appending_ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _gx2r_refusing_runner)
+    monkeypatch.setattr(Path, "write_bytes", _failing_write_bytes)
+    monkeypatch.setattr(test_cmd, "_quarantine_refused_evidence", _recording_quarantine)
+
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "belongs to a different isolated run" in " ".join(result.output.split())
+    assert "selection mismatch" in result.output
+    assert quarantine_calls, "refused evidence scope was never quarantined"
+    assert evidence_path.read_bytes() == prior_evidence
+    assert (shard / "results.json").read_bytes() == prior_results
+
+
+def test_cli_selection_manifest_restore_unlink_failure_keeps_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing manifest delete never masks the fingerprint refusal (GX2-R).
+
+    No prior manifest, so the restore's delete arm runs and raises
+    OSError: still exit 2 with the refusal message, the quarantine
+    still runs, and the warning names the kept manifest.
+    """
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=False)
+    prior_results = (shard / "results.json").read_bytes()
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    prior_evidence = b"prior-scope\n"
+    evidence_path.write_bytes(prior_evidence)
+
+    def _appending_ok_preflight(module_arg: object, **kwargs: object) -> CapabilityManifest:
+        with open(evidence_path, "a", encoding="utf-8") as handle:
+            handle.write("refused-scope\n")
+        return _ok_preflight(module_arg, **kwargs)  # type: ignore[arg-type]
+
+    real_unlink = Path.unlink
+
+    def _failing_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self.name == "selection.json":
+            raise OSError("read-only filesystem")
+        return real_unlink(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    quarantine_calls: list[tuple[object, ...]] = []
+    real_quarantine = test_cmd._quarantine_refused_evidence
+
+    def _recording_quarantine(*args: object, **kwargs: object) -> bytes:
+        quarantine_calls.append(args)
+        return real_quarantine(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _appending_ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _gx2r_refusing_runner)
+    monkeypatch.setattr(Path, "unlink", _failing_unlink)
+    monkeypatch.setattr(test_cmd, "_quarantine_refused_evidence", _recording_quarantine)
+
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "belongs to a different isolated run" in " ".join(result.output.split())
+    assert "selection mismatch" in result.output
+    assert quarantine_calls, "refused evidence scope was never quarantined"
+    assert evidence_path.read_bytes() == prior_evidence
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").exists()
+
+
+def test_cli_selection_manifest_snapshot_failure_refuses_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable prior manifest refuses the run before any clobber (GX2-R).
+
+    The snapshot read raises OSError (permissions, IO error): the run
+    must exit 2 with a clean error naming the manifest, leaving the
+    prior bytes untouched (fail-stop: nothing is clobbered yet).
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    real_read_bytes = Path.read_bytes
+    prior_selection = real_read_bytes(shard / "selection.json")
+
+    def _failing_read_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        if self.name == "selection.json":
+            raise PermissionError("denied")
+        return real_read_bytes(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(Path, "read_bytes", _failing_read_bytes)
+
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    # Unwrapped: rich hard-wraps the long tmp path mid-word.
+    assert "selection.json" in result.output.replace("\n", "")
+    assert "unreadable" in result.output
+    assert real_read_bytes(shard / "selection.json") == prior_selection
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 
