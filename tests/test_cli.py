@@ -9298,6 +9298,54 @@ def test_cli_none_denied_summary_write_keeps_prior_shard_intact(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+def test_cli_none_output_at_report_stream_path_keeps_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A none+JSON summary requested AT report.jsonl is not clobbered (LX1).
+
+    With ``--output-file <dir>/report.jsonl`` the summary path and the
+    raw-stream path are the same file: the KX3 reorder (stream replaces
+    the prior report only after the summary lands) regressed this argv
+    into exit 0 with the raw JSONL stream clobbering the requested
+    summary. The replace must skip the same-file target so the
+    requested file holds the valid summary (pre-reorder behavior).
+    """
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "report.jsonl"),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads((shard / "report.jsonl").read_text(encoding="utf-8"))
+    assert payload["summary"]["passed"] == 1
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

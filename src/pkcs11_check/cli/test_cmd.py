@@ -1985,7 +1985,27 @@ def _assemble_json_artifacts_from_jsonl(
     # Ordered after the hook: a failed replace then leaves a new
     # summary beside the OLD stream with no stale sidecar, which the
     # loader reads from the valid summary instead of aborting.
-    jsonl_p.replace(report_path)
+    try:
+        _stream_collides = _early_jsonl_collides(output_file)
+    except (OSError, RuntimeError):
+        # Unresolvable is not same-path (KX2/IX1 precedent): only a
+        # PROVEN alias skips; the replace then faults loudly itself.
+        _stream_collides = False
+    if _stream_collides:
+        # LX1: the summary was requested AT the report stream path
+        # (--output-file <dir>/report.jsonl), so the replace would
+        # clobber the just-written summary with the raw stream (the
+        # KX3 reorder regression: exit 0 + summary lost). The summary
+        # wins (pre-reorder behavior, same rule as the
+        # early-failure writers under a collision); the staged
+        # stream is dropped.
+        console.print(
+            "[yellow]Warning:[/yellow] output file collides with the report "
+            "JSONL path; the raw stream was not retained beside the summary"
+        )
+        jsonl_p.unlink(missing_ok=True)
+    else:
+        jsonl_p.replace(report_path)
     write_quality_json_report(
         unified_path.parent / "quality.json",
         results_payload,
