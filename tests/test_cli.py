@@ -10660,6 +10660,91 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
     assert list(shard.glob("pkcs11-check-jsonl-*")) == []
 
 
+def test_cli_none_failed_stream_replace_skips_restored_write_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback never re-truncates a file it already restored (SX1).
+
+    coverage.json -> provisioning.json (a REGULAR file): phase 2a
+    atomically restores provisioning.json, so a phase-2b
+    write-through through the coverage link would re-open the SAME
+    file in truncating mode to write the same bytes again -- a fault
+    after truncation then empties both paths beside the prior stream
+    (pre-fix). Phase 2b skips targets phase 2a already restored
+    (bytes identical by construction), so a coverage write that
+    truncates-then-fails still leaves the prior bytes intact.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_provisioning = b'{"sx1": "prior-bytes"}\n'
+    provisioning = shard / "provisioning.json"
+    provisioning.write_bytes(prior_provisioning)
+    coverage = shard / "coverage.json"
+    try:
+        coverage.symlink_to("provisioning.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    orig_write_bytes = Path.write_bytes
+
+    def _truncate_then_fail(self: Path, data: bytes) -> int:
+        if self.name == "coverage.json":
+            # A fault AFTER truncation: the open already emptied
+            # the target before the write failed.
+            fd = os.open(self, os.O_WRONLY | os.O_TRUNC)
+            os.close(fd)
+            raise OSError("fault after truncation")
+        return orig_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", _truncate_then_fail)
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert coverage.is_symlink()
+    assert os.readlink(coverage) == "provisioning.json"
+    assert provisioning.read_bytes() == prior_provisioning
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+
+
 def test_cli_none_failed_stream_replace_relink_warning_names_absence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

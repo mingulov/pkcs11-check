@@ -2457,6 +2457,14 @@ def _assemble_json_artifacts_from_jsonl(
                     "beside the prior stream"
                 )
 
+    # SX1: realpaths phase 2a already restored -- phase 2b skips a
+    # write-through to any of them (the same snapshot bytes 2a just
+    # wrote, so reopening the target truncating could only destroy
+    # them on a fault after truncation). Populated on success only:
+    # a failed 2a restore leaves no record, so 2b still repairs
+    # through the link.
+    _restored_realpaths: set[str] = set()
+
     def _restore_prior_file(path: Path, label: str) -> None:
         # RX1 phase 2a: plain-file contents via temp-file + rename for
         # snapshot-plain paths (a QX1 file->link flip drops the link
@@ -2508,6 +2516,13 @@ def _assemble_json_artifacts_from_jsonl(
                     # at the wrong mode.
                     os.chmod(tmp_path, prior_mode)
                 os.replace(tmp_path, path)
+                # SX1: record the restored target (never raises: a
+                # resolution fault simply leaves no record, so 2b
+                # writes through as before).
+                try:
+                    _restored_realpaths.add(os.path.realpath(path))
+                except OSError:
+                    pass
             except OSError:
                 try:
                     tmp_path.unlink(missing_ok=True)
@@ -2534,7 +2549,10 @@ def _assemble_json_artifacts_from_jsonl(
         # the entry still is the recorded link resolving to a live
         # target: otherwise the write would CREATE a regular file at
         # the process umask (the RX1 hole) or clobber a stranger
-        # entry, so the contents are skipped loudly instead.
+        # entry, so the contents are skipped loudly instead. SX1: a
+        # target phase 2a already restored is skipped silently (same
+        # snapshot bytes -- a second truncating open could only
+        # destroy them on a fault).
         # Hardlinked entries (MX1) write through as before. No-op for
         # plain/absent snapshots. Never raises.
         prior = _prior_bytes[path]
@@ -2555,7 +2573,12 @@ def _assemble_json_artifacts_from_jsonl(
                         "the entry may be absent beside the prior stream"
                     )
                 else:
-                    path.write_bytes(prior)
+                    try:
+                        _through_real = os.path.realpath(path)
+                    except OSError:
+                        _through_real = ""
+                    if _through_real not in _restored_realpaths:
+                        path.write_bytes(prior)
             elif _path_is_linked(path) and not path.is_symlink():
                 path.write_bytes(prior)
         except OSError as restore_exc:
