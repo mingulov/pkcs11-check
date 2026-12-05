@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable, Mapping
 from ctypes import byref
 from dataclasses import dataclass
 from enum import Flag, auto
-from typing import Any
+from typing import Any, Protocol
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
@@ -30,7 +30,7 @@ from .pack import (
     template,
     template_ptr_count,
 )
-from .rv import CkrAssertionError, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from .rv import CkrAssertionError, ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from .types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
@@ -38,6 +38,7 @@ from .types_std import (
     CK_OBJECT_HANDLE,
     CK_SESSION_INFO,
     CK_SLOT_INFO,
+    CK_TOKEN_INFO,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
@@ -79,6 +80,7 @@ from .types_std import (
     CKF_ENCRYPT,
     CKF_MESSAGE_DECRYPT,
     CKF_MESSAGE_ENCRYPT,
+    CKF_RNG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKF_SIGN,
@@ -104,6 +106,7 @@ from .types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_OK,
     CKR_OPERATION_ACTIVE,
+    CKR_RANDOM_NO_RNG,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
 )
@@ -2151,6 +2154,75 @@ def generate_random(raw: RawPKCS11, session: int, length: int) -> bytes:
     return bytes(buf)
 
 
+class RandomInputContext(Protocol):
+    """Slot context for `input_random_bytes` (satisfied by the session fixture)."""
+
+    @property
+    def slot_id(self) -> int:
+        """Slot whose token-info CKF_RNG flag disambiguates RNG refusals."""
+        ...
+
+
+_RNG_ABSENCE_RVS = (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED))
+
+_HOST_RANDOM_NOTE = (
+    "Random test input came from the host (os.urandom): the token does not advertise CKF_RNG"
+)
+
+
+def _token_advertises_rng(raw: RawPKCS11, slot_id: int) -> bool:
+    """Read the CKF_RNG flag; a failed read stays loud (fail-closed, no fallback)."""
+    info = CK_TOKEN_INFO()
+    expect_rv(raw.C_GetTokenInfo(slot_id, byref(info)), CKR_OK)
+    return bool(info.flags & CKF_RNG)
+
+
+def _record_host_random_note() -> None:
+    """Record the host-input note once per test (the plugin clears notes per test)."""
+    from pkcs11_check.compliance import ComplianceLevel, get_notes, note
+
+    if any(n.description == _HOST_RANDOM_NOTE for n in get_notes()):
+        return
+    note(_HOST_RANDOM_NOTE, ComplianceLevel.STANDARD, reference="pkcs11-check#126")
+
+
+def input_random_bytes(
+    raw: RawPKCS11, session: int, length: int, *, context: RandomInputContext
+) -> tuple[bytes, bool]:
+    """Random input bytes for tests that do not test the generator itself.
+
+    Calls C_GenerateRandom first, so a capable token sees byte-identical
+    behavior (no extra calls). Only a clean RNG-absence refusal
+    (CKR_RANDOM_NO_RNG, or CKR_FUNCTION_NOT_SUPPORTED as in
+    ``skip_unless_generate_random_supported``) consults CKF_RNG: flag
+    absent means a legitimate RNG-less token, so host bytes
+    (``os.urandom``) are returned with ``from_host=True`` plus a run
+    note; flag present means the token contradicts its advertisement,
+    recorded as a finding with no fallback. Any other RV raises exactly
+    as `generate_random` does. Tests of the generator itself
+    (C_GenerateRandom/C_SeedRandom behavior, CKF_RNG consistency,
+    randomness checks) must keep calling the module directly.
+    """
+    buf = (ctypes.c_ubyte * length)()
+    rv = raw.C_GenerateRandom(session, buf, length)
+    if int(rv) in _RNG_ABSENCE_RVS:
+        if _token_advertises_rng(raw, context.slot_id):
+            from pkcs11_check.classification import xfail_as
+
+            xfail_as(
+                "not_operational",
+                kind="metadata",
+                label="CKF_RNG",
+                operation="C_GenerateRandom",
+                actual=int(rv),
+                summary=f"CKF_RNG is set but C_GenerateRandom returned {ckr_name(rv)}",
+            )
+        _record_host_random_note()
+        return os.urandom(length), True
+    expect_rv(rv, CKR_OK)
+    return bytes(buf), False
+
+
 def copy_object(
     raw: RawPKCS11,
     session: int,
@@ -2837,6 +2909,7 @@ __all__ = [
     "import_secret_key",
     "init_pin",
     "init_token",
+    "input_random_bytes",
     "message_decrypt",
     "message_encrypt",
     "pack_attrs",
