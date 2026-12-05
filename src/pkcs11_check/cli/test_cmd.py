@@ -77,6 +77,7 @@ from pkcs11_check.core.disabled_baseline import (
 )
 from pkcs11_check.core.doctor_probe import run_login_probe_subprocess
 from pkcs11_check.core.file_runner import (
+    _OUTPUT_SIDECAR_NAMES,
     FileRunResult,
     FileRunState,
     IsolatedReportConfig,
@@ -440,6 +441,34 @@ def _same_file(first: Path, second: Path) -> bool:
         return first.exists() and second.exists() and os.path.samefile(first, second)
     except OSError:
         return False
+
+
+def _refuse_junit_artifact_collision(
+    junit_file: str, output_file: str | None, state_file: Path
+) -> None:
+    """Refuse a --junit-file aliasing any artifact the run itself writes (CX1).
+
+    The sidecar renders after the evidence, so aliasing the summary, a
+    sibling evidence file, or the isolation state would silently clobber
+    it. Raises typer.Exit(2) naming the artifact.
+    """
+    junit_path = Path(junit_file)
+    results_path = Path(output_file or "pkcs11-check-results.json")
+    if _same_file(junit_path, results_path):
+        console.print(
+            "[red]Error:[/red] --junit-file must differ from the JSON output path "
+            "(both name the same file)"
+        )
+        raise typer.Exit(code=2)
+    others = [(results_path.parent / name, name) for name in _OUTPUT_SIDECAR_NAMES]
+    others.append((state_file, "isolation state file"))
+    for candidate, label in others:
+        if _same_file(junit_path, candidate):
+            console.print(
+                f"[red]Error:[/red] --junit-file must not overwrite the run's {label} "
+                "(both name the same file)"
+            )
+            raise typer.Exit(code=2)
 
 
 def _early_jsonl_collides(output_file: str | None) -> bool:
@@ -1958,14 +1987,8 @@ def test_command(
     if junit_file is not None and output != "json":
         console.print("[red]Error:[/red] --junit-file requires --output json")
         raise typer.Exit(code=2)
-    if junit_file is not None and _same_file(
-        Path(junit_file), Path(output_file or "pkcs11-check-results.json")
-    ):
-        console.print(
-            "[red]Error:[/red] --junit-file must differ from the JSON output path "
-            "(both name the same file)"
-        )
-        raise typer.Exit(code=2)
+    if junit_file is not None:
+        _refuse_junit_artifact_collision(junit_file, output_file, state_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
         if output != "json":
