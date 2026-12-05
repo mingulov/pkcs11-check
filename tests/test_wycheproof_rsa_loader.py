@@ -53,7 +53,7 @@ def test_rsa_pss_import_uses_unsigned_pkcs11_bigint_encoding(
     monkeypatch.setattr(rsa_pss, "import_rsa_public_key_negotiated", fake_import_rsa_public_key)
     monkeypatch.setattr(rsa_pss, "verify_single", lambda *args, **kwargs: True)
     monkeypatch.setattr(rsa_pss, "destroy_quietly", lambda *args: None)
-    monkeypatch.setattr(rsa_pss, "input_random_bytes", lambda *args, **_k: b"")
+    monkeypatch.setattr(rsa_pss, "generate_random", lambda *args: b"")
 
     rsa_pss.test_rsa_pss(_RsaSession(), vec_id, vec)
 

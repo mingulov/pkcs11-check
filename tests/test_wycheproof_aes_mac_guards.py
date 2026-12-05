@@ -69,7 +69,7 @@ def test_cmac_invalid_vector_accepted_is_reported(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: True)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
 
     with pytest.raises(pytest.fail.Exception, match="accepted invalid tag"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
@@ -81,7 +81,7 @@ def test_cmac_valid_vector_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: True)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
 
     aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
 
@@ -92,7 +92,7 @@ def test_cmac_valid_vector_rejected_fails(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: False)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
 
     with pytest.raises(pytest.fail.Exception, match="valid CMAC vector"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)

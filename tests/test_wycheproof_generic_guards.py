@@ -112,7 +112,7 @@ def _run_negative(
     session = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
     monkeypatch.setattr(wy, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(wy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(wy, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(wy, "generate_random", lambda *_a, **_k: b"")
     if case == "hmac":
         monkeypatch.setattr(wy, "sign_single", sign_operation or operation, raising=False)
         monkeypatch.setattr(wy, "verify_single", operation)
@@ -441,7 +441,7 @@ def _run_valid_gcm(
     monkeypatch.setattr(wy, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(wy, "decrypt_single", operation)
     monkeypatch.setattr(wy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(wy, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(wy, "generate_random", lambda *_a, **_k: b"")
     wy.TestAESGCMWycheproof().test_aes_gcm(session, _STUB_CFG, vec)
 
 
@@ -575,7 +575,7 @@ def test_generic_gcm_valid_wrong_plaintext_fails(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(wy, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(wy, "decrypt_single", lambda *_a, **_k: b"\xff")
     monkeypatch.setattr(wy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(wy, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(wy, "generate_random", lambda *_a, **_k: b"")
 
     with pytest.raises(pytest.fail.Exception, match="does not match known answer"):
         wy.TestAESGCMWycheproof().test_aes_gcm(session, _STUB_CFG, vec)

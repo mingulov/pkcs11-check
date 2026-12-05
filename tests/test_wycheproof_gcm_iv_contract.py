@@ -54,7 +54,7 @@ def _run_exact(
     monkeypatch.setattr(wy, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(wy, "decrypt_single", operation)
     monkeypatch.setattr(wy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(wy, "input_random_bytes", lambda *_a, **_k: b"")
+    monkeypatch.setattr(wy, "generate_random", lambda *_a, **_k: b"")
     wy.TestAESGCMWycheproof().test_aes_gcm(session, _STUB_CFG, vec)
 
 

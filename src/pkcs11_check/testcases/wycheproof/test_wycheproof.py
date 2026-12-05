@@ -19,7 +19,7 @@ from pkcs11_check.raw.pack import mech_bytes, mech_gcm
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
-    input_random_bytes,
+    generate_random,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -319,7 +319,7 @@ class TestAESGCMWycheproof:
             )
 
         # Verify session is still usable after any failure
-        input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+        generate_random(rs.raw, rs.sh, 64)
 
 
 # --- HMAC-SHA256 ---
@@ -565,7 +565,7 @@ class TestECDSAP256Wycheproof:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
         # Session must still be usable
-        input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+        generate_random(rs.raw, rs.sh, 64)
 
 
 # --- AES-CBC-PKCS5 (padding tests) ---
@@ -658,7 +658,7 @@ class TestAESCBCPKCS5Wycheproof:
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
-        input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+        generate_random(rs.raw, rs.sh, 64)
 
 
 # --- ECDSA P-384 SHA-384 ---
@@ -758,7 +758,7 @@ class TestECDSAP384Wycheproof:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
-        input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+        generate_random(rs.raw, rs.sh, 64)
 
 
 # --- RSA Signature 2048 SHA-256 ---
@@ -841,4 +841,4 @@ class TestRSASigWycheproof:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
 
-        input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+        generate_random(rs.raw, rs.sh, 64)

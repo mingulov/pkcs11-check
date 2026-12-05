@@ -17,7 +17,7 @@ from pkcs11_check.classification import classify, set_params
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    input_random_bytes,
+    generate_random,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -444,4 +444,4 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
     finally:
         destroy_quietly(rs.raw, rs.sh, pub_key)
 
-    input_random_bytes(rs.raw, rs.sh, 64, context=rs)
+    generate_random(rs.raw, rs.sh, 64)

@@ -97,7 +97,7 @@ def test_dsa_import_uses_unsigned_pkcs11_bigint_encoding(monkeypatch: Any) -> No
     monkeypatch.setattr(dsa, "import_dsa_public_key", fake_import_dsa_public_key)
     monkeypatch.setattr(dsa, "verify_single", fake_verify_single)
     monkeypatch.setattr(dsa, "destroy_quietly", lambda *args: None)
-    monkeypatch.setattr(dsa, "input_random_bytes", lambda *args, **_k: b"")
+    monkeypatch.setattr(dsa, "generate_random", lambda *args: b"")
 
     dsa.test_dsa(FakeSession(), vec_id, vec)
 
