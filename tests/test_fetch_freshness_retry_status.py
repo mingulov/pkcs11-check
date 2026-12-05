@@ -132,6 +132,60 @@ class TestSkipAtPin:
         assert calls["count"] == 1
         assert (tmp_path / "demo" / "vec.json").is_file()
 
+    def test_fetch_one_refetches_when_path_is_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A regular file squatting on the source dir is not a usable install."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        (tmp_path / "demo").write_text("squat", encoding="utf-8")
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "missing"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 1
+        assert (tmp_path / "demo").is_dir()
+
+    def test_failed_replace_leaves_no_certifiable_partial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed --force replace must not leave a partial dir the next fetch trusts."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        (tmp_path / "demo").mkdir()
+
+        def failing_move(src: str, dst: str) -> str:
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            (Path(dst) / "partial.txt").write_text("torn", encoding="utf-8")
+            raise OSError("cross-device link vanished mid-copy")
+
+        monkeypatch.setattr(fetch_cmd.shutil, "move", failing_move)
+        with pytest.raises(OSError, match="vanished"):
+            fetch_cmd._fetch_one("demo", entry, tmp_path, force=True)
+        assert not (tmp_path / "demo").exists()
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "missing"
+
+    def test_fetch_one_refetches_when_archive_sha_changed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same-commit sources.toml sha change => refetch, never skip."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        (tmp_path / "demo").mkdir()
+        _record_fetched_version("demo", _entry(archive_sha256="0" * 64), tmp_path)
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "stale"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 1
+
     def test_force_refetches_at_pin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """force=True re-downloads even when versions.json matches the pin."""
         payload = _zip_bytes({"vec.json": b"{}"})

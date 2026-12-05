@@ -76,12 +76,32 @@ def _source_state(
     name: str, entry: dict[str, object], fetched: dict[str, dict[str, str]], data_dir: Path
 ) -> str:
     """Freshness state of one source: current|stale|missing|unrecorded."""
-    if not (data_dir / name).exists():
+    # Only a directory counts as an install: a squatting file (or a
+    # dangling symlink) must refetch, never skip as current (CX3a).
+    if not (data_dir / name).is_dir():
         return "missing"
-    got = fetched.get(name, {}).get("commit", "")
-    if not got:
+    got = fetched.get(name, {})
+    if not got.get("commit"):
         return "unrecorded"
-    return "current" if got == str(entry.get("commit", "")) else "stale"
+    if got.get("commit") != str(entry.get("commit", "")):
+        return "stale"
+    # A same-commit sources.toml change (recomputed archive hash) must
+    # refetch too; the checksum lives in the receipt already (CM4a).
+    if str(got.get("archive_sha256", "")) != str(entry.get("archive_sha256", "")):
+        return "stale"
+    return "current"
+
+
+def _remove_installed_path(dest: Path) -> None:
+    """Remove a previously installed source path: dir, file, or symlink.
+
+    Symlinks are unlinked, never followed (an rmtree through a link
+    would delete outside the data dir); a missing path is a no-op.
+    """
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        dest.unlink()
+    elif dest.is_dir():
+        shutil.rmtree(dest)
 
 
 def _is_transient_download_error(exc: BaseException) -> bool:
@@ -291,9 +311,19 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bo
         count = _extract_filtered(zip_path, extract_dir, include)
 
         dest = data_dir / name
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.move(str(extract_dir), str(dest))
+        _remove_installed_path(dest)
+        try:
+            shutil.move(str(extract_dir), str(dest))
+        except Exception:
+            # A failed replacement (e.g. a cross-filesystem move dying
+            # mid-copy) must not leave a partial dir beside the old
+            # receipt: the next fetch would read it as current. The
+            # receipt is written only after a successful move (CX3b).
+            try:
+                _remove_installed_path(dest)
+            except OSError:
+                pass
+            raise
         _record_fetched_version(name, entry, data_dir)
         console.print(f"  Installed {count} files to {dest}")
 
@@ -335,7 +365,7 @@ def _show_status(data_dir: Path) -> None:
         desc = str(entry.get("description", name))
         license_id = str(entry.get("license") or "unknown")
         dest = data_dir / name
-        if dest.exists():
+        if dest.is_dir():
             pinned = str(entry.get("commit", ""))
             got = fetched.get(name, {}).get("commit", "")
             state = _source_state(name, entry, fetched, data_dir)
