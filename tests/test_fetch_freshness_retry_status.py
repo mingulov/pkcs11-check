@@ -119,6 +119,50 @@ class TestSkipAtPin:
         assert calls.get("count", 0) == 0
         assert not (tmp_path / "versions.json.lock").exists()
 
+    def test_fetch_one_receipt_invalidated_mid_check_takes_locked_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A receipt invalidated between the lock-free reads takes the lock (GX3).
+
+        R1 reads a matching receipt while a concurrent forced fetch is
+        mid-replace; the directory check then sees the partial install.
+        The double-read observes the invalidation and falls through to
+        the locked path, which repairs -- instead of skipping a torn
+        install as current.
+        """
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        dest = tmp_path / "demo"
+        dest.mkdir()
+        (dest / "partial-junk.txt").write_text("torn", encoding="utf-8")
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        matching = fetch_cmd._read_fetched_versions(tmp_path)
+
+        real_read = fetch_cmd._read_fetched_versions
+        reads = {"n": 0}
+
+        def scripted_read(data_dir: Path) -> dict[str, dict[str, str]]:
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return {name: dict(receipt) for name, receipt in matching.items()}
+            if reads["n"] == 2:
+                # The concurrent fetch invalidated the receipt after R1.
+                return {}
+            return real_read(data_dir)
+
+        monkeypatch.setattr(fetch_cmd, "_read_fetched_versions", scripted_read)
+        # The on-disk receipt is invalidated too: the concurrent fetch
+        # died mid-replace, so the locked re-check must repair rather
+        # than trust the torn dir.
+        (tmp_path / "versions.json").write_text("{}\n", encoding="utf-8")
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 1
+        assert reads["n"] >= 3
+        assert (dest / "vec.json").is_file()
+        assert not (dest / "partial-junk.txt").exists()
+
     def test_fetch_one_refetches_when_stale(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

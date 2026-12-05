@@ -333,10 +333,20 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bo
     re-check under the lock in :func:`_fetch_one_locked`.
     """
     if not force:
-        state = _source_state(name, entry, _read_fetched_versions(data_dir), data_dir)
+        fetched_before = _read_fetched_versions(data_dir)
+        state = _source_state(name, entry, fetched_before, data_dir)
         if state == "current":
-            _print_already_current(name, entry)
-            return True
+            # GX3: double-read the receipt around the directory check
+            # (R1 above, the check inside _source_state, R2 here). The
+            # writer invalidates before destroying and re-records only
+            # after the move, so a receipt that changed between the
+            # reads means a concurrent mutation is mid-replace: fall
+            # through to the locked path, which waits and repairs,
+            # instead of pairing an old receipt with a partial dir.
+            fetched_after = _read_fetched_versions(data_dir)
+            if fetched_after.get(name) == fetched_before.get(name):
+                _print_already_current(name, entry)
+                return True
     with wait_lock_file(
         _fetch_lock_path(data_dir),
         marker=_FETCH_LOCK_MARKER,
