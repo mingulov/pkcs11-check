@@ -23,7 +23,8 @@ calls here):
   recorded only after a complete verified read (regular file, byte budget,
   stat-before/after identity), otherwise the block is omitted.
 - ``provenance.test_data[]`` keeps the pin fields and adds ``fetched`` receipts
-  (``repo``/``commit``/``archive_sha256``/``fetched_at``) from the active
+  (``repo``/``commit``/``archive_sha256``/``fetched_at``, plus the recorded
+  extraction ``include_sha256`` when the receipt stamps it) from the active
   ``versions.json``. A pin that disagrees with its receipt is a stale cache.
 - The build file (``$PKCS11_CHECK_BUILD_PROVENANCE`` or
   ``/etc/pkcs11-check/build-provenance.json``) carries operator-asserted
@@ -113,9 +114,10 @@ _MACHINE_ALIASES = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}
 _RUN_MODES = frozenset({"fresh", "resume"})
 
 #: Receipt keys that must ALL qualify for the entry to count as a receipt.
+#: (The recorded extraction selection ``include_sha256`` rides alongside
+#: when stamped, but never gates receipt-hood: pre-key receipts stay
+#: receipts, EX4.)
 _FETCHED_REQUIRED_KEYS = ("repo", "commit", "archive_sha256", "fetched_at")
-#: ... plus the extraction selection, carried when recorded (EX4).
-_FETCHED_KEYS = (*_FETCHED_REQUIRED_KEYS, "include_sha256")
 
 _PROVIDER_STR_FIELDS = frozenset(
     {"name", "install", "repo", "ref", "commit", "version", "manifest_key"}
