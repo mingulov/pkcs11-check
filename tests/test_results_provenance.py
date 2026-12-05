@@ -11,8 +11,10 @@ import ctypes
 import hashlib
 import io
 import json
+import os
 import platform as std_platform
 import re
+import stat
 import struct
 from pathlib import Path
 from typing import Any
@@ -1220,6 +1222,39 @@ def test_stamp_completed_run_failed_write_preserves_results(
     assert results.read_text(encoding="utf-8") == original
     assert list(tmp_path.glob("results.json.tmp-*")) == []
     assert len(seen) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_stamp_completed_run_preserves_report_mode(tmp_path: Path) -> None:
+    """Atomic stamping keeps the existing report's mode (0600 stays 0600, DX4)."""
+    from pkcs11_check.cli import test_cmd
+
+    results = tmp_path / "results.json"
+    results.write_text(
+        json.dumps({"tool": "pkcs11-check", "summary": {}, "units": []}), encoding="utf-8"
+    )
+    os.chmod(results, 0o600)
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _empty_state())
+    clock = provenance_mod.RunClock(
+        started_at="2026-12-04T10:00:00Z",
+        mono_start=100.0,
+        mode="fresh",
+        isolation="file",
+        selection={"slot_index": 0},
+    )
+    seen, on_warning = _warnings()
+    block = test_cmd._stamp_completed_run(
+        results_path=results,
+        state_file=state_file,
+        clock=clock,
+        finished_at="2026-12-04T10:00:05Z",
+        mono_end=105.0,
+        on_warning=on_warning,
+    )
+    assert block is not None
+    assert stat.S_IMODE(os.stat(results).st_mode) == 0o600
+    assert seen == []
 
 
 def test_early_failure_results_carry_run_block(tmp_path: Path) -> None:

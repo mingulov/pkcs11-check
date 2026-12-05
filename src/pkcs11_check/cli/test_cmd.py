@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 import time
 import tomllib
@@ -1271,6 +1272,14 @@ def _stamp_completed_run(
         )
         try:
             tmp_path.write_text(text, encoding="utf-8")
+            try:
+                # The rename swaps the file for a new one: carry the
+                # existing report's mode over first so stamping a 0600
+                # report under a permissive umask cannot widen it (DX4).
+                # A raced deletion falls back to umask, as for new files.
+                os.chmod(tmp_path, stat.S_IMODE(results_path.stat().st_mode))
+            except OSError:
+                pass
             os.replace(tmp_path, results_path)
         except Exception:
             try:
