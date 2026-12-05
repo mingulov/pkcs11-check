@@ -8378,6 +8378,330 @@ def test_cli_fresh_run_runner_without_report_restores_absence(
     assert not (shard / "selection.json").exists()
 
 
+def test_cli_selection_manifest_kept_when_runner_writes_then_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner that writes reports then raises still committed (IX1).
+
+    The runner finalizes results.json in its own finally before the
+    exception reaches the CLI: the new summary carries the incoming
+    selection, so the new manifest belongs and the restore must not
+    delete it. Committed-by-replacement, not by clean return.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _writing_raising_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        (shard / "results.json").write_text(
+            json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
+            encoding="utf-8",
+        )
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _writing_raising_runner)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "boom" in result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_selection_manifest_kept_when_runner_writes_then_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner that writes reports then dies on Ctrl-C still committed (IX1).
+
+    Same committed-by-replacement rule as the raising runner, via the
+    KeyboardInterrupt arm: the finalized summary keeps its manifest.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _writing_interrupted_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        (shard / "results.json").write_text(
+            json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
+            encoding="utf-8",
+        )
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _writing_interrupted_runner)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "Interrupted" in result.output
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_selection_manifest_kept_when_resume_runner_writes_then_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resume runner that replaces results.json then raises committed (IX1).
+
+    Resume arm of committed-by-replacement: the pre-run (mtime_ns,
+    ino) snapshot proves the prior summary was replaced, so the new
+    manifest stays even though the runner raised.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+
+    def _writing_raising_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        (shard / "results.json").write_text(
+            json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
+            encoding="utf-8",
+        )
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _writing_raising_runner)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_same_path_manifest_survives_uncommitted_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's same-path input manifest survives an uncommitted exit (IX1).
+
+    Pool layout: --selection-manifest points AT <shard>/selection.json.
+    A fresh run that never commits must leave those input bytes
+    byte-identical for the retry -- never unlink them as "stale" or
+    "restore-to-absent".
+    """
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    input_bytes = manifest_b.read_bytes()
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    (shard / "selection.json").write_bytes(input_bytes)
+    (shard / "results.json").write_text(
+        json.dumps({"summary": {"total": 1, "passed": 1}}) + "\n", encoding="utf-8"
+    )
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _raising_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _raising_runner)
+    result = runner.invoke(
+        app, _fresh_shard_argv(module, shard, state_file, shard / "selection.json")
+    )
+
+    assert result.exit_code == 2, result.output
+    assert (shard / "selection.json").exists()
+    assert (shard / "selection.json").read_bytes() == input_bytes
+
+
+@pytest.mark.parametrize("output", ["junit", "rich"])
+def test_cli_fresh_non_json_run_preserves_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """A fresh non-JSON run must not touch the stale sidecar (IX2).
+
+    Cleanup follows JSON-output ownership, not isolation mode: a
+    JUnit-only (or text) run leaves the prior batch's selection.json
+    for salvaged-shard membership instead of deleting it.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        output,
+        "--output-file",
+        str(shard / "results.xml"),
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "file",
+        "--ignore-disabled-tests",
+        target,
+    ]
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 1, result.output
+    assert (shard / "selection.json").read_bytes() == prior_selection
+
+
+def test_cli_fresh_none_json_run_drops_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh --isolation none JSON run clears the stale sidecar (IX2).
+
+    JSON-output ownership includes the non-isolated path: the stale
+    manifest goes before the run replaces results.json, or the merge
+    rejects the selection-free summary it sits beside.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "none",
+        "--ignore-disabled-tests",
+        target,
+    ]
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
+def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale-sidecar unlink failure refuses BEFORE the reset (IX3).
+
+    The unlink (and the manifest mkdir) run before
+    _reset_fresh_run_artifacts: a PermissionError exits 2 with
+    state.json, results.json, and selection.json byte-identical --
+    never exit-1-with-traceback after deletion.
+    """
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module)),
+        ),
+    )
+    prior_results = (shard / "results.json").read_bytes()
+    prior_state = state_file.read_bytes()
+    prior_selection = (shard / "selection.json").read_bytes()
+
+    real_unlink = Path.unlink
+
+    def _failing_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self.name == "selection.json":
+            raise PermissionError("denied")
+        return real_unlink(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "unlink", _failing_unlink)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "selection.json" in result.output.replace("\n", "")
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert state_file.read_bytes() == prior_state
+    assert (shard / "selection.json").read_bytes() == prior_selection
+
+
+def test_cli_fresh_manifest_less_reset_refusal_restores_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reset-refused manifest-less run keeps the stale sidecar (IX3/GX2).
+
+    The stale unlink runs before the reset (IX3), so a refused reset
+    must put the sidecar back: every predecessor -- results, state,
+    manifest -- survives byte-identical for the retry.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(test_cmd, "_reset_fresh_run_artifacts", lambda *args, **kwargs: False)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, shard / "state.json", None))
+
+    assert result.exit_code == 2, result.output
+    assert "reset refused" in result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 

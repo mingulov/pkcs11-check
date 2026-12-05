@@ -863,6 +863,28 @@ def _restore_prior_canonical_selection(
         )
 
 
+def _write_canonical_selection(canonical_path: Path, text: str) -> None:
+    """Stage this run's batch-selection manifest atomically (IX1).
+
+    Temp-file + rename (as in the restore helper): a death mid-write
+    leaves the prior bytes (or absence), never a torn file -- and for
+    a same-path input manifest, never a missing one. Propagates
+    OSError: a failed stage is a loud run error, as before.
+    """
+    tmp_path = canonical_path.with_name(
+        f"{canonical_path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
+    )
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, canonical_path)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def _refused_results_path(output_file: str | Path | None) -> Path:
     """Separate summary path for a refused cross-provider run (R4-3).
 
@@ -2301,10 +2323,15 @@ def test_command(
     # prior shard) on every mutated-but-uncommitted exit, so no exit
     # between the write and the commit leaves a replaced manifest
     # beside preserved results.
+    # IX1: same_path marks a pool-layout input staged AT the canonical
+    # path (never unlinked, never restore-to-absent); committed is set
+    # by replacement (a finally around the runner call), not by clean
+    # return, since the runner finalizes reports before re-raising.
     canonical_selection_path: Path | None = None
     prior_canonical_selection: bytes | None = None
     selection_manifest_mutated = False
     selection_manifest_committed = False
+    selection_manifest_same_path = False
 
     def restore_caller_environment() -> None:
         if had_original_pin:
@@ -2603,11 +2630,91 @@ def test_command(
                         "rather than risk clobbering it"
                     )
                     raise typer.Exit(code=2) from exc
+                # IX1: a same-path input manifest (the pool stages it
+                # AT the canonical path) is never unlinked and never
+                # restore-to-absent: the snapshot above is the
+                # operator's input, restored byte-identical on an
+                # uncommitted exit. An unresolvable comparison is not
+                # same-path (the normal unlink+restore still applies).
+                if selection_manifest is not None:
+                    try:
+                        selection_manifest_same_path = _same_file(
+                            selection_manifest, canonical_selection_path
+                        )
+                    except (OSError, RuntimeError):
+                        selection_manifest_same_path = False
             else:
                 # A refused resume exports nothing: drop a stale
                 # caller value so preflight/collection children cannot
                 # inherit it (restored for the caller in cleanup).
                 os.environ.pop("PKCS11_CHECK_SELECTION_MANIFEST", None)
+
+        # IX2/IX3: the stale-sidecar cleanup (HX3) follows JSON-output
+        # OWNERSHIP, not isolation mode -- and runs BEFORE the fresh
+        # reset below. Only a run that will (re)place results.json may
+        # clear the sidecar (JUnit-only and text runs leave it for
+        # salvaged-shard membership); a same-path input manifest is
+        # never unlinked (the atomic stage below preserves
+        # continuity). The unlink stays explicit, NOT part of the
+        # shared reset tuple: the runner repeats the fresh reset (and
+        # the collection-failure path runs it too) AFTER the incoming
+        # manifest lands below, and tuple membership would strip
+        # fresh shards of their own salvage sidecar mid-run. An
+        # unlink failure refuses here with exit 2 and every
+        # predecessor intact, instead of exit-1-with-traceback after
+        # deletion.
+        if isolation == "none":
+            owns_json_output = output == "json"
+        else:
+            owns_json_output = report_config is not None and report_config.output_format == "json"
+        # IX3: what the pre-reset unlink cleared, for the refused-reset
+        # restore below (a refused reset keeps every retry input, GX2).
+        stale_restore_path: Path | None = None
+        stale_restore_bytes: bytes | None = None
+        stale_restore_unreadable = False
+        if not resume and owns_json_output and not selection_manifest_same_path:
+            stale_manifest = (
+                Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
+            )
+            stale_restore_path = stale_manifest
+            if case_selection is not None:
+                # The HX4 snapshot above already holds these bytes (an
+                # unreadable manifest refused there).
+                stale_restore_bytes = prior_canonical_selection
+            else:
+                # Manifest-less runs carry no snapshot: read one so the
+                # refused reset below can put the prior shard back.
+                # Best-effort (None doubles as absent): an unreadable
+                # stale manifest still unlinks, as before -- only its
+                # restore degrades to a loud warning.
+                try:
+                    stale_restore_bytes = stale_manifest.read_bytes()
+                except FileNotFoundError:
+                    stale_restore_bytes = None
+                except OSError:
+                    stale_restore_bytes = None
+                    stale_restore_unreadable = True
+            try:
+                stale_manifest.unlink(missing_ok=True)
+            except OSError as exc:
+                console.print(
+                    "[red]Error:[/red] cannot clear the stale selection manifest "
+                    f"({stale_manifest}: {exc}); refusing to run rather than "
+                    "risk a torn shard"
+                )
+                raise typer.Exit(code=2) from exc
+        if canonical_selection_path is not None:
+            # IX3: the manifest parent must exist before the reset can
+            # delete anything: a mkdir failure refuses here with
+            # predecessors intact, like the unlink above.
+            try:
+                canonical_selection_path.parent.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                console.print(
+                    "[red]Error:[/red] cannot create the selection manifest dir "
+                    f"({canonical_selection_path.parent}: {exc}); refusing to run"
+                )
+                raise typer.Exit(code=2) from exc
 
         if isolation in {"auto", "file", "test"} and not resume:
             # Remove stale output/state before any metadata collection can
@@ -2619,6 +2726,22 @@ def test_command(
             # evidence below deletes only after reset admission, so a
             # refused reset keeps every retry input.
             if not _reset_fresh_run_artifacts(state_file, report_config):
+                if stale_restore_path is not None:
+                    # IX3: the pre-reset unlink above already cleared
+                    # the stale sidecar: put the prior shard back, so a
+                    # refused reset keeps every retry input (GX2).
+                    if stale_restore_unreadable:
+                        console.print(
+                            "[yellow]Warning:[/yellow] the stale selection manifest "
+                            f"({stale_restore_path}) was unreadable before its "
+                            "cleanup and cannot be restored; the preserved "
+                            "summary keeps no sidecar and the merge may "
+                            "report a selection mismatch"
+                        )
+                    else:
+                        _restore_prior_canonical_selection(
+                            stale_restore_path, stale_restore_bytes, console
+                        )
                 console.print(
                     "[red]Error:[/red] fresh-run reset refused (see the warning "
                     "above for the cause); state and reports left in place"
@@ -2626,18 +2749,12 @@ def test_command(
                 raise typer.Exit(code=2)
             # HX4: the reset discarded the prior shard, so the restore
             # baseline is absence from here on (a resume, which never
-            # resets, keeps restoring the prior bytes).
-            prior_canonical_selection = None
-            # HX3: a manifest-less fresh run must not inherit the prior
-            # batch's manifest. Deliberately NOT part of the shared
-            # reset tuple: the runner repeats the fresh reset (and the
-            # collection-failure path runs it too) AFTER the incoming
-            # manifest lands below, and tuple membership would strip
-            # fresh shards of their own salvage sidecar mid-run.
-            stale_manifest = (
-                Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
-            )
-            stale_manifest.unlink(missing_ok=True)
+            # resets, keeps restoring the prior bytes). IX1: a
+            # same-path run keeps its snapshot -- the "prior" bytes are
+            # the operator's input manifest, which an uncommitted exit
+            # must restore byte-identical, never unlink.
+            if not selection_manifest_same_path:
+                prior_canonical_selection = None
             preflight_evidence_path.unlink(missing_ok=True)
 
         if canonical_selection_path is not None:
@@ -2647,10 +2764,12 @@ def test_command(
             # dies midway (after the reset above deleted the prior
             # manifest) restores the baseline rather than leaving a
             # torn file beside the (missing) summary.
-            canonical_selection_path.parent.mkdir(parents=True, exist_ok=True)
             selection_manifest_mutated = True
-            canonical_selection_path.write_text(
-                case_selection.canonical_json() + "\n", encoding="utf-8"
+            # IX1: atomic stage (tmp + replace): a death mid-write
+            # leaves the prior bytes (or absence), never a torn file --
+            # and for a same-path input, never a missing one.
+            _write_canonical_selection(
+                canonical_selection_path, case_selection.canonical_json() + "\n"
             )
             os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
 
@@ -3278,37 +3397,77 @@ def test_command(
                 # The run id was seeded once before preflight and rides the same
                 # bridge, so resume rounds stay attributable.
                 os.environ[ISOLATION_ENV] = isolation
-                exit_code = run_isolated_pytest_units(
-                    selection_plan.units,
-                    pytest_args,
-                    quiet_unit_display=_unit_display_quiet(verbose),
-                    deselect_by_file=selection_plan.deselect_by_file,
-                    baseline_fingerprint=selection_plan.baseline_fingerprint,
-                    timeout=timeout,
-                    state_file=state_file,
-                    policy_file=policy_file,
-                    report_config=report_config,
-                    resume=resume,
-                    stop_on_failure=stop_on_failure,
-                    console=console,
-                    granularity=runner_granularity,
-                    max_crashes_per_file=max_crashes_per_file,
-                    provenance=run_provenance,
-                    recovery_config=recovery_config,
-                    counters_barrier_plan=counters_barrier_plan,
-                    **runner_kwargs,
-                )
-                if (
-                    report_config is not None
-                    and report_config.output_format == "json"
-                    and report_config.output_path.exists()
-                ):
-                    # HX1: the runner replaced the canonical summary, so
-                    # the new manifest belongs. Text/JUnit runs replace
-                    # nothing (restore); a missing output means the
-                    # runner returned without reporting (its own fresh
-                    # reset refused: restore too).
-                    selection_manifest_committed = True
+                # IX1: committed-by-replacement, checked in the finally
+                # around the runner call: the runner finalizes
+                # results.json in its OWN finally and then re-raises,
+                # so "the runner returned" is not the commit signal --
+                # the replaced output is. Fresh runs check existence
+                # (both resets guarantee prior absence); resumes
+                # compare a pre-run (mtime_ns, ino) snapshot, so an
+                # exception that left the prior summary untouched (a
+                # pure refusal) still restores.
+                results_pre_identity: tuple[int, int] | None = None
+                results_pre_unknown = False
+                if resume and report_config is not None and report_config.output_format == "json":
+                    try:
+                        pre_stat = report_config.output_path.stat()
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        # Unstatable is not unchanged: a replaced
+                        # output below still commits (never delete on
+                        # unknown).
+                        results_pre_unknown = True
+                    else:
+                        results_pre_identity = (pre_stat.st_mtime_ns, pre_stat.st_ino)
+                try:
+                    exit_code = run_isolated_pytest_units(
+                        selection_plan.units,
+                        pytest_args,
+                        quiet_unit_display=_unit_display_quiet(verbose),
+                        deselect_by_file=selection_plan.deselect_by_file,
+                        baseline_fingerprint=selection_plan.baseline_fingerprint,
+                        timeout=timeout,
+                        state_file=state_file,
+                        policy_file=policy_file,
+                        report_config=report_config,
+                        resume=resume,
+                        stop_on_failure=stop_on_failure,
+                        console=console,
+                        granularity=runner_granularity,
+                        max_crashes_per_file=max_crashes_per_file,
+                        provenance=run_provenance,
+                        recovery_config=recovery_config,
+                        counters_barrier_plan=counters_barrier_plan,
+                        **runner_kwargs,
+                    )
+                finally:
+                    if report_config is not None and report_config.output_format == "json":
+                        if not resume:
+                            # HX1: the runner replaced the canonical
+                            # summary, so the new manifest belongs.
+                            # Text/JUnit runs replace nothing
+                            # (restore); a missing output means the
+                            # runner returned without reporting (its
+                            # own fresh reset refused: restore too).
+                            if report_config.output_path.exists():
+                                selection_manifest_committed = True
+                        else:
+                            try:
+                                post_stat = report_config.output_path.stat()
+                            except OSError:
+                                pass
+                            else:
+                                post_identity = (
+                                    post_stat.st_mtime_ns,
+                                    post_stat.st_ino,
+                                )
+                                if (
+                                    results_pre_unknown
+                                    or results_pre_identity is None
+                                    or post_identity != results_pre_identity
+                                ):
+                                    selection_manifest_committed = True
                 _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
