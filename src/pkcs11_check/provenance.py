@@ -773,8 +773,28 @@ def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None
     return None if agreed == LEGACY_CONTRACT_VERSION else agreed
 
 
+#: Best-effort observation keys: absent means unobserved, never a conflict
+#: on its own. Only flaky-collection keys qualify (a subprocess read that
+#: can intermittently omit); stable detections keep whole-block equality.
+_MERGE_OPTIONAL_KEY_PATHS: tuple[tuple[str, ...], ...] = (
+    ("module", "manufacturer_id"),
+    ("module", "library_description"),
+    ("module", "cryptoki_version"),
+    ("module", "library_version"),
+    ("platform", "libc"),
+)
+
+_MISSING: Any = object()
+
+
 def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
-    """Provenance with ``fetched_at`` stripped: the merge-equality shape."""
+    """Provenance with ``fetched_at`` stripped: the merge-equality shape.
+
+    Best-effort observation keys (module-reported strings + ``platform.libc``)
+    are stripped too: their absence means "unobserved", not "different", so
+    they compare under the unknown-rule (``check_optional_key_agreement``),
+    not whole-block equality. ``module.file`` stays compared: it is identity.
+    """
     normalized = copy.deepcopy(dict(prov))
     test_data = normalized.get("test_data")
     if isinstance(test_data, list):
@@ -783,7 +803,72 @@ def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
                 fetched = entry.get("fetched")
                 if isinstance(fetched, dict):
                     fetched.pop("fetched_at", None)
+    for path in _MERGE_OPTIONAL_KEY_PATHS:
+        node: Any = normalized
+        for key in path[:-1]:
+            if not isinstance(node, dict):
+                break
+            node = node.get(key)
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
     return normalized
+
+
+def _dig_optional(prov: Mapping[str, Any], path: tuple[str, ...]) -> Any:
+    """Value at ``path`` in one provenance block, or _MISSING when absent."""
+    node: Any = prov
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return _MISSING
+        node = node[key]
+    return node
+
+
+def check_optional_key_agreement(known: list[dict[str, Any]]) -> None:
+    """Refuse merges where two shards report different optional values (CX7b).
+
+    Call after the compare-key equality passed: absence is unknown (merges),
+    but two present values that differ are a genuine input conflict and
+    refuse loud.
+    """
+    for path in _MERGE_OPTIONAL_KEY_PATHS:
+        seen: set[str] = set()
+        for prov in known:
+            value = _dig_optional(prov, path)
+            if value is not _MISSING:
+                seen.add(json.dumps(value, sort_keys=True, ensure_ascii=False))
+        if len(seen) > 1:
+            dotted = ".".join(path)
+            raise ValueError(
+                f"shard provenance differs on optional key {dotted} "
+                "(both shards report different values); refusing to merge"
+            )
+
+
+def merge_optional_keys(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
+    """Claim agreed optional keys onto the merged block (in place).
+
+    Call only after the compare-key equality + agreement checks passed, so
+    every present value agrees: the merged block carries the known value
+    from whichever side observed it.
+    """
+    for path in _MERGE_OPTIONAL_KEY_PATHS:
+        value = _MISSING
+        for prov in known:
+            candidate = _dig_optional(prov, path)
+            if candidate is not _MISSING:
+                value = candidate
+                break
+        if value is _MISSING:
+            continue
+        node = merged
+        for key in path[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                child = {}
+                node[key] = child
+            node = child
+        node.setdefault(path[-1], copy.deepcopy(value))
 
 
 def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:

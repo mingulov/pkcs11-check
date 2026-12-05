@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pkcs11_check.core.merge import merge_results_payloads, merge_shard_dirs
 
 _KNOWN = {
@@ -118,3 +120,63 @@ def test_merge_shard_dirs_unanimous_stamps(tmp_path: Path) -> None:
 
     assert merged["provenance"] == _KNOWN
     assert merged["summary"]["incomplete"] is False
+
+
+_FILE = {"basename": "lib.so", "size_bytes": 3, "sha256": "abc"}
+_REPORTED = {
+    "manufacturer_id": "SoftHSM",
+    "library_description": "SoftHSM v2",
+    "library_version": "2.7",
+    "cryptoki_version": "3.1",
+}
+_LIBC = {"name": "glibc", "version": "2.39", "source": "confstr"}
+
+
+def _prov(
+    *, reported: dict[str, str] | None = None, libc: dict[str, str] | None = None
+) -> dict[str, Any]:
+    module: dict[str, Any] = {"file": dict(_FILE)}
+    if reported is not None:
+        module.update(reported)
+    platform: dict[str, Any] = {"system": "Linux"}
+    if libc is not None:
+        platform["libc"] = libc
+    return {"module": module, "platform": platform}
+
+
+@pytest.mark.parametrize("full_first", [True, False])
+def test_one_sided_optional_keys_merge(full_first: bool) -> None:
+    """Absent best-effort keys are unknown: one-sided presence merges (CX7b)."""
+    full = _payload(1, provenance=_prov(reported=dict(_REPORTED), libc=dict(_LIBC)))
+    partial = _payload(2, provenance=_prov())
+    pair = [full, partial] if full_first else [partial, full]
+    merged = merge_results_payloads(pair, coverage=None)
+    module = merged["provenance"]["module"]
+    assert module["file"] == _FILE
+    assert module["manufacturer_id"] == "SoftHSM"
+    assert module["library_version"] == "2.7"
+    assert merged["provenance"]["platform"]["libc"] == _LIBC
+    assert merged["summary"]["incomplete"] is False
+
+
+def test_conflicting_optional_keys_refuse() -> None:
+    """Both shards reporting different values still refuses (CX7b)."""
+    left = _payload(1, provenance=_prov(libc=dict(_LIBC)))
+    right = _payload(2, provenance=_prov(libc={"name": "musl", "source": "ldd"}))
+    with pytest.raises(ValueError, match="refusing to merge"):
+        merge_results_payloads([left, right], coverage=None)
+    other = _payload(2, provenance=_prov(reported={**_REPORTED, "manufacturer_id": "B"}))
+    with pytest.raises(ValueError, match="refusing to merge"):
+        merge_results_payloads(
+            [_payload(1, provenance=_prov(reported=dict(_REPORTED))), other], coverage=None
+        )
+
+
+def test_module_file_identity_still_gates() -> None:
+    """The file block is identity, not best-effort: differences refuse."""
+    left = _payload(1, provenance=_prov())
+    altered = _prov()
+    altered["module"]["file"] = dict(_FILE, sha256="def")
+    right = _payload(2, provenance=altered)
+    with pytest.raises(ValueError, match="refusing to merge"):
+        merge_results_payloads([left, right], coverage=None)

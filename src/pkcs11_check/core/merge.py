@@ -506,7 +506,10 @@ def _merged_shard_provenance(
 
     Fetch receipts compare by identity IGNORING ``fetched_at`` (volatile
     clock): shards fetched at different times still merge, and the merged
-    receipt claims ``fetched_at`` only on unanimous support.
+    receipt claims ``fetched_at`` only on unanimous support. Best-effort
+    observation keys compare under the unknown-rule (absent merges, two
+    different present values refuse) and the merged block claims the
+    agreed value from whichever side observed it.
     """
     known = [p["provenance"] for p in payloads if isinstance(p.get("provenance"), dict)]
     unknown = len(payloads) - len(known)
@@ -514,11 +517,13 @@ def _merged_shard_provenance(
         first_key = provenance_mod.provenance_compare_key(known[0])
         if any(provenance_mod.provenance_compare_key(p) != first_key for p in known[1:]):
             raise ValueError("shard provenance differs; refusing to merge mismatched test inputs")
+        provenance_mod.check_optional_key_agreement(known)
     if not known:
         return None, False
     if unknown == 0:
         merged = copy.deepcopy(known[0])
         provenance_mod.drop_non_unanimous_fetched_at(merged, known)
+        provenance_mod.merge_optional_keys(merged, known)
         return merged, False
     return (
         {
