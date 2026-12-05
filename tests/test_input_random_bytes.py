@@ -37,9 +37,17 @@ def _isolate_notes() -> Any:
 class _ScriptedRaw:
     """Fake module with a scripted RNG refusal and token flags."""
 
-    def __init__(self, *, flags: int, rng_rv: int, fill: bytes = b"") -> None:
+    def __init__(
+        self,
+        *,
+        flags: int,
+        rng_rv: int,
+        fill: bytes = b"",
+        token_info_rv: int = int(CKR_OK),
+    ) -> None:
         self.flags = flags
         self.rng_rv = rng_rv
+        self.token_info_rv = token_info_rv
         self.fill = fill
         self.generate_calls = 0
         self.token_info_calls = 0
@@ -49,7 +57,7 @@ class _ScriptedRaw:
         self.token_info_calls += 1
         self.token_info_slot = slot_id
         info._obj.flags = self.flags
-        return int(CKR_OK)
+        return self.token_info_rv
 
     def C_GenerateRandom(self, _sh: int, buf: Any, length: int) -> int:  # noqa: N802
         self.generate_calls += 1
@@ -75,6 +83,7 @@ def test_no_rng_token_returns_host_bytes_with_note() -> None:
     assert "os.urandom" in notes[0].description
     assert "CKF_RNG" in notes[0].description
     assert notes[0].level.value == "standard"
+    assert notes[0].reference == "pkcs11-check#126"
 
 
 def test_host_note_recorded_once_per_test() -> None:
@@ -132,6 +141,15 @@ def test_other_errors_raise_without_flag_query_or_note() -> None:
     with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
         recipes.input_random_bytes(raw, 1, 16, context=_context())
     assert raw.token_info_calls == 0
+    assert get_notes() == []
+    assert get_records() == []
+
+
+def test_failed_token_info_raises_without_fallback_note_or_finding() -> None:
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG), token_info_rv=int(CKR_DEVICE_ERROR))
+    with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
+        recipes.input_random_bytes(raw, 1, 32, context=_context())
+    assert raw.token_info_calls == 1
     assert get_notes() == []
     assert get_records() == []
 
