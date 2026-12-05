@@ -31,7 +31,7 @@ from pkcs11_check.core._run_guard import wait_lock_file
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
-    include_selection_hash as _include_selection_hash,
+    include_selection_hash,
     read_fetched_versions,
     resolve_data_dir,
 )
@@ -96,7 +96,7 @@ def _source_state(
     # Same for the extraction selection: a widened `include` under an
     # unchanged archive must reinstall, not keep the old subset (DX7).
     # Receipts predating the key go stale once and restamp on refetch.
-    if str(got.get("include_sha256", "")) != _include_selection_hash(entry):
+    if str(got.get("include_sha256", "")) != include_selection_hash(entry):
         return "stale"
     return "current"
 
@@ -294,7 +294,7 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
         "commit": str(entry["commit"]),
         "commit_date": str(entry.get("commit_date", "")),
         "archive_sha256": str(entry.get("archive_sha256", "")),
-        "include_sha256": _include_selection_hash(entry),
+        "include_sha256": include_selection_hash(entry),
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     (data_dir / VERSIONS_FILE).write_text(

@@ -1219,7 +1219,7 @@ def _junit_unique_identity(
     base = f"{class_name}\0{case_name}\0{disambiguator}"
     nonce = 0
     while True:
-        digest = hashlib.sha256(f"{base}\0{nonce}".encode("utf-8")).hexdigest()[:8]
+        digest = hashlib.sha256(f"{base}\0{nonce}".encode()).hexdigest()[:8]
         candidate = (class_name, f"{case_name}#{digest}")
         if candidate not in seen:
             seen.add(candidate)
