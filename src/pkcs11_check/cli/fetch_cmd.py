@@ -84,7 +84,7 @@ def _include_selection_hash(entry: dict[str, object]) -> str:
     raw = entry.get("include")
     if not isinstance(raw, list):
         return ""
-    canonical = json.dumps([str(i) for i in raw], sort_keys=True)
+    canonical = json.dumps(sorted(str(i) for i in raw))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 

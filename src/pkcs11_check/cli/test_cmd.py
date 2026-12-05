@@ -229,7 +229,7 @@ def _collect_module_reported_info(
     duplicate the crash evidence or double a hang), or when the module file
     itself is unusable (the file block already records that absence). Never
     raises: a failure warns (clean refusals + process anomalies) or stays
-    silent (load/query failures the census already characterizes) and the
+    silent (load failures the census already characterizes) and the
     run proceeds without module-reported keys. ``KeyboardInterrupt``
     propagates. ``module_usable`` is the hoisted file-gate verdict (None
     hashes here, as before); the CLI passes the verdict it already computed
