@@ -277,6 +277,67 @@ def test_differential_pin_conflict_survives_stale_receipt(tmp_path) -> None:
     assert "incompatible framework/test-data provenance" in result.output
 
 
+def test_differential_stale_receipt_vs_missing_receipt_refuses(tmp_path) -> None:
+    """A stale install vs an unknown one refuses to compare (IX4).
+
+    Identical pins, but side A's receipt records a DIFFERENT installed
+    commit/archive (stale) while side B has no receipt (unknown falls
+    back to the pin): the actual inputs provably fork, so the gate
+    must refuse (exit 2) as it did before HX5 — not report a provider
+    disagreement (exit 1) on the complete logs.
+    """
+    a = _write_artifact(
+        tmp_path,
+        "a",
+        {"t.py::x": "passed"},
+        test_data=_pinned_receipt_test_data(
+            "abc123",
+            "deadbeef",
+            receipt_commit="stale-commit",
+            receipt_archive="stale-hash",
+        ),
+    )
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "failed"},
+        test_data=_pinned_receipt_test_data("abc123", "deadbeef"),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 2
+    assert "incompatible framework/test-data provenance" in result.output
+
+
+def test_differential_matching_receipt_vs_missing_receipt_compares(tmp_path) -> None:
+    """A receipt matching the pin still merges with an unknown side (IX4).
+
+    Compatibility guard for the stale-vs-missing refusal: when the
+    known receipt EQUALS the pin, the unknown side's pin fallback
+    agrees and the comparison proceeds — a genuine verdict fork
+    reports the disagreement (exit 1).
+    """
+    a = _write_artifact(
+        tmp_path,
+        "a",
+        {"t.py::x": "passed"},
+        test_data=_pinned_receipt_test_data("abc123", "deadbeef"),
+    )
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "failed"},
+        test_data=_pinned_receipt_test_data(
+            "abc123",
+            "deadbeef",
+            receipt_commit="abc123",
+            receipt_archive="deadbeef",
+        ),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 1
+    assert "DISAGREE" in result.output
+
+
 def test_differential_override_is_visible_once(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"})
     b = _write_artifact(tmp_path, "b", {"t.py::x": "passed"})
@@ -663,9 +724,11 @@ def _fingerprint_with_identities(
 def test_provenance_fingerprint_carries_pin_and_recorded_identities() -> None:
     """Expected (pin) and installed (receipt) identities compare independently (HX5).
 
-    The pin stays in the commit/archive slots (exact match); the receipt
-    rides alongside under the unknown rule (absent merges, two known
-    differing values refuse) -- so neither check can erase the other.
+    The pin stays in the commit/archive slots (exact match); the ACTUAL
+    installed identity (receipt when known, else the pin) must match
+    exactly across sides (IX4: unknown merges with a matching actual,
+    but a stale receipt against an unknown side refuses, as do two
+    known forks) -- so neither check can erase the other.
     """
     pinned = _fingerprint_with_identities(
         "abc123", "deadbeef", recorded_commit="actual123", recorded_archive="actualhash"
@@ -699,9 +762,14 @@ def test_provenance_fingerprint_carries_pin_and_recorded_identities() -> None:
     )
     other = _fingerprint_with_identities("commit-b", "hash-b")
     assert provenance_fingerprints_agree([stale, other]) is False
-    # ...while recorded-vs-recorded keeps the GX4 unknown rule: unknown
-    # merges, two known differing installs refuse.
-    assert provenance_fingerprints_agree([blanked, pinned]) is True
+    # ...while the actual install identity keeps the GX4 rule (IX4):
+    # unknown merges with a matching actual, but a stale receipt
+    # against an unknown side refuses, as do two known forks.
+    matching = _fingerprint_with_identities(
+        "abc123", "deadbeef", recorded_commit="abc123", recorded_archive="deadbeef"
+    )
+    assert provenance_fingerprints_agree([blanked, matching]) is True
+    assert provenance_fingerprints_agree([blanked, pinned]) is False
     forked = _fingerprint_with_identities(
         "abc123", "deadbeef", recorded_commit="other", recorded_archive="other-hash"
     )

@@ -128,13 +128,16 @@ def provenance_fingerprints_agree(fingerprints: Iterable[ProvenanceFingerprint])
 
     The base identity (framework version/dirty + per-package
     name/repo/commit/archive/present) must match exactly; the extraction
-    selection identities (expected + recorded ``include_sha256``) and the
-    installed identities (recorded receipt commit/archive) compare under
-    the shard merge's unknown rule (EX4): absent is unknown (merges),
-    but two KNOWN values that differ (same archive, different
-    selections/installs = genuinely different test inputs) disagree.
+    selection identities (expected + recorded ``include_sha256``)
+    compare under the shard merge's unknown rule (EX4): absent is
+    unknown (merges), but two KNOWN values that differ (same archive,
+    different selections = genuinely different test inputs) disagree.
     The known values collect across ALL sides, so an unknown third
-    side never masks a conflict between two known ones.
+    side never masks a conflict between two known ones. The ACTUAL
+    installed identity (receipt commit/archive when known, else the
+    pin) must match exactly across sides (GX4, restored by IX4): a
+    stale receipt against an unknown side is a proven install fork,
+    while a receipt matching the pin still merges.
     """
     fps = list(fingerprints)
     if not fps:
@@ -152,12 +155,19 @@ def provenance_fingerprints_agree(fingerprints: Iterable[ProvenanceFingerprint])
             return False
         if len({m[name][6] for m in by_name} - {None}) > 1:
             return False
-        # HX5: recorded install identities (GX4's check, no longer
-        # erasing the pin check above): unknown merges, known forks
-        # refuse, collected across ALL sides like the selections.
-        if len({m[name][7] for m in by_name} - {None}) > 1:
+        # IX4: the ACTUAL installed identity per side is its receipt
+        # when known, else its pin (the pin check above already forced
+        # all pins equal). GX4's unknown-vs-known refusal is exactly
+        # this: a stale receipt against a missing one forks the
+        # actuals and refuses, while a receipt matching the pin
+        # agrees with the unknown side's fallback. This subsumes
+        # HX5's recorded-vs-recorded check (two known forks already
+        # fork the actuals) without erasing the pin check.
+        actual_commits = {m[name][7] if m[name][7] is not None else m[name][2] for m in by_name}
+        if len(actual_commits) != 1:
             return False
-        if len({m[name][8] for m in by_name} - {None}) > 1:
+        actual_archives = {m[name][8] if m[name][8] is not None else m[name][3] for m in by_name}
+        if len(actual_archives) != 1:
             return False
     return True
 
