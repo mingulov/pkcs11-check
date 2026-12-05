@@ -452,6 +452,10 @@ def module_file_identity(module_path: str | Path | None) -> dict[str, Any] | Non
                 digest.update(chunk)
     except OSError:
         return None
+    if read_bytes != before[1]:
+        # Short (or over-long) stream under unchanged stats: the bytes
+        # hashed are not the file's bytes; omit, never stamp (DX3).
+        return None
     if _stat_identity(resolved) != before:
         return None
     return {"basename": resolved.name, "size_bytes": before[1], "sha256": digest.hexdigest()}

@@ -375,6 +375,25 @@ def test_module_file_identity_enforces_budget_during_read(
     assert provenance_mod.module_file_identity(mod) is None
 
 
+def test_module_file_identity_omits_on_short_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream yielding fewer bytes than stat reports omits (never stamps a
+    short hash as the file's identity) (DX3)."""
+    mod = tmp_path / "short.so"
+    mod.write_bytes(b"0123456789abcdef")
+    target = mod.resolve()
+    real_open = Path.open
+
+    def _short(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == target:
+            return io.BytesIO(b"01234")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _short)
+    assert provenance_mod.module_file_identity(mod) is None
+
+
 # ---------------------------------------------------------------------------
 # build-file contract (operator-asserted; shape-checked, never truth-checked)
 # ---------------------------------------------------------------------------
