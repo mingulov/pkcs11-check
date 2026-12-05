@@ -162,6 +162,65 @@ def test_differential_unknown_selection_merges(tmp_path) -> None:
     assert result.exit_code == 0
 
 
+def _receipt_test_data(
+    *, commit: str | None = None, archive: str | None = None
+) -> list[dict[str, object]]:
+    """One-package test_data with a controlled fetch receipt (GX4).
+
+    None omits the receipt key (unknown); the pin stays `_TEST_DATA`'s.
+    """
+    item: dict[str, object] = dict(_TEST_DATA[0])
+    fetched: dict[str, object] = {}
+    if commit is not None:
+        fetched["commit"] = commit
+    if archive is not None:
+        fetched["archive_sha256"] = archive
+    if fetched:
+        item["fetched"] = fetched
+    return [item]
+
+
+def test_differential_rejects_different_recorded_archives(tmp_path) -> None:
+    """Identical pins but different ACTUAL installs refuse to compare (GX4).
+
+    Both sides pin the same commit/archive, but their fetch receipts
+    record different installed commits and archives: attributing a
+    vector disagreement to the provider would blame it for changed
+    inputs.
+    """
+    a = _write_artifact(
+        tmp_path,
+        "a",
+        {"t.py::x": "passed"},
+        test_data=_receipt_test_data(commit="actual-a", archive="hash-a"),
+    )
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "passed"},
+        test_data=_receipt_test_data(commit="actual-b", archive="hash-b"),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 2
+    assert "incompatible framework/test-data provenance" in result.output
+
+
+def test_differential_unknown_receipt_merges(tmp_path) -> None:
+    """A side without a fetch receipt merges with a recorded one (GX4).
+
+    Unknown falls back to the pin; identical pins agree.
+    """
+    a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"}, test_data=_receipt_test_data())
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "passed"},
+        test_data=_receipt_test_data(commit="abc123", archive="deadbeef"),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 0
+
+
 def test_differential_override_is_visible_once(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"})
     b = _write_artifact(tmp_path, "b", {"t.py::x": "passed"})
@@ -447,6 +506,38 @@ def test_provenance_fingerprint_unknown_selection_is_none() -> None:
         }
     }
     assert provenance_fingerprint(payload) == (
+        "v0.1.8",
+        False,
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None),),
+    )
+
+
+def test_provenance_fingerprint_prefers_receipt_commit_and_archive() -> None:
+    """Commit/archive come from the fetch receipt when known, else the pin (GX4)."""
+    with_receipt = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [
+                {
+                    **_TEST_DATA[0],
+                    "fetched": {"commit": "actual123", "archive_sha256": "actualhash"},
+                }
+            ],
+        }
+    }
+    assert provenance_fingerprint(with_receipt) == (
+        "v0.1.8",
+        False,
+        (("wycheproof", "C2SP/wycheproof", "actual123", "actualhash", True, None, None),),
+    )
+    # Absent or non-string receipt fields fall back to the pin values.
+    without_receipt = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [{**_TEST_DATA[0], "fetched": {"commit": 42}}],
+        }
+    }
+    assert provenance_fingerprint(without_receipt) == (
         "v0.1.8",
         False,
         (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None),),

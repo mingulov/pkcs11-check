@@ -88,6 +88,19 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         expected = item.get("include_sha256")
         fetched = item.get("fetched")
         recorded = fetched.get("include_sha256") if isinstance(fetched, Mapping) else None
+        if isinstance(fetched, Mapping):
+            # GX4: commit/archive describe the ACTUAL installed inputs:
+            # the receipt wins when known, the pin is only the fallback
+            # for unknown (absent receipt) -- matching the shard merge,
+            # where two different recorded installs refuse even under
+            # identical pins. Blank/non-string receipt fields read as
+            # unknown, never as values.
+            fetched_commit = fetched.get("commit")
+            if isinstance(fetched_commit, str) and fetched_commit.strip():
+                commit = fetched_commit
+            fetched_archive = fetched.get("archive_sha256")
+            if isinstance(fetched_archive, str) and fetched_archive.strip():
+                archive_sha256 = fetched_archive
         identities.append(
             (
                 name,
