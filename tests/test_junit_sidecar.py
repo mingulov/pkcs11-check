@@ -396,9 +396,7 @@ class TestJunitFileCli:
 
         state_file = tmp_path / "state.json"
         relocated = tmp_path / "moved-collection.jsonl"
-        monkeypatch.setattr(
-            _run_state, "collection_failure_sidecar_path", lambda _path: relocated
-        )
+        monkeypatch.setattr(_run_state, "collection_failure_sidecar_path", lambda _path: relocated)
         paths = dict(_run_state.state_derived_sibling_paths(state_file))
         assert paths[relocated] == "collection journal"
 
