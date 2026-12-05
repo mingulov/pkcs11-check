@@ -466,6 +466,22 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
+def _path_is_linked(path: Path) -> bool:
+    """True when a write to ``path`` lands through a link (MX1).
+
+    The run's summary/sibling writers (``write_text``/``write_bytes``)
+    follow symlinks and share hardlinked inodes, so rollback must use
+    the same write-through semantics there: a temp-file + rename would
+    restore the directory entry while the linked bytes keep this run's
+    file. A vanished path compares as plain (the rename arm then
+    recreates the entry).
+    """
+    try:
+        return path.is_symlink() or path.stat().st_nlink > 1
+    except OSError:
+        return False
+
+
 def _protected_run_artifacts(results_path: Path, state_file: Path) -> list[tuple[Path, str]]:
     """Evidence paths a JUnit-family writer must never alias (CX1/DX1/EX1).
 
@@ -1992,13 +2008,19 @@ def _assemble_json_artifacts_from_jsonl(
 
     def _restore_prior(path: Path, prior: bytes | None, label: str) -> None:
         # Best-effort HX1-shaped restore: None means absent (delete
-        # what we wrote), else temp-file + rename (a direct rewrite
-        # dying mid-write would tear the restored file). Never
-        # raises: a failed restore warns loudly and never masks the
-        # replace error it runs under.
+        # what we wrote); a linked name restores by writing THROUGH
+        # it (MX1: same write-through semantics as the run's writers,
+        # so the link target/sibling holds the prior bytes too --
+        # atomicity not required on that arm); a plain file restores
+        # via temp-file + rename (a direct rewrite dying mid-write
+        # would tear the restored file). Never raises: a failed
+        # restore warns loudly and never masks the error it runs
+        # under.
         try:
             if prior is None:
                 path.unlink(missing_ok=True)
+            elif _path_is_linked(path):
+                path.write_bytes(prior)
             else:
                 tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
                 try:
