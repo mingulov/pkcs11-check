@@ -628,9 +628,7 @@ def _refuse_output_sibling_collision(
     # No owning helper exists for the quality path (four inline
     # writers), so the name is pinned here with the writers cited
     # (EX1 precedent); the journals come from their owning helper.
-    targets: list[tuple[Path, str]] = [
-        (results_path.parent / "quality.json", "quality.json")
-    ]
+    targets: list[tuple[Path, str]] = [(results_path.parent / "quality.json", "quality.json")]
     targets.append((state_file, "isolation state file"))
     targets.extend(state_derived_sibling_paths(state_file))
     for candidate, label in targets:
