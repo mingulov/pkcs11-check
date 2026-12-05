@@ -475,7 +475,10 @@ def _path_is_linked(path: Path) -> bool:
     the same write-through semantics there: a temp-file + rename would
     restore the directory entry while the linked bytes keep this run's
     file. A vanished path compares as plain (the rename arm then
-    recreates the entry).
+    recreates the entry). QX1: the predicate still reports a symlink
+    as linked, but the restore routes a link by SNAPSHOT kind -- a
+    link where the snapshot saw a plain file is a file->link flip
+    and is dropped, not written through.
     """
     try:
         return path.is_symlink() or path.stat().st_nlink > 1
@@ -2197,7 +2200,10 @@ def _assemble_json_artifacts_from_jsonl(
     # plain "absent" -- the run's write through it CREATES the
     # target. Record the raw link target alongside the bytes (None
     # when the path is no link) so rollback can remove the created
-    # target and recreate the link exactly.
+    # target and recreate the link exactly. QX1: a LIVE link reads
+    # its target's bytes without error, so its raw target is recorded
+    # in the read-ok arm too -- rollback compares full entry identity
+    # (link-ness + target) either way, never mere existence.
     # OX1: chains (A->B->C) need the FULLY-RESOLVED final target
     # too: the run's write lands there, so unlinking the recorded
     # first hop would delete the operator's middle link and strand
@@ -2253,6 +2259,19 @@ def _assemble_json_artifacts_from_jsonl(
                         else:
                             _prior_targets[_snap_path] = str(_strict_target)
         else:
+            # QX1: the bytes above may have been read THROUGH a live
+            # link, so record the link-ness beside them -- rollback
+            # recreates a flipped or dropped link instead of restoring
+            # a bare regular file.
+            if _snap_path.is_symlink():
+                try:
+                    _prior_links[_snap_path] = os.readlink(_snap_path)
+                except OSError:
+                    # Raced away between the read and the readlink:
+                    # fall back to the plain-file restore (a link
+                    # reappearing there is then dropped as a
+                    # file->link flip).
+                    pass
             try:
                 _prior_modes[_snap_path] = stat.S_IMODE(_snap_path.stat().st_mode)
             except OSError:
@@ -2271,30 +2290,53 @@ def _assemble_json_artifacts_from_jsonl(
         # the removed target is the FULLY-RESOLVED one, so chains
         # restore exactly with the middle links untouched; PX1: a
         # missing-parent link records no target, so rollback unlinks
-        # nothing and only recreates a dropped entry); a
-        # linked name restores by writing THROUGH it (MX1: same
-        # write-through semantics as the run's writers, so the link
-        # target/sibling holds the prior bytes too -- atomicity not
-        # required on that arm); a plain file restores via temp-file
-        # + rename (a direct rewrite dying mid-write would tear the
-        # restored file), staged restrictive with the recorded prior
-        # mode carried over before the replace (NX3: DX4 stamper
-        # precedent -- restoring 0600 bytes at the process umask
-        # would widen evidence the operator kept private). Never
-        # raises: a failed restore warns loudly and never masks the
-        # error it runs under.
+        # nothing past the entry itself); a recorded LIVE link whose
+        # entry still is that link restores by writing THROUGH it
+        # (MX1: same write-through semantics as the run's writers, so
+        # the link target/sibling holds the prior bytes too --
+        # atomicity not required on that arm); a plain file restores
+        # via temp-file + rename (a direct rewrite dying mid-write
+        # would tear the restored file), staged restrictive with the
+        # recorded prior mode carried over before the replace (NX3:
+        # DX4 stamper precedent -- restoring 0600 bytes at the
+        # process umask would widen evidence the operator kept
+        # private). QX1: a kind flip in either direction restores the
+        # recorded KIND, never just the bytes -- a created regular
+        # file (or a dropped entry, or a different link) where the
+        # snapshot saw a link is removed and the link recreated, and
+        # a link where the snapshot saw a plain file is dropped before
+        # the regular file is restored (writing through it would
+        # clobber the stranger target). Never raises: a failed restore
+        # warns loudly and never masks the error it runs under.
         prior = _prior_bytes[path]
         prior_link = _prior_links[path]
         prior_target = _prior_targets[path]
         prior_mode = _prior_modes[path]
+        # QX1: the CURRENT entry identity, read once -- every
+        # link-recorded arm below compares full identity (link-ness +
+        # target), never mere existence. None covers missing,
+        # non-link, and read faults alike: all differ from any
+        # recorded link.
+        try:
+            _current_link: str | None = os.readlink(path)
+        except OSError:
+            _current_link = None
         try:
             if prior is None and prior_link is not None and path in _prior_unreachable:
                 # PX1: strict resolution proved a missing parent at
                 # snapshot, so the writer's write faulted without
-                # creating anything (and the unlink arm, if it ran,
-                # only dropped the entry): rollback unlinks NOTHING
-                # and only recreates the link when the entry is gone.
-                if not os.path.lexists(path):
+                # creating anything THROUGH this link (and the unlink
+                # arm, if it ran, only dropped the entry): rollback
+                # unlinks NOTHING past the entry itself. QX1: the
+                # entry itself is still compared by FULL identity -- a
+                # sibling writer can create a regular file AT this
+                # path (write-through via another link), and existence
+                # alone would then skip the restore and leave the new
+                # file beside the old stream. Whenever the current
+                # entry is not the recorded link, it is removed (entry
+                # removal never follows) and the link recreated.
+                if _current_link != prior_link:
+                    path.unlink(missing_ok=True)
                     os.symlink(prior_link, path)
             elif prior is None and prior_link is not None:
                 # OX1: remove what the run's write created (the
@@ -2313,9 +2355,34 @@ def _assemble_json_artifacts_from_jsonl(
                 os.symlink(prior_link, path)
             elif prior is None:
                 path.unlink(missing_ok=True)
-            elif _path_is_linked(path):
+            elif prior_link is not None:
+                # QX1: the snapshot saw a LIVE link (its target's bytes
+                # were read through it). The entry still being that
+                # link restores by writing through (MX1); a flipped
+                # entry (created regular file, dropped entry, different
+                # link) is removed and the recorded link recreated
+                # first, then the prior target bytes go through it.
+                # Entry removal never follows the final component, so
+                # a stranger target is never touched.
+                if _current_link != prior_link:
+                    path.unlink(missing_ok=True)
+                    os.symlink(prior_link, path)
+                path.write_bytes(prior)
+            elif _path_is_linked(path) and not path.is_symlink():
+                # Hardlinked only (MX1 write-through) -- but NOT a
+                # symlink: a link where the snapshot saw a plain file
+                # is a file->link flip (QX1) and falls to the plain
+                # arm below, which drops the link entry instead of
+                # writing through it.
                 path.write_bytes(prior)
             else:
+                if path.is_symlink():
+                    # QX1 file->link flip: the snapshot saw a plain
+                    # file, so the link entry is dropped (unlink never
+                    # follows) and the regular file restored below --
+                    # writing through would clobber the stranger
+                    # target the link points at.
+                    path.unlink(missing_ok=True)
                 tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
                 try:
                     # Created restrictive BEFORE any byte lands (NX3):
