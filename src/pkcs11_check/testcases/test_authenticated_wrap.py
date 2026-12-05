@@ -24,7 +24,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_aes_key,
     gen_keypair,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     unwrap_key_authenticated,
     wrap_key,
@@ -426,7 +426,7 @@ class TestAuthenticatedWrap:
                     else None
                 )
             # Wrap with authentication.  Tag lives in CK_GCM_MESSAGE_PARAMS.pTag.
-            iv = generate_random(rs.raw, rs.sh, 12)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             try:
                 wrapped = wrap_key_authenticated(
@@ -741,7 +741,7 @@ class TestAuthenticatedWrap:
                 original_bytes = (
                     bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
                 )
-            iv = generate_random(rs.raw, rs.sh, 12)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             try:
                 wrapped = wrap_key_authenticated(
@@ -883,7 +883,7 @@ class TestAuthenticatedWrap:
             # v2.40 raw API should not have C_WrapKeyAuthenticated
             has_fn = hasattr(rs.raw, "C_WrapKeyAuthenticated")
             if has_fn:
-                iv = generate_random(rs.raw, rs.sh, 12)
+                iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
                 wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
                 try:
                     wrap_key_authenticated(
@@ -973,7 +973,7 @@ class TestAuthenticatedWrapAAD:
                 original_bytes = (
                     bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
                 )
-            iv = generate_random(rs.raw, rs.sh, 12)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             aad_x = b"context-X-" + b"\xaa" * 16
             aad_y = b"context-Y-" + b"\xbb" * 16
 
@@ -1355,7 +1355,7 @@ class TestWrapIntegrity:
                 original_bytes = (
                     bytes(original) if isinstance(original, bytes) and len(original) == 16 else None
                 )
-            iv = generate_random(rs.raw, rs.sh, 12)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
             wrap_mech = mech_gcm_message(CKM_AES_GCM, iv, tag_bits=128)
             try:
                 wrapped = wrap_key_authenticated(

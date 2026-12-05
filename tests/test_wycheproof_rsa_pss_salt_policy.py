@@ -63,7 +63,7 @@ def _wire_verify(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
     monkeypatch.setattr(pss, "import_rsa_public_key_negotiated", lambda *_a, **_k: 1)
     monkeypatch.setattr(pss, "verify_single", _verify)
     monkeypatch.setattr(pss, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(pss, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(pss, "input_random_bytes", lambda *_a, **_k: b"")
     monkeypatch.setattr(pss, "_UNSUPPORTED_RSA_KEY_SIZES", set())
 
 

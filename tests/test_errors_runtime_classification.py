@@ -552,7 +552,7 @@ def _scripted_single_call(script: list[tuple[int, int]]) -> Any:
 
 def _stub_aes_empty_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_errors, "gen_aes_key", lambda *_a, **_k: 7)
-    monkeypatch.setattr(test_errors, "generate_random", lambda *_a, **_k: bytes(16))
+    monkeypatch.setattr(test_errors, "input_random_bytes", lambda *_a, **_k: (bytes(16), False))
     monkeypatch.setattr(test_errors, "destroy_quietly", lambda *_a, **_k: None)
 
 

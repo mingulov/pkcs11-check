@@ -17,7 +17,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     gen_aes_key,
-    generate_random,
+    input_random_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.types_std import (
@@ -89,7 +89,7 @@ class TestAESEncryption:
         rs = p11_raw_session
         _require_aes_keygen(rs)
         key = _gen_aes_key_or_xfail(rs)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         # AES-CBC requires data aligned to block size (16 bytes)
         plaintext = b"hello pkcs11!!\x02\x02"  # 16 bytes with PKCS padding
 
@@ -123,7 +123,7 @@ class TestAESEncryption:
         _require_aes_keygen(rs)
         key1 = _gen_aes_key_or_xfail(rs)
         key2 = _gen_aes_key_or_xfail(rs)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"test data 123456"  # 16 bytes
 
         try:

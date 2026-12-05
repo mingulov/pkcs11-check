@@ -36,7 +36,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     to_ubyte_buf,
 )
@@ -766,7 +766,9 @@ class TestRSAPaddingOracle:
             error_types: set[str] = set()
             for _ in range(10):
                 # Random garbage ciphertext
-                bad_ct = generate_random(rs.raw, rs.sh, 256)  # 256 bytes = 2048 bits
+                bad_ct, _ = input_random_bytes(
+                    rs.raw, rs.sh, 256, context=rs
+                )  # 256 bytes = 2048 bits
                 _, error = _decrypt_result_or_error(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)
                 if error is not None:
                     error_types.add(error)
@@ -817,7 +819,7 @@ class TestRSAPaddingOracle:
             )
             error_types: set[str] = set()
             for _ in range(10):
-                bad_ct = generate_random(rs.raw, rs.sh, 256)
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, 256, context=rs)
                 _, error = _decrypt_result_or_error(
                     rs.raw,
                     rs.sh,
@@ -1404,7 +1406,7 @@ class TestAESPaddingOracle:
             pytest.skip("CKM_AES_CBC_PAD not supported")
         require_operational_aes_keygen(rs)
         key = gen_aes_key_or_xfail(rs, purpose="AES-CBC-PAD oracle setup")
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"padding oracle!!"  # 16 bytes
 
         try:
@@ -1518,7 +1520,7 @@ class TestAESPaddingOracle:
             for trial in range(trials):
                 key = gen_aes_key_or_xfail(rs, purpose="AES-CBC-PAD oracle sweep setup")
                 keys.append(key)
-                iv = generate_random(rs.raw, rs.sh, 16)
+                iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
                 ct = encrypt_single(
                     rs.raw,
                     rs.sh,
@@ -1697,7 +1699,7 @@ class TestTimingBasic:
             ]
             invalid_times = []
             for _ in range(50):
-                bad_ct = generate_random(rs.raw, rs.sh, 256)
+                bad_ct, _ = input_random_bytes(rs.raw, rs.sh, 256, context=rs)
                 invalid_times.append(_timed_decrypt(rs.raw, rs.sh, priv, CKM_RSA_PKCS, bad_ct)[0])
 
             ratio = _timing_ratio(valid_times, invalid_times)
@@ -1754,7 +1756,7 @@ class TestTimingBasic:
 
         key = gen_aes_key_or_xfail(rs, purpose="AES-CBC-PAD timing setup")
         try:
-            iv = generate_random(rs.raw, rs.sh, 16)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
             plaintext = b"lucky13 timing probe " * 5  # 105 bytes (7 blocks of 16)
             valid_ct = encrypt_single(
                 rs.raw,

@@ -32,7 +32,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -266,7 +266,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         des_skip = "CKM_DES_CBC advertised but rejected (OpenSSL 3 legacy provider absent)"
         try:
             ct = _encrypt_or_xfail(
@@ -367,7 +367,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         # Non-block-aligned data - PKCS#5 padding handles it
         plaintext = b"DES CBC PAD test data!"  # 22 bytes, not a multiple of 8
         des_skip = "CKM_DES_CBC_PAD advertised but rejected (OpenSSL 3 legacy provider absent)"
@@ -423,7 +423,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"OFB test data!!"  # 15 bytes - stream mode, no alignment needed
         des_skip = "CKM_DES_OFB64 advertised but rejected (OpenSSL 3 legacy provider absent)"
         try:
@@ -477,7 +477,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"CFB8 test data!!"  # 16 bytes
         des_skip = "CKM_DES_CFB8 advertised but rejected (OpenSSL 3 legacy provider absent)"
         try:
@@ -530,7 +530,7 @@ class TestDESEncryption:
             CKM_DES_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"CFB64 test data!"  # 16 bytes
         des_skip = "CKM_DES_CFB64 advertised but rejected (OpenSSL 3 legacy provider absent)"
         try:
@@ -827,7 +827,7 @@ class TestDES3Encryption:
             CKM_DES3_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         try:
             ct = encrypt_single(
                 rs.raw,
@@ -924,7 +924,7 @@ class TestDES3Encryption:
             CKM_DES3_KEY_GEN,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"DES3 CBC PAD test data!"  # 23 bytes, not a multiple of 8
         try:
             ct = encrypt_single(
@@ -973,7 +973,7 @@ class TestDES3Encryption:
         tmpl = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
         key1 = _gen_des_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, tmpl)
         key2 = _gen_des_key(rs.raw, rs.sh, CKM_DES3_KEY_GEN, tmpl)
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"DES3 CBC PAD key independence!!"  # 32 bytes
         try:
             ct1 = encrypt_single(

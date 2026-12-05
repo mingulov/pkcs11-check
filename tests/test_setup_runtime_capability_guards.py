@@ -405,7 +405,9 @@ def test_authenticated_wrap_roundtrip_runtime_reject_is_skip(
     """Same rule for the plain (non-generated-IV) wrap/unwrap roundtrip."""
     rs = _session_with_mechanisms("AES_GCM")
     monkeypatch.setattr(test_authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: 10)
-    monkeypatch.setattr(test_authenticated_wrap, "generate_random", lambda *_args: b"\x01" * 12)
+    monkeypatch.setattr(
+        test_authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"\x01" * 12, False)
+    )
     monkeypatch.setattr(
         test_authenticated_wrap,
         "read_attributes",
@@ -462,7 +464,9 @@ def test_authenticated_wrap_gcm_bitflip_baseline_wrap_runtime_reject_is_skip(
     rs = _session_with_mechanisms("AES_GCM")
     p11_config = SimpleNamespace(module="/tmp/mock-pkcs11.so")
     monkeypatch.setattr(test_authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: 10)
-    monkeypatch.setattr(test_authenticated_wrap, "generate_random", lambda *_args: b"\x01" * 12)
+    monkeypatch.setattr(
+        test_authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"\x01" * 12, False)
+    )
     monkeypatch.setattr(
         test_authenticated_wrap,
         "read_attributes",
@@ -490,7 +494,9 @@ def test_authenticated_wrap_gcm_bitflip_unknown_unwrap_error_propagates(
     rs = _session_with_mechanisms("AES_GCM")
     p11_config = SimpleNamespace(module="/tmp/mock-pkcs11.so")
     monkeypatch.setattr(test_authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: 10)
-    monkeypatch.setattr(test_authenticated_wrap, "generate_random", lambda *_args: b"\x01" * 12)
+    monkeypatch.setattr(
+        test_authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"\x01" * 12, False)
+    )
     monkeypatch.setattr(
         test_authenticated_wrap,
         "read_attributes",
@@ -520,7 +526,9 @@ def test_authenticated_wrap_tampered_tag_unknown_unwrap_error_propagates(
     rs = _session_with_mechanisms("AES_GCM")
     p11_config = SimpleNamespace(module="/tmp/mock-pkcs11.so")
     monkeypatch.setattr(test_authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: 10)
-    monkeypatch.setattr(test_authenticated_wrap, "generate_random", lambda *_args: b"\x01" * 12)
+    monkeypatch.setattr(
+        test_authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"\x01" * 12, False)
+    )
     monkeypatch.setattr(
         test_authenticated_wrap,
         "read_attributes",
@@ -798,7 +806,9 @@ def test_padding_oracle_uses_operational_aes128_setup_keys(
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _gen_aes_key)
     monkeypatch.setattr(test_padding_oracle, "gen_aes_key", _gen_aes_key, raising=False)
     monkeypatch.setattr(test_padding_oracle, "require_operational_aes_keygen", lambda _rs: None)
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_args: b"\x00" * 16)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_args, **_k: (b"\x00" * 16, False)
+    )
     monkeypatch.setattr(test_padding_oracle, "encrypt_single", lambda *_args, **_kwargs: b"x" * 48)
     monkeypatch.setattr(test_padding_oracle, "decrypt_single", _decrypt_invalid_padding)
     monkeypatch.setattr(test_padding_oracle, "destroy_quietly", lambda *_args, **_kwargs: None)

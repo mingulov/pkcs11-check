@@ -141,7 +141,9 @@ def test_random_pkcs1_diversity_is_diagnostic_not_oracle(
 ) -> None:
     """Two distinct random-ciphertext CKRs emit an EXTENDED note, no oracle."""
     _stub_rsa_keygen(monkeypatch)
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_a: b"\x11" * 256)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_a, **_k: (b"\x11" * 256, False)
+    )
     monkeypatch.setattr(
         test_padding_oracle,
         "decrypt_single",
@@ -169,7 +171,9 @@ def test_random_oaep_diversity_is_diagnostic_not_oracle(
 ) -> None:
     """Two distinct random-OAEP CKRs emit an EXTENDED note, no Manger oracle."""
     _stub_rsa_keygen(monkeypatch)
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_a: b"\x11" * 256)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_a, **_k: (b"\x11" * 256, False)
+    )
     monkeypatch.setattr(
         test_padding_oracle,
         "decrypt_single",
@@ -293,7 +297,9 @@ def _stub_rsa_timing(
     monkeypatch.setattr(test_padding_oracle, "skip_unless_mechanism_flag", lambda *_a, **_k: None)
     valid_ct = b"\xaa" * 256
     monkeypatch.setattr(test_padding_oracle, "encrypt_single", lambda *_a, **_k: valid_ct)
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_a: b"\xbb" * 256)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_a, **_k: (b"\xbb" * 256, False)
+    )
 
     def _timed(
         _raw: Any, _sh: int, _key: int, _mech: int, ciphertext: bytes, **_kw: Any
@@ -334,7 +340,9 @@ def _stub_cbc_timing(
 ) -> bytes:
     monkeypatch.setattr(test_padding_oracle, "require_operational_aes_keygen", lambda *_a: None)
     monkeypatch.setattr(test_padding_oracle, "gen_aes_key_or_xfail", lambda *_a, **_k: 7)
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_a: b"\x11" * 16)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_a, **_k: (b"\x11" * 16, False)
+    )
     valid_ct = bytes(range(256))[:112]
     assert len(valid_ct) == 112
     monkeypatch.setattr(test_padding_oracle, "encrypt_single", lambda *_a, **_k: valid_ct)

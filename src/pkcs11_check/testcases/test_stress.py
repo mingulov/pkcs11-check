@@ -42,6 +42,7 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     generate_random,
+    input_random_bytes,
     sign_single,
     verify_single,
 )
@@ -285,7 +286,7 @@ class TestSessionStress:
         for _i in range(100):
             sh = open_session(rs.raw, rs.slot_id, flags)
             try:
-                generate_random(rs.raw, sh, 64)
+                input_random_bytes(rs.raw, sh, 64, context=rs)
             finally:
                 close_session_quietly(rs.raw, sh)
 

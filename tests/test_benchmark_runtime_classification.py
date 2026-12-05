@@ -69,7 +69,9 @@ def test_benchmark_aes_cbc_probe_runtime_reject_is_xfail(
         raise CkrAssertionError("Unexpected CK_RV CKR_GENERAL_ERROR", int(CKR_GENERAL_ERROR))
 
     monkeypatch.setattr(test_benchmark, "gen_aes_key", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(test_benchmark, "generate_random", lambda *_args, **_kwargs: b"\0" * 16)
+    monkeypatch.setattr(
+        test_benchmark, "input_random_bytes", lambda *_args, **_kwargs: (b"\0" * 16, False)
+    )
     monkeypatch.setattr(test_benchmark, "encrypt_single", _encrypt_reject)
     monkeypatch.setattr(test_benchmark, "destroy_quietly", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(

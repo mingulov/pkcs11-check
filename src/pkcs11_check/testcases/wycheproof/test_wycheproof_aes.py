@@ -13,7 +13,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     unwrap_key,
     verify_single,
@@ -291,7 +291,7 @@ def test_aes_cmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> 
             vector_id=vec.get("_vector_id"),
         )
 
-    generate_random(rs.raw, rs.sh, 64)
+    input_random_bytes(rs.raw, rs.sh, 64, context=rs)
 
 
 # --- AES Key Wrap (RFC 3394) ---

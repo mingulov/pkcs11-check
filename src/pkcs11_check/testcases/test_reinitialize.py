@@ -17,7 +17,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
 )
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key, input_random_bytes
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
@@ -161,7 +161,8 @@ class TestReinitialize:
         raw, sh, slot_id, logged_in = _open_or_reinit(module, p11_config)
         try:
             assert module.reinit_count == 1
-            assert len(RawSession(raw, sh, slot_id).generate_random(128)) == 16
+            probe = RawSession(raw, sh, slot_id)
+            assert len(input_random_bytes(raw, sh, 16, context=probe)[0]) == 16
         finally:
             if logged_in:
                 logout_quietly(raw, sh)

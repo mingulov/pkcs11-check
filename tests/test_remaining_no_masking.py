@@ -133,7 +133,7 @@ def test_coherent_ecdsa_import_reaches_verification(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mod, "import_ec_public_key_negotiated", lambda *_a, **_k: 7)
     monkeypatch.setattr(mod, "ec_public_key_binding_defect", lambda *_a: None)
     monkeypatch.setattr(mod, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(mod, "generate_random", lambda *_a: b"x" * 64)
+    monkeypatch.setattr(mod, "input_random_bytes", lambda *_a, **_k: b"x" * 64)
     monkeypatch.setattr(mod, "verify_single", lambda *_a: verified.append(True) or True)
 
     mod.test_ecdsa_wycheproof(_ecdsa_session(), "tc1", _ecdsa_vec())

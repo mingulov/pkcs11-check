@@ -67,7 +67,9 @@ def test_aes_roundtrip_uses_operational_aes128_setup_key(
 
     monkeypatch.setattr(test_encrypt, "_require_aes_keygen", lambda _rs: None)
     monkeypatch.setattr(test_encrypt, "gen_aes_key", _gen_aes128_key)
-    monkeypatch.setattr(test_encrypt, "generate_random", lambda *_args, **_kwargs: b"\x00" * 16)
+    monkeypatch.setattr(
+        test_encrypt, "input_random_bytes", lambda *_args, **_kwargs: (b"\x00" * 16, False)
+    )
     monkeypatch.setattr(test_encrypt, "encrypt_single", lambda *_args, **_kwargs: b"ciphertext")
     monkeypatch.setattr(
         test_encrypt,

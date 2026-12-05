@@ -19,7 +19,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     find_objects,
     gen_aes_key,
-    generate_random,
+    input_random_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.types_std import (
@@ -132,7 +132,7 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
             assert pt == b"still working!!!"
 
         # Generate random should always work
-        data = generate_random(rs.raw, rs.sh, 32)
+        data, _ = input_random_bytes(rs.raw, rs.sh, 32, context=rs)
         assert len(data) == 32
 
         # Digest should always work

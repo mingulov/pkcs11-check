@@ -276,7 +276,9 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "_gen_stateful_aes_key", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(test_stateful, "encrypt_single", lambda _raw, _sh, _key, _mech, pt: pt)
     monkeypatch.setattr(test_stateful, "decrypt_single", lambda _raw, _sh, _key, _mech, ct: ct)
-    monkeypatch.setattr(test_stateful, "generate_random", lambda _raw, _sh, n: bytes(n))
+    monkeypatch.setattr(
+        test_stateful, "input_random_bytes", lambda _raw, _sh, n, **_k: (bytes(n), False)
+    )
     monkeypatch.setattr(test_stateful, "digest_single", lambda _raw, _sh, _mech, _data: bytes(32))
 
     def _fake_read_attributes(_raw: Any, _sh: Any, handle: int, _attrs: Any) -> dict[Any, Any]:

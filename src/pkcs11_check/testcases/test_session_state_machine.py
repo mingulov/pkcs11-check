@@ -45,6 +45,7 @@ from pkcs11_check.raw.recipes import (
     find_objects,
     generate_random,
     get_session_info,
+    input_random_bytes,
     read_attributes,
     to_ubyte_buf,
 )
@@ -1624,7 +1625,7 @@ class TestSessionCloseEffects:
             close_session_quietly(rs.raw, s1)
 
             # s2 should still work
-            rand = generate_random(rs.raw, s2, 8)
+            rand, _ = input_random_bytes(rs.raw, s2, 8, context=rs)
             assert len(rand) == 8  # 64 bits = 8 bytes
         finally:
             _logout_safe(rs.raw, s2)

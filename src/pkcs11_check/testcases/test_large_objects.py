@@ -20,6 +20,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     encrypt_single,
     generate_random,
+    input_random_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.types_std import (
@@ -166,7 +167,7 @@ class TestLargeEncryption:
         """AES-CBC encrypt/decrypt 1MB data."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         data = b"\x99" * (1024 * 1024)  # 1MB
         try:
             ct = encrypt_single(

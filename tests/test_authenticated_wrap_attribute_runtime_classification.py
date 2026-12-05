@@ -37,7 +37,9 @@ def test_missing_original_value_is_structured_and_cleans_up(
     handles = iter([10, 11])
     monkeypatch.setattr(authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: next(handles))
     monkeypatch.setattr(authenticated_wrap, "read_attributes", lambda *_args: {})
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -89,7 +91,9 @@ def test_false_like_original_value_is_structured_hard_failure(
         "read_attributes",
         lambda _raw, _sh, handle, _attrs: {CKA_VALUE: value if handle in (11, 12) else b"unused"},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -133,7 +137,9 @@ def test_zero_authentication_tag_is_structured_and_cleanup_runs(
         "read_attributes",
         lambda *_args: {CKA_VALUE: b"k" * 16},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -209,7 +215,9 @@ def test_empty_authenticated_wrap_output_is_structured_and_cleanup_runs(
         "read_attributes",
         lambda *_args: {CKA_VALUE: b"k" * 16},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -264,7 +272,9 @@ def test_aad_leg_clean_wrap_rejection_of_advertised_mechanism_xfails(
         "read_attributes",
         lambda *_args: {CKA_VALUE: b"k" * 16},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -313,7 +323,9 @@ def test_aad_leg_function_not_supported_is_skip_not_deviation(
         "read_attributes",
         lambda *_args: {CKA_VALUE: b"k" * 16},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -384,7 +396,9 @@ def test_missing_valid_leg_readback_keeps_tamper_acceptance_independent(
         "read_attributes",
         lambda _raw, _sh, handle, _attrs: {CKA_VALUE: b"k" * 16} if handle == 11 else {},
     )
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",
@@ -516,7 +530,9 @@ def _wrap_unwrap_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     handles = iter([10, 11])
     monkeypatch.setattr(authenticated_wrap, "gen_aes_key", lambda *_args, **_kwargs: next(handles))
     monkeypatch.setattr(authenticated_wrap, "read_attributes", lambda *_args: {})
-    monkeypatch.setattr(authenticated_wrap, "generate_random", lambda *_args: b"i" * 12)
+    monkeypatch.setattr(
+        authenticated_wrap, "input_random_bytes", lambda *_args, **_k: (b"i" * 12, False)
+    )
     monkeypatch.setattr(
         authenticated_wrap,
         "mech_gcm_message",

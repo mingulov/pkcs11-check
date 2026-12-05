@@ -19,6 +19,7 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     gen_aes_key,
     generate_random,
+    input_random_bytes,
     sign_single,
     verify_single,
 )
@@ -120,7 +121,7 @@ def test_bench_aes256_cbc_encrypt(benchmark: Any, p11_raw_session: Any) -> None:
         key = gen_aes_key(rs.raw, rs.sh, 256)
     except AssertionError as e:
         _xfail_aes_keygen_reject(e, "CKM_AES_KEY_GEN advertised but AES-256 keygen rejected")
-    iv = generate_random(rs.raw, rs.sh, 16)
+    iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
 
     # Verify mechanism works before benchmarking
     try:

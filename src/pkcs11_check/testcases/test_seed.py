@@ -23,7 +23,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     sign_single,
     verify_single,
 )
@@ -218,7 +218,7 @@ class TestSEEDEncryption:
             rs.sh,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -315,7 +315,7 @@ class TestSEEDEncryption:
             rs.sh,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         # Non-block-aligned data - PKCS#7 padding handles it
         plaintext = b"SEED CBC PAD test data!!"  # 24 bytes, not a multiple of 16
         try:
@@ -366,7 +366,7 @@ class TestSEEDEncryption:
         tmpl = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
         key1 = _seed_key(rs.raw, rs.sh, tmpl)
         key2 = _seed_key(rs.raw, rs.sh, tmpl)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"SEED CBC PAD key independence test!!"  # 36 bytes
         try:
             ct1 = _encrypt_or_xfail(

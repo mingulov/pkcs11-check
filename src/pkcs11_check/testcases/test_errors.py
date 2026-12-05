@@ -27,6 +27,7 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     gen_rsa_keypair,
     generate_random,
+    input_random_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -685,7 +686,7 @@ class TestEmptyInputs:
         skip_unless_mechanism(rs, "AES_CBC_PAD")
         key = _gen_aes_key_or_xfail(rs, bits=128, purpose="empty-data encryption")
         try:
-            iv = generate_random(rs.raw, rs.sh, 16)  # 16 bytes
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)  # 16 bytes
             mech = mech_bytes(CKM_AES_CBC_PAD, iv)
             rv = rs.raw.C_EncryptInit(rs.sh, mech.byref(), key)
             if rv != CKR_OK:

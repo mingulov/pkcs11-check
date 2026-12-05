@@ -23,8 +23,8 @@ from pkcs11_check.raw.recipes import (
     encrypt_single,
     gen_aes_key,
     gen_rsa_keypair,
-    generate_random,
     import_secret_key,
+    input_random_bytes,
     read_attributes,
 )
 from pkcs11_check.raw.rv import expect_rv
@@ -502,7 +502,7 @@ class TestAutopadding:
             256,
             attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True},
         )
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = bytes(range(256))[:plaintext_len]
         try:
             ct = encrypt_single(

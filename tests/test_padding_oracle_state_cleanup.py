@@ -48,7 +48,9 @@ def test_rsa_padding_oracle_aborts_after_expected_decrypt_reject(
         "gen_rsa_keypair_or_xfail",
         lambda *_args, **_kw: (1, 2),
     )
-    monkeypatch.setattr(test_padding_oracle, "generate_random", lambda *_args: b"\x11" * 256)
+    monkeypatch.setattr(
+        test_padding_oracle, "input_random_bytes", lambda *_args, **_k: (b"\x11" * 256, False)
+    )
     monkeypatch.setattr(test_padding_oracle, "decrypt_single", _decrypt_single)
     monkeypatch.setattr(test_padding_oracle, "destroy_quietly", lambda *_args: None)
 

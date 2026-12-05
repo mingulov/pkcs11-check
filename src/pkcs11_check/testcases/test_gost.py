@@ -21,8 +21,8 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    generate_random,
     import_secret_key,
+    input_random_bytes,
     sign_single,
     verify_single,
     wrap_key,
@@ -353,7 +353,7 @@ class TestGOST28147Encryption:
             },
         )
         try:
-            iv = generate_random(rs.raw, rs.sh, 8)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
 
             def _do() -> None:
                 ct = encrypt_single(

@@ -16,7 +16,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
 )
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
@@ -267,7 +267,7 @@ class TestAESGCMProperties:
         """GCM encrypt then decrypt must return original plaintext."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256)
-        nonce = generate_random(rs.raw, rs.sh, 12)
+        nonce, _ = input_random_bytes(rs.raw, rs.sh, 12, context=rs)
         plaintext = b"GCM roundtrip test data"
         aad = b"authenticated but not encrypted"
 

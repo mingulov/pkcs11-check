@@ -18,7 +18,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -426,7 +426,7 @@ class TestAESCTS:
                 CKA_TOKEN: False,
             },
         )
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         # CTS requires at least one full block; use non-block-aligned length
         plaintext = b"CTS handles non-block-aligned!" + b"\x00" * 3  # 33 bytes
         try:
@@ -490,7 +490,7 @@ class TestAESCTS:
             256,
             attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"CTS key independence test!!" + b"\x00" * 6  # 32 bytes
         try:
             try:
@@ -551,7 +551,7 @@ class TestAESCFB:
         if not rs.has_mechanism(mech_name_str):
             pytest.skip(f"CKM_{mech_name_str} not supported")
         key = gen_aes_key(rs.raw, rs.sh, 256)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"CFB mode test data block!!" + b"\x00" * 6  # 32 bytes
         try:
             ct = encrypt_single(
@@ -599,7 +599,7 @@ class TestAESCFB:
             pytest.skip(f"CKM_{mech_name_str} not supported")
         key1 = gen_aes_key(rs.raw, rs.sh, 256)
         key2 = gen_aes_key(rs.raw, rs.sh, 256)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"CFB key independence!" + b"\x00" * 11  # 32 bytes
         try:
             ct1 = encrypt_single(
@@ -642,7 +642,7 @@ class TestAESOFB:
         if not rs.has_mechanism("AES_OFB"):
             pytest.skip("CKM_AES_OFB not supported")
         key = gen_aes_key(rs.raw, rs.sh, 256)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"OFB mode test data!!" + b"\x00" * 12  # 32 bytes
         try:
             ct = encrypt_single(
@@ -687,7 +687,7 @@ class TestAESOFB:
             pytest.skip("CKM_AES_OFB not supported")
         key1 = gen_aes_key(rs.raw, rs.sh, 256)
         key2 = gen_aes_key(rs.raw, rs.sh, 256)
-        iv = generate_random(rs.raw, rs.sh, 16)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
         plaintext = b"OFB key independence!" + b"\x00" * 11  # 32 bytes
         try:
             ct1 = encrypt_single(

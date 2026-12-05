@@ -22,7 +22,7 @@ from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
 )
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
@@ -129,7 +129,7 @@ class TestBlowfishEncryption:
             128,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         try:
             ct = _encrypt_or_xfail(
                 rs.raw,
@@ -226,7 +226,7 @@ class TestBlowfishEncryption:
             128,
             {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
         )
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         # Non-block-aligned data - PKCS#7 padding handles it
         plaintext = b"Blowfish CBC PAD test!"  # 22 bytes, not a multiple of 8
         try:
@@ -277,7 +277,7 @@ class TestBlowfishEncryption:
         tmpl = {CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False}
         key1 = _bf_key(rs.raw, rs.sh, 128, tmpl)
         key2 = _bf_key(rs.raw, rs.sh, 128, tmpl)
-        iv = generate_random(rs.raw, rs.sh, 8)
+        iv, _ = input_random_bytes(rs.raw, rs.sh, 8, context=rs)
         plaintext = b"Blowfish CBC PAD key independence!!"  # 35 bytes
         try:
             ct1 = _encrypt_or_xfail(

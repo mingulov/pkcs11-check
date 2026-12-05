@@ -23,7 +23,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
     encrypt_single,
-    generate_random,
+    input_random_bytes,
     read_attributes,
     sign_single,
     verify_single,
@@ -92,7 +92,7 @@ class TestRoundTripInvariants:
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(rs, 256, purpose="AES-CBC metamorphic roundtrip")
         try:
-            iv = generate_random(rs.raw, rs.sh, 16)
+            iv, _ = input_random_bytes(rs.raw, rs.sh, 16, context=rs)
             plaintext = b"cbc roundtrip!!!"  # 16 bytes
             ct = encrypt_single(
                 rs.raw,
