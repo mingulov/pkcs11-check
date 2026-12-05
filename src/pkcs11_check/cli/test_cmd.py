@@ -885,6 +885,40 @@ def _write_canonical_selection(canonical_path: Path, text: str) -> None:
         raise
 
 
+def _drop_none_stale_sidecar(
+    output_file: str | None,
+    *,
+    isolation: str,
+    output: str,
+    resume: bool,
+    canonical_selection_path: Path | None,
+    console: Console,
+) -> None:
+    """Drop the stale sidecar at a fresh none+JSON commit point (JX1).
+
+    The none path has no fresh reset, so a pre-run unlink would delete
+    the membership record while the prior summary survives an early
+    exit -- the drop therefore happens only once the replacement
+    summary is durable (early-failure writes, normal assembly). Scoped
+    to fresh manifest-less JSON runs: resumes keep the series manifest
+    and selection runs keep their staged one. Warns (never raises) when
+    the drop fails: the summary is already saved, so a stuck sidecar
+    warns loudly like the restore helper instead of masking the exit.
+    """
+    if isolation != "none" or output != "json" or resume:
+        return
+    if canonical_selection_path is not None:
+        return
+    stale_manifest = Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
+    try:
+        stale_manifest.unlink(missing_ok=True)
+    except OSError as exc:
+        console.print(
+            "[yellow]Warning:[/yellow] stale selection manifest could not be cleared "
+            f"({stale_manifest}: {exc}); the merge may report a selection mismatch"
+        )
+
+
 def _refused_results_path(output_file: str | Path | None) -> Path:
     """Separate summary path for a refused cross-provider run (R4-3).
 
@@ -2663,6 +2697,11 @@ def test_command(
         # unlink failure refuses here with exit 2 and every
         # predecessor intact, instead of exit-1-with-traceback after
         # deletion.
+        # JX1: isolated runs only. The none path has no fresh reset, so
+        # a pre-run unlink there would delete the membership record
+        # while the prior summary survives an early exit; none+JSON
+        # drops the stale sidecar at its commit points instead
+        # (_drop_none_stale_sidecar: early-failure writes, assembly).
         if isolation == "none":
             owns_json_output = output == "json"
         else:
@@ -2672,7 +2711,12 @@ def test_command(
         stale_restore_path: Path | None = None
         stale_restore_bytes: bytes | None = None
         stale_restore_unreadable = False
-        if not resume and owns_json_output and not selection_manifest_same_path:
+        if (
+            not resume
+            and owns_json_output
+            and not selection_manifest_same_path
+            and isolation != "none"
+        ):
             stale_manifest = (
                 Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
             )
@@ -2900,6 +2944,17 @@ def test_command(
                     # report lands separately; a None write means a
                     # non-JSON mode wrote nothing.)
                     selection_manifest_committed = True
+                    # JX1: a fresh none+JSON summary just landed -- drop
+                    # the stale sidecar now (scoped inside the helper;
+                    # isolated runs cleared it pre-reset).
+                    _drop_none_stale_sidecar(
+                        output_file,
+                        isolation=isolation,
+                        output=output,
+                        resume=resume,
+                        canonical_selection_path=canonical_selection_path,
+                        console=console,
+                    )
                 if prior_refused and written is not None:
                     console.print(
                         "[yellow]Separate failure report:[/yellow] "
@@ -3036,6 +3091,16 @@ def test_command(
                 if login_written is not None and not prior_refused:
                     # HX1: committed, same rule as the manifest-crash path.
                     selection_manifest_committed = True
+                    # JX1: a fresh none+JSON summary just landed -- drop
+                    # the stale sidecar now (scoped inside the helper).
+                    _drop_none_stale_sidecar(
+                        output_file,
+                        isolation=isolation,
+                        output=output,
+                        resume=resume,
+                        canonical_selection_path=canonical_selection_path,
+                        console=console,
+                    )
                 if prior_refused and login_written is not None:
                     console.print(
                         "[yellow]Separate failure report:[/yellow] "
@@ -3664,6 +3729,16 @@ def test_command(
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).
             selection_manifest_committed = True
+            # JX1: the replacement summary is durable -- drop the stale
+            # sidecar now (fresh manifest-less none+JSON only, inside).
+            _drop_none_stale_sidecar(
+                output_file,
+                isolation=isolation,
+                output=output,
+                resume=resume,
+                canonical_selection_path=canonical_selection_path,
+                console=console,
+            )
         elif jsonl_path is not None:
             detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))
             jsonl_path.unlink(missing_ok=True)

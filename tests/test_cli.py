@@ -8622,6 +8622,132 @@ def test_cli_fresh_none_json_run_drops_stale_selection(
     assert _load_shard_payload(shard, warnings) is not None
 
 
+def test_cli_fresh_none_json_run_interrupted_in_preflight_keeps_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight Ctrl-C on a fresh none+JSON run keeps the stale sidecar (JX1).
+
+    The none path has no fresh reset, so the prior results.json survives
+    an early exit -- and its selection.json must survive with it. The
+    stale unlink is deferred to the summary commit (early-failure write
+    or normal assembly), so an interrupt before any commit leaves the
+    prior shard byte-identical and loadable.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "none",
+        "--ignore-disabled-tests",
+        target,
+    ]
+
+    def _interrupting_preflight(*args: object, **kwargs: object) -> CapabilityManifest:
+        del args, kwargs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _interrupting_preflight)
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 2, result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
+def test_cli_fresh_none_json_run_drops_stale_selection_on_assembly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completed none+JSON run drops the stale sidecar at assembly (JX1).
+
+    Preservation pin for the deferred unlink: once the replacement
+    summary is durable, the stale manifest goes (or the merge rejects
+    the selection-free summary it sits beside).
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def fake_main(args: list[str]) -> int:
+        report_path = Path(args[args.index("--report-log") + 1])
+        report_path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"$report_type": "SessionStart"}),
+                    json.dumps(
+                        {
+                            "$report_type": "TestReport",
+                            "nodeid": "test_demo.py::test_ok",
+                            "when": "call",
+                            "outcome": "passed",
+                        }
+                    ),
+                    json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
