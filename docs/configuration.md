@@ -69,8 +69,8 @@ PKCS#11 through v3.2: no KMAC of any spelling appears in the v3.2
 vendor range (at or above `CKM_VENDOR_DEFINED` = 0x80000000). This bit
 once in practice: FreeHSM advertised `CKM_KMAC128 = 0x4080` and
 `CKM_KMAC256 = 0x4081`, which are historical unassigned values below
-the vendor range — neither standard mechanisms nor vendor-range values
-(framework issue #22).
+the vendor range, i.e. neither standard mechanisms nor vendor-range
+values (framework issue #22).
 
 Because there is no standard name to key off, `TestKMAC` in
 `test_extended_mechanisms.py` runs only via explicit vendor opt-in.
