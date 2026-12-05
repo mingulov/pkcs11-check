@@ -267,6 +267,141 @@ class TestJunitFileCli:
         assert "state" in result.output
         assert state_file.read_text(encoding="utf-8") == "sentinel"
 
+    @pytest.mark.parametrize(
+        "journal",
+        [
+            "state.json.collection.jsonl",
+            "state.json.recovery.jsonl",
+            "state.json.preflight-counters.jsonl",
+        ],
+    )
+    def test_junit_file_colliding_with_state_derived_journal_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str
+    ) -> None:
+        """Aliasing a state-derived journal would destroy resume evidence (DX1)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        victim = tmp_path / journal
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--junit-file",
+                str(victim),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_dx1_{journal.split('.')[2]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "must not overwrite" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert journal in result.output.replace("\n", "")
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_junit_refused_path_colliding_with_output_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--output-file X.refused + --junit-file X: the refused JUnit would
+        clobber the prior run's summary at the requested output path (DX1)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        prior = tmp_path / "results.refused.json"
+        prior.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(prior),
+                "--junit-file",
+                str(tmp_path / "results.json"),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_dx1_refused.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert prior.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_refused_path_colliding_with_junit_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mirror image: --output-file X + --junit-file X.refused would let the
+        refused summary clobber the prior run's JUnit (DX1)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        prior = tmp_path / "results.refused.json"
+        prior.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--junit-file",
+                str(prior),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_dx1_reverse.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert prior.read_text(encoding="utf-8") == "sentinel"
+
+    def test_state_derived_siblings_follow_owning_helpers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The admission list derives from the owning path helpers (DX1).
+
+        If a writer's helper moves its file, admission follows it: the
+        list must not hardcode suffixes.
+        """
+        from pkcs11_check.core import _run_state
+
+        state_file = tmp_path / "state.json"
+        relocated = tmp_path / "moved-collection.jsonl"
+        monkeypatch.setattr(
+            _run_state, "collection_failure_sidecar_path", lambda _path: relocated
+        )
+        paths = dict(_run_state.state_derived_sibling_paths(state_file))
+        assert paths[relocated] == "collection journal"
+
     def test_no_junit_without_flag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A plain --output json run writes no XML (no behavior change)."""
         module = tmp_path / "dummy.so"

@@ -165,7 +165,12 @@ from pkcs11_check.core._run_units import (
 )
 from pkcs11_check.core._secrets import SECRET_ARGV_FLAGS, redact_secret_args
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
-from pkcs11_check.core.preflight import PREFLIGHT_EVIDENCE_ENV, load_manifest
+from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
+from pkcs11_check.core.preflight import (
+    PREFLIGHT_EVIDENCE_ENV,
+    load_manifest,
+    preflight_evidence_path_for_state,
+)
 
 # The fingerprint detects when the run's effective configuration changed, so
 # stale resume/policy state is not reused. By default it covers the framework's
@@ -233,6 +238,22 @@ _STATE_IGNORED_ENV_KEYS = frozenset(
 
 def _recovery_attempts_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.recovery.jsonl")
+
+
+def state_derived_sibling_paths(state_file: Path) -> tuple[tuple[Path, str], ...]:
+    """Fixed per-run files derived from a state path, with display labels.
+
+    Each entry comes from the helper that owns that file (never a
+    hardcoded suffix here), so the list cannot drift from the writers.
+    Used by admission checks that must not let another output alias
+    resume evidence (DX1). Nonce/unit-keyed derivatives (fresh counters
+    dirs, per-unit supplements) are not enumerable and stay out.
+    """
+    return (
+        (_recovery_attempts_path(state_file), "recovery journal"),
+        (collection_failure_sidecar_path(state_file), "collection journal"),
+        (preflight_evidence_path_for_state(state_file), "preflight counter journal"),
+    )
 
 
 def _load_recovery_attempt_sidecar(path: Path) -> list[dict[str, Any]]:
