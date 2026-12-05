@@ -9346,6 +9346,91 @@ def test_cli_none_output_at_report_stream_path_keeps_summary(
     assert list(shard.glob("pkcs11-check-jsonl-*")) == []
 
 
+def test_cli_none_failed_stream_replace_restores_prior_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied none stream replace rolls back to the prior shard (LX2).
+
+    The summary lands before the raw stream replaces the prior report
+    (KX3), so a PermissionError in the replace would leave a mixed-run
+    shard -- new summary + old stream + dropped sidecar -- that merges
+    silent-complete (new counts over old coverage/records). The replace
+    must roll the output-dir artifacts back to their exact pre-run
+    bytes (the sidecar is never dropped: the hook fires only after
+    the stream commits) and re-raise loudly.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (shard / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "coverage.json").read_bytes() == prior_coverage
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["selection"]["batch_id"] == batch_a
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

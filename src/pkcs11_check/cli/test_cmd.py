@@ -1915,7 +1915,10 @@ def _assemble_json_artifacts_from_jsonl(
     ``report.jsonl`` artifact once the replacement summary is durable (KX3), not before.
     ``on_summary_saved`` fires once the replacement summary is durable, before the
     quality.json/JUnit secondaries (KX1): a failing secondary must not skip the
-    stale-sidecar drop.
+    stale-sidecar drop. A failed stream replace rolls the summary, coverage,
+    and provisioning files back to their pre-run bytes and re-raises (LX2):
+    the hook fires only after the stream commits, so the sidecar is never
+    dropped on that path.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1943,21 +1946,33 @@ def _assemble_json_artifacts_from_jsonl(
     # The single-run raw report.jsonl IS the declared authoritative source for this run's
     # classification observability.
     quality_report_evidence = extract_quality_report_evidence_from_jsonl([jsonl_p])
+    coverage_path = unified_path.parent / "coverage.json"
+    provisioning_path = unified_path.parent / "provisioning.json"
+    # LX2: snapshot every output-dir artifact below BEFORE the first
+    # write, so a failed stream replace can roll the shard back to
+    # its exact pre-run bytes. Only FileNotFoundError means absent;
+    # any other read fault propagates -- clobbering bytes we cannot
+    # restore is refused (HX1-manifest precedent), with nothing
+    # clobbered yet.
+    _prior_bytes: dict[Path, bytes | None] = {}
+    for _snap_path in (unified_path, coverage_path, provisioning_path):
+        try:
+            _prior_bytes[_snap_path] = _snap_path.read_bytes()
+        except FileNotFoundError:
+            _prior_bytes[_snap_path] = None
     if coverage_data:
-        (unified_path.parent / "coverage.json").write_text(
-            json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
-        )
+        coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
     else:
-        (unified_path.parent / "coverage.json").unlink(missing_ok=True)
+        coverage_path.unlink(missing_ok=True)
     provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
     if provisioning_data is not None:
-        (unified_path.parent / "provisioning.json").write_text(
+        provisioning_path.write_text(
             json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
         )
         if provisioning_data["totals"].get("ran_via_external", 0) > 0:
             _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
     else:
-        (unified_path.parent / "provisioning.json").unlink(missing_ok=True)
+        provisioning_path.unlink(missing_ok=True)
     results_payload = postprocess_jsonl_to_unified(
         jsonl_p,
         unified_path,
@@ -1974,17 +1989,44 @@ def _assemble_json_artifacts_from_jsonl(
         unified_path.write_text(
             json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-    if on_summary_saved is not None:
-        # KX1: the replacement summary is durable (postprocess wrote it
-        # above; the incomplete re-write just refreshed it) -- drop the
-        # stale sidecar now, before the secondaries below can fail.
-        on_summary_saved()
+
+    def _restore_prior(path: Path, prior: bytes | None, label: str) -> None:
+        # Best-effort HX1-shaped restore: None means absent (delete
+        # what we wrote), else temp-file + rename (a direct rewrite
+        # dying mid-write would tear the restored file). Never
+        # raises: a failed restore warns loudly and never masks the
+        # replace error it runs under.
+        try:
+            if prior is None:
+                path.unlink(missing_ok=True)
+            else:
+                tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
+                try:
+                    tmp_path.write_bytes(prior)
+                    os.replace(tmp_path, path)
+                except OSError:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+        except OSError as restore_exc:
+            console.print(
+                "[yellow]Warning:[/yellow] prior "
+                f"{label} could not be restored "
+                f"({path}: {restore_exc}); the shard keeps this run's "
+                "file beside the prior stream"
+            )
+
     # KX3: the summary is durable, so the new stream may replace the
     # prior report now -- before the secondaries (a failed secondary
     # must still leave the matching stream beside the new summary).
-    # Ordered after the hook: a failed replace then leaves a new
-    # summary beside the OLD stream with no stale sidecar, which the
-    # loader reads from the valid summary instead of aborting.
+    # LX2: the hook fires only AFTER the stream commits (still before
+    # the secondaries, KX1): a failed replace then rolls the
+    # output-dir artifacts back to the snapshots above -- exact
+    # pre-run state, sidecar never dropped -- instead of leaving a
+    # mixed-run shard (new summary + old stream) that would merge
+    # silent-complete. The error re-raises loudly (exit 1).
     try:
         _stream_collides = _early_jsonl_collides(output_file)
     except (OSError, RuntimeError):
@@ -2005,7 +2047,24 @@ def _assemble_json_artifacts_from_jsonl(
         )
         jsonl_p.unlink(missing_ok=True)
     else:
-        jsonl_p.replace(report_path)
+        try:
+            jsonl_p.replace(report_path)
+        except OSError:
+            _restore_prior(unified_path, _prior_bytes[unified_path], "summary")
+            _restore_prior(coverage_path, _prior_bytes[coverage_path], "coverage")
+            _restore_prior(provisioning_path, _prior_bytes[provisioning_path], "provisioning")
+            try:
+                jsonl_p.unlink(missing_ok=True)
+            except OSError:
+                # The caller cleanup retries this unlink; never mask
+                # the replace error.
+                pass
+            raise
+    if on_summary_saved is not None:
+        # KX1: the replacement summary AND its stream are durable --
+        # drop the stale sidecar now, before the secondaries below
+        # can fail.
+        on_summary_saved()
     write_quality_json_report(
         unified_path.parent / "quality.json",
         results_payload,
