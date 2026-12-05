@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import ssl
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -91,6 +93,31 @@ class TestSkipAtPin:
         assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
         assert calls.get("count", 0) == 0
         assert (dest / "sentinel.txt").read_text(encoding="utf-8") == "keep"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
+    def test_fetch_one_current_skips_lock_on_read_only_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A current source on a read-only data dir skips WITHOUT the lock (N1).
+
+        Opening versions.json.lock for append fails on a 0555 dir
+        (baked-in image layers, read-only cache mounts); a current
+        source needs no write, so it must return before locking.
+        """
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            pytest.skip("root bypasses permission bits")
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(b"x", calls))
+        (tmp_path / "demo").mkdir()
+        entry = _entry()
+        _record_fetched_version("demo", entry, tmp_path)
+        tmp_path.chmod(0o555)
+        try:
+            assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        finally:
+            tmp_path.chmod(0o755)
+        assert calls.get("count", 0) == 0
+        assert not (tmp_path / "versions.json.lock").exists()
 
     def test_fetch_one_refetches_when_stale(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

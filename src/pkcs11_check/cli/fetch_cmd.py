@@ -310,6 +310,14 @@ def _fetch_lock_path(data_dir: Path) -> Path:
     return data_dir / f"{VERSIONS_FILE}.lock"
 
 
+def _print_already_current(name: str, entry: dict[str, object]) -> None:
+    """Report a current source skipped without a fetch."""
+    commit = str(entry["commit"])
+    console.print(
+        f"{name}: already at pinned commit @{commit[:8]} — skipping (use --force to re-fetch)"
+    )
+
+
 def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False) -> bool:
     """Fetch a single source. Returns True on success.
 
@@ -318,7 +326,17 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bo
     so two concurrent fetches cannot interleave their versions.json
     read-modify-writes and resurrect a receipt for a torn install
     (EX2). A contended fetch waits (saying so) instead of failing.
+    A current source (without --force) returns BEFORE the lock: it
+    needs no write, and opening the lock file fails on a read-only
+    data dir (baked-in layers, read-only mounts) that used to skip
+    cleanly (N1). The check-then-act gap this opens is closed by the
+    re-check under the lock in :func:`_fetch_one_locked`.
     """
+    if not force:
+        state = _source_state(name, entry, _read_fetched_versions(data_dir), data_dir)
+        if state == "current":
+            _print_already_current(name, entry)
+            return True
     with wait_lock_file(
         _fetch_lock_path(data_dir),
         marker=_FETCH_LOCK_MARKER,
@@ -331,15 +349,12 @@ def _fetch_one_locked(
     name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False
 ) -> bool:
     """Fetch a single source with the data-dir lock already held."""
-    commit = str(entry["commit"])
     if not force:
         state = _source_state(name, entry, _read_fetched_versions(data_dir), data_dir)
         if state == "current":
-            console.print(
-                f"{name}: already at pinned commit @{commit[:8]} "
-                "— skipping (use --force to re-fetch)"
-            )
+            _print_already_current(name, entry)
             return True
+    commit = str(entry["commit"])
     repo = str(entry["repo"])
     sha256 = str(entry.get("archive_sha256", ""))
     include_raw = entry.get("include")
