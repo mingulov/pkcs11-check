@@ -466,20 +466,41 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
+def _protected_run_artifacts(results_path: Path, state_file: Path) -> list[tuple[Path, str]]:
+    """Evidence paths a JUnit-family writer must never alias (CX1/DX1/EX1).
+
+    The summary's sidecar siblings, the isolation state file, every
+    state-derived journal (from the owning helpers, never hardcoded
+    suffixes), and the canonical batch-selection manifest the run
+    writes beside the summary (which the merge reads back as JSON).
+    The primary outputs are NOT in this list; callers add the summary
+    and JUnit paths explicitly with their own labels.
+    """
+    others = [(results_path.parent / name, name) for name in _OUTPUT_SIDECAR_NAMES]
+    others.append((state_file, "isolation state file"))
+    others.extend(state_derived_sibling_paths(state_file))
+    # No owning helper exists: test_cmd writes this beside the summary
+    # and merge reads it beside results.json, both inline, so the name
+    # is pinned here with the writers cited (EX1).
+    others.append((results_path.parent / "selection.json", "batch-selection manifest"))
+    return others
+
+
 def _refuse_junit_artifact_collision(
     junit_file: str, output_file: str | None, state_file: Path
 ) -> None:
     """Refuse a --junit-file aliasing any artifact the run itself writes (CX1).
 
     The sidecar renders after the evidence, so aliasing the summary, a
-    sibling evidence file, the isolation state, or a state-derived
-    journal would silently clobber it. A refused cross-provider run
-    relocates BOTH writers to their ``*.refused`` derivatives while the
-    requested paths still hold the prior run's artifacts, so the
-    derivatives are checked too: a refused JUnit landing on the
-    requested summary (or a refused summary landing on the requested
-    JUnit) would clobber the other provider's evidence (DX1). Raises
-    typer.Exit(2) naming the artifact.
+    sibling evidence file, the isolation state, a state-derived
+    journal, or the batch-selection manifest would silently clobber
+    it. A refused cross-provider run relocates BOTH writers to their
+    ``*.refused`` derivatives while the requested paths still hold the
+    prior run's artifacts, so the derivatives are checked against the
+    FULL protected set too: a refused JUnit landing on the state file
+    would destroy resume state just as surely as one landing on the
+    requested summary (DX1, EX1). Raises typer.Exit(2) naming the
+    artifact.
     """
     junit_path = Path(junit_file)
     results_path = Path(output_file or "pkcs11-check-results.json")
@@ -489,32 +510,39 @@ def _refuse_junit_artifact_collision(
             "(both name the same file)"
         )
         raise typer.Exit(code=2)
-    others = [(results_path.parent / name, name) for name in _OUTPUT_SIDECAR_NAMES]
-    others.append((state_file, "isolation state file"))
-    others.extend(state_derived_sibling_paths(state_file))
-    for candidate, label in others:
+    protected = _protected_run_artifacts(results_path, state_file)
+    for candidate, label in protected:
         if _same_file(junit_path, candidate):
             console.print(
                 f"[red]Error:[/red] --junit-file must not overwrite the run's {label} "
                 f"({candidate}: both name the same file)"
             )
             raise typer.Exit(code=2)
+    refuse_targets = [
+        (results_path, "JSON output path"),
+        (junit_path, "JUnit path"),
+        *protected,
+    ]
     refused_junit = _refused_results_path(junit_file)
-    if _same_file(refused_junit, results_path):
-        console.print(
-            "[red]Error:[/red] --junit-file's refused-run path "
-            f"({refused_junit}) must differ from the JSON output path "
-            "(a refused run would overwrite the prior summary)"
-        )
-        raise typer.Exit(code=2)
+    for candidate, label in refuse_targets:
+        if _same_file(refused_junit, candidate):
+            console.print(
+                "[red]Error:[/red] --junit-file's refused-run path "
+                f"({refused_junit}) must not overwrite the run's {label} "
+                f"({candidate}: both name the same file; a refused run "
+                "would overwrite it)"
+            )
+            raise typer.Exit(code=2)
     refused_results = _refused_results_path(output_file)
-    if _same_file(refused_results, junit_path):
-        console.print(
-            "[red]Error:[/red] --output-file's refused-run path "
-            f"({refused_results}) must differ from the JUnit path "
-            "(a refused run would overwrite the prior JUnit report)"
-        )
-        raise typer.Exit(code=2)
+    for candidate, label in refuse_targets:
+        if _same_file(refused_results, candidate):
+            console.print(
+                "[red]Error:[/red] --output-file's refused-run path "
+                f"({refused_results}) must not overwrite the run's {label} "
+                f"({candidate}: both name the same file; a refused run "
+                "would overwrite it)"
+            )
+            raise typer.Exit(code=2)
 
 
 def _early_jsonl_collides(output_file: str | None) -> bool:

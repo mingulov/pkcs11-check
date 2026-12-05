@@ -400,6 +400,125 @@ class TestJunitFileCli:
         paths = dict(_run_state.state_derived_sibling_paths(state_file))
         assert paths[relocated] == "collection journal"
 
+    def test_junit_file_colliding_with_selection_manifest_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Aliasing selection.json would destroy the batch-selection manifest (EX1).
+
+        The manifest sits beside the summary and the merge reads it as
+        JSON; rendering XML over it breaks the merge with "invalid JSON
+        in selection manifest".
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        manifest = tmp_path / "selection.json"
+        manifest.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--junit-file",
+                str(manifest),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ex1_manifest.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "must not overwrite" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert "selection.json" in result.output.replace("\n", "")
+        assert manifest.read_text(encoding="utf-8") == "sentinel"
+
+    def test_junit_refused_path_colliding_with_state_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--junit-file run.json + --state-file run.refused.json: the refused
+        JUnit would clobber live resume state, and the next state load
+        would fail (EX1). The refused path is checked against the FULL
+        protected set, not just the summary."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "run.refused.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--junit-file",
+                str(tmp_path / "run.json"),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ex1_rjstate.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_refused_path_colliding_with_state_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Mirror image: --output-file s.json + --state-file s.refused.json
+        would let the refused summary clobber live resume state (EX1)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "s.refused.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "s.json"),
+                "--junit-file",
+                str(tmp_path / "report.xml"),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ex1_rostate.py")),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
     def test_no_junit_without_flag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A plain --output json run writes no XML (no behavior change)."""
         module = tmp_path / "dummy.so"
