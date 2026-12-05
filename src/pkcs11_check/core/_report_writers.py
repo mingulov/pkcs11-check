@@ -1171,13 +1171,27 @@ def _junit_first_line(detail: str, fallback: str) -> str:
 
 # Outside the XML 1.0 Char production: tab/LF/CR plus #x20-#xD7FF,
 # #xE000-#xFFFD, #x10000-#x10FFFF survive; everything else (notably
-# NUL and ANSI escapes from captured diagnostics) is dropped.
+# NUL and ANSI escapes from captured diagnostics) is backslash-escaped.
 _JUNIT_XML_BAD_CHARS = re.compile("[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 
+def _junit_escape_bad_char(match: re.Match[str]) -> str:
+    """Render one run of non-XML characters as backslash escapes."""
+    out = []
+    for char in match.group(0):
+        code = ord(char)
+        out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}")
+    return "".join(out)
+
+
 def _junit_sanitize_xml_text(text: str) -> str:
-    """Drop characters that would make the sidecar not well-formed (CX6a)."""
-    return _JUNIT_XML_BAD_CHARS.sub("", text)
+    """Escape characters that would make the sidecar not well-formed (CX6a).
+
+    Escapes (``\\x1b``) rather than stripping: stripping collapses
+    distinct test ids (``[AB]`` vs ``[A\\x1bB]``) into one identity and a
+    first-wins consumer could discard the failure (DX6).
+    """
+    return _JUNIT_XML_BAD_CHARS.sub(_junit_escape_bad_char, text)
 
 
 def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
@@ -1234,7 +1248,7 @@ def write_junit_from_results_payload(
     the JSON totals; the index suffix keeps each synthetic identity
     unique so CI cannot dedup them (CX6b). Records are never dropped: a
     surplus renders in full and the counts follow the rendered cases.
-    Every rendered string is stripped of non-XML characters (CX6a).
+    Every rendered string has non-XML characters backslash-escaped (CX6a/DX6).
     """
     raw_units = payload.get("units")
     units = raw_units if isinstance(raw_units, list) else []

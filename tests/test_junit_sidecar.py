@@ -604,7 +604,7 @@ class TestJunitFromPayloadRenderer:
         assert int(suite.get("errors", "-1")) == 3
         assert int(suite.get("skipped", "-1")) == 0
 
-    def test_control_chars_are_stripped(self, tmp_path: Path) -> None:
+    def test_control_chars_are_escaped(self, tmp_path: Path) -> None:
         """\\x00/\\x1b in diagnostics or names must not break XML well-formedness."""
         out = tmp_path / "report.xml"
         nodeid = "tests/test_ansi.py::test_\x1b[31mred\x1b[0m"
@@ -647,6 +647,51 @@ class TestJunitFromPayloadRenderer:
         assert "\x00" not in (failure.text or "")
         assert "\x1b" not in (failure.text or "")
         assert "red" in (failure.text or "")
+
+    def test_sanitization_keeps_distinct_identities_distinct(self, tmp_path: Path) -> None:
+        """Invalid chars are escaped, not stripped: test[AB] and test[A\\x1bB]
+        must render as distinct cases so the failure cannot dedup away (DX6)."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 1,
+                "failed": 1,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 2,
+            },
+            "units": [
+                {
+                    "target": "tests/test_probe.py",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"passed": 1, "failed": 1},
+                    "tests": [
+                        {"nodeid": "tests/test_probe.py::test_variant[AB]", "outcome": "passed"},
+                        {
+                            "nodeid": "tests/test_probe.py::test_variant[A\x1bB]",
+                            "outcome": "failed",
+                            "longrepr": "E boom",
+                        },
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        cases = suite.findall("testcase")
+        assert len(cases) == 2
+        names = [str(case.get("name")) for case in cases]
+        assert len(set(names)) == 2
+        failures = [case for case in cases if case.find("failure") is not None]
+        assert len(failures) == 1
+        assert failures[0].get("name") != "test_variant[AB]"
 
     def test_synthetic_cases_have_unique_identities(self, tmp_path: Path) -> None:
         """Count-only deficits render distinct cases CI cannot dedup."""
