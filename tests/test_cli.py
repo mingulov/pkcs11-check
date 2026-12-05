@@ -8102,6 +8102,282 @@ def test_cli_selection_manifest_snapshot_failure_refuses_cleanly(
     assert real_read_bytes(shard / "selection.json") == prior_selection
 
 
+def _crashed_preflight(module_arg: object, **kwargs: object) -> CapabilityManifest:
+    """Preflight stub that dies like a segfaulting provider (HX1/HX3 pins)."""
+    output_path = kwargs.get("output_path")
+    assert isinstance(output_path, Path)
+    output_path.write_text("{}", encoding="utf-8")
+    return CapabilityManifest(
+        status="crashed",
+        module_path=str(module_arg),
+        requested_interface="auto",
+        interface_version=None,
+        slot_index=0,
+        slot_count=None,
+        mechanisms=[],
+        process_observation=build_process_observation(str(module_arg), "preflight", 0, -11),
+        error="preflight crashed",
+    )
+
+
+def _fresh_shard_argv(
+    module: Path, shard: Path, state_file: Path, manifest: Path | None
+) -> list[str]:
+    """Fresh-run argv over a planted shard dir, with or without a manifest (HX3/HX4)."""
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "file",
+        "--ignore-disabled-tests",
+    ]
+    if manifest is not None:
+        argv.extend(["--selection-manifest", str(manifest)])
+    argv.append(target)
+    return argv
+
+
+def test_cli_selection_manifest_restored_on_preflight_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight Ctrl-C restores the prior manifest beside preserved results (HX1).
+
+    Same-provider different-batch resume: the CLI writes the new manifest,
+    then the operator interrupts preflight (exit 2, results preserved).
+    The prior manifest must be restored byte-identical or the merge
+    fails with a selection mismatch.
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    prior_results = (shard / "results.json").read_bytes()
+    prior_selection = (shard / "selection.json").read_bytes()
+
+    def _interrupting_preflight(*args: object, **kwargs: object) -> CapabilityManifest:
+        del args, kwargs
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _interrupting_preflight)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
+def test_cli_selection_manifest_restored_on_runner_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runner error restores the prior manifest beside preserved results (HX1).
+
+    Same setup as the preflight-interrupt pin, but the runner itself
+    raises (exit 2, results preserved): the restore must cover this
+    exit too, not just the fingerprint-refusal arm.
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    prior_results = (shard / "results.json").read_bytes()
+    prior_selection = (shard / "selection.json").read_bytes()
+
+    def _raising_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _raising_runner)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "boom" in result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
+def test_cli_selection_manifest_kept_when_runner_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A committed runner result keeps the new manifest (HX1 commit guard).
+
+    The restore-on-every-exit must not fire once the runner replaced
+    results.json: the new manifest belongs to the new summary.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    expected = (load_case_selection(manifest_b).canonical_json() + "\n").encode("utf-8")
+
+    def _committing_runner(*args: object, **kwargs: object) -> int:
+        from pkcs11_check.core.test_selection import load_case_selection as _load
+
+        del args, kwargs
+        (shard / "results.json").write_text(
+            json.dumps({"summary": {"total": 1}, "selection": _load(manifest_b).to_dict()}) + "\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _committing_runner)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 0, result.output
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_selection_manifest_kept_on_committed_early_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preflight crash commits: results carry the new selection, manifest stays (HX1).
+
+    Fresh run with a manifest: the early-failure writer replaces
+    results.json with the incoming selection, so the new manifest is
+    correct and must not be restored away.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_fresh_run_without_manifest_drops_stale_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A manifest-less fresh run must not inherit the prior batch's manifest (HX3).
+
+    A batch shard directory is reused for a fresh invocation without
+    --selection-manifest; the preflight crash writes a selection-free
+    summary. The stale selection.json must be gone, or the loader
+    rejects the summary it sits beside.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 1, result.output
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert "selection" not in payload
+    assert not (shard / "selection.json").exists()
+    warnings: list[str] = []
+    assert _load_shard_payload(shard, warnings) is not None
+
+
+def test_cli_fresh_run_unreadable_manifest_refuses_before_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable prior manifest refuses a fresh run with predecessors intact (HX4).
+
+    The snapshot read runs BEFORE the fresh-run reset: a write-only
+    manifest exits 2 leaving state.json, results.json, and the manifest
+    itself byte-identical -- never deleting first and refusing after.
+    """
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module)),
+        ),
+    )
+    real_read_bytes = Path.read_bytes
+    prior_results = real_read_bytes(shard / "results.json")
+    prior_state = real_read_bytes(state_file)
+    prior_selection = real_read_bytes(shard / "selection.json")
+
+    def _failing_read_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        if self.name == "selection.json":
+            raise PermissionError("denied")
+        return real_read_bytes(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_bytes", _failing_read_bytes)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "unreadable" in result.output
+    assert real_read_bytes(shard / "results.json") == prior_results
+    assert real_read_bytes(state_file) == prior_state
+    assert real_read_bytes(shard / "selection.json") == prior_selection
+
+
+def test_cli_fresh_run_runner_without_report_restores_absence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh run whose runner wrote nothing leaves no manifest behind (HX1/HX4).
+
+    The fresh reset discarded the prior shard, so the restore baseline
+    is absence: when the runner returns without replacing results.json
+    (e.g. its own reset refused), the incoming manifest is removed
+    rather than left beside a missing summary.
+    """
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _silent_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        return 2
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _silent_runner)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert not (shard / "selection.json").exists()
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 

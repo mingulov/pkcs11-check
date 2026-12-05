@@ -825,6 +825,44 @@ def _repeatable_earlier_scopes(earlier: bytes) -> bytes:
     return b"".join(line + b"\n" for line in out)
 
 
+def _restore_prior_canonical_selection(
+    canonical_path: Path, prior_bytes: bytes | None, console: Console
+) -> None:
+    """Best-effort restore of the prior batch-selection manifest (HX1).
+
+    ``prior_bytes`` None means the manifest was absent before this run
+    wrote it (delete what we wrote); otherwise rewrite the prior bytes
+    via temp-file + rename (a direct rewrite dying mid-write would
+    truncate the prior shard's manifest). Never raises: a failed
+    restore warns loudly (the merge may report a selection mismatch)
+    and never masks the exit it runs under.
+    """
+    try:
+        if prior_bytes is None:
+            canonical_path.unlink(missing_ok=True)
+        else:
+            tmp_path = canonical_path.with_name(
+                f"{canonical_path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
+            )
+            try:
+                tmp_path.write_bytes(prior_bytes)
+                os.replace(tmp_path, canonical_path)
+            except OSError:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+    except OSError as restore_exc:
+        console.print(
+            "[yellow]Warning:[/yellow] prior selection manifest "
+            "could not be restored "
+            f"({canonical_path}: {restore_exc}); "
+            "the shard keeps this run's manifest and the "
+            "merge may report a selection mismatch"
+        )
+
+
 def _refused_results_path(output_file: str | Path | None) -> Path:
     """Separate summary path for a refused cross-provider run (R4-3).
 
@@ -2254,6 +2292,19 @@ def test_command(
     # F-038: holds the run-artifact guards from before the first reset to
     # run end; entered once at startup, released in cleanup_owned_resources.
     artifact_guard_stack = ExitStack()
+    # HX1/HX4: canonical-manifest lifecycle. The path is set once the
+    # prior manifest is snapshotted (HX4: before the fresh reset can
+    # delete it); mutated once this run's manifest write is attempted;
+    # committed once the canonical results.json is replaced -- only
+    # then does the new manifest belong. The outer finally restores
+    # the prior bytes (or absence, once a fresh reset discarded the
+    # prior shard) on every mutated-but-uncommitted exit, so no exit
+    # between the write and the commit leaves a replaced manifest
+    # beside preserved results.
+    canonical_selection_path: Path | None = None
+    prior_canonical_selection: bytes | None = None
+    selection_manifest_mutated = False
+    selection_manifest_committed = False
 
     def restore_caller_environment() -> None:
         if had_original_pin:
@@ -2521,6 +2572,43 @@ def test_command(
             )
             os.close(evidence_fd)
             preflight_evidence_path = Path(evidence_raw_path)
+        # HX4: snapshot the prior manifest BEFORE the fresh reset
+        # below can delete it. An unreadable manifest refuses here,
+        # with state and results still in place -- never delete first
+        # and refuse after. (GX2: the write itself still lands only
+        # once the run is COMMITTED to replacing results.json: after
+        # the artifact guard, the resume barrier, and the fresh-run
+        # reset all admitted it -- and never on a foreign-state
+        # resume, whose every downstream path refuses or reports
+        # separately. A None path means this run stages nothing; None
+        # bytes under a set path means the manifest was absent.)
+        if case_selection is not None:
+            prior_selection_state = load_run_state(state_file) if resume else None
+            if not _is_foreign_state(prior_selection_state, module):
+                results_path = Path(output_file or "pkcs11-check-results.json")
+                canonical_selection_path = results_path.parent / "selection.json"
+                try:
+                    prior_canonical_selection = canonical_selection_path.read_bytes()
+                except FileNotFoundError:
+                    # No prior manifest: the restore deletes what we wrote.
+                    prior_canonical_selection = None
+                except OSError as exc:
+                    # An unreadable prior manifest is not an absent
+                    # one -- proceeding would clobber bytes we cannot
+                    # restore. Fail stop (nothing is clobbered yet)
+                    # with a clean exit-2 error.
+                    console.print(
+                        "[red]Error:[/red] prior selection manifest unreadable "
+                        f"({canonical_selection_path}: {exc}); refusing to run "
+                        "rather than risk clobbering it"
+                    )
+                    raise typer.Exit(code=2) from exc
+            else:
+                # A refused resume exports nothing: drop a stale
+                # caller value so preflight/collection children cannot
+                # inherit it (restored for the caller in cleanup).
+                os.environ.pop("PKCS11_CHECK_SELECTION_MANIFEST", None)
+
         if isolation in {"auto", "file", "test"} and not resume:
             # Remove stale output/state before any metadata collection can
             # fail (now also the counters dir + supplements, so a fresh
@@ -2536,49 +2624,35 @@ def test_command(
                     "above for the cause); state and reports left in place"
                 )
                 raise typer.Exit(code=2)
+            # HX4: the reset discarded the prior shard, so the restore
+            # baseline is absence from here on (a resume, which never
+            # resets, keeps restoring the prior bytes).
+            prior_canonical_selection = None
+            # HX3: a manifest-less fresh run must not inherit the prior
+            # batch's manifest. Deliberately NOT part of the shared
+            # reset tuple: the runner repeats the fresh reset (and the
+            # collection-failure path runs it too) AFTER the incoming
+            # manifest lands below, and tuple membership would strip
+            # fresh shards of their own salvage sidecar mid-run.
+            stale_manifest = (
+                Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
+            )
+            stale_manifest.unlink(missing_ok=True)
             preflight_evidence_path.unlink(missing_ok=True)
 
-        # GX2-R: the fingerprint-refusal handler below restores the
-        # prior manifest from this snapshot. A None path means this run
-        # wrote nothing (no selection, or the foreign-state guard
-        # skipped the write); None bytes under a set path means the
-        # manifest was absent before this run wrote it.
-        canonical_selection_path: Path | None = None
-        prior_canonical_selection: bytes | None = None
-        if case_selection is not None:
-            # GX2: the canonical manifest lands only once the run is
-            # COMMITTED to replacing results.json: after the artifact
-            # guard (FX2), the resume barrier, and the fresh-run reset
-            # all admitted it -- and never on a foreign-state resume,
-            # whose every downstream path refuses or reports separately
-            # (a refused summary is not a shard). Writing earlier lets
-            # a refused run clobber the prior shard's manifest (its
-            # merge then fails with a selection mismatch).
-            prior_selection_state = load_run_state(state_file) if resume else None
-            if not _is_foreign_state(prior_selection_state, module):
-                results_path = Path(output_file or "pkcs11-check-results.json")
-                results_path.parent.mkdir(parents=True, exist_ok=True)
-                canonical_selection_path = results_path.parent / "selection.json"
-                try:
-                    prior_canonical_selection = canonical_selection_path.read_bytes()
-                except FileNotFoundError:
-                    # No prior manifest: the handler deletes what we wrote.
-                    prior_canonical_selection = None
-                except OSError as exc:
-                    # GX2-R: an unreadable prior manifest is not an
-                    # absent one -- proceeding would clobber bytes we
-                    # cannot restore. Fail stop (nothing is clobbered
-                    # yet) with a clean exit-2 error.
-                    console.print(
-                        "[red]Error:[/red] prior selection manifest unreadable "
-                        f"({canonical_selection_path}: {exc}); refusing to run "
-                        "rather than risk clobbering it"
-                    )
-                    raise typer.Exit(code=2) from exc
-                canonical_selection_path.write_text(
-                    case_selection.canonical_json() + "\n", encoding="utf-8"
-                )
-                os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
+        if canonical_selection_path is not None:
+            # The path stages only under a parsed selection (above).
+            assert case_selection is not None
+            # HX1: mutated is set before the write: even a write that
+            # dies midway (after the reset above deleted the prior
+            # manifest) restores the baseline rather than leaving a
+            # torn file beside the (missing) summary.
+            canonical_selection_path.parent.mkdir(parents=True, exist_ok=True)
+            selection_manifest_mutated = True
+            canonical_selection_path.write_text(
+                case_selection.canonical_json() + "\n", encoding="utf-8"
+            )
+            os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
 
         assert manifest_path is not None
         assert preflight_evidence_path is not None
@@ -2701,6 +2775,12 @@ def test_command(
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
                 )
+                if written is not None and not prior_refused:
+                    # HX1: the canonical summary now carries the incoming
+                    # selection -- the new manifest belongs. (A refused
+                    # report lands separately; a None write means a
+                    # non-JSON mode wrote nothing.)
+                    selection_manifest_committed = True
                 if prior_refused and written is not None:
                     console.print(
                         "[yellow]Separate failure report:[/yellow] "
@@ -2834,6 +2914,9 @@ def test_command(
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
                 )
+                if login_written is not None and not prior_refused:
+                    # HX1: committed, same rule as the manifest-crash path.
+                    selection_manifest_committed = True
                 if prior_refused and login_written is not None:
                     console.print(
                         "[yellow]Separate failure report:[/yellow] "
@@ -3215,6 +3298,17 @@ def test_command(
                     counters_barrier_plan=counters_barrier_plan,
                     **runner_kwargs,
                 )
+                if (
+                    report_config is not None
+                    and report_config.output_format == "json"
+                    and report_config.output_path.exists()
+                ):
+                    # HX1: the runner replaced the canonical summary, so
+                    # the new manifest belongs. Text/JUnit runs replace
+                    # nothing (restore); a missing output means the
+                    # runner returned without reporting (its own fresh
+                    # reset refused: restore too).
+                    selection_manifest_committed = True
                 _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
@@ -3253,52 +3347,10 @@ def test_command(
                 # later valid resume never folds it. Exit 2 plainly (C7: a
                 # foreign state must not upgrade the code) with no summary --
                 # a pure refusal carries no current-run findings.
-                # GX2-R: same-provider different-batch resumes pass the
-                # foreign-state guard above, so this run's manifest
-                # already replaced the prior shard's -- while its
-                # results.json survives. Restore the prior bytes (or
-                # absence) so the shard still merges.
-                if canonical_selection_path is not None:
-                    try:
-                        if prior_canonical_selection is None:
-                            canonical_selection_path.unlink(missing_ok=True)
-                        else:
-                            # Temp-file + rename (CM6, as in
-                            # _stamp_completed_run): a direct rewrite
-                            # dying mid-write would truncate the prior
-                            # shard's manifest; a failed rename leaves
-                            # this run's manifest in place and warns
-                            # below.
-                            tmp_path = canonical_selection_path.with_name(
-                                f"{canonical_selection_path.name}"
-                                f".tmp-{os.getpid()}-{mint_filename_nonce()}"
-                            )
-                            try:
-                                tmp_path.write_bytes(prior_canonical_selection)
-                                os.replace(tmp_path, canonical_selection_path)
-                            except OSError:
-                                try:
-                                    tmp_path.unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                                raise
-                    except OSError as restore_exc:
-                        # GX2-R re-review: a failed restore must never
-                        # mask the refusal (nor skip the quarantine).
-                        # Warn loudly, in _quarantine_refused_evidence
-                        # style: the shard keeps this run's manifest
-                        # and the merge may report a selection
-                        # mismatch. (Named restore_exc: rebinding exc
-                        # here would unbind the refusal at block end --
-                        # except-targets are deleted on exit -- and
-                        # break the raise ... from exc below.)
-                        console.print(
-                            "[yellow]Warning:[/yellow] prior selection manifest "
-                            "could not be restored "
-                            f"({canonical_selection_path}: {restore_exc}); "
-                            "the shard keeps this run's manifest and the "
-                            "merge may report a selection mismatch"
-                        )
+                # HX1: the manifest restore lives in the outer finally
+                # (mutated-but-uncommitted), which covers this refusal
+                # like every other exit between the write and the
+                # commit -- and warns without masking, as here before.
                 _quarantine_refused_evidence(
                     preflight_evidence_path,
                     preflight_evidence_pre_size,
@@ -3328,6 +3380,18 @@ def test_command(
                         run_finished_at=provenance_mod.utc_now_z(),
                         run_mono_end=time.monotonic(),
                     )
+                    if (
+                        not collection_refused
+                        and report_config is not None
+                        and report_config.output_format == "json"
+                        and report_config.output_path.exists()
+                    ):
+                        # HX1: the failure report replaced the canonical
+                        # summary (same commit rule as the runner path;
+                        # a refused report lands separately, and a
+                        # fresh run whose persist-reset refused wrote
+                        # nothing, so the missing output restores).
+                        selection_manifest_committed = True
                     if collection_refused:
                         if report_config is not None:
                             separate = _refused_results_path(report_config.output_path)
@@ -3438,6 +3502,9 @@ def test_command(
                 run_mono_end=time.monotonic(),
                 junit_path=Path(junit_file) if junit_file is not None else None,
             )
+            # HX1: the assembly replaced the canonical summary -- the new
+            # manifest belongs (non-JSON none-paths restore in the finally).
+            selection_manifest_committed = True
         elif jsonl_path is not None:
             detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))
             jsonl_path.unlink(missing_ok=True)
@@ -3496,4 +3563,18 @@ def test_command(
                 public_exit_code = 1
         raise typer.Exit(code=public_exit_code)
     finally:
+        if (
+            canonical_selection_path is not None
+            and selection_manifest_mutated
+            and not selection_manifest_committed
+        ):
+            # HX1: every exit between the manifest write and the
+            # results.json commit lands here -- preflight/login
+            # interrupts and failures, collection errors, empty
+            # selections, runner errors and refusals -- restoring the
+            # prior bytes (or absence after a fresh reset) so a
+            # replaced manifest never sits beside preserved results.
+            _restore_prior_canonical_selection(
+                canonical_selection_path, prior_canonical_selection, console
+            )
         cleanup_owned_resources()
