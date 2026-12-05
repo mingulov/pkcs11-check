@@ -65,7 +65,7 @@ A configured path that does not exist is an error (exit 2), never a silent full 
 
 KMAC (Keccak MAC, NIST SP 800-185) has no OASIS-assigned code point in
 PKCS#11 through v3.2: no KMAC of any spelling appears in the v3.2
-`pkcs11t.h` header. A module exposing KMAC can only be doing so in its
+`pkcs11t.h` header. A module exposing KMAC should only be doing so in its
 vendor range (at or above `CKM_VENDOR_DEFINED` = 0x80000000). This bit
 once in practice: FreeHSM advertised `CKM_KMAC128 = 0x4080` and
 `CKM_KMAC256 = 0x4081`, which are historical unassigned values below
