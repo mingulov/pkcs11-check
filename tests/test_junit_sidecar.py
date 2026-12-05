@@ -1,0 +1,619 @@
+"""Tests for --junit-file: JUnit XML alongside JSON in one run (#134)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.cli.app import app
+from pkcs11_check.core.file_runner import (
+    FileRunResult,
+    FileRunState,
+    IsolatedReportConfig,
+    _run_artifact_guard_paths,
+    _write_final_reports,
+)
+from pkcs11_check.core.preflight import CapabilityManifest
+from tests._plain_cli_runner import PlainCliRunner
+
+runner = PlainCliRunner()
+
+
+def _ok_preflight(
+    module: Path,
+    *,
+    interface: str,
+    slot: int,
+    timeout: int,
+    output_path: Path,
+    counters: object = None,
+) -> CapabilityManifest:
+    del timeout, counters
+    output_path.write_text("{}", encoding="utf-8")
+    return CapabilityManifest(
+        status="ok",
+        module_path=str(module),
+        requested_interface=interface,
+        interface_version="3.2",
+        slot_index=slot,
+        slot_count=1,
+        mechanisms=[],
+    )
+
+
+def _write_stub(tmp_path: Path, name: str = "test_stub_mixed.py") -> Path:
+    # Unique stub names per test: the none path runs pytest.main in-process,
+    # so a repeated basename across tmp dirs trips pytest's import-mismatch
+    # guard on the second run.
+    stub = tmp_path / name
+    stub.write_text(
+        "import pytest\n"
+        "\n"
+        "def test_ok() -> None:\n"
+        "    assert True\n"
+        "\n"
+        "def test_bad() -> None:\n"
+        "    assert False, 'boom'\n"
+        "\n"
+        "def test_skip() -> None:\n"
+        "    pytest.skip('not today')\n",
+        encoding="utf-8",
+    )
+    return stub
+
+
+def _renderer() -> Callable[..., None]:
+    from pkcs11_check.core.file_runner import write_junit_from_results_payload
+
+    return write_junit_from_results_payload
+
+
+def _summary(payload: dict[str, Any]) -> dict[str, int]:
+    summary = payload["summary"]
+    assert isinstance(summary["total"], int)
+    return summary
+
+
+class TestJunitFileCli:
+    def test_none_json_writes_both_reports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--output json + --junit-file yields results.json AND valid JUnit XML."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        stub = _write_stub(tmp_path, "test_stub_both.py")
+        results_path = tmp_path / "artifacts" / "results.json"
+        junit_path = tmp_path / "artifacts" / "report.xml"
+
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(results_path),
+                "--junit-file",
+                str(junit_path),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(stub),
+            ],
+        )
+
+        assert result.exit_code == 1
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        summary = _summary(payload)
+        assert summary["total"] == 3
+        assert summary["failed"] == 1
+        assert summary["skipped"] == 1
+        assert junit_path.exists()
+        suite = ET.parse(str(junit_path)).getroot()
+        assert suite.tag == "testsuite"
+        assert int(suite.get("tests", "-1")) == summary["total"]
+        assert int(suite.get("failures", "-1")) == summary["failed"]
+        assert int(suite.get("errors", "-1")) == (
+            summary["error"] + summary["crashed"] + summary["timeout"]
+        )
+        assert int(suite.get("skipped", "-1")) == summary["skipped"] + summary["xfailed"]
+        assert len(suite.findall("testcase")) == summary["total"]
+
+    @pytest.mark.parametrize("output", ["rich", "junit"])
+    def test_junit_file_requires_json_output(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+    ) -> None:
+        """--junit-file without --output json is a loud usage error, not silence."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                output,
+                "--junit-file",
+                str(tmp_path / "report.xml"),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path)),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "--junit-file requires --output json" in result.output
+
+    def test_junit_file_colliding_with_output_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The JUnit sidecar must not clobber the JSON summary at the same path."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        shared = tmp_path / "results.json"
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(shared),
+                "--junit-file",
+                str(shared),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path)),
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "must differ" in result.output
+        assert not shared.exists()
+
+    def test_no_junit_without_flag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A plain --output json run writes no XML (no behavior change)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        results_path = tmp_path / "artifacts" / "results.json"
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(results_path),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_plain.py")),
+            ],
+        )
+
+        assert result.exit_code == 1
+        assert results_path.exists()
+        assert list(tmp_path.rglob("*.xml")) == []
+
+    def test_isolated_path_threads_junit_file_to_report_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The isolated runner receives the sidecar path via the report config."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        junit_path = tmp_path / "report.xml"
+        seen: dict[str, object] = {}
+
+        def fake_run(units: object, pytest_args: list[str], *args: object, **kwargs: object) -> int:
+            del units, pytest_args, args
+            seen["report_config"] = kwargs["report_config"]
+            return 0
+
+        monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", fake_run)  # type: ignore[arg-type]
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [  # type: ignore[arg-type]
+                str(default_root / "test_alpha.py")
+            ],
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--junit-file",
+                str(junit_path),
+                "--isolation",
+                "file",
+                "--state-file",
+                str(tmp_path / "state.json"),
+                "--ignore-disabled-tests",
+            ],
+        )
+
+        assert result.exit_code == 0
+        config = seen["report_config"]
+        assert isinstance(config, IsolatedReportConfig)
+        assert config.junit_path == junit_path
+
+
+class TestJunitFromPayloadRenderer:
+    def test_counts_match_json_summary(self, tmp_path: Path) -> None:
+        """Every JSON outcome lands in exactly one JUnit bucket."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 1,
+                "failed": 1,
+                "skipped": 1,
+                "xfailed": 1,
+                "xpassed": 1,
+                "error": 1,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 6,
+            },
+            "units": [
+                {
+                    "target": "tests/test_all.py",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 1.5,
+                    "counts": {
+                        "passed": 1,
+                        "failed": 1,
+                        "skipped": 1,
+                        "xfailed": 1,
+                        "xpassed": 1,
+                        "error": 1,
+                    },
+                    "tests": [
+                        {"nodeid": "tests/test_all.py::test_pass", "outcome": "passed"},
+                        {
+                            "nodeid": "tests/test_all.py::test_fail",
+                            "outcome": "failed",
+                            "longrepr": "assert False",
+                        },
+                        {
+                            "nodeid": "tests/test_all.py::test_skip",
+                            "outcome": "skipped",
+                            "longrepr": "Skipped: reason",
+                        },
+                        {
+                            "nodeid": "tests/test_all.py::test_xfail",
+                            "outcome": "xfailed",
+                            "wasxfail": "known bug",
+                        },
+                        {
+                            "nodeid": "tests/test_all.py::test_xpass",
+                            "outcome": "xpassed",
+                        },
+                        {
+                            "nodeid": "tests/test_all.py::test_setup",
+                            "outcome": "error",
+                            "longrepr": "fixture exploded",
+                        },
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        assert int(suite.get("tests", "-1")) == 6
+        assert int(suite.get("failures", "-1")) == 1
+        assert int(suite.get("errors", "-1")) == 1
+        assert int(suite.get("skipped", "-1")) == 2
+        assert suite.get("time") == "1.500000"
+        by_name = {case.get("name"): case for case in suite.findall("testcase")}
+        assert by_name["test_fail"].get("classname") == "tests.test_all"
+        assert by_name["test_fail"].find("failure") is not None
+        assert by_name["test_setup"].find("error") is not None
+        assert by_name["test_skip"].find("skipped") is not None
+        assert by_name["test_xfail"].find("skipped") is not None
+        assert by_name["test_pass"].find("failure") is None
+        assert by_name["test_pass"].find("error") is None
+        assert by_name["test_xpass"].find("failure") is None
+        assert by_name["test_xpass"].find("skipped") is None
+
+    def test_crash_and_timeout_outcomes_are_errors(self, tmp_path: Path) -> None:
+        """crashed/timeout/crash_limited records render as JUnit errors."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 0,
+                "failed": 0,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 1,
+                "timeout": 1,
+                "crash_limited": 1,
+                "total": 3,
+            },
+            "units": [
+                {
+                    "target": "tests/test_unstable.py",
+                    "status": "crashed",
+                    "returncode": -11,
+                    "duration_s": 0.5,
+                    "counts": {"crashed": 1, "timeout": 1, "crash_limited": 1},
+                    "tests": [
+                        {
+                            "nodeid": "tests/test_unstable.py::test_die",
+                            "outcome": "crashed",
+                            "longrepr": "SIGSEGV",
+                        },
+                        {
+                            "nodeid": "tests/test_unstable.py::test_hang",
+                            "outcome": "timeout",
+                        },
+                        {
+                            "nodeid": "tests/test_unstable.py::test_abandoned",
+                            "outcome": "crash_limited",
+                        },
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        assert int(suite.get("tests", "-1")) == 3
+        assert int(suite.get("failures", "-1")) == 0
+        assert int(suite.get("errors", "-1")) == 3
+        assert int(suite.get("skipped", "-1")) == 0
+
+    def test_count_only_unit_gets_synthetic_case(self, tmp_path: Path) -> None:
+        """A crashed unit with no test records still counts (JSON bumps counts)."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 0,
+                "failed": 0,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 1,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 1,
+            },
+            "units": [
+                {
+                    "target": "tests/test_gone.py",
+                    "status": "crashed",
+                    "returncode": -11,
+                    "duration_s": 0.0,
+                    "counts": {"crashed": 1},
+                    "tests": [],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        assert int(suite.get("tests", "-1")) == 1
+        assert int(suite.get("errors", "-1")) == 1
+        (case,) = suite.findall("testcase")
+        assert case.find("error") is not None
+        assert "crashed" in str(case.get("name"))
+
+    def test_recovery_unit_gets_synthetic_case(self, tmp_path: Path) -> None:
+        """Daemon-recovery pseudo-units (counts only) render as error cases."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 1,
+                "failed": 0,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 1,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 2,
+            },
+            "units": [
+                {
+                    "target": "tests/test_ok.py",
+                    "status": "passed",
+                    "returncode": 0,
+                    "duration_s": 0.1,
+                    "counts": {"passed": 1},
+                    "tests": [{"nodeid": "tests/test_ok.py::test_ok", "outcome": "passed"}],
+                },
+                {
+                    "target": "tests/test_ok.py::daemon-recovery-1",
+                    "status": "crashed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"crashed": 1},
+                    "recovery_event": {"event_id": 1},
+                },
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        assert int(suite.get("tests", "-1")) == 2
+        assert int(suite.get("errors", "-1")) == 1
+
+    def test_xml_special_chars_round_trip(self, tmp_path: Path) -> None:
+        """Names, paths, and failure text with <>&'\" stay valid XML."""
+        out = tmp_path / "report.xml"
+        nodeid = "tests/te<st>&'\"x.py::test_a<b>&'\"c"
+        payload = {
+            "summary": {
+                "passed": 0,
+                "failed": 1,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 1,
+            },
+            "units": [
+                {
+                    "target": "tests/te<st>&'\"x.py",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"failed": 1},
+                    "tests": [
+                        {
+                            "nodeid": nodeid,
+                            "outcome": "failed",
+                            "longrepr": "x < y && 'quoted' \"done\"",
+                        }
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        raw = out.read_text(encoding="utf-8")
+        assert "<st>" not in raw
+        suite = ET.fromstring(raw)
+        (case,) = suite.findall("testcase")
+        assert case.get("classname") == "tests.te<st>&'\"x"
+        assert case.get("name") == "test_a<b>&'\"c"
+        failure = case.find("failure")
+        assert failure is not None
+        assert failure.text == "x < y && 'quoted' \"done\""
+
+
+class TestJunitSidecarPlumbing:
+    def test_final_reports_write_sidecar(self, tmp_path: Path) -> None:
+        """Isolated finalize renders the JUnit sidecar from the JSON payload."""
+        results_path = tmp_path / "results.json"
+        junit_path = tmp_path / "report.xml"
+        state = FileRunState(
+            units=["tests/test_demo.py"],
+            fingerprint="",
+            results=[
+                FileRunResult(
+                    target="tests/test_demo.py",
+                    status="failed",
+                    returncode=1,
+                    duration_s=0.25,
+                    completion_verified=True,
+                )
+            ],
+        )
+        # Supplemental details merge special entries only (failed/crashed/
+        # timeout/...); ordinary passes arrive via record sources instead.
+        details = {
+            "tests/test_demo.py": {
+                "counts": {"failed": 1, "crashed": 1},
+                "tests": [
+                    {
+                        "nodeid": "tests/test_demo.py::test_bad",
+                        "outcome": "failed",
+                        "longrepr": "assert False",
+                    },
+                    {
+                        "nodeid": "tests/test_demo.py::test_die",
+                        "outcome": "crashed",
+                        "longrepr": "SIGSEGV",
+                    },
+                ],
+            }
+        }
+        _write_final_reports(
+            per_unit_details=details,
+            report_config=IsolatedReportConfig(
+                "json",
+                results_path,
+                jsonl_path=None,
+                junit_path=junit_path,
+            ),
+            state=state,
+            state_file=tmp_path / "state.json",
+            collected_items=None,
+            resume=False,
+            executed_units=set(),
+            provenance=None,
+            parent_provenance_record={},
+        )
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["total"] == 2
+        suite = ET.parse(str(junit_path)).getroot()
+        assert int(suite.get("tests", "-1")) == payload["summary"]["total"]
+        assert int(suite.get("failures", "-1")) == payload["summary"]["failed"]
+        assert int(suite.get("errors", "-1")) == payload["summary"]["crashed"]
+
+    def test_early_failure_results_write_sidecar(self, tmp_path: Path) -> None:
+        """Dead-on-arrival JSON runs carry the sidecar too (same evidence)."""
+        out = tmp_path / "results.json"
+        junit_path = tmp_path / "report.xml"
+        test_cmd._write_early_failure_results(
+            output="json",
+            output_file=str(out),
+            module=tmp_path / "m.so",
+            status="crashed",
+            legacy_returncode=1,
+            observation=None,
+            case_selection=None,
+            preflight_evidence_path=None,
+            state_file=tmp_path / "state.json",
+            prior_state=None,
+            provenance=None,
+            retain=(True, b""),
+            refused_tail=None,
+            resume=False,
+            console=test_cmd.console,
+            junit_file=str(junit_path),
+        )
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        suite = ET.parse(str(junit_path)).getroot()
+        assert int(suite.get("tests", "-1")) == payload["summary"]["total"]
+        assert int(suite.get("errors", "-1")) == 1
+
+    def test_guard_paths_cover_sidecar(self, tmp_path: Path) -> None:
+        """Two runs sharing the JUnit path must not overlap (artifact guard)."""
+        junit_path = tmp_path / "report.xml"
+        paths = _run_artifact_guard_paths(
+            tmp_path / "state.json",
+            IsolatedReportConfig(
+                "json",
+                tmp_path / "results.json",
+                jsonl_path=tmp_path / "report.jsonl",
+                junit_path=junit_path,
+            ),
+        )
+        assert junit_path in paths

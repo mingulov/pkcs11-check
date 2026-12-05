@@ -1141,6 +1141,156 @@ def write_isolated_junit_report(
     tree.write(path, encoding="utf-8", xml_declaration=True)
 
 
+# Outcomes rendering as a JUnit <error>: hard infrastructure-level
+# problems, never assertion failures.
+_JUNIT_ERROR_OUTCOMES = frozenset({"error", "crashed", "timeout", "crash_limited"})
+
+# Outcomes rendering as a JUnit <skipped>: genuine skips plus expected
+# failures (pytest junitxml tradition: xfail -> skipped).
+_JUNIT_SKIPPED_OUTCOMES = frozenset({"skipped", "xfailed"})
+
+
+def _junit_detail_text(record: Mapping[str, Any]) -> str:
+    """Failure/skip detail for one test record (reason first, then longrepr)."""
+    longrepr = record.get("longrepr")
+    text = str(longrepr) if longrepr else ""
+    wasxfail = record.get("wasxfail")
+    if wasxfail and str(wasxfail) not in text:
+        reason = str(wasxfail)
+        text = f"{reason}\n{text}" if text else reason
+    return text
+
+
+def _junit_first_line(detail: str, fallback: str) -> str:
+    stripped = detail.strip()
+    if not stripped:
+        return fallback
+    return stripped.splitlines()[0]
+
+
+def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
+    """Attach the JUnit outcome child for one testcase; return its bucket.
+
+    Buckets are ``failure`` (failed), ``error`` (error/crashed/timeout/
+    crash_limited, plus anything unrecognized -- an unknown outcome must
+    stay loud, never render as a pass), ``skipped``
+    (skipped/xfailed), or ``passed`` (passed/xpassed: a strict xpass
+    never survives as xpassed, it fails upstream).
+    """
+    if outcome == "failed":
+        failure = ET.SubElement(
+            case, "failure", {"message": _junit_first_line(detail, outcome), "type": outcome}
+        )
+        if detail:
+            failure.text = detail
+        return "failure"
+    if outcome in _JUNIT_ERROR_OUTCOMES or outcome not in RESULT_OUTCOME_KEYS:
+        error = ET.SubElement(
+            case, "error", {"message": _junit_first_line(detail, outcome), "type": outcome}
+        )
+        if detail:
+            error.text = detail
+        return "error"
+    if outcome in _JUNIT_SKIPPED_OUTCOMES:
+        skipped = ET.SubElement(case, "skipped", {"message": _junit_first_line(detail, outcome)})
+        if detail:
+            skipped.text = detail
+        return "skipped"
+    return "passed"
+
+
+def write_junit_from_results_payload(
+    path: Path,
+    payload: Mapping[str, Any],
+    *,
+    suite_name: str = "pkcs11-check",
+) -> None:
+    """Write JUnit XML rendered from a unified results payload.
+
+    The ``--junit-file`` sidecar (#134): the same evidence the JSON
+    summary uses (units + counts + test records), one ``<testcase>`` per
+    test record, so the testsuite counts equal the JSON summary totals:
+    ``tests`` = total, ``failures`` = failed, ``errors`` =
+    error+crashed+timeout+crash_limited, ``skipped`` = skipped+xfailed
+    (xpassed renders as a plain passing case).
+
+    Units whose counts exceed their records (the JSON writer bumps a
+    count when a verified-complete unit carries no matching evidence --
+    e.g. a crashed unit with zero records -- and daemon-recovery
+    pseudo-units, which are counts-only by construction) gain synthetic
+    ``<name>::<outcome>`` cases so the XML stays self-consistent with
+    the JSON totals. Records are never dropped: a surplus renders in
+    full and the counts follow the rendered cases.
+    """
+    raw_units = payload.get("units")
+    units = raw_units if isinstance(raw_units, list) else []
+    suite = ET.Element("testsuite", {"name": suite_name})
+    failures = errors = skipped = 0
+    duration_s = 0.0
+    for unit in units:
+        if not isinstance(unit, Mapping):
+            continue
+        target = str(unit.get("target", ""))
+        duration = unit.get("duration_s", 0.0)
+        if isinstance(duration, (int, float)):
+            duration_s += float(duration)
+        raw_counts = unit.get("counts")
+        counts = raw_counts if isinstance(raw_counts, Mapping) else {}
+        raw_tests = unit.get("tests")
+        records = raw_tests if isinstance(raw_tests, list) else []
+        rendered: dict[str, int] = {}
+        for record in records:
+            if not isinstance(record, Mapping):
+                continue
+            outcome = str(record.get("outcome", ""))
+            nodeid = record.get("nodeid")
+            class_name, case_name = _junit_case_identity(str(nodeid) if nodeid else target)
+            case = ET.SubElement(
+                suite,
+                "testcase",
+                {"classname": class_name, "name": case_name, "time": "0.000000"},
+            )
+            bucket = _append_junit_outcome(case, outcome, _junit_detail_text(record))
+            if bucket == "failure":
+                failures += 1
+            elif bucket == "error":
+                errors += 1
+            elif bucket == "skipped":
+                skipped += 1
+            rendered[outcome] = rendered.get(outcome, 0) + 1
+        for outcome in RESULT_OUTCOME_KEYS:
+            expected = counts.get(outcome, 0)
+            if not isinstance(expected, int) or expected <= 0:
+                continue
+            for _ in range(expected - rendered.get(outcome, 0)):
+                class_name, base_name = _junit_case_identity(target)
+                case = ET.SubElement(
+                    suite,
+                    "testcase",
+                    {
+                        "classname": class_name,
+                        "name": f"{base_name}::{outcome}",
+                        "time": "0.000000",
+                    },
+                )
+                bucket = _append_junit_outcome(case, outcome, "")
+                if bucket == "failure":
+                    failures += 1
+                elif bucket == "error":
+                    errors += 1
+                elif bucket == "skipped":
+                    skipped += 1
+    suite.set("tests", str(len(suite.findall("testcase"))))
+    suite.set("failures", str(failures))
+    suite.set("errors", str(errors))
+    suite.set("skipped", str(skipped))
+    suite.set("time", f"{duration_s:.6f}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tree = ET.ElementTree(suite)
+    ET.indent(tree, space="  ")
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+
+
 def write_isolated_report(
     config: IsolatedReportConfig,
     state: FileRunState,

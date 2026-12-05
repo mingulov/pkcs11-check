@@ -217,6 +217,9 @@ from pkcs11_check.core._report_writers import (
 from pkcs11_check.core._report_writers import (
     write_isolated_report as write_isolated_report,
 )
+from pkcs11_check.core._report_writers import (
+    write_junit_from_results_payload as write_junit_from_results_payload,
+)
 from pkcs11_check.core._run_state import (
     _DEFAULT_FINGERPRINT_ENV_KEYS as _DEFAULT_FINGERPRINT_ENV_KEYS,
 )
@@ -1833,6 +1836,8 @@ def _run_artifact_guard_paths(
         if report_config.jsonl_path is not None:
             paths.append(report_config.jsonl_path)
             paths.extend(report_config.jsonl_path.parent / name for name in _JSONL_SIDECAR_NAMES)
+        if report_config.junit_path is not None:
+            paths.append(report_config.junit_path)
     return paths
 
 
@@ -2453,6 +2458,8 @@ def _exit_code_for_no_pending_units(
                 report_log_records=quality_records,
                 quality_report_evidence=quality_report_evidence,
             )
+            if report_config.junit_path is not None:
+                write_junit_from_results_payload(report_config.junit_path, results_payload)
         else:
             write_isolated_report(
                 report_config,
@@ -2630,6 +2637,8 @@ def _write_final_reports(
                 report_log_records=quality_records,
                 quality_report_evidence=quality_report_evidence,
             )
+            if report_config.junit_path is not None:
+                write_junit_from_results_payload(report_config.junit_path, results_payload)
         else:
             write_isolated_report(
                 report_config,

@@ -103,6 +103,7 @@ from pkcs11_check.core.file_runner import (
     write_isolated_json_report,
     write_isolated_junit_report,
     write_isolated_report,
+    write_junit_from_results_payload,
     write_quality_json_report,
 )
 from pkcs11_check.core.nodeids import normalize_nodeid
@@ -735,6 +736,7 @@ def _write_early_failure_results(
     run_clock: provenance_mod.RunClock | None = None,
     run_finished_at: str | None = None,
     run_mono_end: float | None = None,
+    junit_file: str | None = None,
 ) -> Path | None:
     """Write results.json for a JSON run dead on arrival (exit 1), else nothing.
 
@@ -906,6 +908,13 @@ def _write_early_failure_results(
     results_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if junit_file is not None:
+        # Refused (R4-3, same rule as the summary): the requested sidecar
+        # path holds the other provider's JUnit; report separately beside it.
+        junit_path = (
+            _refused_results_path(junit_file) if refused_tail is not None else Path(junit_file)
+        )
+        write_junit_from_results_payload(junit_path, payload)
     return results_path
 
 
@@ -1294,6 +1303,7 @@ def _isolated_report_config(
     output: str,
     output_file: str | None,
     selection: CaseSelection | None = None,
+    junit_file: str | None = None,
 ) -> IsolatedReportConfig | None:
     if output not in {"json", "junit"}:
         return None
@@ -1301,7 +1311,11 @@ def _isolated_report_config(
         results_path = Path(output_file or "pkcs11-check-results.json")
         jsonl_path = results_path.parent / "report.jsonl"
         return IsolatedReportConfig(
-            "json", results_path, jsonl_path=jsonl_path, selection=selection
+            "json",
+            results_path,
+            jsonl_path=jsonl_path,
+            selection=selection,
+            junit_path=Path(junit_file) if junit_file is not None else None,
         )
     return IsolatedReportConfig(
         "junit", Path(output_file or "pkcs11-check-results.xml"), selection=selection
@@ -1523,6 +1537,16 @@ def _persist_collection_failure(
                     [jsonl_path] if jsonl_path is not None else []
                 ),
             )
+        if report_config.junit_path is not None:
+            # Refused (R4-3, same rule as the summary): the requested
+            # sidecar path holds the other provider's JUnit; the separate
+            # report lands beside it, never over it.
+            junit_output = (
+                _refused_results_path(report_config.junit_path)
+                if prior_refused
+                else report_config.junit_path
+            )
+            write_junit_from_results_payload(junit_output, payload)
     else:
         write_isolated_report(
             _dataclass_replace(report_config, output_path=output_path)
@@ -1544,6 +1568,7 @@ def _assemble_json_artifacts_from_jsonl(
     run_clock: provenance_mod.RunClock | None = None,
     run_finished_at: str | None = None,
     run_mono_end: float | None = None,
+    junit_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -1609,6 +1634,8 @@ def _assemble_json_artifacts_from_jsonl(
         report_log_records=quality_records,
         quality_report_evidence=quality_report_evidence,
     )
+    if junit_path is not None:
+        write_junit_from_results_payload(junit_path, results_payload)
     return results_payload
 
 
@@ -1687,6 +1714,11 @@ def test_command(
         "rich", "--output", "-o", "--format", help="Output: rich, json, junit"
     ),
     output_file: str | None = typer.Option(None, "--output-file", help="Output file path"),
+    junit_file: str | None = typer.Option(
+        None,
+        "--junit-file",
+        help="Also write JUnit XML to PATH (requires --output json)",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-V", help="Verbose output"),
     ignore_disabled_tests: bool = typer.Option(
         False,
@@ -1904,6 +1936,17 @@ def test_command(
         console.print(
             "[red]Error:[/red] invalid --key-inject "
             f"{key_inject!r}: expected off, unwrap, or force-unwrap"
+        )
+        raise typer.Exit(code=2)
+    if junit_file is not None and output != "json":
+        console.print("[red]Error:[/red] --junit-file requires --output json")
+        raise typer.Exit(code=2)
+    if junit_file is not None and _same_file(
+        Path(junit_file), Path(output_file or "pkcs11-check-results.json")
+    ):
+        console.print(
+            "[red]Error:[/red] --junit-file must differ from the JSON output path "
+            "(both name the same file)"
         )
         raise typer.Exit(code=2)
     case_selection: CaseSelection | None = None
@@ -2140,7 +2183,9 @@ def test_command(
         # full guard set is computable here (the disabled-baseline block is
         # attached to a replaced copy later; the guarded paths never change).
         report_config = (
-            _isolated_report_config(output, output_file, selection=case_selection)
+            _isolated_report_config(
+                output, output_file, selection=case_selection, junit_file=junit_file
+            )
             if isolation != "none"
             else None
         )
@@ -2162,6 +2207,7 @@ def test_command(
                     "json",
                     _none_results_path,
                     jsonl_path=_none_results_path.parent / "report.jsonl",
+                    junit_path=Path(junit_file) if junit_file is not None else None,
                 ),
             )
         elif output == "junit":
@@ -2401,6 +2447,7 @@ def test_command(
                     refused_tail=refused_tail,
                     resume=resume,
                     console=console,
+                    junit_file=junit_file,
                     run_clock=provenance_mod.RunClock(
                         started_at=run_wall_start,
                         mono_start=run_mono_start,
@@ -2533,6 +2580,7 @@ def test_command(
                     refused_tail=login_refused_tail,
                     resume=resume,
                     console=console,
+                    junit_file=junit_file,
                     run_clock=provenance_mod.RunClock(
                         started_at=run_wall_start,
                         mono_start=run_mono_start,
@@ -3097,6 +3145,7 @@ def test_command(
                 ),
                 run_finished_at=provenance_mod.utc_now_z(),
                 run_mono_end=time.monotonic(),
+                junit_path=Path(junit_file) if junit_file is not None else None,
             )
         elif jsonl_path is not None:
             detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))

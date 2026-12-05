@@ -121,6 +121,9 @@ class IsolatedReportConfig:
     # H-7 loud deselected-count reporting: machine-auditable baseline block
     # (fingerprint + excluded/deselected counts), or None when no baseline.
     disabled_baseline: Mapping[str, Any] | None = None
+    # #134: JUnit sidecar path (--junit-file), rendered from the JSON
+    # payload after the summary lands. None disables the sidecar.
+    junit_path: Path | None = None
 
 
 def _absolute_nodeid(file_key: str, nodeid: str) -> str:
