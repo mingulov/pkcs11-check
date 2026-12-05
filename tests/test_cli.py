@@ -37,6 +37,18 @@ from tests._plain_cli_runner import PlainCliRunner
 runner = PlainCliRunner()
 
 
+@pytest.fixture(autouse=True)
+def _no_metadata_child_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T4-F5: CLI unit tests never spawn the real metadata child.
+
+    Every CLI test uses a present-but-empty dummy.so, whose load always
+    fails (module_unloadable => silent None) -- the spawn buys nothing
+    here, only ~150 interpreter children of suite time. The silent path
+    itself is pinned in test_provenance_metadata.py.
+    """
+    monkeypatch.setattr(test_cmd, "_collect_module_reported_info", lambda *args, **kwargs: None)
+
+
 def _auto_discover_with_collected(
     collected: list[CollectedPytestItem],
 ) -> object:

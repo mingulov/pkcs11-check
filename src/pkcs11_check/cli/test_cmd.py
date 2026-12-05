@@ -250,8 +250,15 @@ def _collect_module_reported_info(
         if not isinstance(interface, str):
             interface = "auto"
         counters = metadata_probe.engaged_metadata_counters()
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as handle:
-            output_path = Path(handle.name)
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as handle:
+                output_path = Path(handle.name)
+        except OSError as exc:
+            on_warning(
+                f"module metadata output unavailable ({exc}); "
+                "continuing without module-reported provenance"
+            )
+            return None
         try:
             result = metadata_probe.run_metadata_child(
                 Path(module_path),

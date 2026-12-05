@@ -351,7 +351,8 @@ def run_metadata_child(
                 )
             rv = data.get("rv")
             _retain("ok", None, returncode=returncode, timed_out=False)
-            return MetadataResult(status="ok", info=info, rv=rv if isinstance(rv, int) else None)
+            ok_rv = rv if isinstance(rv, int) and not isinstance(rv, bool) else None
+            return MetadataResult(status="ok", info=info, rv=ok_rv)
         if child_status == "non_ok":
             rv = data.get("rv")
             if not isinstance(rv, int) or isinstance(rv, bool):

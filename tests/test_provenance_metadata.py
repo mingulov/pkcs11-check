@@ -420,6 +420,178 @@ def test_metadata_child_error_absent_with_message(
     assert result.error == "RuntimeError: boom"
 
 
+def _ok_info_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "rv": 0,
+        "manufacturer_id": "4142",
+        "library_description": "4344",
+        "cryptoki_version": {"major": 3, "minor": 1},
+        "library_version": {"major": 2, "minor": 7},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_metadata_child_unknown_status_falls_through_loud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: an unknown child status is an error, never a silent pass."""
+    output = tmp_path / "metadata.json"
+    output.write_text(json.dumps({"status": "weird"}), encoding="utf-8")
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "error"
+    assert result.error == "unknown metadata status 'weird'"
+
+
+def test_metadata_child_ok_missing_keys_is_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: an ok payload without the info keys names the missing key."""
+    output = tmp_path / "metadata.json"
+    output.write_text(json.dumps({"status": "ok", "rv": 0}), encoding="utf-8")
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "error"
+    assert result.error is not None and "metadata output lacks" in result.error
+
+
+@pytest.mark.parametrize("rv", ["5", True, None])
+def test_metadata_child_non_ok_without_int_rv_is_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rv: Any
+) -> None:
+    """F1: a non_ok payload needs a real int rv (bools excluded like ints)."""
+    output = tmp_path / "metadata.json"
+    output.write_text(json.dumps({"status": "non_ok", "rv": rv}), encoding="utf-8")
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "error"
+    assert result.error == "metadata non_ok lacks an int rv"
+
+
+@pytest.mark.parametrize("rv", ["0", True, None])
+def test_metadata_child_ok_with_non_int_rv_yields_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rv: Any
+) -> None:
+    """F1+N2: ok without an int rv keeps the info with rv None (bools too)."""
+    output = tmp_path / "metadata.json"
+    output.write_text(json.dumps(_ok_info_payload(rv=rv)), encoding="utf-8")
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "ok"
+    assert result.rv is None
+    assert result.info is not None and set(result.info) == {
+        "manufacturer_id",
+        "library_description",
+        "cryptoki_version",
+        "library_version",
+    }
+
+
+def test_metadata_child_non_utf8_output_is_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: undecodable output bytes fail loud (not a JSON-shape error)."""
+    output = tmp_path / "metadata.json"
+    output.write_bytes(b'\xff\xfe{"status": "ok"}')
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=None
+    )
+    assert result.status == "error"
+    assert result.error is not None and result.error.startswith("cannot read metadata output")
+
+
+def test_metadata_main_flush_failure_downgrades_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: an unflushable tail fails the payload loud with the harness reason."""
+    from pkcs11_check.core.call_counters import CounterPersistenceError
+    from pkcs11_check.core.preflight import COUNTER_PERSISTENCE_REASON
+
+    out = tmp_path / "metadata.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["metadata_probe", "--module", "m.so", "--interface", "auto", "--output", str(out)],
+    )
+    monkeypatch.setattr(
+        metadata_probe, "collect_library_info", lambda *args, **kwargs: _ok_info_payload()
+    )
+
+    def _boom() -> None:
+        raise CounterPersistenceError("sealed")
+
+    monkeypatch.setattr(metadata_probe, "flush_counters", _boom)
+    metadata_probe.main()
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["status"] == "error"
+    assert payload["reason"] == COUNTER_PERSISTENCE_REASON
+    assert "call-counter persistence failed" in payload["error"]
+
+
+def test_engaged_unloadable_child_retains_nothing_and_stays_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F2: engaged + unloadable => error result, no evidence, CLI silent."""
+    from pkcs11_check.cli import test_cmd
+
+    counters = _counters(tmp_path)
+    output = tmp_path / "metadata.json"
+    output.write_text(
+        json.dumps({"status": "error", "error": "OSError: nope", "reason": "module_unloadable"}),
+        encoding="utf-8",
+    )
+    _patch_popen(monkeypatch, _FakePopen(wait_results=0))
+    result = metadata_probe.run_metadata_child(
+        tmp_path / "m.so", interface="auto", output_path=output, counters=counters
+    )
+    assert result.status == "error"
+    assert result.reason == "module_unloadable"
+    assert not counters.evidence_path.exists()
+    monkeypatch.setattr(metadata_probe, "run_metadata_child", lambda *args, **kwargs: result)
+    warnings: list[str] = []
+    fake = tmp_path / "fake.so"
+    fake.write_bytes(b"not a library")
+    got = test_cmd._collect_module_reported_info(
+        _collect_manifest(str(fake)), on_warning=warnings.append
+    )
+    assert got is None
+    assert warnings == []
+
+
+def test_collect_temp_output_failure_warns_distinctly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N1: temp-output creation failure names the output, not the launch."""
+    from pkcs11_check.cli import test_cmd
+
+    fake = tmp_path / "fake.so"
+    fake.write_bytes(b"not a library")
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no tmp space")
+
+    monkeypatch.setattr(test_cmd.tempfile, "NamedTemporaryFile", _boom)
+    warnings: list[str] = []
+    got = test_cmd._collect_module_reported_info(
+        _collect_manifest(str(fake)), on_warning=warnings.append
+    )
+    assert got is None
+    assert len(warnings) == 1
+    assert "output unavailable" in warnings[0]
+    assert "failed to launch" not in warnings[0]
+
+
 def test_metadata_child_crash_is_phase_attributed_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
