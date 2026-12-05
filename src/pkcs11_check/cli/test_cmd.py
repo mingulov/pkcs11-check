@@ -229,7 +229,7 @@ def _collect_module_reported_info(
     silent (load/query failures the census already characterizes) and the
     run proceeds without module-reported keys. ``KeyboardInterrupt``
     propagates. ``module_usable`` is the hoisted file-gate verdict (None
-    hashes here, as before); the CLI passes the identity it already read
+    hashes here, as before); the CLI passes the verdict it already computed
     so the module is hashed once per run (CX5).
     """
     module_path = getattr(manifest, "module_path", None)
