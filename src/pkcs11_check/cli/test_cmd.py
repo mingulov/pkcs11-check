@@ -2736,7 +2736,6 @@ def test_command(
         # restore below (a refused reset keeps every retry input, GX2).
         stale_restore_path: Path | None = None
         stale_restore_bytes: bytes | None = None
-        stale_restore_unreadable = False
         if (
             not resume
             and owns_json_output
@@ -2753,17 +2752,21 @@ def test_command(
                 stale_restore_bytes = prior_canonical_selection
             else:
                 # Manifest-less runs carry no snapshot: read one so the
-                # refused reset below can put the prior shard back.
-                # Best-effort (None doubles as absent): an unreadable
-                # stale manifest still unlinks, as before -- only its
-                # restore degrades to a loud warning.
+                # refused reset below can put the prior shard back (JX4:
+                # an unreadable stale manifest refuses here, like the
+                # HX4 snapshot for selection runs -- proceeding would
+                # clobber bytes we cannot restore).
                 try:
                     stale_restore_bytes = stale_manifest.read_bytes()
                 except FileNotFoundError:
                     stale_restore_bytes = None
-                except OSError:
-                    stale_restore_bytes = None
-                    stale_restore_unreadable = True
+                except OSError as exc:
+                    console.print(
+                        "[red]Error:[/red] prior selection manifest unreadable "
+                        f"({stale_manifest}: {exc}); refusing to run "
+                        "rather than risk clobbering it"
+                    )
+                    raise typer.Exit(code=2) from exc
             try:
                 stale_manifest.unlink(missing_ok=True)
             except OSError as exc:
@@ -2799,19 +2802,12 @@ def test_command(
                 if stale_restore_path is not None:
                     # IX3: the pre-reset unlink above already cleared
                     # the stale sidecar: put the prior shard back, so a
-                    # refused reset keeps every retry input (GX2).
-                    if stale_restore_unreadable:
-                        console.print(
-                            "[yellow]Warning:[/yellow] the stale selection manifest "
-                            f"({stale_restore_path}) was unreadable before its "
-                            "cleanup and cannot be restored; the preserved "
-                            "summary keeps no sidecar and the merge may "
-                            "report a selection mismatch"
-                        )
-                    else:
-                        _restore_prior_canonical_selection(
-                            stale_restore_path, stale_restore_bytes, console
-                        )
+                    # refused reset keeps every retry input (GX2). An
+                    # unreadable sidecar refused before the unlink (JX4),
+                    # so the snapshot always restores here.
+                    _restore_prior_canonical_selection(
+                        stale_restore_path, stale_restore_bytes, console
+                    )
                 console.print(
                     "[red]Error:[/red] fresh-run reset refused (see the warning "
                     "above for the cause); state and reports left in place"

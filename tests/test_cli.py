@@ -8949,6 +8949,64 @@ def test_cli_collection_failure_junit_error_keeps_new_summary_and_manifest(
     assert (shard / "selection.json").read_bytes() == expected
 
 
+def test_cli_fresh_manifest_less_run_with_unreadable_sidecar_refuses_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable stale sidecar refuses a manifest-less run pre-unlink (JX4).
+
+    The manifest-less snapshot cannot restore bytes it cannot read, so
+    -- like the HX4 snapshot for selection runs -- it refuses with exit
+    2 instead of unlinking first: results, state, and the sidecar stay
+    byte-identical, and the reset is never attempted (a refused run
+    keeps every retry input even when the read is denied).
+    """
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module)),
+        ),
+    )
+    real_read_bytes = Path.read_bytes
+    prior_results = real_read_bytes(shard / "results.json")
+    prior_state = real_read_bytes(state_file)
+    prior_selection = real_read_bytes(shard / "selection.json")
+
+    def _failing_read_bytes(self: Path, *args: object, **kwargs: object) -> bytes:
+        if self.name == "selection.json":
+            raise PermissionError("denied")
+        return real_read_bytes(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    reset_calls: list[tuple[object, ...]] = []
+
+    def _recording_refused_reset(*args: object, **kwargs: object) -> bool:
+        reset_calls.append(args)
+        return False
+
+    monkeypatch.setattr(Path, "read_bytes", _failing_read_bytes)
+    monkeypatch.setattr(test_cmd, "_reset_fresh_run_artifacts", _recording_refused_reset)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 2, result.output
+    assert "unreadable" in result.output
+    assert not reset_calls, "the reset must never run after a pre-unlink refusal"
+    assert real_read_bytes(shard / "results.json") == prior_results
+    assert real_read_bytes(state_file) == prior_state
+    assert real_read_bytes(shard / "selection.json") == prior_selection
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
