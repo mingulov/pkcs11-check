@@ -7830,6 +7830,80 @@ def test_cli_selection_manifest_not_written_when_fresh_reset_refuses(
     _assert_prior_shard_loads(shard)
 
 
+def test_cli_selection_manifest_restored_on_refused_same_provider_batch_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused same-provider different-batch resume keeps the prior manifest (GX2-R).
+
+    Same module, different batch: the foreign-state guard cannot tell the
+    batches apart, so the CLI writes the new manifest -- then the runner's
+    fingerprint gate refuses the resume (exit 2) while results.json is
+    preserved. The prior manifest must be restored byte-identical or the
+    merge fails with a selection mismatch.
+    """
+    from pkcs11_check.core.file_runner import _path_snapshot
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module)),
+        ),
+    )
+    # A resolvable target: the absolute packaged path still matches the
+    # manifest source, and discovery yields a non-empty unit so the run
+    # reaches the runner's fingerprint gate (a bare filename would die
+    # in collection instead).
+    target = str(get_testcases_root() / "test_encrypt.py")
+
+    # The real barrier runs (as in the R4-2 runner-refusal pin): a thin
+    # stub plan would not survive the downstream barrier-plan landing.
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--resume",
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "belongs to a different isolated run" in " ".join(result.output.split())
+    assert not (shard / "results.refused.json").exists()
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 

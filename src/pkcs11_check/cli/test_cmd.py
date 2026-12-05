@@ -2538,6 +2538,13 @@ def test_command(
                 raise typer.Exit(code=2)
             preflight_evidence_path.unlink(missing_ok=True)
 
+        # GX2-R: the fingerprint-refusal handler below restores the
+        # prior manifest from this snapshot. A None path means this run
+        # wrote nothing (no selection, or the foreign-state guard
+        # skipped the write); None bytes under a set path means the
+        # manifest was absent before this run wrote it.
+        canonical_selection_path: Path | None = None
+        prior_canonical_selection: bytes | None = None
         if case_selection is not None:
             # GX2: the canonical manifest lands only once the run is
             # COMMITTED to replacing results.json: after the artifact
@@ -2552,6 +2559,11 @@ def test_command(
                 results_path = Path(output_file or "pkcs11-check-results.json")
                 results_path.parent.mkdir(parents=True, exist_ok=True)
                 canonical_selection_path = results_path.parent / "selection.json"
+                try:
+                    prior_canonical_selection = canonical_selection_path.read_bytes()
+                except FileNotFoundError:
+                    # No prior manifest: the handler deletes what we wrote.
+                    prior_canonical_selection = None
                 canonical_selection_path.write_text(
                     case_selection.canonical_json() + "\n", encoding="utf-8"
                 )
@@ -3230,6 +3242,16 @@ def test_command(
                 # later valid resume never folds it. Exit 2 plainly (C7: a
                 # foreign state must not upgrade the code) with no summary --
                 # a pure refusal carries no current-run findings.
+                # GX2-R: same-provider different-batch resumes pass the
+                # foreign-state guard above, so this run's manifest
+                # already replaced the prior shard's -- while its
+                # results.json survives. Restore the prior bytes (or
+                # absence) so the shard still merges.
+                if canonical_selection_path is not None:
+                    if prior_canonical_selection is None:
+                        canonical_selection_path.unlink(missing_ok=True)
+                    else:
+                        canonical_selection_path.write_bytes(prior_canonical_selection)
                 _quarantine_refused_evidence(
                     preflight_evidence_path,
                     preflight_evidence_pre_size,
