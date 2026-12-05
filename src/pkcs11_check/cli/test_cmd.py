@@ -1976,10 +1976,10 @@ def _assemble_json_artifacts_from_jsonl(
     ``report.jsonl`` artifact once the replacement summary is durable (KX3), not before.
     ``on_summary_saved`` fires once the replacement summary is durable, before the
     quality.json/JUnit secondaries (KX1): a failing secondary must not skip the
-    stale-sidecar drop. A failed stream replace rolls the summary, coverage,
-    and provisioning files back to their pre-run bytes and re-raises (LX2):
-    the hook fires only after the stream commits, so the sidecar is never
-    dropped on that path.
+    stale-sidecar drop. A failed summary write (MX3) or stream replace
+    rolls the summary, coverage, and provisioning files back to their
+    pre-run bytes and re-raises (LX2): the hook fires only after the
+    stream commits, so the sidecar is never dropped on that path.
     """
     unified_path = Path(output_file or "pkcs11-check-results.json")
     unified_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2010,46 +2010,17 @@ def _assemble_json_artifacts_from_jsonl(
     coverage_path = unified_path.parent / "coverage.json"
     provisioning_path = unified_path.parent / "provisioning.json"
     # LX2: snapshot every output-dir artifact below BEFORE the first
-    # write, so a failed stream replace can roll the shard back to
-    # its exact pre-run bytes. Only FileNotFoundError means absent;
-    # any other read fault propagates -- clobbering bytes we cannot
-    # restore is refused (HX1-manifest precedent), with nothing
-    # clobbered yet.
+    # write, so a failed summary write (MX3) or stream replace can
+    # roll the shard back to its exact pre-run bytes. Only
+    # FileNotFoundError means absent; any other read fault propagates
+    # -- clobbering bytes we cannot restore is refused
+    # (HX1-manifest precedent), with nothing clobbered yet.
     _prior_bytes: dict[Path, bytes | None] = {}
     for _snap_path in (unified_path, coverage_path, provisioning_path):
         try:
             _prior_bytes[_snap_path] = _snap_path.read_bytes()
         except FileNotFoundError:
             _prior_bytes[_snap_path] = None
-    if coverage_data:
-        coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
-    else:
-        coverage_path.unlink(missing_ok=True)
-    provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
-    if provisioning_data is not None:
-        provisioning_path.write_text(
-            json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
-        )
-        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-            _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
-    else:
-        provisioning_path.unlink(missing_ok=True)
-    results_payload = postprocess_jsonl_to_unified(
-        jsonl_p,
-        unified_path,
-        provenance=run_provenance,
-        run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
-    )
-    if completion_verified is False or (completion_verified is None and returncode in {2, 3, 4}):
-        for unit in results_payload.get("units", []):
-            if isinstance(unit, dict):
-                unit["returncode"] = returncode
-                unit["completion_verified"] = False
-                unit["incomplete"] = True
-        results_payload["summary"]["incomplete"] = True
-        unified_path.write_text(
-            json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
 
     def _restore_prior(path: Path, prior: bytes | None, label: str) -> None:
         # Best-effort HX1-shaped restore: None means absent (delete
@@ -2084,6 +2055,49 @@ def _assemble_json_artifacts_from_jsonl(
                 f"({path}: {restore_exc}); the shard keeps this run's "
                 "file beside the prior stream"
             )
+
+    if coverage_data:
+        coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
+    else:
+        coverage_path.unlink(missing_ok=True)
+    provisioning_data = extract_provisioning_from_jsonl(jsonl_p)
+    if provisioning_data is not None:
+        provisioning_path.write_text(
+            json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
+        )
+        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+            _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
+    else:
+        provisioning_path.unlink(missing_ok=True)
+    try:
+        results_payload = postprocess_jsonl_to_unified(
+            jsonl_p,
+            unified_path,
+            provenance=run_provenance,
+            run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
+        )
+        if completion_verified is False or (
+            completion_verified is None and returncode in {2, 3, 4}
+        ):
+            for unit in results_payload.get("units", []):
+                if isinstance(unit, dict):
+                    unit["returncode"] = returncode
+                    unit["completion_verified"] = False
+                    unit["incomplete"] = True
+            results_payload["summary"]["incomplete"] = True
+            unified_path.write_text(
+                json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+    except OSError:
+        # MX3: the pre-summary siblings above already landed, so a
+        # denied summary write rolls the output-dir artifacts back to
+        # the same snapshot as a failed replace (same loud exit) --
+        # not just the loader-visible triple.
+        _restore_prior(unified_path, _prior_bytes[unified_path], "summary")
+        _restore_prior(coverage_path, _prior_bytes[coverage_path], "coverage")
+        _restore_prior(provisioning_path, _prior_bytes[provisioning_path], "provisioning")
+        raise
 
     # KX3: the summary is durable, so the new stream may replace the
     # prior report now -- before the secondaries (a failed secondary

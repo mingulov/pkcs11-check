@@ -9298,6 +9298,88 @@ def test_cli_none_denied_summary_write_keeps_prior_shard_intact(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+def test_cli_none_denied_summary_write_restores_sibling_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied none summary write rolls back the pre-summary siblings (MX3).
+
+    Coverage and provisioning land BEFORE the summary, but the LX2
+    rollback wrapped only the stream replace: a PermissionError in the
+    summary write deleted the prior coverage.json with no restore
+    (direct sibling readers would see the hole even though the merge
+    recomputes coverage from the stream). The summary-write failure
+    rolls back to the same snapshot with the same loud exit, so the
+    whole prior shard -- summary, stream, sidecar, coverage,
+    provisioning -- stays byte-identical.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (shard / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "coverage.json").read_bytes() == prior_coverage
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["selection"]["batch_id"] == batch_a
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
 def test_cli_none_output_at_report_stream_path_keeps_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
