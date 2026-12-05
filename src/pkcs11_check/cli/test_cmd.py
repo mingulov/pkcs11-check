@@ -727,6 +727,23 @@ def _refuse_output_sibling_collision(
     policy live elsewhere there) never fire it -- all pinned.
     JSON-only like the other reverse arms (keep-pinned under
     JUnit).
+
+    PX2: the selection.json arm exempts SYMLINKS (lstat-based: the
+    derived path itself is a link). Every selection writer only
+    swaps the directory entry -- the atomic stage (tmp +
+    os.replace), the isolated pre-reset unlink, the none
+    post-assembly drop, and the refused-reset restore (unlink or
+    tmp + replace) -- so a stale link there never exposes its
+    target bytes (only reads go through the link, and reads
+    destroy nothing). The other arms keep refusing links:
+    quality.json (write_text), coverage/provisioning.json
+    (write_text when their data is present), and the report.jsonl
+    stream -- whose reset/replace arms are entry-only too, but
+    whose retain (fresh write_bytes, rb+ append) and preflight
+    splice (rb+) write THROUGH the link and would clobber the
+    target bytes. A hardlink at a derived path still refuses
+    everywhere (proven-alias rule; only the lstat-proven symlink
+    is exempt).
     """
     if output == "json":
         results_path = Path(output_file or "pkcs11-check-results.json")
@@ -786,6 +803,17 @@ def _refuse_output_sibling_collision(
                 except (OSError, RuntimeError):
                     derived_collides = False
                 if derived_collides:
+                    if derived_name == "selection.json" and derived.is_symlink():
+                        # PX2: every selection writer only swaps the
+                        # directory entry (atomic stage, pre-reset
+                        # unlink, none drop, refused-reset restore),
+                        # so a link at the derived path never exposes
+                        # its target bytes -- the stale-link layout
+                        # proceeds (keep-pinned). is_symlink is
+                        # lstat-based (never follows) and False on
+                        # error, so a fault still refuses -- the safe
+                        # direction.
+                        continue
                     console.print(
                         f"[red]Error:[/red] --output-file's derived {derived_name} "
                         f"must not overwrite the run's {label} "

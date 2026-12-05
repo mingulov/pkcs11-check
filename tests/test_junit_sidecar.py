@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1525,6 +1526,109 @@ class TestOutputSiblingCollision:
         root = ET.parse(str(requested)).getroot()
         assert root.tag == "testsuites"
         assert root.find("testsuite") is not None
+
+    def test_policy_file_behind_selection_symlink_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stale selection.json link to the policy file must not refuse (PX2).
+
+        The OX4 reverse arm follows the derived path, so a stale
+        selection.json symlink pointing at a separately named
+        --policy-file exited 2 -- but a fresh manifest-less none run
+        only unlinks the selection.json ENTRY after committing its
+        report (and every other selection writer only swaps the
+        entry too), so the policy target bytes are never touched.
+        The run proceeds, the stale link entry is dropped, and the
+        policy bytes stay intact.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        stale = tmp_path / "selection.json"
+        try:
+            stale.symlink_to("policy.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_px2_selkeep.py")),
+            ],
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "must not overwrite" not in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+        assert (tmp_path / "results.json").exists()
+        assert not os.path.lexists(stale)
+
+    @pytest.mark.parametrize("sibling", ["quality.json", "report.jsonl"])
+    def test_policy_file_behind_sibling_symlink_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+    ) -> None:
+        """Through-link sibling writers still refuse a linked alias (PX2).
+
+        Unlike selection.json (entry-swap-only writers), quality.json
+        is written THROUGH the link (write_text) and the report.jsonl
+        stream has through-link writers too (rb+ appends, the preflight
+        splice, the fresh retain): a symlink at either derived path
+        aliasing the policy file would clobber its target bytes, so
+        the refusal stays. Green before and after -- characterization
+        pins for the PX2 audit.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        link = tmp_path / sibling
+        try:
+            link.symlink_to("policy.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(policy_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_px2_keep_{sibling.split('.')[0]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert f"derived {sibling}" in result.output.replace("\n", "")
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
 
 
 class TestJunitFromPayloadRenderer:
