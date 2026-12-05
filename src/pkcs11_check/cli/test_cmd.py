@@ -538,7 +538,11 @@ def _refuse_junit_artifact_collision(
 
 
 def _refuse_output_refused_collision(
-    output_file: str | None, state_file: Path, junit_file: str | None = None
+    output: str,
+    output_file: str | None,
+    state_file: Path,
+    isolation: str,
+    junit_file: str | None = None,
 ) -> None:
     """Refuse an --output-file whose refused derivative aliases a run artifact (FX1).
 
@@ -548,14 +552,29 @@ def _refuse_output_refused_collision(
     collection-failure writers derive from --output-file alone), so
     this check runs whenever a refused summary can exist, not only
     with --junit-file. Raises typer.Exit(2) naming the artifact.
+
+    GX1: the base path comes from the ACTUAL report config, not the
+    JSON default. Default JUnit runs derive from
+    ``pkcs11-check-results.xml`` (deriving from the JSON name missed
+    the real refused path and let a refused run overwrite the state
+    file with XML); modes with no report writer at all (rich, and
+    JUnit under --isolation none) have no refused summary and skip
+    the check instead of false-rejecting.
     """
-    results_path = Path(output_file or "pkcs11-check-results.json")
+    if output == "json":
+        results_path = Path(output_file or "pkcs11-check-results.json")
+        summary_label = "JSON output path"
+    elif output == "junit" and isolation != "none":
+        results_path = Path(output_file or "pkcs11-check-results.xml")
+        summary_label = "JUnit output path"
+    else:
+        return
     protected = _protected_run_artifacts(results_path, state_file)
-    refuse_targets = [(results_path, "JSON output path")]
+    refuse_targets = [(results_path, summary_label)]
     if junit_file is not None:
         refuse_targets.append((Path(junit_file), "JUnit path"))
     refuse_targets.extend(protected)
-    refused_results = _refused_results_path(output_file)
+    refused_results = _refused_results_path(results_path)
     for candidate, label in refuse_targets:
         if _same_file(refused_results, candidate):
             console.print(
@@ -2136,13 +2155,12 @@ def test_command(
         raise typer.Exit(code=2)
     if junit_file is not None:
         _refuse_junit_artifact_collision(junit_file, output_file, state_file)
-    if output == "json" or isolation != "none":
-        # FX1: the refused summary derives from --output-file alone (the
-        # early-failure writer on every JSON run, the collection-failure
-        # writer on every isolated run), so its admission runs without
-        # JUnit too. Only --isolation none text/junit runs derive no
-        # refused summary and skip it.
-        _refuse_output_refused_collision(output_file, state_file, junit_file)
+    # GX1: the refused summary derives from the actual report config
+    # (the early-failure writer on every JSON run, the
+    # collection-failure writer on every isolated JSON/JUnit run), so
+    # its admission runs unconditionally here; modes with no report
+    # writer skip inside the check.
+    _refuse_output_refused_collision(output, output_file, state_file, isolation, junit_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
         if output != "json":

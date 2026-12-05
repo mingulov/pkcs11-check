@@ -556,6 +556,107 @@ class TestJunitFileCli:
         assert "state" in result.output
         assert state_file.read_text(encoding="utf-8") == "sentinel"
 
+    def test_default_junit_output_refused_path_colliding_with_state_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Default JUnit runs derive the refused path from the XML name (GX1).
+
+        The isolated JUnit writer defaults to
+        ``pkcs11-check-results.xml``: deriving admission from the JSON
+        default missed a ``--state-file
+        pkcs11-check-results.refused.xml`` collision, and a refused run
+        then overwrote live resume state with XML.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "pkcs11-check-results.refused.xml"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "run_isolated_pytest_units",
+            lambda units, pytest_args, *args, **kwargs: 0,  # type: ignore[arg-type]
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [  # type: ignore[arg-type]
+                str(default_root / "test_alpha.py")
+            ],
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--isolation",
+                "file",
+                "--state-file",
+                str(state_file),
+                "--ignore-disabled-tests",
+            ],
+        )
+
+        assert result.exit_code == 2
+        assert "refused" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    def test_rich_output_with_refused_shaped_state_file_is_not_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Rich runs have no report writer, so no refused path exists (GX1).
+
+        A ``--state-file pkcs11-check-results.refused.json`` beside a
+        rich run must not trip the refused-summary admission: there is
+        no writer that could ever land on it.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "pkcs11-check-results.refused.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(
+            test_cmd,
+            "run_isolated_pytest_units",
+            lambda units, pytest_args, *args, **kwargs: 0,  # type: ignore[arg-type]
+        )
+        monkeypatch.setattr(
+            test_cmd,
+            "discover_pytest_units",
+            lambda targets, default_root, *, granularity, pytest_args: [  # type: ignore[arg-type]
+                str(default_root / "test_alpha.py")
+            ],
+        )
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "rich",
+                "--isolation",
+                "file",
+                "--state-file",
+                str(state_file),
+                "--ignore-disabled-tests",
+            ],
+        )
+
+        # The run proceeds past admission (exit 0 via the fake
+        # runner); the fresh-run reset legitimately owns the state
+        # file itself, so only the absence of a refusal is pinned.
+        assert result.exit_code == 0, result.output
+        assert "refused" not in result.output
+
     def test_no_junit_without_flag(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A plain --output json run writes no XML (no behavior change)."""
         module = tmp_path / "dummy.so"
