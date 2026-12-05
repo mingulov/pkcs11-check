@@ -8824,6 +8824,131 @@ def test_cli_fresh_junit_run_interrupted_in_preflight_keeps_json_siblings(
     assert payload["summary"]["failed"] == 1
 
 
+def test_cli_early_failure_junit_error_keeps_new_summary_and_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing JUnit sidecar after an early summary keeps both artifacts (JX3).
+
+    The early-failure writer saves results.json (with the incoming
+    selection) before rendering the JUnit sidecar: a PermissionError in
+    the secondary write must not roll the new manifest back.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _crashed_preflight)
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _denied_junit)
+    argv = _fresh_shard_argv(module, shard, state_file, manifest_b)
+    argv = [*argv[:-1], "--junit-file", str(shard / "results.xml"), argv[-1]]
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_collection_failure_quality_error_keeps_new_summary_and_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing quality.json after a collection summary keeps both artifacts (JX3).
+
+    The collection-failure writer saves results.json (with the incoming
+    selection) before the quality.json secondary: a PermissionError in
+    the secondary write must not roll the new manifest back.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _fail_collection(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("ImportError: boom")
+
+    def _denied_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _fail_collection)
+    monkeypatch.setattr(test_cmd, "write_quality_json_report", _denied_quality)
+    result = runner.invoke(app, _fresh_shard_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_collection_failure_junit_error_keeps_new_summary_and_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing JUnit sidecar after a collection summary keeps both artifacts (JX3).
+
+    Same commit point as the quality.json pin, one secondary later: the
+    JUnit render is last, so its failure must not roll the new manifest
+    back either.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _fail_collection(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("ImportError: boom")
+
+    def _denied_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _fail_collection)
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _denied_junit)
+    argv = _fresh_shard_argv(module, shard, state_file, manifest_b)
+    argv = [*argv[:-1], "--junit-file", str(shard / "results.xml"), argv[-1]]
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    payload = json.loads((shard / "results.json").read_text(encoding="utf-8"))
+    assert payload["selection"]["batch_id"] == selection_b.batch_id
+    assert (shard / "selection.json").read_bytes() == expected
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

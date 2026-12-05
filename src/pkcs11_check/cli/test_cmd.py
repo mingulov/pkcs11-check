@@ -990,6 +990,7 @@ def _write_early_failure_results(
     run_finished_at: str | None = None,
     run_mono_end: float | None = None,
     junit_file: str | None = None,
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> Path | None:
     """Write results.json for a JSON run dead on arrival (exit 1), else nothing.
 
@@ -1022,6 +1023,10 @@ def _write_early_failure_results(
     (R4-4). ``refused_tail`` is not None exactly on the refused path, and
     then the counters come from those quarantined bytes alone -- never from
     the shared evidence file, which holds the other provider's scopes again.
+    ``on_summary_saved`` fires once the canonical summary is durable,
+    before the JUnit secondary below (JX3): a failing sidecar must not
+    roll the new manifest back. Never fired for the separate refused
+    report.
     """
     if output != "json":
         return None
@@ -1161,6 +1166,11 @@ def _write_early_failure_results(
     results_path.write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if on_summary_saved is not None and refused_tail is None:
+        # JX3: the canonical summary is durable -- commit now, before
+        # the JUnit secondary below can fail (the separate refused
+        # report never commits).
+        on_summary_saved()
     if junit_file is not None:
         # Refused (R4-3, same rule as the summary): the requested sidecar
         # path holds the other provider's JUnit; report separately beside it.
@@ -1695,6 +1705,7 @@ def _persist_collection_failure(
     run_clock: provenance_mod.RunClock | None = None,
     run_finished_at: str | None = None,
     run_mono_end: float | None = None,
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> bool:
     """Persist collection failure evidence before the isolated runner can start.
 
@@ -1702,6 +1713,10 @@ def _persist_collection_failure(
     the failure then reports separately (no sidecar/JSONL persists, summary
     at a ``.refused``-suffixed path, no quality.json) and the caller must
     quarantine the refused evidence scope and skip the exit-code consult.
+    ``on_summary_saved`` fires once the canonical JSON summary is durable,
+    before the quality.json/JUnit secondaries (JX3): a failing secondary
+    must not roll the new manifest back. Never fired for non-JSON
+    reports or the separate refused report.
     """
     target = "<collection>"
     if not resume:
@@ -1826,6 +1841,11 @@ def _persist_collection_failure(
             disabled_baseline=report_config.disabled_baseline,
             run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
         )
+        if on_summary_saved is not None and not prior_refused:
+            # JX3: the canonical summary is durable -- commit now,
+            # before the quality.json/JUnit secondaries below can fail
+            # (the separate refused report never commits).
+            on_summary_saved()
         if not prior_refused:
             # The separate report is the whole record; no derived
             # quality.json beside a file that is not the run's summary.
@@ -2366,6 +2386,12 @@ def test_command(
     selection_manifest_mutated = False
     selection_manifest_committed = False
     selection_manifest_same_path = False
+
+    def _commit_selection_manifest() -> None:
+        # JX3: commit point for the early/collection writers, fired once
+        # their canonical summary is durable (before secondaries).
+        nonlocal selection_manifest_committed
+        selection_manifest_committed = True
 
     def restore_caller_environment() -> None:
         if had_original_pin:
@@ -2937,6 +2963,10 @@ def test_command(
                     ),
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
+                    # JX3: commit at summary save, before secondaries.
+                    on_summary_saved=(
+                        _commit_selection_manifest if canonical_selection_path is not None else None
+                    ),
                 )
                 if written is not None and not prior_refused:
                     # HX1: the canonical summary now carries the incoming
@@ -3087,6 +3117,10 @@ def test_command(
                     ),
                     run_finished_at=provenance_mod.utc_now_z(),
                     run_mono_end=time.monotonic(),
+                    # JX3: commit at summary save, before secondaries.
+                    on_summary_saved=(
+                        _commit_selection_manifest if canonical_selection_path is not None else None
+                    ),
                 )
                 if login_written is not None and not prior_refused:
                     # HX1: committed, same rule as the manifest-crash path.
@@ -3603,6 +3637,12 @@ def test_command(
                         ),
                         run_finished_at=provenance_mod.utc_now_z(),
                         run_mono_end=time.monotonic(),
+                        # JX3: commit at summary save, before secondaries.
+                        on_summary_saved=(
+                            _commit_selection_manifest
+                            if canonical_selection_path is not None
+                            else None
+                        ),
                     )
                     if (
                         not collection_refused
