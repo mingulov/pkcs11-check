@@ -209,10 +209,11 @@ def _print_run_totals(state_file: Path) -> None:
         return
 
 
-# Metadata-child error reasons the census already characterizes (load +
-# query failures): the CLI stays silent on these and warns on every other
-# error reason (CX7a). Mirrors metadata_probe.collect_library_info.
-_CENSUS_OWNED_METADATA_REASONS = frozenset({"module_unloadable", "c_get_info_failed"})
+# Metadata-child error reasons the census already characterizes: the CLI
+# stays silent on these and warns on every other error reason (CX7a).
+# Only load failures qualify: the census enumerates slots + mechanisms
+# but never calls C_GetInfo, so c_get_info_failed warns (DX5).
+_CENSUS_OWNED_METADATA_REASONS = frozenset({"module_unloadable"})
 
 
 def _collect_module_reported_info(
@@ -305,7 +306,7 @@ def _collect_module_reported_info(
         on_warning(
             f"{result.error or 'module metadata child failed'}; module-reported provenance omitted"
         )
-    # Census-owned load/query failures stay silent: the census already
+    # Census-owned load failures stay silent: the census already
     # characterizes module health; a second report would double-count it.
     return None
 

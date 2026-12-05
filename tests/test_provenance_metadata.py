@@ -1185,6 +1185,9 @@ def test_build_provenance_hashes_module_once(
         ("metadata_output_unusable", "metadata output is not valid JSON: boom"),
         ("metadata_child_exit_without_output", "metadata child exited 0 without output"),
         ("metadata_child_exit_nonzero", "metadata child exited with code 1"),
+        # A C_GetInfo failure warns too: the census never calls C_GetInfo
+        # (slots + mechanisms only), so nothing else reports it (DX5).
+        ("c_get_info_failed", "C_GetInfo raised OSError: boom"),
         (None, "RuntimeError: boom"),
     ],
 )
@@ -1212,11 +1215,15 @@ def test_collect_harness_integrity_errors_warn(
     assert "module-reported provenance omitted" in warnings[0]
 
 
-@pytest.mark.parametrize("reason", ["module_unloadable", "c_get_info_failed"])
 def test_collect_census_owned_errors_stay_silent(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Load/query failures stay silent: the census already characterizes them."""
+    """Load failures stay silent: the census already characterizes them (DX5).
+
+    Only module_unloadable is census-owned now: the census enumerates
+    slots + mechanisms but never calls C_GetInfo, so c_get_info_failed
+    warns (see test_collect_harness_integrity_errors_warn).
+    """
     from pkcs11_check.cli import test_cmd
 
     fake = tmp_path / "fake.so"
@@ -1225,7 +1232,7 @@ def test_collect_census_owned_errors_stay_silent(
         metadata_probe,
         "run_metadata_child",
         lambda *args, **kwargs: metadata_probe.MetadataResult(
-            status="error", error="boom", reason=reason
+            status="error", error="boom", reason="module_unloadable"
         ),
     )
     warnings: list[str] = []
