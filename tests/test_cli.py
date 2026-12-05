@@ -10554,6 +10554,113 @@ def test_cli_none_failed_stream_replace_restores_file_link_flip(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback never exposes chained bytes above their mode (RX1).
+
+    coverage.json -> provisioning.json -> secret.json (0600): the run's
+    absent-data unlinks drop BOTH link entries, and the denied stream
+    replace rolls back. Phase 1 recreates both links before phase 2
+    writes anything through them, so no interim regular file at 0644
+    ever holds the prior bytes (pre-fix, the coverage write-through
+    created a regular provisioning.json at the process umask while the
+    provisioning link was still absent -- readable until the next
+    restore removed the copy). A watching write_bytes fails the test
+    on any such interim exposure; the tail asserts exact pre-run
+    state including modes.
+    """
+    import stat
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    secret = shard / "secret.json"
+    prior_secret = b'{"rx1": "private-bytes"}\n'
+    secret.write_bytes(prior_secret)
+    os.chmod(secret, 0o600)
+    coverage = shard / "coverage.json"
+    provisioning = shard / "provisioning.json"
+    try:
+        provisioning.symlink_to("secret.json")
+        coverage.symlink_to("provisioning.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    exposures: list[str] = []
+    orig_write_bytes = Path.write_bytes
+
+    def _watching_write_bytes(self: Path, data: bytes) -> int:
+        written = orig_write_bytes(self, data)
+        for entry in shard.iterdir():
+            if entry.is_symlink():
+                continue
+            try:
+                if entry.is_file() and entry.read_bytes() == prior_secret:
+                    mode = stat.S_IMODE(os.stat(entry).st_mode)
+                    if mode & 0o077:
+                        exposures.append(f"{entry.name} at {oct(mode)}")
+            except OSError:
+                pass
+        return written
+
+    monkeypatch.setattr(Path, "write_bytes", _watching_write_bytes)
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    old_umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+    finally:
+        os.umask(old_umask)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert exposures == []
+    assert coverage.is_symlink()
+    assert os.readlink(coverage) == "provisioning.json"
+    assert provisioning.is_symlink()
+    assert os.readlink(provisioning) == "secret.json"
+    assert secret.read_bytes() == prior_secret
+    assert stat.S_IMODE(os.stat(secret).st_mode) == 0o600
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
 def test_cli_none_failed_stream_replace_restores_prior_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

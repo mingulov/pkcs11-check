@@ -2309,38 +2309,36 @@ def _assemble_json_artifacts_from_jsonl(
                 # guessing the lost mode.
                 pass
 
-    def _restore_prior(path: Path, label: str) -> None:
-        # Best-effort HX1-shaped restore from the snapshots above:
-        # None bytes with no recorded link means absent (delete what
-        # we wrote); None bytes WITH a recorded link is a dangling
+    def _restore_prior_entry(path: Path, label: str) -> None:
+        # RX1 phase 1: entry surgery ONLY -- recreate recorded links,
+        # drop created/flipped entries, remove run-created targets.
+        # NO content writes of any kind (not even the plain
+        # temp+replace): every write-through in phase 2 must find its
+        # full chain already complete, so no write can ever create an
+        # interim regular file at the process umask holding prior
+        # bytes (a coverage link restored and written while its
+        # provisioning middle link was still absent published the
+        # 0600 target bytes at 0644 until the next restore removed
+        # the copy). Arm semantics from the snapshots above: None
+        # bytes with no recorded link means absent (delete what we
+        # wrote); None bytes WITH a recorded link is a dangling
         # pre-run link (NX1: remove the target the run's write
-        # created, then recreate the link exactly -- post-rollback
-        # state equals pre-run: dangling link, no target file; OX1:
-        # the removed target is the FULLY-RESOLVED one, so chains
-        # restore exactly with the middle links untouched; PX1: a
-        # missing-parent link records no target, so rollback unlinks
-        # nothing past the entry itself); a recorded LIVE link whose
-        # entry still is that link restores by writing THROUGH it
-        # (MX1: same write-through semantics as the run's writers, so
-        # the link target/sibling holds the prior bytes too --
-        # atomicity not required on that arm); a plain file restores
-        # via temp-file + rename (a direct rewrite dying mid-write
-        # would tear the restored file), staged restrictive with the
-        # recorded prior mode carried over before the replace (NX3:
-        # DX4 stamper precedent -- restoring 0600 bytes at the
-        # process umask would widen evidence the operator kept
-        # private). QX1: a kind flip in either direction restores the
-        # recorded KIND, never just the bytes -- a created regular
-        # file (or a dropped entry, or a different link) where the
-        # snapshot saw a link is removed and the link recreated, and
-        # a link where the snapshot saw a plain file is dropped before
-        # the regular file is restored (writing through it would
-        # clobber the stranger target). Never raises: a failed restore
-        # warns loudly and never masks the error it runs under.
+        # created, then recreate the link exactly -- OX1: the removed
+        # target is the FULLY-RESOLVED one, so chains restore exactly
+        # with the middle links untouched; PX1: a missing-parent link
+        # records no target, so rollback unlinks nothing past the
+        # entry itself); a recorded LIVE link recreates its entry
+        # here and takes its bytes in phase 2b. QX1: a kind flip in
+        # either direction restores the recorded KIND -- a created
+        # regular file (or a dropped entry, or a different link)
+        # where the snapshot saw a link is removed and the link
+        # recreated; a link where the snapshot saw a plain file is
+        # dropped by the phase-2a file arm beside its replace.
+        # Never raises: a failed restore warns loudly and never masks
+        # the error it runs under.
         prior = _prior_bytes[path]
         prior_link = _prior_links[path]
         prior_target = _prior_targets[path]
-        prior_mode = _prior_modes[path]
         # QX1: the CURRENT entry identity, read once -- every
         # link-recorded arm below compares full identity (link-ness +
         # target), never mere existence. None covers missing,
@@ -2386,65 +2384,28 @@ def _assemble_json_artifacts_from_jsonl(
                 path.unlink(missing_ok=True)
             elif prior_link is not None:
                 # QX1: the snapshot saw a LIVE link (its target's bytes
-                # were read through it). The entry still being that
-                # link restores by writing through (MX1); a flipped
-                # entry (created regular file, dropped entry, different
-                # link) is removed and the recorded link recreated
-                # first, then the prior target bytes go through it.
-                # Entry removal never follows the final component, so
-                # a stranger target is never touched.
+                # were read through it). A flipped entry (created
+                # regular file, dropped entry, different link) is
+                # removed and the recorded link recreated; the prior
+                # target bytes go through in phase 2b, after every
+                # middle link is back. Entry removal never follows
+                # the final component, so a stranger target is never
+                # touched.
                 if _current_link != prior_link:
                     path.unlink(missing_ok=True)
                     os.symlink(prior_link, path)
-                path.write_bytes(prior)
             elif _path_is_linked(path) and not path.is_symlink():
-                # Hardlinked only (MX1 write-through) -- but NOT a
-                # symlink: a link where the snapshot saw a plain file
-                # is a file->link flip (QX1) and falls to the plain
-                # arm below, which drops the link entry instead of
-                # writing through it.
-                path.write_bytes(prior)
+                # Hardlinked only (MX1 write-through) -- deferred to
+                # phase 2b. A symlink here is a file->link flip (QX1)
+                # and falls to the phase-2a file arm, which drops the
+                # link entry instead of writing through it.
+                pass
             else:
-                if path.is_symlink():
-                    # QX1 file->link flip: the snapshot saw a plain
-                    # file, so the link entry is dropped (unlink never
-                    # follows) and the regular file restored below --
-                    # writing through would clobber the stranger
-                    # target the link points at.
-                    path.unlink(missing_ok=True)
-                tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
-                try:
-                    # Created restrictive BEFORE any byte lands (NX3):
-                    # write_bytes would stage the prior report under
-                    # the process umask (0644 with umask 022),
-                    # readable to other local users -- and the
-                    # replace would then publish it at that wider
-                    # mode. os.chmod is the win32-safe spelling
-                    # already in use.
-                    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    try:
-                        handle = os.fdopen(fd, "wb")
-                    except BaseException:
-                        os.close(fd)
-                        raise
-                    with handle:
-                        handle.write(prior)
-                    if prior_mode is not None:
-                        # The rename swaps the file for a new one:
-                        # carry the recorded prior mode over first so
-                        # the restored file keeps it (a chmod failure
-                        # ABORTS the restore -- the except below
-                        # unlinks the staging file and the outer
-                        # handler warns: the shard keeps this run's
-                        # file, never prior bytes at the wrong mode).
-                        os.chmod(tmp_path, prior_mode)
-                    os.replace(tmp_path, path)
-                except OSError:
-                    try:
-                        tmp_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    raise
+                # Snapshot-plain regular restore -- deferred to the
+                # phase-2a file arm (a plain entry can be another
+                # link's middle hop, so it lands after ALL entries
+                # and before ANY write-through).
+                pass
         except OSError as restore_exc:
             console.print(
                 "[yellow]Warning:[/yellow] prior "
@@ -2452,6 +2413,127 @@ def _assemble_json_artifacts_from_jsonl(
                 f"({path}: {restore_exc}); the shard keeps this run's "
                 "file beside the prior stream"
             )
+
+    def _restore_prior_file(path: Path, label: str) -> None:
+        # RX1 phase 2a: plain-file contents via temp-file + rename for
+        # snapshot-plain paths (a QX1 file->link flip drops the link
+        # entry first -- unlink never follows, so the stranger target
+        # is never touched). Runs after ALL entries are recreated and
+        # before ANY write-through: a plain entry can be another
+        # link's middle hop, so it must exist first. Staged
+        # restrictive with the recorded prior mode carried over before
+        # the replace (NX3: DX4 stamper precedent -- restoring 0600
+        # bytes at the process umask would widen evidence the
+        # operator kept private). No-op for link/absent snapshots and
+        # for hardlinked entries (phase 2b). Never raises: a failed
+        # restore warns loudly and never masks the error it runs
+        # under.
+        prior = _prior_bytes[path]
+        prior_link = _prior_links[path]
+        prior_mode = _prior_modes[path]
+        if prior is None or prior_link is not None:
+            return
+        if _path_is_linked(path) and not path.is_symlink():
+            return
+        try:
+            if path.is_symlink():
+                path.unlink(missing_ok=True)
+            tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
+            try:
+                # Created restrictive BEFORE any byte lands (NX3):
+                # write_bytes would stage the prior report under
+                # the process umask (0644 with umask 022),
+                # readable to other local users -- and the
+                # replace would then publish it at that wider
+                # mode. os.chmod is the win32-safe spelling
+                # already in use.
+                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    handle = os.fdopen(fd, "wb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with handle:
+                    handle.write(prior)
+                if prior_mode is not None:
+                    # The rename swaps the file for a new one:
+                    # carry the recorded prior mode over first so
+                    # the restored file keeps it (a chmod failure
+                    # ABORTS the restore -- the except below
+                    # unlinks the staging file and the outer
+                    # handler warns: the shard keeps this run's
+                    # file, never prior bytes at the wrong mode).
+                    os.chmod(tmp_path, prior_mode)
+                os.replace(tmp_path, path)
+            except OSError:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+        except OSError as restore_exc:
+            console.print(
+                "[yellow]Warning:[/yellow] prior "
+                f"{label} could not be restored "
+                f"({path}: {restore_exc}); the shard keeps this run's "
+                "file beside the prior stream"
+            )
+
+    def _restore_prior_through(path: Path, label: str) -> None:
+        # RX1 phase 2b: write-throughs ONLY, after every entry and
+        # every plain file is back. A live link restores by writing
+        # through (MX1: same write-through semantics as the run's
+        # writers, so the link target/sibling holds the prior bytes
+        # too -- atomicity not required on that arm) -- but ONLY when
+        # the entry still is the recorded link resolving to a live
+        # target: otherwise the write would CREATE a regular file at
+        # the process umask (the RX1 hole) or clobber a stranger
+        # entry, so the contents are skipped loudly instead.
+        # Hardlinked entries (MX1) write through as before. No-op for
+        # plain/absent snapshots. Never raises.
+        prior = _prior_bytes[path]
+        if prior is None:
+            return
+        prior_link = _prior_links[path]
+        try:
+            if prior_link is not None:
+                try:
+                    _current_link: str | None = os.readlink(path)
+                except OSError:
+                    _current_link = None
+                if _current_link != prior_link or not path.exists():
+                    console.print(
+                        "[yellow]Warning:[/yellow] prior "
+                        f"{label} contents were not restored through the link "
+                        f"({path} does not resolve to the recorded target); "
+                        "the entry may be absent beside the prior stream"
+                    )
+                else:
+                    path.write_bytes(prior)
+            elif _path_is_linked(path) and not path.is_symlink():
+                path.write_bytes(prior)
+        except OSError as restore_exc:
+            console.print(
+                "[yellow]Warning:[/yellow] prior "
+                f"{label} could not be restored "
+                f"({path}: {restore_exc}); the shard keeps this run's "
+                "file beside the prior stream"
+            )
+
+    def _rollback_prior_shard() -> None:
+        # RX1: the three passes above run in order over the shard
+        # triple (same per-pass order as the old sequential restore:
+        # summary, coverage, provisioning) -- entries, then plain
+        # files, then write-throughs -- so no write-through ever
+        # lands on an incomplete chain.
+        for _restore_pass in (
+            _restore_prior_entry,
+            _restore_prior_file,
+            _restore_prior_through,
+        ):
+            _restore_pass(unified_path, "summary")
+            _restore_pass(coverage_path, "coverage")
+            _restore_pass(provisioning_path, "provisioning")
 
     if coverage_data:
         coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
@@ -2491,9 +2573,7 @@ def _assemble_json_artifacts_from_jsonl(
         # denied summary write rolls the output-dir artifacts back to
         # the same snapshot as a failed replace (same loud exit) --
         # not just the loader-visible triple.
-        _restore_prior(unified_path, "summary")
-        _restore_prior(coverage_path, "coverage")
-        _restore_prior(provisioning_path, "provisioning")
+        _rollback_prior_shard()
         raise
 
     # KX3: the summary is durable, so the new stream may replace the
@@ -2528,9 +2608,7 @@ def _assemble_json_artifacts_from_jsonl(
         try:
             jsonl_p.replace(report_path)
         except OSError:
-            _restore_prior(unified_path, "summary")
-            _restore_prior(coverage_path, "coverage")
-            _restore_prior(provisioning_path, "provisioning")
+            _rollback_prior_shard()
             try:
                 jsonl_p.unlink(missing_ok=True)
             except OSError:
