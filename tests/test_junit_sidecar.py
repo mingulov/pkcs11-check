@@ -1191,6 +1191,132 @@ class TestOutputSiblingCollision:
         assert "policy" in result.output
         assert policy_file.read_text(encoding="utf-8") == "sentinel"
 
+    def test_state_file_at_derived_quality_path_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--state-file at the derived quality.json would lose resume state (OX2).
+
+        The quality audit renders AFTER the summary beside it, so a
+        state file sitting AT the derived quality path exits 0 with
+        the audit where the saved units belonged (the next resume
+        then dies on the foreign bytes). Refuse at entry with the
+        prior bytes untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / "quality.json"
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--state-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ox2_qstate.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "state" in result.output
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_policy_file_at_derived_quality_path_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--policy-file at the derived quality.json would lose learned policy (OX2).
+
+        Same silent-loss class as the state file: the quality writer
+        lands where the learned promotions lived, and the next run
+        reads the audit as ``backends = {}``. Refuse at entry with
+        the prior bytes untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / "quality.json"
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ox2_qpol.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "policy" in result.output
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_junit_state_at_derived_quality_path_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A JUnit run with --state-file at quality.json still runs (OX2).
+
+        No quality writer exists in JUnit mode, so the
+        derived-sibling refusal is JSON-only: this layout must run
+        the suite (the stub fails, hence exit 1), not false-reject.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        requested = tmp_path / "results.xml"
+        victim = tmp_path / "quality.json"
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "junit",
+                "--output-file",
+                str(requested),
+                "--state-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_ox2_qkeep.py")),
+            ],
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "must not overwrite" not in result.output
+        root = ET.parse(str(requested)).getroot()
+        assert root.tag == "testsuites"
+        assert root.find("testsuite") is not None
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
     @pytest.mark.parametrize("sibling", ["quality.json", "coverage.json", "provisioning.json"])
     def test_junit_output_at_sibling_path_is_kept(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str

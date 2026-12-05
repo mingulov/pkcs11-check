@@ -637,6 +637,13 @@ def _refuse_output_sibling_collision(
     quality.json stays legal there (keep-pinned). Rich has no
     report writer and skips. Raises typer.Exit(2) naming the
     artifact.
+
+    OX2: the reverse alias refuses too -- a state or policy file
+    sitting AT the run's derived quality path (e.g. --output-file
+    results.json with --state-file quality.json) is clobbered by
+    the quality writer on a completed run (exit 0, saved units or
+    learned promotions silently gone). JSON-only like the quality
+    arm itself (keep-pinned under JUnit).
     """
     if output == "json":
         results_path = Path(output_file or "pkcs11-check-results.json")
@@ -668,6 +675,26 @@ def _refuse_output_sibling_collision(
                 f"({candidate}: both name the same file)"
             )
             raise typer.Exit(code=2)
+    if output == "json":
+        # OX2: the run's own quality writer lands beside the summary
+        # AFTER it, so a state or policy file at that derived path
+        # is destroyed on success. Same proven-alias rule as above.
+        derived_quality = results_path.parent / "quality.json"
+        for protected, label in (
+            (state_file, "isolation state file"),
+            (policy_file, "isolation policy file"),
+        ):
+            try:
+                derived_collides = _same_file(derived_quality, protected)
+            except (OSError, RuntimeError):
+                derived_collides = False
+            if derived_collides:
+                console.print(
+                    "[red]Error:[/red] --output-file's derived quality.json "
+                    f"must not overwrite the run's {label} "
+                    f"({protected}: both name the same file)"
+                )
+                raise typer.Exit(code=2)
 
 
 def _early_jsonl_collides(output_file: str | None) -> bool:
