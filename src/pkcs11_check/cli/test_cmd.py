@@ -2353,15 +2353,6 @@ def test_command(
         if no_collection_cache:
             os.environ["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
 
-        if case_selection is not None:
-            results_path = Path(output_file or "pkcs11-check-results.json")
-            results_path.parent.mkdir(parents=True, exist_ok=True)
-            canonical_selection_path = results_path.parent / "selection.json"
-            canonical_selection_path.write_text(
-                case_selection.canonical_json() + "\n", encoding="utf-8"
-            )
-            os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
-
         # Pass PIN via env so pytest fixtures pick it up. Explicit empty
         # overrides as absent (B7, same as bare-pytest --p11-pin ""): only
         # an omitted flag falls through to a pre-existing env value.
@@ -2414,6 +2405,19 @@ def test_command(
             except RunArtifactsLockedError as exc:
                 console.print(f"[red]Error:[/red] {exc}")
                 raise typer.Exit(code=2) from exc
+
+        if case_selection is not None:
+            # FX2: the canonical manifest lands only once the artifact
+            # guard is held: a guard-rejected run must not replace the
+            # prior shard's selection.json (its merge would then fail
+            # with a selection mismatch).
+            results_path = Path(output_file or "pkcs11-check-results.json")
+            results_path.parent.mkdir(parents=True, exist_ok=True)
+            canonical_selection_path = results_path.parent / "selection.json"
+            canonical_selection_path.write_text(
+                case_selection.canonical_json() + "\n", encoding="utf-8"
+            )
+            os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
 
         # C1: the CLI allocates a run-owned counters dir on every
         # invocation, before preflight. Isolated runs use a state sibling

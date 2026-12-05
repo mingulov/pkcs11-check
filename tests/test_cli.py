@@ -7511,6 +7511,76 @@ def test_cli_selection_manifest_rejects_nonexistent_or_invalid_file(tmp_path: Pa
     assert "invalid selection manifest" in res2.output
 
 
+def test_cli_selection_manifest_not_written_when_guard_refuses(tmp_path: Path) -> None:
+    """A guard-rejected run must not replace the prior shard's selection.json (FX2).
+
+    The canonical manifest sits beside the summary; writing it before the
+    artifact guard is acquired lets a refused run clobber the prior
+    shard's manifest (its merge then fails with a selection mismatch).
+    """
+    from pkcs11_check.core._run_guard import run_artifact_guard
+    from pkcs11_check.core.test_selection import (
+        compute_batch_id,
+        compute_collection_sha256,
+    )
+
+    source = "test_encrypt.py"
+    nodeids = [f"{source}::test_roundtrip"]
+    col_sha = compute_collection_sha256(nodeids)
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "plan_id": "b" * 64,
+                "batch_id": compute_batch_id(
+                    source=source,
+                    source_collection_count=1,
+                    source_collection_sha256=col_sha,
+                    nodeids=nodeids,
+                ),
+                "source": source,
+                "source_collection_count": 1,
+                "source_collection_sha256": col_sha,
+                "nodeids": nodeids,
+            }
+        ),
+        encoding="utf-8",
+    )
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    shard = tmp_path / "shard"
+    shard.mkdir()
+    prior = shard / "selection.json"
+    prior.write_bytes(b'{"schema": 1, "plan_id": "prior-shard"}\n')
+    results_path = shard / "results.json"
+
+    with run_artifact_guard(results_path):
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--selection-manifest",
+                str(manifest),
+                "--format",
+                "json",
+                "--isolation",
+                "file",
+                "--output-file",
+                str(results_path),
+                "--state-file",
+                str(shard / "state.json"),
+                source,
+            ],
+        )
+
+    assert result.exit_code == 2
+    assert "artifact guard" in result.output
+    assert prior.read_bytes() == b'{"schema": 1, "plan_id": "prior-shard"}\n'
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 
