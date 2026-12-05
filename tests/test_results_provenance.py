@@ -614,8 +614,74 @@ def test_data_provenance_without_versions_keeps_old_shape(tmp_path: Path) -> Non
         "repo": "C2SP/wycheproof",
         "commit": "ee7b4f",
         "archive_sha256": "abc",
+        "include_sha256": "",
         "present": False,
     }
+
+
+def test_data_provenance_carries_selection_identity(tmp_path: Path) -> None:
+    """Same archive, different extraction selections => distinct provenance:
+    the record carries the expected (manifest) identity and the receipt
+    carries the recorded one (EX4, completing DX7)."""
+    from pkcs11_check.testcases.data import include_selection_hash
+
+    manifest = {
+        "wycheproof": {
+            "repo": "C2SP/wycheproof",
+            "commit": "ee7b4f",
+            "archive_sha256": "abc",
+            "include": ["a.json", "b.json"],
+        }
+    }
+    expected = include_selection_hash(manifest["wycheproof"])
+    assert expected != ""
+
+    def _receipt(selection: str) -> dict[str, dict[str, str]]:
+        return {
+            "wycheproof": {
+                "repo": "C2SP/wycheproof",
+                "commit": "ee7b4f",
+                "archive_sha256": "abc",
+                "include_sha256": selection,
+                "fetched_at": "2026-12-01T00:00:00+00:00",
+            }
+        }
+
+    (narrow,) = provenance_mod.test_data_provenance(
+        manifest, tmp_path, fetched_versions=_receipt("narrow")
+    )
+    (wide,) = provenance_mod.test_data_provenance(
+        manifest, tmp_path, fetched_versions=_receipt("wide")
+    )
+    assert narrow["include_sha256"] == expected
+    assert narrow["fetched"]["include_sha256"] == "narrow"
+    assert wide["fetched"]["include_sha256"] == "wide"
+    assert narrow != wide
+
+
+def test_data_provenance_omits_unrecorded_selection(tmp_path: Path) -> None:
+    """A pre-key receipt (no include_sha256) stays a receipt but carries no
+    selection identity: unknown, not a conflict (EX4)."""
+    manifest = {
+        "wycheproof": {
+            "repo": "C2SP/wycheproof",
+            "commit": "ee7b4f",
+            "archive_sha256": "abc",
+            "include": ["a.json"],
+        }
+    }
+    fetched = {
+        "wycheproof": {
+            "repo": "C2SP/wycheproof",
+            "commit": "ee7b4f",
+            "archive_sha256": "abc",
+            "fetched_at": "2026-12-01T00:00:00+00:00",
+        }
+    }
+    (got,) = provenance_mod.test_data_provenance(manifest, tmp_path, fetched_versions=fetched)
+    assert got["fetched"] == fetched["wycheproof"]
+    assert "include_sha256" not in got["fetched"]
+    assert got["include_sha256"] != ""
 
 
 def test_merge_provenance_ignores_fetched_at(tmp_path: Path) -> None:
@@ -715,6 +781,117 @@ def test_merge_provenance_fetch_identity_conflict_refuses() -> None:
             ],
             coverage=None,
         )
+
+
+def _selection_prov(
+    *, expected: str | None = "sel", recorded: str | None = "sel"
+) -> dict[str, Any]:
+    """One-package provenance with a controlled selection identity (EX4).
+
+    None omits the key (unknown); "" is a KNOWN empty selection.
+    """
+    record: dict[str, Any] = {
+        "name": "w",
+        "repo": "R",
+        "commit": "c",
+        "archive_sha256": "s",
+        "present": True,
+        "fetched": {
+            "repo": "R",
+            "commit": "c",
+            "archive_sha256": "s",
+            "fetched_at": "2026-12-01T00:00:00Z",
+        },
+    }
+    if expected is not None:
+        record["include_sha256"] = expected
+    if recorded is not None:
+        record["fetched"]["include_sha256"] = recorded
+    return {"framework": {"version": "v1"}, "test_data": [record]}
+
+
+def test_merge_provenance_recorded_selection_conflict_refuses() -> None:
+    """Same archive, different RECORDED selections = different inputs: refuse (EX4)."""
+    with pytest.raises(ValueError, match="provenance differs"):
+        merge_results_payloads(
+            [
+                {
+                    "summary": {"passed": 1},
+                    "units": [],
+                    "provenance": _selection_prov(recorded="narrow"),
+                },
+                {
+                    "summary": {"passed": 2},
+                    "units": [],
+                    "provenance": _selection_prov(recorded="wide"),
+                },
+            ],
+            coverage=None,
+        )
+
+
+def test_merge_provenance_expected_selection_conflict_refuses() -> None:
+    """Same archive, different EXPECTED (manifest) selections: refuse (EX4)."""
+    with pytest.raises(ValueError, match="provenance differs"):
+        merge_results_payloads(
+            [
+                {
+                    "summary": {"passed": 1},
+                    "units": [],
+                    "provenance": _selection_prov(expected="sel-a"),
+                },
+                {
+                    "summary": {"passed": 2},
+                    "units": [],
+                    "provenance": _selection_prov(expected="sel-b"),
+                },
+            ],
+            coverage=None,
+        )
+
+
+def test_merge_provenance_unknown_selection_merges_and_claims() -> None:
+    """Unknown-vs-known selection merges (as with the module keys): a stale
+    shard that never recorded its selection joins a fresh one, and the
+    merged block claims the known identity (EX4)."""
+    merged = merge_results_payloads(
+        [
+            {
+                "summary": {"passed": 1},
+                "units": [],
+                "provenance": _selection_prov(recorded=None),
+            },
+            {
+                "summary": {"passed": 2},
+                "units": [],
+                "provenance": _selection_prov(recorded="wide"),
+            },
+        ],
+        coverage=None,
+    )
+    assert merged["summary"]["incomplete"] is False
+    (record,) = merged["provenance"]["test_data"]
+    assert record["fetched"]["include_sha256"] == "wide"
+
+
+def test_merge_provenance_empty_selection_agrees() -> None:
+    """Two KNOWN-empty selections ("") agree: no false conflict (EX4)."""
+    merged = merge_results_payloads(
+        [
+            {
+                "summary": {"passed": 1},
+                "units": [],
+                "provenance": _selection_prov(expected="", recorded=""),
+            },
+            {
+                "summary": {"passed": 2},
+                "units": [],
+                "provenance": _selection_prov(expected="", recorded=""),
+            },
+        ],
+        coverage=None,
+    )
+    assert merged["summary"]["incomplete"] is False
 
 
 # ---------------------------------------------------------------------------

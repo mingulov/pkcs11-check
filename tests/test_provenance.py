@@ -93,6 +93,7 @@ def test_test_data_provenance_records_manifest_and_presence(tmp_path: Path) -> N
             "repo": "C2SP/wycheproof",
             "commit": "ee7b4f",
             "archive_sha256": "abc",
+            "include_sha256": "",
             "present": True,
         },
         {
@@ -100,6 +101,7 @@ def test_test_data_provenance_records_manifest_and_presence(tmp_path: Path) -> N
             "repo": "usnistgov/ACVP-Server",
             "commit": "1234",
             "archive_sha256": "def",
+            "include_sha256": "",
             "present": False,
         },
     ]

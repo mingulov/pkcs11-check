@@ -31,6 +31,7 @@ from pkcs11_check.core._run_guard import wait_lock_file
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
+    include_selection_hash as _include_selection_hash,
     read_fetched_versions,
     resolve_data_dir,
 )
@@ -73,20 +74,6 @@ def _load_manifest() -> dict[str, dict[str, object]]:
 def _manifest_sha256() -> str:
     """SHA-256 of the sources.toml bytes: the CI cache key (#132)."""
     return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()
-
-
-def _include_selection_hash(entry: dict[str, object]) -> str:
-    """Stable hash of the extraction `include` selection (DX7).
-
-    Empty when the manifest declares no selection (None or non-list,
-    matching _fetch_one's reading). Recorded in the receipt so a
-    same-archive selection change refetches instead of skipping.
-    """
-    raw = entry.get("include")
-    if not isinstance(raw, list):
-        return ""
-    canonical = json.dumps(sorted(str(i) for i in raw))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _source_state(

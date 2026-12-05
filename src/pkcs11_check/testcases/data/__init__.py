@@ -12,6 +12,7 @@ import marshal
 import os
 import sys
 import tempfile
+from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,22 @@ SOURCES_TOML = DATA_DIR / "sources.toml"
 # Record of what is actually fetched (sources.toml pins what to fetch; this
 # records what landed, so any data dir answers "which versions am I?").
 VERSIONS_FILE = "versions.json"
+
+
+def include_selection_hash(entry: Mapping[str, Any]) -> str:
+    """Stable hash of the extraction `include` selection (DX7/EX4).
+
+    Empty when the manifest declares no selection (None or non-list,
+    matching fetch's reading). Shared by fetch (receipt record +
+    freshness) and provenance (the expected selection identity carried
+    on each test_data record). Order-insensitive: a reorder alone is
+    not a new selection.
+    """
+    raw = entry.get("include")
+    if not isinstance(raw, list):
+        return ""
+    canonical = json.dumps(sorted(str(i) for i in raw))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:

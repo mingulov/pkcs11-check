@@ -509,7 +509,10 @@ def _merged_shard_provenance(
     receipt claims ``fetched_at`` only on unanimous support. Best-effort
     observation keys compare under the unknown-rule (absent merges, two
     different present values refuse) and the merged block claims the
-    agreed value from whichever side observed it.
+    agreed value from whichever side observed it. The extraction
+    selection identities (expected + recorded ``include_sha256``)
+    compare under the same unknown-rule: two KNOWN values that differ
+    (same archive, different selections) refuse (EX4).
     """
     known = [p["provenance"] for p in payloads if isinstance(p.get("provenance"), dict)]
     unknown = len(payloads) - len(known)
@@ -518,12 +521,14 @@ def _merged_shard_provenance(
         if any(provenance_mod.provenance_compare_key(p) != first_key for p in known[1:]):
             raise ValueError("shard provenance differs; refusing to merge mismatched test inputs")
         provenance_mod.check_optional_key_agreement(known)
+        provenance_mod.check_test_data_include_agreement(known)
     if not known:
         return None, False
     if unknown == 0:
         merged = copy.deepcopy(known[0])
         provenance_mod.drop_non_unanimous_fetched_at(merged, known)
         provenance_mod.merge_optional_keys(merged, known)
+        provenance_mod.merge_test_data_include(merged, known)
         return merged, False
     return (
         {

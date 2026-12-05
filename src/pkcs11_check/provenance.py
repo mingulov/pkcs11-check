@@ -83,7 +83,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pkcs11_check import __version__
-from pkcs11_check.testcases.data import read_fetched_versions
+from pkcs11_check.testcases.data import include_selection_hash, read_fetched_versions
 
 GitRunner = Callable[[list[str], Path], "str | None"]
 
@@ -112,7 +112,10 @@ _MACHINE_ALIASES = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}
 
 _RUN_MODES = frozenset({"fresh", "resume"})
 
-_FETCHED_KEYS = ("repo", "commit", "archive_sha256", "fetched_at")
+#: Receipt keys that must ALL qualify for the entry to count as a receipt.
+_FETCHED_REQUIRED_KEYS = ("repo", "commit", "archive_sha256", "fetched_at")
+#: ... plus the extraction selection, carried when recorded (EX4).
+_FETCHED_KEYS = (*_FETCHED_REQUIRED_KEYS, "include_sha256")
 
 _PROVIDER_STR_FIELDS = frozenset(
     {"name", "install", "repo", "ref", "commit", "version", "manifest_key"}
@@ -645,15 +648,23 @@ def read_build_provenance(
 
 
 def _fetched_receipt(entry: Any) -> dict[str, str] | None:
-    """A versions.json entry as a receipt, or None unless all four keys qualify."""
+    """A versions.json entry as a receipt, or None unless the required keys qualify.
+
+    The extraction selection rides when recorded (EX4): absent on
+    pre-key receipts (unknown, merges) but never invented. An empty
+    string is a KNOWN value (no selection declared), not unknown.
+    """
     if not isinstance(entry, Mapping):
         return None
     values: dict[str, str] = {}
-    for key in _FETCHED_KEYS:
+    for key in _FETCHED_REQUIRED_KEYS:
         value = entry.get(key)
         if not isinstance(value, str) or not value.strip():
             return None
         values[key] = value
+    selection = entry.get("include_sha256")
+    if isinstance(selection, str):
+        values["include_sha256"] = selection
     return values
 
 
@@ -670,6 +681,9 @@ def test_data_provenance(
     data dir contains a subtree named after the package. When ``fetched_versions`` (the
     active versions.json) carries a complete receipt for a package, it rides as
     ``fetched`` so a pin that disagrees with its receipt reads as a stale cache.
+    ``include_sha256`` is the EXPECTED extraction selection from the manifest
+    ("" when no selection is declared); the receipt's recorded value rides
+    inside ``fetched`` when present (EX4).
     """
     out: list[dict[str, Any]] = []
     for name, entry in manifest.items():
@@ -682,6 +696,7 @@ def test_data_provenance(
             "repo": entry.get("repo"),
             "commit": entry.get("commit"),
             "archive_sha256": entry.get("archive_sha256"),
+            "include_sha256": include_selection_hash(entry),
             "present": (data_dir / name).exists(),
         }
         if fetched_versions is not None:
@@ -798,15 +813,21 @@ def provenance_compare_key(prov: Mapping[str, Any]) -> dict[str, Any]:
     are stripped too: their absence means "unobserved", not "different", so
     they compare under the unknown-rule (``check_optional_key_agreement``),
     not whole-block equality. ``module.file`` stays compared: it is identity.
+    The extraction selection identities (expected + recorded
+    ``include_sha256``) are stripped as well: a pre-key receipt is
+    unknown, not different, so they compare under their own
+    unknown-rule (``check_test_data_include_agreement``) instead (EX4).
     """
     normalized = copy.deepcopy(dict(prov))
     test_data = normalized.get("test_data")
     if isinstance(test_data, list):
         for entry in test_data:
             if isinstance(entry, dict):
+                entry.pop("include_sha256", None)
                 fetched = entry.get("fetched")
                 if isinstance(fetched, dict):
                     fetched.pop("fetched_at", None)
+                    fetched.pop("include_sha256", None)
     for path in _MERGE_OPTIONAL_KEY_PATHS:
         node: Any = normalized
         for key in path[:-1]:
@@ -873,6 +894,95 @@ def merge_optional_keys(merged: dict[str, Any], known: list[dict[str, Any]]) -> 
                 node[key] = child
             node = child
         node.setdefault(path[-1], copy.deepcopy(value))
+
+
+def _test_data_item(prov: Mapping[str, Any], index: int) -> dict[str, Any] | None:
+    """The index-th test_data record of one provenance block, else None."""
+    side = prov.get("test_data")
+    item: Any = side[index] if isinstance(side, list) and index < len(side) else None
+    return item if isinstance(item, dict) else None
+
+
+def check_test_data_include_agreement(known: list[dict[str, Any]]) -> None:
+    """Refuse merges where two shards report different KNOWN selection identities (EX4).
+
+    Call after the compare-key equality passed, so every side's
+    test_data list has the same length and order (the same precondition
+    as ``drop_non_unanimous_fetched_at``); anything else fails loud
+    there. The unknown rule (as with the module keys): a side that
+    does not record the selection (pre-key receipt, or an older shape
+    without the expected key) merges with one that does -- but two
+    KNOWN values that differ (same archive, different extraction
+    selections = genuinely different test inputs) refuse loud. Both
+    the expected (manifest) and recorded (receipt) identities are
+    checked; "" is a known value (no selection), never unknown.
+    """
+    first = known[0].get("test_data") if known else None
+    if not isinstance(first, list):
+        return
+    for index in range(len(first)):
+        expected: set[str] = set()
+        recorded: set[str] = set()
+        for prov in known:
+            item = _test_data_item(prov, index)
+            if item is None:
+                continue
+            want = item.get("include_sha256")
+            if isinstance(want, str):
+                expected.add(want)
+            fetched = item.get("fetched")
+            have = fetched.get("include_sha256") if isinstance(fetched, dict) else None
+            if isinstance(have, str):
+                recorded.add(have)
+        if len(expected) <= 1 and len(recorded) <= 1:
+            continue
+        item0 = _test_data_item(known[0], index)
+        name = item0.get("name") if item0 is not None else None
+        label = f"test data {name!r}" if isinstance(name, str) else f"test_data[{index}]"
+        if len(expected) > 1:
+            raise ValueError(
+                f"shard provenance differs on expected extraction selection for {label} "
+                "(shards ran different manifests); refusing to merge"
+            )
+        raise ValueError(
+            f"shard provenance differs on recorded extraction selection for {label} "
+            "(same archive, different fetched selections); refusing to merge"
+        )
+
+
+def merge_test_data_include(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
+    """Claim agreed selection identities onto the merged block (in place).
+
+    Call only after the compare-key equality + agreement checks passed,
+    so every known value agrees: the merged block carries the known
+    expected/recorded identity from whichever side observed it (EX4,
+    same unknown-rule as ``merge_optional_keys``).
+    """
+    test_data = merged.get("test_data")
+    if not isinstance(test_data, list):
+        return
+    for index, entry in enumerate(test_data):
+        if not isinstance(entry, dict):
+            continue
+        want: Any = _MISSING
+        have: Any = _MISSING
+        for prov in known:
+            item = _test_data_item(prov, index)
+            if item is None:
+                continue
+            if want is _MISSING and isinstance(item.get("include_sha256"), str):
+                want = item["include_sha256"]
+            fetched = item.get("fetched")
+            if (
+                have is _MISSING
+                and isinstance(fetched, dict)
+                and isinstance(fetched.get("include_sha256"), str)
+            ):
+                have = fetched["include_sha256"]
+        if want is not _MISSING:
+            entry.setdefault("include_sha256", want)
+        if have is not _MISSING and isinstance(entry.get("fetched"), dict):
+            entry["fetched"].setdefault("include_sha256", have)
 
 
 def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, Any]]) -> None:
