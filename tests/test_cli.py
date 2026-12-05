@@ -10131,6 +10131,130 @@ def test_cli_none_failed_stream_replace_restores_link_in_symlinked_dir(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An MX3 rollback never unlinks past a missing parent dir (PX1).
+
+    current.json -> missing/../notes.json with missing absent: POSIX
+    open fails ENOENT, so the summary write faults without creating
+    anything -- but the non-strict realpath snapshot collapsed the
+    link to the live notes.json and rollback then DELETED it
+    (unrelated operator data lost by an unsuccessful report write).
+    Strict hop-by-hop resolution records no created target when any
+    parent is missing, so rollback unlinks nothing: notes.json stays
+    byte-identical and the link comes back exactly. The coverage leg
+    pins the unlink arm too: coverage.json is the same unreachable
+    shape, the absent-data unlink drops the entry, and rollback
+    recreates the link without touching shade.json either.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import get_testcases_root, load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    # The final target is absent pre-run: that absence is what makes
+    # the requested output path a DANGLING chain, not a plain one.
+    (shard / "results.json").unlink()
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    notes = shard / "notes.json"
+    notes.write_bytes(b'{"operator": "notes"}\n')
+    shade = shard / "shade.json"
+    shade.write_bytes(b'{"operator": "shade"}\n')
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    current = shard / "current.json"
+    coverage = shard / "coverage.json"
+    try:
+        current.symlink_to("missing/../notes.json")
+        coverage.symlink_to("gone/../shade.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+
+    # No failure injection: the summary write through the
+    # missing-parent link faults on its own (ENOENT), which is the
+    # whole point -- the writer can never create anything there.
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(current),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, FileNotFoundError)
+    # Post-rollback state equals pre-run exactly: both links are back
+    # with their raw targets, both collapse victims are byte-identical,
+    # and the missing parents were never created.
+    assert current.is_symlink()
+    assert os.readlink(current) == "missing/../notes.json"
+    assert notes.read_bytes() == b'{"operator": "notes"}\n'
+    assert coverage.is_symlink()
+    assert os.readlink(coverage) == "gone/../shade.json"
+    assert shade.read_bytes() == b'{"operator": "shade"}\n'
+    assert not os.path.lexists(shard / "missing")
+    assert not os.path.lexists(shard / "gone")
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["summary"].get("passed", 0) == 0
+    assert payload["summary"]["incomplete"] is True
+    assert payload["selection"]["batch_id"] == batch_a
+    assert any("results.json missing" in warning for warning in warnings)
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
 def test_cli_none_failed_stream_replace_restores_prior_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -480,6 +481,65 @@ def _path_is_linked(path: Path) -> bool:
         return path.is_symlink() or path.stat().st_nlink > 1
     except OSError:
         return False
+
+
+def _strict_created_target(link_path: Path) -> Path | None:
+    """Resolve a dangling symlink to the exact target a write would create (PX1).
+
+    Hop-by-hop strict resolution: every component but the FINAL one
+    must exist, with symlinks expanded eagerly (kernel-style, so a
+    ``..`` after a link pops the resolved target, not the spelling).
+    Returns the absolute resolved final path when all parents are
+    present (the writer's write lands there); None when any parent
+    is missing or not a directory (POSIX open then fails ENOENT /
+    ENOTDIR, so the writer can never create anything and rollback
+    must unlink nothing). Raises OSError on resolution faults (a
+    vanished cwd, races, loops past SYMLOOP_MAX): the caller keeps
+    the NX1 lexical fallback there.
+    """
+    base = link_path if link_path.is_absolute() else Path(os.getcwd()) / link_path
+    anchor = base.anchor
+    rest: list[str] = list(base.parts[1:])
+    resolved: list[str] = []
+    followed = 0
+    index = 0
+    while index < len(rest):
+        component = rest[index]
+        if component in ("", "."):
+            index += 1
+            continue
+        if component == "..":
+            if resolved:
+                resolved.pop()
+            index += 1
+            continue
+        probe = Path(anchor, *resolved, component)
+        try:
+            mode = os.lstat(probe).st_mode
+        except FileNotFoundError:
+            if index == len(rest) - 1:
+                return probe
+            return None
+        except NotADirectoryError:
+            # An ancestor is a file, not a dir: open fails ENOTDIR
+            # whatever follows, so this is unreachable too.
+            return None
+        if stat.S_ISLNK(mode):
+            followed += 1
+            if followed > 40:
+                raise OSError(errno.ELOOP, f"too many links resolving {link_path}")
+            target = Path(os.readlink(probe))
+            if target.is_absolute():
+                anchor = target.anchor
+                resolved = []
+                rest = list(target.parts[1:]) + rest[index + 1 :]
+            else:
+                rest = list(target.parts) + rest[index + 1 :]
+            index = 0
+            continue
+        resolved.append(component)
+        index += 1
+    return Path(anchor, *resolved)
 
 
 def _protected_run_artifacts(
@@ -2115,8 +2175,18 @@ def _assemble_json_artifacts_from_jsonl(
     # first hop would delete the operator's middle link and strand
     # the new bytes. Recorded at snapshot time (never re-resolved
     # at rollback -- a planted link must not divert the unlink).
+    # PX1: the resolution is STRICT hop-by-hop (never the non-strict
+    # realpath: it collapses missing parents lexically, so a link
+    # like missing/../notes.json resolved to the live notes.json and
+    # rollback deleted bytes the writer could never reach). A missing
+    # parent means the writer's open faults: nothing can be created
+    # there, so no created target is recorded (the rollback then
+    # unlinks nothing -- link state is already as-was). Only a
+    # dangling FINAL link (all parents present) records a
+    # created-target unlink.
     _prior_links: dict[Path, str | None] = {}
     _prior_targets: dict[Path, str | None] = {}
+    _prior_unreachable: set[Path] = set()
     # NX3: record the permission bits beside the bytes so the
     # plain-file restore can chmod back to the prior mode before
     # the replace (DX4 stamper precedent) instead of publishing
@@ -2143,12 +2213,17 @@ def _assemble_json_artifacts_from_jsonl(
                     pass
                 else:
                     try:
-                        _prior_targets[_snap_path] = os.path.realpath(_snap_path)
+                        _strict_target = _strict_created_target(_snap_path)
                     except OSError:
                         # Unresolvable (a vanished cwd under a
                         # relative path): the rollback falls back
                         # to the lexical first hop (NX1 shape).
                         pass
+                    else:
+                        if _strict_target is None:
+                            _prior_unreachable.add(_snap_path)
+                        else:
+                            _prior_targets[_snap_path] = str(_strict_target)
         else:
             try:
                 _prior_modes[_snap_path] = stat.S_IMODE(_snap_path.stat().st_mode)
@@ -2166,7 +2241,9 @@ def _assemble_json_artifacts_from_jsonl(
         # created, then recreate the link exactly -- post-rollback
         # state equals pre-run: dangling link, no target file; OX1:
         # the removed target is the FULLY-RESOLVED one, so chains
-        # restore exactly with the middle links untouched); a
+        # restore exactly with the middle links untouched; PX1: a
+        # missing-parent link records no target, so rollback unlinks
+        # nothing and only recreates a dropped entry); a
         # linked name restores by writing THROUGH it (MX1: same
         # write-through semantics as the run's writers, so the link
         # target/sibling holds the prior bytes too -- atomicity not
@@ -2183,7 +2260,15 @@ def _assemble_json_artifacts_from_jsonl(
         prior_target = _prior_targets[path]
         prior_mode = _prior_modes[path]
         try:
-            if prior is None and prior_link is not None:
+            if prior is None and prior_link is not None and path in _prior_unreachable:
+                # PX1: strict resolution proved a missing parent at
+                # snapshot, so the writer's write faulted without
+                # creating anything (and the unlink arm, if it ran,
+                # only dropped the entry): rollback unlinks NOTHING
+                # and only recreates the link when the entry is gone.
+                if not os.path.lexists(path):
+                    os.symlink(prior_link, path)
+            elif prior is None and prior_link is not None:
                 # OX1: remove what the run's write created (the
                 # resolved final target -- dangling at snapshot, so
                 # anything there now is ours; the middle links are
