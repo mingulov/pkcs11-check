@@ -298,6 +298,24 @@ class TestSkipAtPin:
         assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
         assert calls["count"] == 1
 
+    def test_fetch_one_refetches_when_include_selection_changed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same archive + changed include selection => refetch, never skip (DX7)."""
+        payload = _zip_bytes({"vec.json": b"{}", "more.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        (tmp_path / "demo").mkdir()
+        sha = hashlib.sha256(payload).hexdigest()
+        _record_fetched_version("demo", _entry(archive_sha256=sha, include=["vec.json"]), tmp_path)
+        entry = _entry(archive_sha256=sha, include=["vec.json", "more.json"])
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "stale"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 1
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "current"
+
     def test_force_refetches_at_pin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """force=True re-downloads even when versions.json matches the pin."""
         payload = _zip_bytes({"vec.json": b"{}"})

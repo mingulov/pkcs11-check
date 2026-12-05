@@ -74,6 +74,20 @@ def _manifest_sha256() -> str:
     return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()
 
 
+def _include_selection_hash(entry: dict[str, object]) -> str:
+    """Stable hash of the extraction `include` selection (DX7).
+
+    Empty when the manifest declares no selection (None or non-list,
+    matching _fetch_one's reading). Recorded in the receipt so a
+    same-archive selection change refetches instead of skipping.
+    """
+    raw = entry.get("include")
+    if not isinstance(raw, list):
+        return ""
+    canonical = json.dumps([str(i) for i in raw], sort_keys=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _source_state(
     name: str, entry: dict[str, object], fetched: dict[str, dict[str, str]], data_dir: Path
 ) -> str:
@@ -90,6 +104,11 @@ def _source_state(
     # A same-commit sources.toml change (recomputed archive hash) must
     # refetch too; the checksum lives in the receipt already (CM4a).
     if str(got.get("archive_sha256", "")) != str(entry.get("archive_sha256", "")):
+        return "stale"
+    # Same for the extraction selection: a widened `include` under an
+    # unchanged archive must reinstall, not keep the old subset (DX7).
+    # Receipts predating the key go stale once and restamp on refetch.
+    if str(got.get("include_sha256", "")) != _include_selection_hash(entry):
         return "stale"
     return "current"
 
@@ -287,6 +306,7 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
         "commit": str(entry["commit"]),
         "commit_date": str(entry.get("commit_date", "")),
         "archive_sha256": str(entry.get("archive_sha256", "")),
+        "include_sha256": _include_selection_hash(entry),
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     (data_dir / VERSIONS_FILE).write_text(
