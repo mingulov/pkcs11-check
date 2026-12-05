@@ -602,6 +602,51 @@ def _refuse_output_refused_collision(
             raise typer.Exit(code=2)
 
 
+def _refuse_output_sibling_collision(
+    output: str, output_file: str | None, state_file: Path
+) -> None:
+    """Refuse an --output-file aliasing a sibling the run overwrites past the summary (MX2).
+
+    ``quality.json`` renders AFTER the summary in every JSON path (the
+    none assembly, both isolated merge legs, the collection-failure
+    writer), so requesting the summary AT the quality path exits 0 with
+    the quality audit where the results belonged -- pre-existing silent
+    results loss with nothing good to restore, hence refusal, not a
+    skip. The state file and the state-derived journals (DX1 family)
+    are likewise clobbered by the summary write itself. The remaining
+    output-dir aliases stay legal: report.jsonl keeps its LX1 skip and
+    coverage/provisioning/selection keep their summary-wins write
+    order (KX2), all pinned. Only a PROVEN alias refuses (KX2/IX1
+    precedent): an unresolvable compare is not same-path, and the
+    writer then faults loudly itself. JSON runs only (GX1): modes
+    without the summary writer cannot collide. Raises typer.Exit(2)
+    naming the artifact.
+    """
+    if output != "json":
+        return
+    results_path = Path(output_file or "pkcs11-check-results.json")
+    # No owning helper exists for the quality path (four inline
+    # writers), so the name is pinned here with the writers cited
+    # (EX1 precedent); the journals come from their owning helper.
+    targets: list[tuple[Path, str]] = [
+        (results_path.parent / "quality.json", "quality.json")
+    ]
+    targets.append((state_file, "isolation state file"))
+    targets.extend(state_derived_sibling_paths(state_file))
+    for candidate, label in targets:
+        try:
+            collides = _same_file(results_path, candidate)
+        except (OSError, RuntimeError):
+            collides = False
+        if collides:
+            console.print(
+                "[red]Error:[/red] --output-file "
+                f"must not overwrite the run's {label} "
+                f"({candidate}: both name the same file)"
+            )
+            raise typer.Exit(code=2)
+
+
 def _early_jsonl_collides(output_file: str | None) -> bool:
     """True when the retained JSONL and the results file are the same file.
 
@@ -2409,6 +2454,11 @@ def test_command(
     # its admission runs unconditionally here; modes with no report
     # writer skip inside the check.
     _refuse_output_refused_collision(output, output_file, state_file, isolation, junit_file)
+    # MX2: the primary summary must not alias a sibling the run
+    # overwrites at or past the summary write (quality.json, the
+    # state file, the state-derived journals); modes without the
+    # summary writer skip inside the check (GX1).
+    _refuse_output_sibling_collision(output, output_file, state_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
         if output != "json":

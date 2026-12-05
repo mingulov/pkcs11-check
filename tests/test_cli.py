@@ -9346,6 +9346,53 @@ def test_cli_none_output_at_report_stream_path_keeps_summary(
     assert list(shard.glob("pkcs11-check-jsonl-*")) == []
 
 
+@pytest.mark.parametrize("sibling", ["coverage.json", "provisioning.json"])
+def test_cli_none_output_at_presummary_sibling_path_keeps_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling: str
+) -> None:
+    """A none+JSON summary requested AT coverage/provisioning.json wins (MX2).
+
+    Those siblings render BEFORE the summary (pre-batch order, kept),
+    so the requested file holds the valid summary -- not a refusal:
+    the MX2 sweep refuses only aliases the run would clobber AFTER
+    the summary (quality.json) or outside the output dir (state and
+    its journals).
+    """
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / sibling),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads((shard / sibling).read_text(encoding="utf-8"))
+    assert payload["summary"]["passed"] == 1
+
+
 def test_cli_none_failed_stream_replace_restores_prior_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

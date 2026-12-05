@@ -734,6 +734,165 @@ class TestJunitFileCli:
         assert config.junit_path == junit_path
 
 
+class TestOutputSiblingCollision:
+    def test_output_file_at_quality_path_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--output-file <dir>/quality.json would lose the results report (MX2).
+
+        The quality audit renders AFTER the summary in every JSON path,
+        so requesting the summary at the quality path exits 0 with the
+        audit where the results belonged (pre-existing silent results
+        loss): refuse at entry with the prior bytes untouched.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / "quality.json"
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(victim),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_mx2_quality.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "quality.json" in result.output
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_quality_symlink_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The quality-path refusal follows aliases, not just spellings (MX2)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        victim = tmp_path / "quality.json"
+        victim.write_text("sentinel", encoding="utf-8")
+        link = tmp_path / "link.json"
+        try:
+            link.symlink_to("quality.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(link),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_mx2_qlink.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "quality.json" in result.output.replace("\n", "")
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+    def test_output_file_at_state_file_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """--output-file at the state file would destroy resume state (MX2)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        state_file.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(state_file),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_mx2_state.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "state" in result.output
+        assert state_file.read_text(encoding="utf-8") == "sentinel"
+
+    @pytest.mark.parametrize(
+        "journal",
+        [
+            "state.json.collection.jsonl",
+            "state.json.recovery.jsonl",
+            "state.json.preflight-counters.jsonl",
+        ],
+    )
+    def test_output_file_at_state_derived_journal_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str
+    ) -> None:
+        """--output-file at a state-derived journal would eat resume evidence (MX2)."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        victim = tmp_path / journal
+        victim.write_text("sentinel", encoding="utf-8")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(victim),
+                "--state-file",
+                str(state_file),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, f"test_stub_mx2_{journal.split('.')[2]}.py")),
+            ],
+        )
+
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        # Rich wraps the long path: compare against the unwrapped text.
+        assert journal in result.output.replace("\n", "")
+        assert victim.read_text(encoding="utf-8") == "sentinel"
+
+
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
         """Every JSON outcome lands in exactly one JUnit bucket."""
