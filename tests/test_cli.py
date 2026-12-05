@@ -9181,6 +9181,50 @@ def test_cli_none_early_failure_junit_error_still_drops_stale_selection(
     assert _load_shard_payload(shard, warnings) is not None
 
 
+def test_cli_none_run_keeps_own_summary_at_selection_sidecar_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A none+JSON summary requested AT selection.json survives the drop (KX2).
+
+    With ``--output-file <dir>/selection.json`` the stale-sidecar path
+    and the run's own summary are the same file: the drop must never
+    unlink it. The run exits 0 and the requested file holds valid JSON.
+    """
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr("pkcs11_check.cli.test_cmd.pytest.main", _passing_pytest_main())
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "selection.json"),
+            "--state-file",
+            str(state_file),
+            "--isolation",
+            "none",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads((shard / "selection.json").read_text(encoding="utf-8"))
+    assert payload["summary"]["passed"] == 1
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

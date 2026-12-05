@@ -901,15 +901,27 @@ def _drop_none_stale_sidecar(
     exit -- the drop therefore happens only once the replacement
     summary is durable (early-failure writes, normal assembly). Scoped
     to fresh manifest-less JSON runs: resumes keep the series manifest
-    and selection runs keep their staged one. Warns (never raises) when
-    the drop fails: the summary is already saved, so a stuck sidecar
-    warns loudly like the restore helper instead of masking the exit.
+    and selection runs keep their staged one. Never unlinks the run's
+    OWN output file (KX2): with ``--output-file <dir>/selection.json``
+    the sidecar path and the just-written summary are the same file.
+    Warns (never raises) when the drop fails: the summary is already
+    saved, so a stuck sidecar warns loudly like the restore helper
+    instead of masking the exit.
     """
     if isolation != "none" or output != "json" or resume:
         return
     if canonical_selection_path is not None:
         return
-    stale_manifest = Path(output_file or "pkcs11-check-results.json").parent / "selection.json"
+    summary_path = Path(output_file or "pkcs11-check-results.json")
+    stale_manifest = summary_path.parent / "selection.json"
+    try:
+        own_output = _same_file(stale_manifest, summary_path)
+    except (OSError, RuntimeError):
+        # Unresolvable is not same-path (IX1 precedent): the drop
+        # still applies; only a PROVEN alias is kept.
+        own_output = False
+    if own_output:
+        return
     try:
         stale_manifest.unlink(missing_ok=True)
     except OSError as exc:
