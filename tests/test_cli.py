@@ -7581,6 +7581,255 @@ def test_cli_selection_manifest_not_written_when_guard_refuses(tmp_path: Path) -
     assert prior.read_bytes() == b'{"schema": 1, "plan_id": "prior-shard"}\n'
 
 
+def _write_single_case_manifest(tmp_path: Path, name: str, nodeid: str) -> Path:
+    """One single-case batch manifest for source ``test_encrypt.py``."""
+    from pkcs11_check.core.test_selection import (
+        compute_batch_id,
+        compute_collection_sha256,
+    )
+
+    source = "test_encrypt.py"
+    nodeids = [nodeid]
+    col_sha = compute_collection_sha256(nodeids)
+    manifest = tmp_path / name
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "plan_id": "b" * 64,
+                "batch_id": compute_batch_id(
+                    source=source,
+                    source_collection_count=1,
+                    source_collection_sha256=col_sha,
+                    nodeids=nodeids,
+                ),
+                "source": source,
+                "source_collection_count": 1,
+                "source_collection_sha256": col_sha,
+                "nodeids": nodeids,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _plant_prior_batch_shard(shard: Path, manifest: Path) -> bytes:
+    """A mergeable prior shard: results.json + matching selection.json.
+
+    Returns the canonical selection.json bytes for byte-identity
+    assertions.
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    selection = load_case_selection(manifest)
+    canonical = (selection.canonical_json() + "\n").encode("utf-8")
+    shard.mkdir(parents=True, exist_ok=True)
+    (shard / "selection.json").write_bytes(canonical)
+    (shard / "results.json").write_text(
+        json.dumps(
+            {
+                "summary": {"total": 1, "passed": 1},
+                "units": [],
+                "selection": selection.to_dict(),
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return canonical
+
+
+def _assert_prior_shard_loads(shard: Path) -> None:
+    """The preserved shard still loads: no selection mismatch (GX2)."""
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert "selection" in payload
+
+
+def test_cli_selection_manifest_not_written_on_refused_cross_provider_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused cross-provider resume keeps the prior shard's selection.json (GX2).
+
+    Same shape as the cross-module separate-report pin, plus a batch
+    manifest: the new batch must never replace the prior shard's
+    manifest on the refused-summary path (the merge would then fail
+    with a selection mismatch).
+    """
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module_a = tmp_path / "a.so"
+    module_a.write_bytes(b"provider-a-bytes")
+    module_b = tmp_path / "b.so"
+    module_b.write_bytes(b"provider-b-bytes")
+    state_file = shard / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module_a)),
+        ),
+    )
+
+    def crashed_preflight(module: object, **kwargs: object) -> CapabilityManifest:
+        del kwargs
+        return CapabilityManifest(
+            status="crashed",
+            module_path=str(module),
+            requested_interface="auto",
+            interface_version=None,
+            slot_index=0,
+            slot_count=None,
+            mechanisms=[],
+            process_observation=build_process_observation(str(module), "preflight", 0, -11),
+            error="preflight crashed",
+        )
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", crashed_preflight)
+    monkeypatch.setattr(test_cmd, "prepare_resume", lambda *args, **kwargs: {"barrier_ok": True})
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module_b),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--resume",
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "test_encrypt.py",
+        ],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert (shard / "results.refused.json").exists()
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
+def test_cli_selection_manifest_not_written_when_resume_barrier_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A barrier-refused resume keeps the prior shard's selection.json (GX2).
+
+    The barrier fails before any provider work, so the run is never
+    committed to replacing results.json: the prior manifest must
+    survive byte-identical.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    state_file = shard / "state.json"
+
+    monkeypatch.setattr(test_cmd, "prepare_resume", lambda *args, **kwargs: {"barrier_ok": False})
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--resume",
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "test_encrypt.py",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "quiescence" in result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
+def test_cli_selection_manifest_not_written_when_fresh_reset_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reset-refused fresh run keeps the prior shard's selection.json (GX2).
+
+    The reset refuses before anything is cleared, so the stale prior
+    artifacts — including a prior batch's manifest — must survive
+    byte-identical.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    prior_selection = _plant_prior_batch_shard(shard, manifest_a)
+    prior_results = (shard / "results.json").read_bytes()
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(test_cmd, "_reset_fresh_run_artifacts", lambda *args, **kwargs: False)
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--state-file",
+            str(shard / "state.json"),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "test_encrypt.py",
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "reset refused" in result.output
+    assert (shard / "results.json").read_bytes() == prior_results
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    _assert_prior_shard_loads(shard)
+
+
 def test_merge_shards_cli_includes_shard_with_only_selection_json(tmp_path: Path) -> None:
     from pkcs11_check.core.test_selection import CaseSelection, compute_batch_id
 

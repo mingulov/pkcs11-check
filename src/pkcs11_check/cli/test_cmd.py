@@ -86,8 +86,8 @@ from pkcs11_check.core.file_runner import (
     StateFingerprintMismatchError,
     _collection_failure_reporting_copy,
     _emit_external_provision_banner,
+    _is_foreign_state,
     _is_owned_counters_dir,
-    _path_snapshot,
     _reset_fresh_run_artifacts,
     _resume_exit_code,
     _run_artifact_guard_paths,
@@ -862,11 +862,9 @@ def _prior_state_for_early_failure(
     for the same reason, exactly as a resumed run would downstream. The
     gate fires only on a proven difference.
     """
-    if prior_state is None or prior_state.module_snapshot is None:
+    if not _is_foreign_state(prior_state, module):
         return prior_state, False
-    current = _path_snapshot(str(module))
-    if current is None or current == prior_state.module_snapshot:
-        return prior_state, False
+    assert prior_state is not None and prior_state.module_snapshot is not None
     stored_path = str(prior_state.module_snapshot.get("path", "<unknown>"))
     console.print(
         "[yellow]Warning:[/yellow] "
@@ -2424,19 +2422,6 @@ def test_command(
                 console.print(f"[red]Error:[/red] {exc}")
                 raise typer.Exit(code=2) from exc
 
-        if case_selection is not None:
-            # FX2: the canonical manifest lands only once the artifact
-            # guard is held: a guard-rejected run must not replace the
-            # prior shard's selection.json (its merge would then fail
-            # with a selection mismatch).
-            results_path = Path(output_file or "pkcs11-check-results.json")
-            results_path.parent.mkdir(parents=True, exist_ok=True)
-            canonical_selection_path = results_path.parent / "selection.json"
-            canonical_selection_path.write_text(
-                case_selection.canonical_json() + "\n", encoding="utf-8"
-            )
-            os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
-
         # C1: the CLI allocates a run-owned counters dir on every
         # invocation, before preflight. Isolated runs use a state sibling
         # with a per-series nonce (covered by the state guard above);
@@ -2552,6 +2537,25 @@ def test_command(
                 )
                 raise typer.Exit(code=2)
             preflight_evidence_path.unlink(missing_ok=True)
+
+        if case_selection is not None:
+            # GX2: the canonical manifest lands only once the run is
+            # COMMITTED to replacing results.json: after the artifact
+            # guard (FX2), the resume barrier, and the fresh-run reset
+            # all admitted it -- and never on a foreign-state resume,
+            # whose every downstream path refuses or reports separately
+            # (a refused summary is not a shard). Writing earlier lets
+            # a refused run clobber the prior shard's manifest (its
+            # merge then fails with a selection mismatch).
+            prior_selection_state = load_run_state(state_file) if resume else None
+            if not _is_foreign_state(prior_selection_state, module):
+                results_path = Path(output_file or "pkcs11-check-results.json")
+                results_path.parent.mkdir(parents=True, exist_ok=True)
+                canonical_selection_path = results_path.parent / "selection.json"
+                canonical_selection_path.write_text(
+                    case_selection.canonical_json() + "\n", encoding="utf-8"
+                )
+                os.environ["PKCS11_CHECK_SELECTION_MANIFEST"] = str(canonical_selection_path)
 
         assert manifest_path is not None
         assert preflight_evidence_path is not None

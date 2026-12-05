@@ -2649,6 +2649,25 @@ def _write_final_reports(
     return merged_details
 
 
+def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | None) -> bool:
+    """True when the stored module snapshot proves a cross-provider resume (GX2).
+
+    Pure admission predicate: the same rule the CLI's
+    ``_prior_state_for_early_failure`` gate applies. Legacy states
+    without a snapshot, and runs whose own module file is missing or
+    unreadable, stay unverifiable (False); only a proven snapshot
+    difference is foreign (True).
+    """
+    if prior_state is None or prior_state.module_snapshot is None:
+        return False
+    if module is None:
+        return False
+    current = _path_snapshot(str(module))
+    if current is None or current == prior_state.module_snapshot:
+        return False
+    return True
+
+
 def run_isolated_pytest_units(
     units: list[str],
     pytest_args: list[str],
@@ -2770,6 +2789,20 @@ def run_isolated_pytest_units(
             "for a run that executed zero tests."
         )
         if resume and previous_state is not None:
+            if _is_foreign_state(previous_state, module_arg):
+                # GX2: the fingerprint gate below never runs with zero
+                # units, but a PROVEN cross-provider state must still
+                # never be reported -- the replay would stamp the other
+                # provider's units with this run's selection. Same
+                # refusal (and barrier-plan landing) as the fingerprint
+                # gate; the exit code is unchanged (2 either way).
+                if counters_barrier_plan is not None:
+                    _apply_counters_barrier_plan(state_file, counters_barrier_plan, units, console)
+                msg = (
+                    f"state file {state_file} belongs to a different module run; "
+                    "use a different --state-file or remove the old one"
+                )
+                raise StateFingerprintMismatchError(msg)
             state = previous_state
             # No C11 backfill here (R5-F2): with zero units the fingerprint
             # is "" and the mismatch check never runs, so stamping this

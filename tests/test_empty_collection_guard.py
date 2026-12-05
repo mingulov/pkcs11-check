@@ -336,6 +336,50 @@ def test_resume_empty_units_replays_prior_provider_state(
         assert diagnostic in junit
 
 
+def test_resume_empty_units_refuses_proven_foreign_state(tmp_path: Path) -> None:
+    """Zero units replay nothing from a PROVEN cross-provider state (GX2).
+
+    The fingerprint gate never runs with zero units, but the replay
+    would stamp the other provider's units with this run's selection:
+    refuse like the fingerprint gate instead. Legacy states without a
+    snapshot still replay (the pins above).
+    """
+    from pkcs11_check.core.file_runner import StateFingerprintMismatchError
+
+    module_a = tmp_path / "a.so"
+    module_a.write_bytes(b"provider-a-bytes")
+    module_b = tmp_path / "b.so"
+    module_b.write_bytes(b"provider-b-bytes")
+    state_file = tmp_path / "state.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["provider/test_backend.py"],
+            fingerprint="prior-fingerprint",
+            results=[],
+            module_snapshot=_path_snapshot(str(module_a)),
+        ),
+    )
+    before = state_file.read_bytes()
+
+    with pytest.raises(StateFingerprintMismatchError, match="different module run"):
+        run_isolated_pytest_units(
+            [],
+            ["--p11-module", str(module_b)],
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=_report_config(tmp_path, "json"),
+            resume=True,
+            stop_on_failure=False,
+            console=_console(),
+            granularity="file",
+        )
+
+    assert state_file.read_bytes() == before
+    assert not (tmp_path / "results.json").exists()
+
+
 @pytest.mark.parametrize("returncode", [2, 3, 4])
 @pytest.mark.parametrize("output_format", ["json", "junit"])
 def test_resume_empty_units_marks_legacy_harness_state_incomplete(
