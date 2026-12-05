@@ -259,6 +259,26 @@ def _locate_upstream_license_paths(dest: Path, license_files: list[str]) -> list
     return found
 
 
+def _invalidate_fetched_version(name: str, data_dir: Path) -> None:
+    """Drop `name` from the data-dir version manifest (receipt-first replace).
+
+    Called after download+verify+extract and BEFORE the destructive
+    rmtree/move: ANY interruption past this point (KeyboardInterrupt,
+    SIGTERM, kill, denied cleanup) leaves the install missing or
+    unrecorded, so the next fetch refetches instead of trusting a
+    partial dir beside a matching old receipt (DX2). A failure here
+    propagates: proceeding into the replace without invalidation would
+    recreate the hole.
+    """
+    versions = _read_fetched_versions(data_dir)
+    if name not in versions:
+        return
+    del versions[name]
+    (data_dir / VERSIONS_FILE).write_text(
+        json.dumps(versions, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
 def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path) -> None:
     """Record the fetched pin for `name` in the data-dir version manifest."""
     versions = _read_fetched_versions(data_dir)
@@ -317,14 +337,16 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bo
         count = _extract_filtered(zip_path, extract_dir, include)
 
         dest = data_dir / name
+        # Receipt-FIRST (DX2): invalidate before the destructive steps so
+        # any interruption (BaseException, denied cleanup) leaves the
+        # install uncertifiable. The except below stays as hygiene: it
+        # removes the partial dir when it can, but correctness no longer
+        # depends on the cleanup succeeding.
+        _invalidate_fetched_version(name, data_dir)
         _remove_installed_path(dest)
         try:
             shutil.move(str(extract_dir), str(dest))
         except Exception:
-            # A failed replacement (e.g. a cross-filesystem move dying
-            # mid-copy) must not leave a partial dir beside the old
-            # receipt: the next fetch would read it as current. The
-            # receipt is written only after a successful move (CX3b).
             try:
                 _remove_installed_path(dest)
             except OSError:

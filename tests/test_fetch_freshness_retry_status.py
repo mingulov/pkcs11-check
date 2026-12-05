@@ -172,6 +172,117 @@ class TestSkipAtPin:
         fetched = fetch_cmd._read_fetched_versions(tmp_path)
         assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "missing"
 
+    @pytest.mark.parametrize("exc_type", [OSError, KeyboardInterrupt])
+    def test_interrupted_replace_leaves_no_certifiable_partial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc_type: type[BaseException]
+    ) -> None:
+        """Any interruption of the replace (incl. Ctrl-C) must decertify the install.
+
+        The receipt is invalidated BEFORE the destructive rmtree/move, so a
+        partial dir can never sit beside a matching receipt (DX2). The next
+        ordinary fetch refetches instead of skipping as current.
+        """
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        (tmp_path / "demo").mkdir()
+
+        def failing_move(src: str, dst: str) -> str:
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            (Path(dst) / "partial.txt").write_text("torn", encoding="utf-8")
+            raise exc_type("torn mid-copy")
+
+        with monkeypatch.context() as m:
+            m.setattr(fetch_cmd.shutil, "move", failing_move)
+            with pytest.raises(exc_type):
+                fetch_cmd._fetch_one("demo", entry, tmp_path, force=True)
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) != "current"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 2
+        assert (tmp_path / "demo" / "vec.json").is_file()
+
+    def test_torn_remove_leaves_no_certifiable_partial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ctrl-C during the pre-move rmtree also decertifies (DX2: rmtree covered)."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        (tmp_path / "demo").mkdir()
+        (tmp_path / "demo" / "old.txt").write_text("old", encoding="utf-8")
+
+        def torn_remove(dest: Path) -> None:
+            (dest / "old.txt").unlink()
+            (dest / "torn.txt").write_text("torn", encoding="utf-8")
+            raise KeyboardInterrupt("ctrl-c during rmtree")
+
+        with monkeypatch.context() as m:
+            m.setattr(fetch_cmd, "_remove_installed_path", torn_remove)
+            with pytest.raises(KeyboardInterrupt):
+                fetch_cmd._fetch_one("demo", entry, tmp_path, force=True)
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) != "current"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 2
+
+    def test_denied_cleanup_after_failed_move_leaves_no_certifiable_partial(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failed move plus denied cleanup still decertifies (DX2)."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        _record_fetched_version("demo", entry, tmp_path)
+        (tmp_path / "demo").mkdir()
+        real_remove = fetch_cmd._remove_installed_path
+        seen = {"n": 0}
+
+        def flaky_remove(dest: Path) -> None:
+            seen["n"] += 1
+            if seen["n"] == 1:
+                real_remove(dest)
+                return
+            raise OSError("cleanup denied")
+
+        def failing_move(src: str, dst: str) -> str:
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            (Path(dst) / "partial.txt").write_text("torn", encoding="utf-8")
+            raise OSError("cross-device link vanished mid-copy")
+
+        with monkeypatch.context() as m:
+            m.setattr(fetch_cmd, "_remove_installed_path", flaky_remove)
+            m.setattr(fetch_cmd.shutil, "move", failing_move)
+            with pytest.raises(OSError, match="vanished"):
+                fetch_cmd._fetch_one("demo", entry, tmp_path, force=True)
+        assert seen["n"] == 2
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) != "current"
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        assert calls["count"] == 2
+
+    def test_checksum_mismatch_keeps_prior_install_certified(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Invalidation happens after verify: a bad download keeps the old receipt."""
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256="0" * 64)
+        dest = tmp_path / "demo"
+        dest.mkdir()
+        (dest / "old.txt").write_text("old", encoding="utf-8")
+        _record_fetched_version("demo", entry, tmp_path)
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path, force=True) is False
+        assert (dest / "old.txt").read_text(encoding="utf-8") == "old"
+        fetched = fetch_cmd._read_fetched_versions(tmp_path)
+        assert fetch_cmd._source_state("demo", entry, fetched, tmp_path) == "current"
+
     def test_fetch_one_refetches_when_archive_sha_changed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
