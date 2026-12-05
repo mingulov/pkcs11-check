@@ -811,6 +811,101 @@ class TestJunitFromPayloadRenderer:
         failures = [case for case in cases if case.find("failure") is not None]
         assert len(failures) == 1
         assert failures[0].get("name") != "test_variant[AB]"
+        # No dedup suffix without a collision: normal runs keep clean names (EX5).
+        assert all("#" not in name for name in names)
+
+    def test_literal_escape_collision_gets_hash_suffix(self, tmp_path: Path) -> None:
+        """A literal backslash-x1b and a real ESC sanitize identically; the
+        renderer must still emit two identities so a first-wins consumer
+        cannot discard the failure (EX5)."""
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {
+                "passed": 1,
+                "failed": 1,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 2,
+            },
+            "units": [
+                {
+                    "target": "tests/test_probe.py",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"passed": 1, "failed": 1},
+                    "tests": [
+                        {
+                            "nodeid": "tests/test_probe.py::test_variant[A\\x1bB]",
+                            "outcome": "passed",
+                        },
+                        {
+                            "nodeid": "tests/test_probe.py::test_variant[A\x1bB]",
+                            "outcome": "failed",
+                            "longrepr": "E boom",
+                        },
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        cases = suite.findall("testcase")
+        assert len(cases) == 2
+        identities = [(str(case.get("classname")), str(case.get("name"))) for case in cases]
+        assert len(set(identities)) == 2
+        # First occurrence keeps the clean name; the collision carries the suffix.
+        assert identities[0][1] == "test_variant[A\\x1bB]"
+        assert "#" in identities[1][1]
+        failures = [case for case in cases if case.find("failure") is not None]
+        assert len(failures) == 1
+        assert failures[0] is cases[1]
+
+    def test_identical_records_render_distinct_and_deterministic(self, tmp_path: Path) -> None:
+        """Fully identical records still render distinct identities (the
+        re-check loop terminates), and the suffixes are deterministic (EX5)."""
+        records = [
+            {"nodeid": "tests/test_dup.py::test_same", "outcome": "passed"} for _ in range(5)
+        ]
+        payload = {
+            "summary": {
+                "passed": 5,
+                "failed": 0,
+                "skipped": 0,
+                "xfailed": 0,
+                "xpassed": 0,
+                "error": 0,
+                "crashed": 0,
+                "timeout": 0,
+                "crash_limited": 0,
+                "total": 5,
+            },
+            "units": [
+                {
+                    "target": "tests/test_dup.py",
+                    "status": "passed",
+                    "returncode": 0,
+                    "duration_s": 0.0,
+                    "counts": {"passed": 5},
+                    "tests": records,
+                }
+            ],
+        }
+        first = tmp_path / "first.xml"
+        second = tmp_path / "second.xml"
+        _renderer()(first, payload)
+        _renderer()(second, payload)
+        assert first.read_bytes() == second.read_bytes()
+        suite = ET.parse(str(first)).getroot()
+        cases = suite.findall("testcase")
+        assert len(cases) == 5
+        identities = [(case.get("classname"), case.get("name")) for case in cases]
+        assert len(set(identities)) == 5
 
     def test_synthetic_cases_have_unique_identities(self, tmp_path: Path) -> None:
         """Count-only deficits render distinct cases CI cannot dedup."""

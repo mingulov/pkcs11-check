@@ -5,6 +5,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -1189,9 +1190,41 @@ def _junit_sanitize_xml_text(text: str) -> str:
 
     Escapes (``\\x1b``) rather than stripping: stripping collapses
     distinct test ids (``[AB]`` vs ``[A\\x1bB]``) into one identity and a
-    first-wins consumer could discard the failure (DX6).
+    first-wins consumer could discard the failure (DX6). The escape is
+    injective over the bad-character set but not over full strings: a
+    literal ``\\x1b`` collides with an escaped ESC, so the renderer
+    disambiguates on actual collision (``_junit_unique_identity``).
     """
     return _JUNIT_XML_BAD_CHARS.sub(_junit_escape_bad_char, text)
+
+
+def _junit_unique_identity(
+    seen: set[tuple[str, str]],
+    class_name: str,
+    case_name: str,
+    disambiguator: str,
+) -> tuple[str, str]:
+    """Claim a collision-free (classname, name) identity for one testcase (EX5).
+
+    The first occurrence keeps the clean name (no suffix churn for
+    normal runs); a repeat appends a deterministic ``#<sha256-8>``
+    suffix over the sanitized identity plus caller distinguishing
+    material, re-checked against every emitted identity, so a
+    first-wins consumer cannot discard a failure it dedups away.
+    """
+    key = (class_name, case_name)
+    if key not in seen:
+        seen.add(key)
+        return key
+    base = f"{class_name}\0{case_name}\0{disambiguator}"
+    nonce = 0
+    while True:
+        digest = hashlib.sha256(f"{base}\0{nonce}".encode("utf-8")).hexdigest()[:8]
+        candidate = (class_name, f"{case_name}#{digest}")
+        if candidate not in seen:
+            seen.add(candidate)
+            return candidate
+        nonce += 1
 
 
 def _append_junit_outcome(case: ET.Element, outcome: str, detail: str) -> str:
@@ -1249,12 +1282,16 @@ def write_junit_from_results_payload(
     unique so CI cannot dedup them (CX6b). Records are never dropped: a
     surplus renders in full and the counts follow the rendered cases.
     Every rendered string has non-XML characters backslash-escaped (CX6a/DX6).
+    Identities that still collide gain a deterministic hash suffix (the
+    first keeps the clean name), re-checked, so a first-wins consumer
+    cannot discard a failure (EX5).
     """
     raw_units = payload.get("units")
     units = raw_units if isinstance(raw_units, list) else []
     suite = ET.Element("testsuite", {"name": _junit_sanitize_xml_text(suite_name)})
     failures = errors = skipped = 0
     duration_s = 0.0
+    seen: set[tuple[str, str]] = set()
     for unit in units:
         if not isinstance(unit, Mapping):
             continue
@@ -1272,15 +1309,19 @@ def write_junit_from_results_payload(
                 continue
             outcome = str(record.get("outcome", ""))
             nodeid = record.get("nodeid")
-            class_name, case_name = _junit_case_identity(str(nodeid) if nodeid else target)
-            class_name = _junit_sanitize_xml_text(class_name)
-            case_name = _junit_sanitize_xml_text(case_name)
+            raw_class, raw_case = _junit_case_identity(str(nodeid) if nodeid else target)
+            class_name = _junit_sanitize_xml_text(raw_class)
+            case_name = _junit_sanitize_xml_text(raw_case)
+            detail = _junit_detail_text(record)
+            class_name, case_name = _junit_unique_identity(
+                seen, class_name, case_name, f"{raw_class}\0{raw_case}\0{outcome}\0{detail}"
+            )
             case = ET.SubElement(
                 suite,
                 "testcase",
                 {"classname": class_name, "name": case_name, "time": "0.000000"},
             )
-            bucket = _append_junit_outcome(case, outcome, _junit_detail_text(record))
+            bucket = _append_junit_outcome(case, outcome, detail)
             if bucket == "failure":
                 failures += 1
             elif bucket == "error":
@@ -1293,15 +1334,21 @@ def write_junit_from_results_payload(
             if not isinstance(expected, int) or expected <= 0:
                 continue
             for index in range(expected - rendered.get(outcome, 0)):
-                class_name, base_name = _junit_case_identity(target)
-                class_name = _junit_sanitize_xml_text(class_name)
-                base_name = _junit_sanitize_xml_text(base_name)
+                raw_class, raw_base = _junit_case_identity(target)
+                class_name = _junit_sanitize_xml_text(raw_class)
+                base_name = _junit_sanitize_xml_text(raw_base)
+                class_name, synth_name = _junit_unique_identity(
+                    seen,
+                    class_name,
+                    f"{base_name}::{outcome}#{index + 1}",
+                    f"{target}\0{outcome}#{index}",
+                )
                 case = ET.SubElement(
                     suite,
                     "testcase",
                     {
                         "classname": class_name,
-                        "name": f"{base_name}::{outcome}#{index + 1}",
+                        "name": synth_name,
                         "time": "0.000000",
                     },
                 )
