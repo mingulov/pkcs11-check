@@ -10,10 +10,12 @@ import pytest
 from pkcs11_check.cli.app import app
 from pkcs11_check.cli.differential_cmd import _err as differential_error_console
 from pkcs11_check.core.differential import (
+    ProvenanceFingerprint,
     find_disagreements,
     is_kat_nodeid,
     load_provider_outcomes,
     provenance_fingerprint,
+    provenance_fingerprints_agree,
 )
 from tests._plain_cli_runner import PlainCliRunner
 
@@ -104,6 +106,60 @@ def test_differential_rejects_test_data_mismatch(tmp_path) -> None:
     result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
     assert result.exit_code == 2
     assert "incompatible framework/test-data provenance" in result.output
+
+
+def _selection_test_data(
+    *, expected: str | None = None, recorded: str | None = None
+) -> list[dict[str, object]]:
+    """One-package test_data with a controlled selection identity (FX3).
+
+    None omits the key (unknown); "" is a KNOWN empty selection.
+    """
+    item: dict[str, object] = dict(_TEST_DATA[0])
+    if expected is not None:
+        item["include_sha256"] = expected
+    if recorded is not None:
+        item["fetched"] = {"include_sha256": recorded}
+    return [item]
+
+
+def test_differential_rejects_recorded_selection_mismatch(tmp_path) -> None:
+    """Same archive, different RECORDED extraction selections: exit 2 (FX3)."""
+    a = _write_artifact(
+        tmp_path, "a", {"t.py::x": "passed"}, test_data=_selection_test_data(recorded="narrow")
+    )
+    b = _write_artifact(
+        tmp_path, "b", {"t.py::x": "passed"}, test_data=_selection_test_data(recorded="wide")
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 2
+    assert "incompatible framework/test-data provenance" in result.output
+
+
+def test_differential_rejects_expected_selection_mismatch(tmp_path) -> None:
+    """Same archive, different EXPECTED (manifest) selections: exit 2 (FX3)."""
+    a = _write_artifact(
+        tmp_path, "a", {"t.py::x": "passed"}, test_data=_selection_test_data(expected="sel-a")
+    )
+    b = _write_artifact(
+        tmp_path, "b", {"t.py::x": "passed"}, test_data=_selection_test_data(expected="sel-b")
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 2
+    assert "incompatible framework/test-data provenance" in result.output
+
+
+def test_differential_unknown_selection_merges(tmp_path) -> None:
+    """Unknown-vs-known selection merges (FX3, same unknown rule as shard merge)."""
+    a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"}, test_data=_selection_test_data())
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "passed"},
+        test_data=_selection_test_data(expected="sel", recorded="sel"),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 0
 
 
 def test_differential_override_is_visible_once(tmp_path) -> None:
@@ -332,7 +388,7 @@ def test_provenance_fingerprint_retains_valid_identity_values() -> None:
     assert provenance_fingerprint(payload) == (
         " v0.1.8 ",
         False,
-        ((" wycheproof ", " C2SP/wycheproof ", " abc123 ", " deadbeef ", True),),
+        ((" wycheproof ", " C2SP/wycheproof ", " abc123 ", " deadbeef ", True, None, None),),
     )
 
 
@@ -357,6 +413,87 @@ def test_provenance_fingerprint_ignores_nonidentity_context() -> None:
         }
     }
     assert provenance_fingerprint(base) == provenance_fingerprint(enriched)
+
+
+def test_provenance_fingerprint_carries_selection_identities() -> None:
+    """The fingerprint carries expected + recorded selection identities (FX3)."""
+    payload = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [
+                {
+                    **_TEST_DATA[0],
+                    "include_sha256": "sel",
+                    "fetched": {"include_sha256": "rec"},
+                }
+            ],
+        }
+    }
+    assert provenance_fingerprint(payload) == (
+        "v0.1.8",
+        False,
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, "sel", "rec"),),
+    )
+
+
+def test_provenance_fingerprint_unknown_selection_is_none() -> None:
+    """Absent or non-string selection keys read as unknown (None), never a value (FX3)."""
+    payload = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [
+                {**_TEST_DATA[0], "include_sha256": 42, "fetched": {"include_sha256": None}},
+            ],
+        }
+    }
+    assert provenance_fingerprint(payload) == (
+        "v0.1.8",
+        False,
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None),),
+    )
+
+
+def _fingerprint_with_selection(
+    *, expected: str | None = None, recorded: str | None = None
+) -> ProvenanceFingerprint:
+    """One-package fingerprint with a controlled selection identity (FX3)."""
+    item: dict[str, object] = dict(_TEST_DATA[0])
+    if expected is not None:
+        item["include_sha256"] = expected
+    if recorded is not None:
+        item["fetched"] = {"include_sha256": recorded}
+    payload = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [item],
+        }
+    }
+    fingerprint = provenance_fingerprint(payload)
+    assert fingerprint is not None
+    return fingerprint
+
+
+def test_provenance_fingerprints_agree_unknown_rule() -> None:
+    """Unknown merges with known; two KNOWN differing values disagree (FX3)."""
+    unknown = _fingerprint_with_selection()
+    narrow = _fingerprint_with_selection(expected="sel", recorded="narrow")
+    wide = _fingerprint_with_selection(expected="sel", recorded="wide")
+    assert provenance_fingerprints_agree([unknown, narrow]) is True
+    assert provenance_fingerprints_agree([narrow, narrow]) is True
+    assert provenance_fingerprints_agree([narrow, wide]) is False
+    # An unknown third side never masks a conflict between two known ones:
+    # the known values collect across ALL sides, not just against the first.
+    assert provenance_fingerprints_agree([unknown, narrow, wide]) is False
+
+
+def test_provenance_fingerprints_agree_known_empty() -> None:
+    """Two KNOWN-empty selections ("") agree: no false conflict (FX3)."""
+    empty = _fingerprint_with_selection(expected="", recorded="")
+    assert provenance_fingerprints_agree([empty, empty]) is True
+    assert (
+        provenance_fingerprints_agree([empty, _fingerprint_with_selection(recorded="wide")])
+        is False
+    )
 
 
 def test_differential_rejects_duplicate_provider_names(tmp_path) -> None:

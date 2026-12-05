@@ -24,6 +24,7 @@ from pkcs11_check.core.differential import (
     is_kat_nodeid,
     load_provider_outcomes,
     provenance_fingerprint,
+    provenance_fingerprints_agree,
 )
 from pkcs11_check.core.report_log import SessionCompletionTracker
 
@@ -247,11 +248,11 @@ def differential_command(
         _err.print("[yellow]WARNING: provenance verification disabled[/yellow]")
     else:
         try:
-            fingerprints = {_load_provenance(path) for _, path in parsed_inputs}
+            fingerprints = [_load_provenance(path) for _, path in parsed_inputs]
         except ValueError as exc:
             _err.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(code=2) from exc
-        if len(fingerprints) != 1:
+        if not provenance_fingerprints_agree(fingerprints):
             _err.print(
                 "[red]Error:[/red] incompatible framework/test-data provenance across providers"
             )

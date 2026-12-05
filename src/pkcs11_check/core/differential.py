@@ -39,7 +39,11 @@ _OUTCOME_CLASS: dict[str, str] = {
 # Classes that count as "the provider actually ran this vector" (a comparable verdict).
 _ATTEMPTED_CLASSES = frozenset({"pass", "failure", "xfail"})
 
-type TestDataIdentity = tuple[str, str, str, str, bool]
+# Per-package identity: (name, repo, commit, archive_sha256, present,
+# expected_include_sha256 | None, recorded_include_sha256 | None). None is
+# unknown (a pre-key receipt or an older shape without the key), never a
+# value; "" is a KNOWN empty selection (EX4, same rule as shard merge).
+type TestDataIdentity = tuple[str, str, str, str, bool, str | None, str | None]
 type ProvenanceFingerprint = tuple[str, bool, tuple[TestDataIdentity, ...]]
 
 
@@ -81,8 +85,52 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         ):
             return None
         names.add(name)
-        identities.append((name, repo, commit, archive_sha256, present))
+        expected = item.get("include_sha256")
+        fetched = item.get("fetched")
+        recorded = fetched.get("include_sha256") if isinstance(fetched, Mapping) else None
+        identities.append(
+            (
+                name,
+                repo,
+                commit,
+                archive_sha256,
+                present,
+                expected if isinstance(expected, str) else None,
+                recorded if isinstance(recorded, str) else None,
+            )
+        )
     return version, dirty, tuple(sorted(identities))
+
+
+def provenance_fingerprints_agree(fingerprints: Iterable[ProvenanceFingerprint]) -> bool:
+    """Whether provider fingerprints describe comparable test inputs (FX3).
+
+    The base identity (framework version/dirty + per-package
+    name/repo/commit/archive/present) must match exactly; the extraction
+    selection identities (expected + recorded ``include_sha256``) compare
+    under the shard merge's unknown rule (EX4): absent is unknown
+    (merges), but two KNOWN values that differ (same archive,
+    different selections = genuinely different test inputs) disagree.
+    The known values collect across ALL sides, so an unknown third
+    side never masks a conflict between two known ones.
+    """
+    fps = list(fingerprints)
+    if not fps:
+        return True
+    if len({(fp[0], fp[1]) for fp in fps}) != 1:
+        return False
+    by_name = [{item[0]: item for item in fp[2]} for fp in fps]
+    if len({frozenset(mapping) for mapping in by_name}) != 1:
+        return False
+    for name in by_name[0]:
+        base = {(m[name][1], m[name][2], m[name][3], m[name][4]) for m in by_name}
+        if len(base) != 1:
+            return False
+        if len({m[name][5] for m in by_name} - {None}) > 1:
+            return False
+        if len({m[name][6] for m in by_name} - {None}) > 1:
+            return False
+    return True
 
 
 @dataclass(frozen=True)
