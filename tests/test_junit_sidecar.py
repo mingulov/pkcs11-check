@@ -1842,6 +1842,67 @@ class TestOutputSiblingCollision:
         assert os.readlink(derived) == "real.json"
         assert target.read_text(encoding="utf-8") == "sentinel"
 
+    def test_policy_file_through_hardlinked_selection_alias_is_kept(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A configured path through a hardlinked selection alias proceeds (SX2).
+
+        sel-alias.json is a HARD LINK to the selection.json symlink
+        inode (same st_ino, different directory entry), and via.json
+        -> sel-alias.json is the configured --policy-file: the chain
+        never passes through the derived ENTRY itself, so the run's
+        entry unlink leaves the configured path usable (the alias
+        entry survives beside the dropped selection entry). Bare
+        samestat conflated the two entries and refused (pre-fix);
+        the resolved-parent + final-name comparison distinguishes
+        them. The true chain-through-selection refusal stays pinned
+        by the two RX2 tests above.
+        """
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text("sentinel", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        alias = tmp_path / "sel-alias.json"
+        configured = tmp_path / "via.json"
+        try:
+            derived.symlink_to("policy.json")
+            os.link(derived, alias)
+            configured.symlink_to("sel-alias.json")
+        except OSError:
+            pytest.skip("symlinks or hardlinks unavailable")
+        if not alias.is_symlink() or os.lstat(alias).st_ino != os.lstat(derived).st_ino:
+            pytest.skip("hardlink to symlink unsupported")
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--policy-file",
+                str(configured),
+                "--isolation",
+                "none",
+                "--ignore-disabled-tests",
+                str(_write_stub(tmp_path, "test_stub_sx2_alias.py")),
+            ],
+        )
+
+        assert result.exit_code == 1, result.output
+        assert "must not overwrite" not in result.output
+        assert policy_file.read_text(encoding="utf-8") == "sentinel"
+        assert (tmp_path / "results.json").exists()
+        assert not os.path.lexists(derived)
+        assert alias.is_symlink()
+        assert os.readlink(alias) == "policy.json"
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:

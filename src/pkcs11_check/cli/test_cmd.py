@@ -490,30 +490,49 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     """True when the derived entry is any hop of the configured path's chain (RX2).
 
     Walks the configured path's final-component symlink chain hop by
-    hop, comparing lstat-identity per hop (never following the final
-    component for the compare itself): the configured path depends on
-    the derived ENTRY itself when any hop shares its (st_ino, st_dev)
-    -- directly (--policy-file selection.json, QX2) or behind other
-    hops (--policy-file alias.json with alias.json -> selection.json).
-    Either way the run's entry unlink would destroy the operator's
-    configured path, so the PX2 exemption must not apply; spelling
-    variants (relative, symlinked parents) still detect since lstat
-    resolves parents. A hop that is merely the derived TARGET (behind
-    the link) shares no entry identity and still exempts. Any stat
-    fault (including a dangling hop or a loop past the limit) reads
-    as contained: the refusal is the safe direction (QX2 precedent).
+    hop, comparing per-hop directory-ENTRY identity (never following
+    the final component for the compare itself): the configured path
+    depends on the derived ENTRY itself when any hop shares its
+    (resolved parent, final name) -- directly (--policy-file
+    selection.json, QX2) or behind other hops (--policy-file
+    alias.json with alias.json -> selection.json). Either way the
+    run's entry unlink would destroy the operator's configured path,
+    so the PX2 exemption must not apply; spelling variants
+    (relative, symlinked parents) still detect since the parent
+    stat resolves parents. SX2: the compare is parent + name, not
+    bare samestat -- two entries hardlinked to one symlink inode
+    share (st_ino, st_dev) but only the derived NAME unlinks, so an
+    independent path through its own alias still exempts. A hop
+    that is merely the derived TARGET (behind the link) shares no
+    entry identity and still exempts. Any stat fault (including a
+    dangling hop or a loop past the limit) reads as contained: the
+    refusal is the safe direction (QX2 precedent).
     """
-    try:
-        derived_stat = os.lstat(derived)
-    except OSError:
+
+    def _entry_key(path: Path) -> tuple[tuple[int, int], str] | None:
+        # SX2: the resolved parent directory's identity plus the
+        # final entry name -- os.stat follows the parent chain
+        # (kernel resolution, never the final component), so two
+        # spellings of one entry key alike while two entries to
+        # one inode key apart. None on any fault: contained, the
+        # safe direction.
+        try:
+            parent = os.stat(path.parent)
+        except OSError:
+            return None
+        return ((parent.st_dev, parent.st_ino), path.name)
+
+    derived_key = _entry_key(derived)
+    if derived_key is None:
         return True
     current = configured
     for _ in range(41):
+        hop_key = _entry_key(current)
+        if hop_key is None or hop_key == derived_key:
+            return True
         try:
             hop_stat = os.lstat(current)
         except OSError:
-            return True
-        if os.path.samestat(hop_stat, derived_stat):
             return True
         if not stat.S_ISLNK(hop_stat.st_mode):
             return False
