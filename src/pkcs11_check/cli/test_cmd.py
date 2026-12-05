@@ -651,11 +651,22 @@ def _refuse_output_sibling_collision(
     completed resume alike, and UNLINKED when their data is
     absent), so a state or policy file at either derived path is
     destroyed just the same. Same loop, same message, same
-    proven-alias rule. selection.json stays out: its writer runs
-    only in --selection-manifest mode, so refusing it here would
-    false-reject normal runs (residual, noted for a mode-aware
-    pass); report.jsonl stays out likewise (LX1 stream lifecycle,
-    not a sibling write).
+    proven-alias rule.
+
+    OX4: the same reverse alias through selection.json and the
+    report.jsonl stream. A state or policy file AT selection.json
+    is unlinked by the none+JSON post-assembly drop and the
+    isolated pre-reset unlink on manifest-less runs, and replaced
+    by the atomic stage on selection runs; a state or policy file
+    AT report.jsonl is unlinked by the isolated fresh reset and
+    overwritten by the stream writers on none runs. No
+    mode-awareness is needed: the unlink arms fire on normal
+    runs, and the reverse arm compares the derived path against
+    the state/policy files only, so the IX1 same-path input
+    manifest and the KX2/LX1 output-there layouts (state and
+    policy live elsewhere there) never fire it -- all pinned.
+    JSON-only like the other reverse arms (keep-pinned under
+    JUnit).
     """
     if output == "json":
         results_path = Path(output_file or "pkcs11-check-results.json")
@@ -688,14 +699,23 @@ def _refuse_output_sibling_collision(
             )
             raise typer.Exit(code=2)
     if output == "json":
-        # OX2/OX3: the run's own sibling writers land beside the
-        # summary (quality AFTER it, coverage/provisioning BEFORE
-        # it -- and unlinked when their data is absent), so a state
+        # OX2/OX3/OX4: the run's own sibling writers land beside
+        # the summary (quality AFTER it, coverage/provisioning
+        # BEFORE it -- and unlinked when their data is absent --
+        # selection.json staged on selection runs and unlinked by
+        # the none drop and the isolated pre-reset unlink
+        # otherwise, report.jsonl reset and streamed), so a state
         # or policy file at any of those derived paths is destroyed
         # on success. Same proven-alias rule as above. The names
         # are pinned here like the quality arm (inline writers, no
         # owning helper -- EX1 precedent).
-        for derived_name in ("quality.json", "coverage.json", "provisioning.json"):
+        for derived_name in (
+            "quality.json",
+            "coverage.json",
+            "provisioning.json",
+            "selection.json",
+            "report.jsonl",
+        ):
             derived = results_path.parent / derived_name
             for protected, label in (
                 (state_file, "isolation state file"),
@@ -2641,11 +2661,12 @@ def test_command(
     # MX2/NX2: the primary summary must not alias a sibling the run
     # overwrites at or past the summary write (quality.json, the
     # state file, the policy file, the state-derived journals);
-    # OX2/OX3: nor may the state/policy file sit at a derived
-    # sibling path the run's own writers clobber (quality,
-    # coverage, provisioning -- JSON-only); JUnit runs refuse the
-    # state side only (no sibling writers there); modes without a
-    # report writer skip inside the check (GX1).
+    # OX2/OX3/OX4: nor may the state/policy file sit at a
+    # derived sibling path the run's own writers clobber (quality,
+    # coverage, provisioning, selection, stream -- JSON-only);
+    # JUnit runs refuse the state side only (no sibling writers
+    # there); modes without a report writer skip inside the check
+    # (GX1).
     _refuse_output_sibling_collision(output, output_file, state_file, policy_file)
     case_selection: CaseSelection | None = None
     if selection_manifest is not None:
