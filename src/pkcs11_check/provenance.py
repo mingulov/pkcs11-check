@@ -421,6 +421,8 @@ def module_file_identity(module_path: str | Path | None) -> dict[str, Any] | Non
     No provider calls: pure file metadata. The digest is recorded only after a
     complete verified read (the file must be regular, within budget, and
     stat-identical before and after the read); any failure omits the block.
+    The budget is enforced during the read too, so a file swapped mid-read
+    for over-budget bytes omits instead of hashing unboundedly (CX5).
     The directory is never recorded. A bounded child is deliberately NOT used:
     the resume fingerprint already hashes this same file in-process, so a
     child would add no protection the run does not already risk.
@@ -440,9 +442,13 @@ def module_file_identity(module_path: str | Path | None) -> dict[str, Any] | Non
     if before is None:
         return None
     digest = hashlib.sha256()
+    read_bytes = 0
     try:
         with resolved.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
+                read_bytes += len(chunk)
+                if read_bytes > MODULE_DIGEST_BUDGET_BYTES:
+                    return None
                 digest.update(chunk)
     except OSError:
         return None
@@ -831,8 +837,14 @@ def assemble(
     on_warning: WarningCallback | None = None,
     fetched_versions: Mapping[str, Any] | None = None,
     module_reported: Mapping[str, Any] | None = None,
+    module_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Assemble the full provenance dict from all sources; omit any absent source."""
+    """Assemble the full provenance dict from all sources; omit any absent source.
+
+    ``module_identity`` is a hoisted ``module_file_identity`` result: when the
+    caller already hashed the file (e.g. for a usability gate), passing it
+    skips the second read. ``None`` with a ``module_path`` hashes as before.
+    """
     prov: dict[str, Any] = {
         "framework": framework_version(env=env, repo_root=repo_root, run_git=run_git)
     }
@@ -846,7 +858,8 @@ def assemble(
         platform_block = {}
     if platform_block:
         prov["platform"] = platform_block
-    module_identity = module_file_identity(module_path) if module_path else None
+    if module_identity is None and module_path:
+        module_identity = module_file_identity(module_path)
     reported: dict[str, str] = {}
     if module_reported is not None:
         try:

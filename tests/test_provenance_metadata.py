@@ -977,6 +977,36 @@ def test_collect_timeout_and_crash_warn(tmp_path: Path, monkeypatch: pytest.Monk
     assert "SIGSEGV" in seen[2]
 
 
+def test_build_provenance_hashes_module_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The usability gate and assemble share one hoisted identity (no double hash)."""
+    from pkcs11_check.cli import test_cmd
+
+    mod = tmp_path / "m.so"
+    mod.write_bytes(b"module-bytes")
+    calls: list[str | Path | None] = []
+    real_identity = provenance_mod.module_file_identity
+
+    def counting(path: str | Path | None) -> dict[str, Any] | None:
+        calls.append(path)
+        return real_identity(path)
+
+    monkeypatch.setattr(provenance_mod, "module_file_identity", counting)
+    monkeypatch.setattr(
+        metadata_probe,
+        "run_metadata_child",
+        lambda *args, **kwargs: metadata_probe.MetadataResult(status="error", error="boom"),
+    )
+    manifest = _collect_manifest(str(mod))
+    manifest.slot_count = 1
+    manifest.mechanisms = []
+    warnings: list[str] = []
+    got = test_cmd._build_run_provenance(manifest, tmp_path, on_warning=warnings.append)
+    assert got["module"]["file"]["basename"] == "m.so"
+    assert len(calls) == 1
+
+
 def test_collect_garbage_module_path_warns_without_raising(tmp_path: Path) -> None:
     """A truthy non-path module value warns once; collection never raises."""
     from pkcs11_check.cli import test_cmd

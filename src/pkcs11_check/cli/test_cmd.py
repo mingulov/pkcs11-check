@@ -210,6 +210,7 @@ def _collect_module_reported_info(
     manifest: Any,
     *,
     on_warning: Callable[[str], None],
+    module_usable: bool | None = None,
 ) -> dict[str, Any] | None:
     """Run the bounded metadata child; return its raw payload or None (best-effort).
 
@@ -220,7 +221,9 @@ def _collect_module_reported_info(
     raises: a failure warns (clean refusals + process anomalies) or stays
     silent (load/query failures the census already characterizes) and the
     run proceeds without module-reported keys. ``KeyboardInterrupt``
-    propagates.
+    propagates. ``module_usable`` is the hoisted file-gate verdict (None
+    hashes here, as before); the CLI passes the identity it already read
+    so the module is hashed once per run (CX5).
     """
     module_path = getattr(manifest, "module_path", None)
     if not module_path:
@@ -228,7 +231,9 @@ def _collect_module_reported_info(
     try:
         if getattr(manifest, "status", "ok") in {"crashed", "timeout"}:
             return None
-        if provenance_mod.module_file_identity(module_path) is None:
+        if module_usable is None:
+            module_usable = provenance_mod.module_file_identity(module_path) is not None
+        if not module_usable:
             return None
         interface = (
             getattr(manifest, "interface_version", None)
@@ -314,6 +319,13 @@ def _build_run_provenance(
         resolved_explicit = build_file_explicit
         if resolved_build_file is None:
             resolved_build_file, resolved_explicit = provenance_mod.resolve_build_file(os.environ)
+        # One hash per run (CX5): the gate verdict and the file block share
+        # this hoisted identity; module_path stays None so assemble never
+        # re-reads (a hoisted None means unusable, not "not provided").
+        module_path_value = getattr(manifest, "module_path", None)
+        module_identity = (
+            provenance_mod.module_file_identity(module_path_value) if module_path_value else None
+        )
         return provenance_mod.assemble(
             env=os.environ,
             repo_root=Path(__file__).resolve().parents[3],
@@ -323,8 +335,13 @@ def _build_run_provenance(
             data_manifest=data_manifest,
             data_dir=data_dir,
             environment=environment,
-            module_path=getattr(manifest, "module_path", None),
-            module_reported=_collect_module_reported_info(manifest, on_warning=on_warning),
+            module_path=None,
+            module_identity=module_identity,
+            module_reported=_collect_module_reported_info(
+                manifest,
+                on_warning=on_warning,
+                module_usable=module_identity is not None,
+            ),
         )
     except Exception as exc:  # noqa: BLE001  # best-effort: provenance must never abort the run
         # Never abort the run, but do not lose the error class either (house rule).

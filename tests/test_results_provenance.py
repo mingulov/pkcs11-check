@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import io
 import json
 import platform as std_platform
 import re
@@ -352,6 +353,25 @@ def test_module_file_identity_omits_on_mid_read_change(
         return (base[0], base[1] + 1, base[2], base[3])
 
     monkeypatch.setattr(provenance_mod, "_stat_identity", _flapping)
+    assert provenance_mod.module_file_identity(mod) is None
+
+
+def test_module_file_identity_enforces_budget_during_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file swapped mid-read for over-budget bytes omits (not hashes)."""
+    mod = tmp_path / "grow.so"
+    mod.write_bytes(b"tiny")
+    target = mod.resolve()
+    monkeypatch.setattr(provenance_mod, "MODULE_DIGEST_BUDGET_BYTES", 8)
+    real_open = Path.open
+
+    def _growing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == target:
+            return io.BytesIO(b"x" * 9)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _growing)
     assert provenance_mod.module_file_identity(mod) is None
 
 
@@ -915,6 +935,29 @@ def test_assemble_reads_live_versions_and_module(
     assert got["platform"] == {"system": "Linux", "machine": "x86_64"}
     assert got["test_data"][0]["fetched"]["fetched_at"] == "2026-12-01T00:00:00Z"
     assert "provider" not in got
+
+
+def test_assemble_uses_supplied_module_identity_without_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hoisted identity skips the second hash (unreadable path still works)."""
+    monkeypatch.setattr(
+        provenance_mod, "collect_platform", lambda: {"system": "Linux", "machine": "x86_64"}
+    )
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    identity = {"basename": "m.so", "size_bytes": 1, "sha256": "x" * 64}
+    got = provenance_mod.assemble(
+        env={"PKCS11_CHECK_FRAMEWORK_VERSION": "v1"},
+        repo_root=None,
+        build_file=tmp_path / "absent.json",
+        data_manifest={},
+        data_dir=data_dir,
+        environment=None,
+        module_path=tmp_path / "nope.so",
+        module_identity=identity,
+    )
+    assert got["module"] == {"file": identity}
 
 
 def test_assemble_omits_platform_when_collector_fails(
