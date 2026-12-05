@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import ssl
 import tempfile
 import tomllib
 import zipfile
@@ -44,9 +45,10 @@ _DISABLED_BASELINE_URL = (
 _DOWNLOAD_TIMEOUT_S = 60
 
 # #132: transient download failures are retried with backoff: 1 initial
-# attempt plus len(_RETRY_BACKOFF_S) retries, one delay per retry.
-_DOWNLOAD_MAX_ATTEMPTS = 3
+# attempt plus one retry per delay. Attempts derive from the table so the
+# two cannot drift (T5-nit1); the value (3) is pinned by test.
 _RETRY_BACKOFF_S: tuple[float, ...] = (1.0, 2.0)
+_DOWNLOAD_MAX_ATTEMPTS = len(_RETRY_BACKOFF_S) + 1
 
 # The fetch receipt reader lives in testcases.data (shared with provenance);
 # this alias keeps the private name importable for existing callers.
@@ -110,9 +112,13 @@ def _is_transient_download_error(exc: BaseException) -> bool:
     Timeouts, resets, HTTP 429 and 5xx are transient. Any other HTTP status
     (notably 4xx) and every non-network error fail fast on the first attempt.
     HTTPError subclasses URLError, so it is classified before the broad check.
+    A URLError wrapping a TLS certificate-verification failure is permanent:
+    retrying a distrusted/hostile endpoint cannot succeed (CX4a).
     """
     if isinstance(exc, HTTPError):
         return exc.code == 429 or exc.code >= 500
+    if isinstance(exc, URLError) and isinstance(exc.reason, ssl.SSLCertVerificationError):
+        return False
     return isinstance(exc, URLError | TimeoutError | ConnectionError)
 
 
@@ -423,6 +429,9 @@ def fetch_data_command(
     ),
 ) -> None:
     """Download third-party test vectors."""
+    if output == "json" and not status:
+        console.print("[red]Error:[/red] --output json requires --status")
+        raise typer.Exit(code=2)
     target = data_dir or resolve_data_dir()
 
     if status:

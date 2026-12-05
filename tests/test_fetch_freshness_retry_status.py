@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import ssl
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -320,8 +321,54 @@ class TestRetry:
         assert fetch_cmd._fetch_one("demo", entry, tmp_path) is False
         assert calls["count"] == 1
 
+    def test_no_retry_on_tls_certificate_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A wrapped TLS cert-verification failure is permanent: 1 attempt."""
+        attempts: list[str] = []
+
+        def failing(url: str, **kwargs: Any) -> _FakeFetchResponse:
+            attempts.append(url)
+            raise URLError(ssl.SSLCertVerificationError("certificate verify failed"))
+
+        monkeypatch.setattr(fetch_cmd, "urlopen", failing)
+        monkeypatch.setattr(fetch_cmd, "sleep", lambda _s: None)
+        with pytest.raises(URLError, match="certificate verify failed"):
+            fetch_cmd._download_with_progress(
+                "https://example.com/f.zip", tmp_path / "f.zip", "label"
+            )
+        assert len(attempts) == 1
+
+    def test_tls_certificate_failure_is_not_transient(self) -> None:
+        """The classifier carves wrapped cert errors out of the URLError bucket."""
+        assert (
+            fetch_cmd._is_transient_download_error(
+                URLError(ssl.SSLCertVerificationError("certificate verify failed"))
+            )
+            is False
+        )
+        assert fetch_cmd._is_transient_download_error(URLError("connection reset")) is True
+
+    def test_backoff_attempts_invariant(self) -> None:
+        """Attempts derive from the backoff table: 1 initial + one retry per delay."""
+        assert fetch_cmd._DOWNLOAD_MAX_ATTEMPTS == 3
+        assert len(fetch_cmd._RETRY_BACKOFF_S) == fetch_cmd._DOWNLOAD_MAX_ATTEMPTS - 1
+
 
 class TestJsonStatus:
+    def test_output_json_without_status_is_usage_error(self, tmp_path: Path) -> None:
+        """--output json without --status fails loud (exit 2), never renders rich."""
+        result = runner.invoke(app, ["fetch-data", "--output", "json", "--data-dir", str(tmp_path)])
+        assert result.exit_code == 2
+        assert "--output json requires --status" in result.output
+
+    def test_status_sources_cover_manifest_keys(self, tmp_path: Path) -> None:
+        """The status payload carries every manifest source, no more, no less."""
+        payload = fetch_cmd._status_payload(tmp_path)
+        sources = payload["sources"]
+        assert isinstance(sources, dict)
+        assert set(sources) == set(_load_manifest())
+
     def test_status_json_schema_all_states(self, tmp_path: Path) -> None:
         """--status --output json: schema + one source per state."""
         manifest = _load_manifest()
