@@ -70,3 +70,9 @@ def test_kmac_limitation_is_documented() -> None:
     assert "no OASIS-assigned code point" in text
     assert "--vendor-mechanism" in text
     assert "no code point known to pkcs11-check" in text
+    # 0x4080/0x4081 sit below CKM_VENDOR_DEFINED: historical unassigned
+    # values, not vendor-range values; the opt-in example keeps real
+    # vendor-range IDs (CX11).
+    assert "historical unassigned" in text
+    assert "CKM_VENDOR_DEFINED" in text
+    assert "0x80001234" in text
