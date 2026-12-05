@@ -2047,8 +2047,17 @@ def _assemble_json_artifacts_from_jsonl(
     # when the path is no link) so rollback can remove the created
     # target and recreate the link exactly.
     _prior_links: dict[Path, str | None] = {}
+    # NX3: record the permission bits beside the bytes so the
+    # plain-file restore can chmod back to the prior mode before
+    # the replace (DX4 stamper precedent) instead of publishing
+    # prior bytes at the process umask. None when the path was
+    # absent (the unlink arm creates no file, so no mode question
+    # arises) or the stat raced (the restore then keeps the
+    # restrictive staging mode -- the safe direction).
+    _prior_modes: dict[Path, int | None] = {}
     for _snap_path in (unified_path, coverage_path, provisioning_path):
         _prior_links[_snap_path] = None
+        _prior_modes[_snap_path] = None
         try:
             _prior_bytes[_snap_path] = _snap_path.read_bytes()
         except FileNotFoundError:
@@ -2061,6 +2070,14 @@ def _assemble_json_artifacts_from_jsonl(
                     # the entry is effectively absent now (plain
                     # unlink arm).
                     pass
+        else:
+            try:
+                _prior_modes[_snap_path] = stat.S_IMODE(_snap_path.stat().st_mode)
+            except OSError:
+                # Raced away after a successful read: keep the
+                # staged restore restrictive (0600) rather than
+                # guessing the lost mode.
+                pass
 
     def _restore_prior(path: Path, label: str) -> None:
         # Best-effort HX1-shaped restore from the snapshots above:
@@ -2074,10 +2091,15 @@ def _assemble_json_artifacts_from_jsonl(
         # target/sibling holds the prior bytes too -- atomicity not
         # required on that arm); a plain file restores via temp-file
         # + rename (a direct rewrite dying mid-write would tear the
-        # restored file). Never raises: a failed restore warns loudly
-        # and never masks the error it runs under.
+        # restored file), staged restrictive with the recorded prior
+        # mode carried over before the replace (NX3: DX4 stamper
+        # precedent -- restoring 0600 bytes at the process umask
+        # would widen evidence the operator kept private). Never
+        # raises: a failed restore warns loudly and never masks the
+        # error it runs under.
         prior = _prior_bytes[path]
         prior_link = _prior_links[path]
+        prior_mode = _prior_modes[path]
         try:
             if prior is None and prior_link is not None:
                 (path.parent / prior_link).unlink(missing_ok=True)
@@ -2090,7 +2112,30 @@ def _assemble_json_artifacts_from_jsonl(
             else:
                 tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
                 try:
-                    tmp_path.write_bytes(prior)
+                    # Created restrictive BEFORE any byte lands (NX3):
+                    # write_bytes would stage the prior report under
+                    # the process umask (0644 with umask 022),
+                    # readable to other local users -- and the
+                    # replace would then publish it at that wider
+                    # mode. os.chmod is the win32-safe spelling
+                    # already in use.
+                    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    try:
+                        handle = os.fdopen(fd, "wb")
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    with handle:
+                        handle.write(prior)
+                    if prior_mode is not None:
+                        # The rename swaps the file for a new one:
+                        # carry the recorded prior mode over first so
+                        # the restored file keeps it (a chmod failure
+                        # ABORTS the restore -- the except below
+                        # unlinks the staging file and the outer
+                        # handler warns: the shard keeps this run's
+                        # file, never prior bytes at the wrong mode).
+                        os.chmod(tmp_path, prior_mode)
                     os.replace(tmp_path, path)
                 except OSError:
                     try:

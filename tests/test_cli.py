@@ -9896,6 +9896,191 @@ def test_cli_none_failed_stream_replace_restores_dangling_symlinked_summary(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_cli_none_failed_stream_replace_restores_prior_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback restores prior bytes at their prior mode (NX3).
+
+    The plain-file restore staged the prior bytes under the process
+    umask and renamed them over the report, so rolling back a 0600
+    shard under umask 022 published the restored bytes at 0644 --
+    widening evidence the operator kept private (same hole DX4
+    fixed for the stamper). The restore stages restrictive and
+    carries the recorded prior mode over before the replace.
+    """
+    import stat
+
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (shard / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    for name in ("results.json", "coverage.json", "provisioning.json"):
+        os.chmod(shard / name, 0o600)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    old_umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+    finally:
+        os.umask(old_umask)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "coverage.json").read_bytes() == prior_coverage
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    for name in ("results.json", "coverage.json", "provisioning.json"):
+        assert stat.S_IMODE(os.stat(shard / name).st_mode) == 0o600
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["selection"]["batch_id"] == batch_a
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_cli_none_denied_summary_write_restores_prior_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An MX3 rollback restores prior bytes at their prior mode (NX3).
+
+    Same hole as the stream-replace arm through the summary-write
+    denial path (which MX3 added after DX4): the pre-summary
+    siblings land, the summary write is denied before touching the
+    original, and the rollback must still hand back 0600 bytes --
+    not umask-widened ones.
+    """
+    import stat
+
+    from pkcs11_check.core.merge import _load_shard_payload
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    batch_a = load_case_selection(manifest_a).batch_id
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_coverage = b'{"prior": "coverage"}\n'
+    (shard / "coverage.json").write_bytes(prior_coverage)
+    prior_provisioning = b'{"prior": "provisioning"}\n'
+    (shard / "provisioning.json").write_bytes(prior_provisioning)
+    for name in ("results.json", "coverage.json", "provisioning.json"):
+        os.chmod(shard / name, 0o600)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    old_umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+    finally:
+        os.umask(old_umask)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert (shard / "coverage.json").read_bytes() == prior_coverage
+    assert (shard / "provisioning.json").read_bytes() == prior_provisioning
+    for name in ("results.json", "coverage.json", "provisioning.json"):
+        assert stat.S_IMODE(os.stat(shard / name).st_mode) == 0o600
+    warnings: list[str] = []
+    payload = _load_shard_payload(shard, warnings)
+    assert payload is not None
+    assert payload["summary"]["failed"] == 1
+    assert payload["selection"]["batch_id"] == batch_a
+    nodeids = [
+        test.get("nodeid", "")
+        for unit in payload.get("units", [])
+        if isinstance(unit, dict)
+        for test in unit.get("tests", [])
+        if isinstance(test, dict)
+    ]
+    assert any("test_alpha" in nodeid for nodeid in nodeids)
+    assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
 def test_cli_fresh_run_sidecar_unlink_failure_refuses_with_predecessors_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
