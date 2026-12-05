@@ -361,6 +361,58 @@ class TestSkipAtPin:
         assert seen == {"name": name, "force": expected_force}
 
 
+class TestDataDirSerialization:
+    def test_fetch_one_waits_for_data_dir_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Two fetches sharing a data dir serialize: _fetch_one blocks while
+        another holder owns the dir lock, then proceeds (EX2). Without the
+        lock the receipt read-modify-writes interleave and one writer can
+        resurrect a receipt for a torn install."""
+        import threading
+
+        from pkcs11_check.core._run_guard import try_lock_file, unlock_file
+
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        held = try_lock_file(fetch_cmd._fetch_lock_path(tmp_path))
+        assert held is not None
+        done: dict[str, Any] = {}
+
+        def _run() -> None:
+            done["ok"] = fetch_cmd._fetch_one("demo", entry, tmp_path)
+
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+        try:
+            worker.join(timeout=5.0)
+            assert worker.is_alive()
+        finally:
+            unlock_file(held)
+        worker.join(timeout=60.0)
+        assert not worker.is_alive()
+        assert done.get("ok") is True
+        assert calls["count"] == 1
+        assert (tmp_path / "demo" / "vec.json").is_file()
+
+    def test_fetch_one_releases_data_dir_lock(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A finished fetch leaves the dir lock acquirable (no stuck holder)."""
+        from pkcs11_check.core._run_guard import try_lock_file, unlock_file
+
+        payload = _zip_bytes({"vec.json": b"{}"})
+        calls: dict[str, Any] = {}
+        monkeypatch.setattr(fetch_cmd, "_download_with_progress", _stub_download(payload, calls))
+        entry = _entry(archive_sha256=hashlib.sha256(payload).hexdigest())
+        assert fetch_cmd._fetch_one("demo", entry, tmp_path) is True
+        probe = try_lock_file(fetch_cmd._fetch_lock_path(tmp_path))
+        assert probe is not None
+        unlock_file(probe)
+
+
 class TestRetry:
     def test_transient_failures_then_success(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

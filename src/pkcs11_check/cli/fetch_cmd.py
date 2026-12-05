@@ -27,6 +27,7 @@ from rich.progress import (
 )
 
 from pkcs11_check.cli._choices import StatusOutputChoice
+from pkcs11_check.core._run_guard import wait_lock_file
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
@@ -314,8 +315,35 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
     )
 
 
+_FETCH_LOCK_MARKER = b"pkcs11-check fetch-data dir guard\n"
+
+
+def _fetch_lock_path(data_dir: Path) -> Path:
+    """Inter-process fetch lock for one shared data dir (EX2)."""
+    return data_dir / f"{VERSIONS_FILE}.lock"
+
+
 def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False) -> bool:
-    """Fetch a single source. Returns True on success."""
+    """Fetch a single source. Returns True on success.
+
+    Serialized per data dir: the freshness check, the destructive
+    replace, and the receipt update run under one inter-process lock,
+    so two concurrent fetches cannot interleave their versions.json
+    read-modify-writes and resurrect a receipt for a torn install
+    (EX2). A contended fetch waits (saying so) instead of failing.
+    """
+    with wait_lock_file(
+        _fetch_lock_path(data_dir),
+        marker=_FETCH_LOCK_MARKER,
+        on_wait=lambda: console.print(f"  [dim]waiting for another fetch in {data_dir}...[/dim]"),
+    ):
+        return _fetch_one_locked(name, entry, data_dir, force=force)
+
+
+def _fetch_one_locked(
+    name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False
+) -> bool:
+    """Fetch a single source with the data-dir lock already held."""
     commit = str(entry["commit"])
     if not force:
         state = _source_state(name, entry, _read_fetched_versions(data_dir), data_dir)

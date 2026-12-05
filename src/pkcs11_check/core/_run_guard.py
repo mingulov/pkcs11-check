@@ -16,7 +16,7 @@ from __future__ import annotations
 import contextlib
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import BinaryIO
 
@@ -120,6 +120,42 @@ def unlock_file(fh: BinaryIO) -> None:
     finally:
         with contextlib.suppress(OSError):
             fh.close()
+
+
+@contextlib.contextmanager
+def wait_lock_file(
+    path: Path,
+    *,
+    marker: bytes = b"pkcs11-check inter-process guard\n",
+    on_wait: Callable[[], None] | None = None,
+) -> Iterator[None]:
+    """Hold ``path``'s inter-process lock, waiting out contention (EX2).
+
+    Same no-stale guarantee as :func:`try_lock_file`: the OS drops the
+    lock on close/process death, and the file is never unlinked. Unlike
+    the run guards (fail fast) this polls in short sleeps until the
+    lock is held (KeyboardInterrupt-friendly, unlike a raw blocking
+    flock): fetch-data waits for a concurrent fetch instead of failing
+    it. ``on_wait`` fires once when the first attempt contends, so the
+    caller can say what it is waiting for instead of hanging silently.
+    The marker names the file's purpose on first creation; the write
+    happens under the lock like :func:`_locked_guard`.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as fh:
+        if not _try_lock(fh):
+            if on_wait is not None:
+                on_wait()
+            while not _try_lock(fh):
+                time.sleep(_POLL_SECONDS)
+        try:
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                fh.write(marker)
+                fh.flush()
+            yield
+        finally:
+            _unlock(fh)
 
 
 @contextlib.contextmanager
