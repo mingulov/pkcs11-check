@@ -1231,9 +1231,22 @@ def _stamp_completed_run(
             full_clock, finished_at=finished_at, mono_end=mono_end
         )
         payload["run"] = block
-        results_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        # Temp-file + rename (CM6): a direct rewrite that dies mid-write
+        # would truncate the finished evidence; a failed rename leaves the
+        # original intact and the tmp beside it is cleaned below.
+        text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        tmp_path = results_path.with_name(
+            f"{results_path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
         )
+        try:
+            tmp_path.write_text(text, encoding="utf-8")
+            os.replace(tmp_path, results_path)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         if prior is not None:
             this_segment = {
                 "started_at": clock.started_at,

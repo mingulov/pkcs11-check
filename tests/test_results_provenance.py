@@ -1163,6 +1163,46 @@ def test_stamp_completed_run_never_breaks_exit(
     assert len(seen) == 1
 
 
+def test_stamp_completed_run_failed_write_preserves_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed stamp never truncates results.json (temp-file + rename)."""
+    from pkcs11_check.cli import test_cmd
+
+    results = tmp_path / "results.json"
+    original = json.dumps({"tool": "pkcs11-check", "summary": {}, "units": []})
+    results.write_text(original, encoding="utf-8")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _empty_state())
+    clock = provenance_mod.RunClock(
+        started_at="2026-12-04T10:00:00Z",
+        mono_start=100.0,
+        mode="fresh",
+        isolation="file",
+        selection={"slot_index": 0},
+    )
+
+    def _boom(src: Any, dst: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(test_cmd.os, "replace", _boom)
+    seen, on_warning = _warnings()
+    assert (
+        test_cmd._stamp_completed_run(
+            results_path=results,
+            state_file=state_file,
+            clock=clock,
+            finished_at="2026-12-04T10:00:05Z",
+            mono_end=105.0,
+            on_warning=on_warning,
+        )
+        is None
+    )
+    assert results.read_text(encoding="utf-8") == original
+    assert list(tmp_path.glob("results.json.tmp-*")) == []
+    assert len(seen) == 1
+
+
 def test_early_failure_results_carry_run_block(tmp_path: Path) -> None:
     from pkcs11_check.cli import test_cmd
 
