@@ -221,6 +221,62 @@ def test_differential_unknown_receipt_merges(tmp_path) -> None:
     assert result.exit_code == 0
 
 
+def _pinned_receipt_test_data(
+    pin_commit: str,
+    pin_archive: str,
+    *,
+    receipt_commit: str | None = None,
+    receipt_archive: str | None = None,
+) -> list[dict[str, object]]:
+    """One-package test_data with a controlled pin AND receipt (HX5).
+
+    None omits the receipt key (unknown); the pin is always explicit.
+    """
+    item: dict[str, object] = {
+        **_TEST_DATA[0],
+        "commit": pin_commit,
+        "archive_sha256": pin_archive,
+    }
+    fetched: dict[str, object] = {}
+    if receipt_commit is not None:
+        fetched["commit"] = receipt_commit
+    if receipt_archive is not None:
+        fetched["archive_sha256"] = receipt_archive
+    if fetched:
+        item["fetched"] = fetched
+    return [item]
+
+
+def test_differential_pin_conflict_survives_stale_receipt(tmp_path) -> None:
+    """Different pins refuse even when a stale receipt matches the other pin (HX5).
+
+    Side A pins commit-a but its receipt still records commit-b (stale);
+    side B pins commit-b with no receipt. The expected (pin) identity
+    conflicts, so the gate must refuse (exit 2) instead of letting the
+    receipt override erase the conflict.
+    """
+    a = _write_artifact(
+        tmp_path,
+        "a",
+        {"t.py::x": "passed"},
+        test_data=_pinned_receipt_test_data(
+            "commit-a",
+            "hash-a",
+            receipt_commit="commit-b",
+            receipt_archive="hash-b",
+        ),
+    )
+    b = _write_artifact(
+        tmp_path,
+        "b",
+        {"t.py::x": "passed"},
+        test_data=_pinned_receipt_test_data("commit-b", "hash-b"),
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}", "--all"])
+    assert result.exit_code == 2
+    assert "incompatible framework/test-data provenance" in result.output
+
+
 def test_differential_override_is_visible_once(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {"t.py::x": "passed"})
     b = _write_artifact(tmp_path, "b", {"t.py::x": "passed"})
@@ -447,7 +503,19 @@ def test_provenance_fingerprint_retains_valid_identity_values() -> None:
     assert provenance_fingerprint(payload) == (
         " v0.1.8 ",
         False,
-        ((" wycheproof ", " C2SP/wycheproof ", " abc123 ", " deadbeef ", True, None, None),),
+        (
+            (
+                " wycheproof ",
+                " C2SP/wycheproof ",
+                " abc123 ",
+                " deadbeef ",
+                True,
+                None,
+                None,
+                None,
+                None,
+            ),
+        ),
     )
 
 
@@ -491,7 +559,7 @@ def test_provenance_fingerprint_carries_selection_identities() -> None:
     assert provenance_fingerprint(payload) == (
         "v0.1.8",
         False,
-        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, "sel", "rec"),),
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, "sel", "rec", None, None),),
     )
 
 
@@ -508,12 +576,17 @@ def test_provenance_fingerprint_unknown_selection_is_none() -> None:
     assert provenance_fingerprint(payload) == (
         "v0.1.8",
         False,
-        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None),),
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None, None, None),),
     )
 
 
 def test_provenance_fingerprint_prefers_receipt_commit_and_archive() -> None:
-    """Commit/archive come from the fetch receipt when known, else the pin (GX4)."""
+    """Pin stays in commit/archive; the receipt rides alongside (GX4, HX5).
+
+    GX4 first fingerprinted the installed receipt, but as an override
+    that erased the pin check; HX5 keeps both: the pin in its slots
+    (exact match) and the receipt in its own (unknown rule).
+    """
     with_receipt = {
         "provenance": {
             "framework": {"version": "v0.1.8", "dirty": False},
@@ -528,20 +601,111 @@ def test_provenance_fingerprint_prefers_receipt_commit_and_archive() -> None:
     assert provenance_fingerprint(with_receipt) == (
         "v0.1.8",
         False,
-        (("wycheproof", "C2SP/wycheproof", "actual123", "actualhash", True, None, None),),
+        (
+            (
+                "wycheproof",
+                "C2SP/wycheproof",
+                "abc123",
+                "deadbeef",
+                True,
+                None,
+                None,
+                "actual123",
+                "actualhash",
+            ),
+        ),
     )
-    # Absent or non-string receipt fields fall back to the pin values.
+    # Absent or non-string receipt fields read as unknown, never as values.
     without_receipt = {
         "provenance": {
             "framework": {"version": "v0.1.8", "dirty": False},
-            "test_data": [{**_TEST_DATA[0], "fetched": {"commit": 42}}],
+            "test_data": [{**_TEST_DATA[0], "fetched": {"commit": 42, "archive_sha256": "  "}}],
         }
     }
     assert provenance_fingerprint(without_receipt) == (
         "v0.1.8",
         False,
-        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None),),
+        (("wycheproof", "C2SP/wycheproof", "abc123", "deadbeef", True, None, None, None, None),),
     )
+
+
+def _fingerprint_with_identities(
+    pin_commit: str,
+    pin_archive: str,
+    *,
+    recorded_commit: str | None = None,
+    recorded_archive: str | None = None,
+) -> ProvenanceFingerprint:
+    """One-package fingerprint with a controlled pin + receipt (HX5)."""
+    item: dict[str, object] = {
+        **_TEST_DATA[0],
+        "commit": pin_commit,
+        "archive_sha256": pin_archive,
+    }
+    fetched: dict[str, object] = {}
+    if recorded_commit is not None:
+        fetched["commit"] = recorded_commit
+    if recorded_archive is not None:
+        fetched["archive_sha256"] = recorded_archive
+    if fetched:
+        item["fetched"] = fetched
+    payload = {
+        "provenance": {
+            "framework": {"version": "v0.1.8", "dirty": False},
+            "test_data": [item],
+        }
+    }
+    fingerprint = provenance_fingerprint(payload)
+    assert fingerprint is not None
+    return fingerprint
+
+
+def test_provenance_fingerprint_carries_pin_and_recorded_identities() -> None:
+    """Expected (pin) and installed (receipt) identities compare independently (HX5).
+
+    The pin stays in the commit/archive slots (exact match); the receipt
+    rides alongside under the unknown rule (absent merges, two known
+    differing values refuse) -- so neither check can erase the other.
+    """
+    pinned = _fingerprint_with_identities(
+        "abc123", "deadbeef", recorded_commit="actual123", recorded_archive="actualhash"
+    )
+    assert pinned == (
+        "v0.1.8",
+        False,
+        (
+            (
+                "wycheproof",
+                "C2SP/wycheproof",
+                "abc123",
+                "deadbeef",
+                True,
+                None,
+                None,
+                "actual123",
+                "actualhash",
+            ),
+        ),
+    )
+    # Absent or blank receipt fields read as unknown, never as values.
+    blanked = _fingerprint_with_identities(
+        "abc123", "deadbeef", recorded_commit="  ", recorded_archive=""
+    )
+    assert blanked[2][0][7:] == (None, None)
+    # Pin-vs-pin is exact: a stale receipt matching the other pin cannot
+    # paper over differing pins...
+    stale = _fingerprint_with_identities(
+        "commit-a", "hash-a", recorded_commit="commit-b", recorded_archive="hash-b"
+    )
+    other = _fingerprint_with_identities("commit-b", "hash-b")
+    assert provenance_fingerprints_agree([stale, other]) is False
+    # ...while recorded-vs-recorded keeps the GX4 unknown rule: unknown
+    # merges, two known differing installs refuse.
+    assert provenance_fingerprints_agree([blanked, pinned]) is True
+    forked = _fingerprint_with_identities(
+        "abc123", "deadbeef", recorded_commit="other", recorded_archive="other-hash"
+    )
+    assert provenance_fingerprints_agree([pinned, forked]) is False
 
 
 def _fingerprint_with_selection(

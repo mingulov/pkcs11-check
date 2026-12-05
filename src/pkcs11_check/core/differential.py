@@ -40,10 +40,13 @@ _OUTCOME_CLASS: dict[str, str] = {
 _ATTEMPTED_CLASSES = frozenset({"pass", "failure", "xfail"})
 
 # Per-package identity: (name, repo, commit, archive_sha256, present,
-# expected_include_sha256 | None, recorded_include_sha256 | None). None is
-# unknown (a pre-key receipt or an older shape without the key), never a
-# value; "" is a KNOWN empty selection (EX4, same rule as shard merge).
-type TestDataIdentity = tuple[str, str, str, str, bool, str | None, str | None]
+# expected_include_sha256 | None, recorded_include_sha256 | None,
+# recorded_commit | None, recorded_archive_sha256 | None). None is unknown
+# (a pre-key receipt or an older shape without the key), never a value;
+# "" is a KNOWN empty selection (EX4, same rule as shard merge).
+type TestDataIdentity = tuple[
+    str, str, str, str, bool, str | None, str | None, str | None, str | None
+]
 type ProvenanceFingerprint = tuple[str, bool, tuple[TestDataIdentity, ...]]
 
 
@@ -88,19 +91,22 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
         expected = item.get("include_sha256")
         fetched = item.get("fetched")
         recorded = fetched.get("include_sha256") if isinstance(fetched, Mapping) else None
+        # HX5: the expected (pin) and installed (receipt) identities
+        # compare INDEPENDENTLY. commit/archive keep the pin (exact
+        # match, as pre-GX4); the receipt's commit/archive ride
+        # alongside under the unknown rule -- so a stale receipt can
+        # neither erase a pin conflict (the GX4 override did) nor hide
+        # a genuine install fork. Blank/non-string receipt fields read
+        # as unknown, never as values.
+        recorded_commit: str | None = None
+        recorded_archive: str | None = None
         if isinstance(fetched, Mapping):
-            # GX4: commit/archive describe the ACTUAL installed inputs:
-            # the receipt wins when known, the pin is only the fallback
-            # for unknown (absent receipt) -- matching the shard merge,
-            # where two different recorded installs refuse even under
-            # identical pins. Blank/non-string receipt fields read as
-            # unknown, never as values.
             fetched_commit = fetched.get("commit")
             if isinstance(fetched_commit, str) and fetched_commit.strip():
-                commit = fetched_commit
+                recorded_commit = fetched_commit
             fetched_archive = fetched.get("archive_sha256")
             if isinstance(fetched_archive, str) and fetched_archive.strip():
-                archive_sha256 = fetched_archive
+                recorded_archive = fetched_archive
         identities.append(
             (
                 name,
@@ -110,6 +116,8 @@ def provenance_fingerprint(payload: Mapping[str, Any]) -> ProvenanceFingerprint 
                 present,
                 expected if isinstance(expected, str) else None,
                 recorded if isinstance(recorded, str) else None,
+                recorded_commit,
+                recorded_archive,
             )
         )
     return version, dirty, tuple(sorted(identities))
@@ -120,10 +128,11 @@ def provenance_fingerprints_agree(fingerprints: Iterable[ProvenanceFingerprint])
 
     The base identity (framework version/dirty + per-package
     name/repo/commit/archive/present) must match exactly; the extraction
-    selection identities (expected + recorded ``include_sha256``) compare
-    under the shard merge's unknown rule (EX4): absent is unknown
-    (merges), but two KNOWN values that differ (same archive,
-    different selections = genuinely different test inputs) disagree.
+    selection identities (expected + recorded ``include_sha256``) and the
+    installed identities (recorded receipt commit/archive) compare under
+    the shard merge's unknown rule (EX4): absent is unknown (merges),
+    but two KNOWN values that differ (same archive, different
+    selections/installs = genuinely different test inputs) disagree.
     The known values collect across ALL sides, so an unknown third
     side never masks a conflict between two known ones.
     """
@@ -142,6 +151,13 @@ def provenance_fingerprints_agree(fingerprints: Iterable[ProvenanceFingerprint])
         if len({m[name][5] for m in by_name} - {None}) > 1:
             return False
         if len({m[name][6] for m in by_name} - {None}) > 1:
+            return False
+        # HX5: recorded install identities (GX4's check, no longer
+        # erasing the pin check above): unknown merges, known forks
+        # refuse, collected across ALL sides like the selections.
+        if len({m[name][7] for m in by_name} - {None}) > 1:
+            return False
+        if len({m[name][8] for m in by_name} - {None}) > 1:
             return False
     return True
 
