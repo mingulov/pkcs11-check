@@ -252,6 +252,8 @@ def build_disabled_selection_plan(
 def all_matched_items_disabled(
     collected_items: list[CollectedPytestItem] | None,
     disabled_nodeids: set[str],
+    *,
+    units: Iterable[str] | None = None,
 ) -> bool:
     """True when every collected (post-filter) item is disabled.
 
@@ -261,17 +263,30 @@ def all_matched_items_disabled(
     be vacuous. Mirrors the plan builder's exact-first raw/canonical
     comparison with its ``testcases/`` tail fallback (GH #128);
     ``None``/empty input (manifest path, no match) is never M3b.
+    ``units`` feeds the tail index the same ``::``-unit forms the plan
+    builder sees, so a stale resume unit's exact hit excludes the entry
+    here too (CX8a); the all-check still covers collected items only.
     """
     if not collected_items or not disabled_nodeids:
         return False
     normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     form_sets: list[set[str]] = []
+    raw_by_canonical: dict[str, set[str]] = {}
     for item in collected_items:
         file_key = str(Path(item.file_path).resolve())
         raw_nodeid = normalize_nodeid(item.nodeid)
         canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
+        raw_by_canonical.setdefault(canonical_nodeid, set()).add(raw_nodeid)
         form_sets.append({raw_nodeid, canonical_nodeid})
-    tail_index = _tail_fallback_index(form_sets, normalized)
+    index_sets = list(form_sets)
+    if units is not None:
+        for unit in units:
+            if "::" in unit:
+                canonical_nodeid = normalize_nodeid(unit)
+                index_sets.append(
+                    {canonical_nodeid} | raw_by_canonical.get(canonical_nodeid, set())
+                )
+    tail_index = _tail_fallback_index(index_sets, normalized)
     return all(_forms_match(forms, normalized, tail_index) for forms in form_sets)
 
 

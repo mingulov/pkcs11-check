@@ -411,6 +411,79 @@ def test_all_matched_items_disabled_matches_tails(tmp_path: Path) -> None:
     )
 
 
+def test_all_matched_items_disabled_threads_unit_forms(tmp_path: Path) -> None:
+    """GH #128 / CX8a: the M3b gate shares the plan's ::-unit seen-universe.
+
+    A stale resume :: unit exactly matching the entry excludes it from the
+    plan's tail index (the installed test stays runnable); the gate must
+    agree instead of false-firing M3b on the tail match alone.
+    """
+    inst_unit = str(
+        tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128f.py"
+    )
+    items = [
+        CollectedPytestItem(nodeid=f"{inst_unit}::test_same", file_path=inst_unit, markers=[]),
+    ]
+    entry = "src/pkcs11_check/testcases/test_fw128f.py::test_same"
+    units = [entry, inst_unit]
+
+    plan = build_disabled_selection_plan(
+        units=units,
+        disabled_nodeids={entry},
+        baseline_fingerprint="fp-128u",
+        collected_items=items,
+    )
+    assert plan.units == [inst_unit]
+    assert all_matched_items_disabled(items, {entry}) is True
+    assert all_matched_items_disabled(items, {entry}, units=units) is False
+
+
+def test_build_disabled_selection_plan_matches_installed_entries_to_src_items(
+    tmp_path: Path,
+) -> None:
+    """GH #128: installed-form entries deselect src-layout collected ids (reverse)."""
+    file_path = tmp_path / "src" / "pkcs11_check" / "testcases" / "test_fw128g.py"
+    unit = str(file_path)
+    items = [
+        CollectedPytestItem(nodeid=f"{unit}::test_drop", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_keep", file_path=unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[unit],
+        disabled_nodeids={
+            f"{tmp_path.as_posix()}/inst/site-packages/pkcs11_check/testcases/test_fw128g.py::test_drop",
+        },
+        baseline_fingerprint="fp-128r",
+        collected_items=items,
+    )
+
+    assert plan.units == [unit]
+    assert plan.deselect_by_file == {unit: {f"{file_path.as_posix()}::test_drop"}}
+    assert plan.matched_items == 1
+
+
+def test_build_disabled_selection_plan_matches_parametrized_tail(tmp_path: Path) -> None:
+    """GH #128: the tail fallback keeps parametrized ids precise ([RC2_MAC] shape)."""
+    file_path = tmp_path / "site-packages" / "pkcs11_check" / "testcases" / "test_fw128h.py"
+    unit = str(file_path)
+    items = [
+        CollectedPytestItem(nodeid=f"{unit}::test_mac[RC2_MAC]", file_path=unit, markers=[]),
+        CollectedPytestItem(nodeid=f"{unit}::test_mac[RC2_SHA256]", file_path=unit, markers=[]),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[unit],
+        disabled_nodeids={"src/pkcs11_check/testcases/test_fw128h.py::test_mac[RC2_MAC]"},
+        baseline_fingerprint="fp-128p",
+        collected_items=items,
+    )
+
+    assert plan.units == [unit]
+    assert plan.deselect_by_file == {unit: {f"{file_path.as_posix()}::test_mac[RC2_MAC]"}}
+    assert plan.matched_items == 1
+
+
 def test_all_matched_items_disabled_exact_match_beats_tail(tmp_path: Path) -> None:
     """GH #128: the M3b gate honors exact-wins-over-tail like the plan builder."""
     src_unit = str(tmp_path / "src" / "pkcs11_check" / "testcases" / "test_fw128e.py")

@@ -2938,7 +2938,9 @@ def test_command(
                     or (
                         bool(selected_count)
                         and bool(selection_plan.units)
-                        and all_matched_items_disabled(collected_items, disabled_nodeids)
+                        and all_matched_items_disabled(
+                            collected_items, disabled_nodeids, units=units
+                        )
                     )
                 ):
                     if selected_count and not selection_plan.units:
