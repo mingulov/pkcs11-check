@@ -6,7 +6,9 @@ import ast
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+import shutil
+import tempfile
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -68,6 +70,14 @@ def _parse_repr_token(match: re.Match[str] | None) -> str | None:
     except (SyntaxError, ValueError):
         return None
     return value if isinstance(value, str) else None
+
+
+class _ReportStreamError(OSError):
+    """A report-read failure surfacing mid-stream through the parser.
+
+    Distinct from staging-write OSErrors so the export command attributes
+    each I/O failure to the correct side (input vs destination).
+    """
 
 
 def _check_output(output: str) -> None:
@@ -233,10 +243,6 @@ def evidence_export_command(
 ) -> None:
     """Export a raw report.jsonl stream to a semantic evidence ledger."""
     _check_output(output)
-    try:
-        raw = report.read_bytes()
-    except OSError:
-        _die(output, 2, "Error", f"{report} not found or unreadable")
     # THE R16 OBLIGATION: reader-invalid lines are counted here and threaded
     # into the exporter, landing in header.malformed_lines.
     invalid = 0
@@ -245,7 +251,21 @@ def evidence_export_command(
         nonlocal invalid
         invalid += 1
 
-    records = iter_report_log_records(report, on_invalid=_count_invalid)
+    # Single-pass digest: the tap hashes the exact bytes the record parser
+    # consumes (one open, no pre-read pin), and the generator finalizes the
+    # identity once exhausted -- export_ledger reads identity only after it
+    # has consumed the records, so the placeholders below never leak out.
+    digest = hashlib.sha256()
+    streamed = 0
+
+    def _tap(chunk: bytes) -> None:
+        nonlocal streamed
+        digest.update(chunk)
+        streamed += len(chunk)
+
+    def _open_failed(exc: OSError) -> NoReturn:
+        _die(output, 2, "Error", f"{report} not found or unreadable ({exc})")
+
     identity = {
         "lane": lane,
         "lane_os": lane_os,
@@ -258,18 +278,66 @@ def evidence_export_command(
         # planned_count is 0 from this exporter (documented); E5 overrides it
         # with the reconciled planned-collection count at orchestration time.
         "planned_count": "0",
-        "raw_stream_bytes": str(len(raw)),
-        "raw_stream_sha256": hashlib.sha256(raw).hexdigest(),
+        "raw_stream_bytes": "0",
+        "raw_stream_sha256": "",
     }
+
+    def _records() -> Iterator[dict[str, Any]]:
+        try:
+            yield from iter_report_log_records(
+                report, on_invalid=_count_invalid, on_bytes=_tap, on_open_error=_open_failed
+            )
+        except OSError as exc:
+            raise _ReportStreamError(str(exc)) from exc
+        identity["raw_stream_bytes"] = str(streamed)
+        identity["raw_stream_sha256"] = digest.hexdigest()
+
+    # Destination-intact ordering: the export lands in a staging file first
+    # and is published only after the input is fully consumed and valid, so
+    # a read failure or a content failure never truncates the destination.
+    # Publication is a byte copy through ledger.open, which keeps the direct
+    # open's semantics exactly (symlink write-through, existing-file mode).
     try:
-        sink = ledger.open("w", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=ledger.parent,
+            prefix=ledger.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as staging:
+            staging_path = Path(staging.name)
     except OSError as exc:
         _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-    with sink:
+    try:
         try:
-            header = export_ledger(records, identity, sink, reader_invalid_lines=lambda: invalid)
-        except ValueError as exc:
-            _die(output, 1, "Evidence failure", str(exc))
+            sink = staging_path.open("w", encoding="utf-8")
+        except OSError as exc:
+            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+        with sink:
+            try:
+                header = export_ledger(
+                    _records(), identity, sink, reader_invalid_lines=lambda: invalid
+                )
+            except ValueError as exc:
+                _die(output, 1, "Evidence failure", str(exc))
+            except _ReportStreamError as exc:
+                _die(output, 2, "Error", f"{report} unreadable ({exc})")
+            except OSError as exc:
+                _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+        try:
+            with (
+                staging_path.open("rb") as source,
+                ledger.open("wb") as destination,
+            ):
+                shutil.copyfileobj(source, destination)
+        except OSError as exc:
+            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+    finally:
+        try:
+            staging_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     # Every row increments exactly one outcome counter; incomplete is the only
     # other counter this exporter can set (missing/child_* stay 0).
     rows = sum(header.counters.values()) - header.counters.get("incomplete", 0)

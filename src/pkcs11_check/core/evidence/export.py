@@ -161,6 +161,15 @@ buffer provably exceeds the 64 MB @ 200k-rows budget (~370 bytes/row).
 ``attempts_total`` is fixed at output time from sorted (node_id, phase)
 runs (single-row groups stream through untouched), and duplicate keys are
 detected by an adjacent scan after sorting (no extra memory).
+
+Honest bound: the spill removes row BYTES from memory, not the row COUNT.
+The exporter still holds one (key, file-offset) pair per row plus the
+buffered ``TeardownFinalize`` events (one pending row per unsuccessful
+finalizer); ``load_ledger`` streams bytes line-by-line but returns every
+parsed row plus one dedup key per row, so a compare holds both ledgers'
+parsed rows plus grouping -- O(total rows). No whole-file text, line
+list, or second read pass is ever pinned: the CLI report digest hashes
+the same consumed bytes the parser sees, in one pass.
 """
 
 from __future__ import annotations
@@ -679,47 +688,104 @@ def export_ledger(
     return header
 
 
-def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
-    """Load and validate a ledger file, failing loud on any defect.
-
-    Whitespace-only lines are skipped; everything else must be a JSON
-    object, the first a ``header`` record and the rest ``case`` rows.
-    """
+def _parse_header_line(path: Path, piece: str) -> LedgerHeader:
+    """Parse non-blank logical line 1 as the ledger header, failing loud."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"ledger {path}: unreadable ({exc})") from None
-    lines = [line for line in text.splitlines() if line.strip()]
-    if not lines:
-        raise ValueError(f"ledger {path}: missing header (empty file)")
-    try:
-        first = json.loads(lines[0])
+        first = json.loads(piece)
     except json.JSONDecodeError as exc:
         raise ValueError(f"ledger {path} line 1: header is not valid JSON") from exc
     if not isinstance(first, dict) or first.get("record") != "header":
         raise ValueError(f"ledger {path} line 1: missing/non-first header")
     if first.get("schema_v") != LEDGER_SCHEMA_VERSION:
         raise ValueError(f"ledger {path} line 1: wrong/missing schema_v {first.get('schema_v')!r}")
-    header = LedgerHeader.from_record(first, line_number=1)
+    return LedgerHeader.from_record(first, line_number=1)
+
+
+def _parse_row_line(path: Path, piece: str, number: int) -> LedgerRow:
+    """Parse one non-blank logical row line, failing loud on any defect."""
+    try:
+        parsed = json.loads(piece)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"ledger {path} line {number}: row is not valid JSON") from exc
+    if not isinstance(parsed, dict) or parsed.get("record") != "case":
+        raise ValueError(f"ledger {path} line {number}: not a case row")
+    return LedgerRow.from_record(parsed, line_number=number)
+
+
+def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
+    """Load and validate a ledger file, failing loud on any defect.
+
+    Whitespace-only lines are skipped; everything else must be a JSON
+    object, the first a ``header`` record and the rest ``case`` rows.
+
+    The file streams one binary line at a time (per-line UTF-8 decode,
+    then ``splitlines`` per line, which reproduces whole-text
+    ``splitlines`` exactly: every split boundary sits within one
+    ``\\n``-terminated chunk, ``\\r`` included). Non-blank line numbers
+    and every ``ValueError`` text match the former whole-file read.
+
+    Full-decode-wins is preserved: undecodable bytes anywhere fail the
+    load with ``UnicodeDecodeError`` even past an earlier malformed row,
+    so content errors defer to end-of-input and the first content error
+    in non-blank line order is then raised (ahead of a later
+    ``RecursionError`` too). Deferred state is discarded on any raise.
+    One approved difference: decode-error positions are line-relative
+    now (whole-file offsets were an artifact of the whole-file read);
+    the exception type -- and hence the CLI exit mapping -- is unchanged.
+    """
+    try:
+        handle = path.open("rb")
+    except OSError as exc:
+        raise ValueError(f"ledger {path}: unreadable ({exc})") from None
+    header: LedgerHeader | None = None
     rows: list[LedgerRow] = []
     seen: set[tuple[str, str, int]] = set()
     previous: tuple[str, str, int] | None = None
-    for number, line in enumerate(lines[1:], start=2):
+    decode_error: UnicodeDecodeError | None = None
+    first_error: ValueError | None = None
+    number = 0
+    with handle:
         try:
-            parsed = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"ledger {path} line {number}: row is not valid JSON") from exc
-        if not isinstance(parsed, dict) or parsed.get("record") != "case":
-            raise ValueError(f"ledger {path} line {number}: not a case row")
-        row = LedgerRow.from_record(parsed, line_number=number)
-        key = row.sort_key
-        if key in seen:
-            raise ValueError(
-                f"ledger {path} line {number}: duplicate (node_id, phase, attempt) {key!r}"
-            )
-        seen.add(key)
-        if previous is not None and key < previous:
-            raise ValueError(f"ledger {path} line {number}: unsorted rows")
-        previous = key
-        rows.append(row)
+            for raw in handle:
+                try:
+                    decoded = raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    if decode_error is None:
+                        decode_error = exc
+                    continue
+                for piece in decoded.splitlines():
+                    if not piece.strip():
+                        continue
+                    number += 1
+                    try:
+                        if number == 1:
+                            header = _parse_header_line(path, piece)
+                        else:
+                            row = _parse_row_line(path, piece, number)
+                            key = row.sort_key
+                            if key in seen:
+                                raise ValueError(
+                                    f"ledger {path} line {number}: duplicate "
+                                    f"(node_id, phase, attempt) {key!r}"
+                                )
+                            seen.add(key)
+                            if previous is not None and key < previous:
+                                raise ValueError(f"ledger {path} line {number}: unsorted rows")
+                            previous = key
+                            rows.append(row)
+                    except ValueError as exc:
+                        if first_error is None:
+                            first_error = exc
+                    except RecursionError:
+                        if first_error is not None:
+                            raise first_error
+                        raise
+        except OSError as exc:
+            raise ValueError(f"ledger {path}: unreadable ({exc})") from None
+    if decode_error is not None:
+        raise decode_error
+    if first_error is not None:
+        raise first_error
+    if header is None:
+        raise ValueError(f"ledger {path}: missing header (empty file)")
     return header, rows

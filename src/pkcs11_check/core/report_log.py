@@ -113,13 +113,24 @@ def parse_report_log_line(raw: bytes) -> dict[str, Any] | None:
 
 
 def iter_report_log_records(
-    path: Path, *, on_invalid: Callable[[], None] | None = None
+    path: Path,
+    *,
+    on_invalid: Callable[[], None] | None = None,
+    on_bytes: Callable[[bytes], None] | None = None,
+    on_open_error: Callable[[OSError], None] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield parseable JSON-object records from a JSONL report log, line by line.
 
     Blank/whitespace-only lines, lines that are not valid JSON, and JSON values that are not
     objects are skipped. A missing/unreadable file yields nothing (never raises) so callers
     can treat an absent log as "no records".
+
+    ``on_bytes`` sees every raw read chunk (blank lines included) in stream
+    order, so a consumer can hash the exact consumed bytes in the same pass
+    that parses the records. ``on_open_error`` fires with the OSError when
+    the file cannot be opened, before ``on_invalid``; a hook that raises
+    (e.g. the evidence CLI's exit-2 mapping) aborts the iteration with it.
+    Both default to None, which keeps the historical behavior verbatim.
     """
     # Opened in binary mode and decoded per line (rather than text mode) so a
     # concatenated raw report input with invalid UTF-8 on one line (e.g. a corrupted
@@ -132,12 +143,16 @@ def iter_report_log_records(
     # and every other line (earlier or later) is still yielded.
     try:
         fh = path.open("rb")
-    except OSError:
+    except OSError as exc:
+        if on_open_error is not None:
+            on_open_error(exc)
         if on_invalid is not None:
             on_invalid()
         return
     with fh:
         for raw_bytes in fh:
+            if on_bytes is not None:
+                on_bytes(raw_bytes)
             if not raw_bytes.strip():
                 continue
             record = parse_report_log_line(raw_bytes)

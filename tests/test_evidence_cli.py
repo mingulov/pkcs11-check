@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1305,3 +1306,268 @@ def test_compare_ledger_malformed_content_json_envelope_exit_1(tmp_path: Path) -
     result = runner.invoke(app, ["evidence-compare", str(base), str(bad), "--output", "json"])
     assert result.exit_code == 1, result.output
     _assert_error_envelope(result)
+
+
+# --- streamed report digest: one pass, destination intact on failure ---------
+
+
+def test_export_digest_matches_consumed_bytes_with_malformed_accounting(
+    tmp_path: Path,
+) -> None:
+    """Digest + byte count cover the exact consumed bytes, defects included.
+
+    The sha/count must hash the raw stream (not the parsed records), while
+    malformed lines still count and fail the export red.
+    """
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        _framed(_report(NODE_A), _report(NODE_B)),
+        extra_lines=["{not json", "[1, 2]"],
+    )
+    with report.open("ab") as handle:
+        handle.write(b"\xff\xfe bad\n")
+    raw = report.read_bytes()
+    ledger = tmp_path / "ledger.jsonl"
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["header"]["malformed_lines"] == 3
+    assert payload["header"]["raw_stream_bytes"] == len(raw)
+    assert payload["header"]["raw_stream_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert payload["rows"] == 2
+
+
+def test_export_consumes_report_in_single_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report is consumed once: no separate digest pre-read."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    opens = 0
+    real_open = Path.open
+    real_read_bytes = Path.read_bytes
+
+    def _counting_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        nonlocal opens
+        if self == report:
+            opens += 1
+        return real_open(self, mode, *args, **kwargs)
+
+    def _counting_read_bytes(self: Path) -> bytes:
+        nonlocal opens
+        if self == report:
+            opens += 1
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "open", _counting_open)
+    monkeypatch.setattr(Path, "read_bytes", _counting_read_bytes)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+    assert opens == 1
+
+
+def test_export_second_open_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Digest and rows describe the same consumed bytes (no two-read skew).
+
+    The input serves different content per open; a two-read path would
+    digest the first serving and parse the second. Single-pass export
+    serves exactly one open, so digest and rows stay consistent.
+    """
+
+    def _payload(node: str) -> bytes:
+        records = _framed(_report(node))
+        return ("\n".join(json.dumps(record) for record in records) + "\n").encode("utf-8")
+
+    payloads = [_payload(NODE_A), _payload(NODE_B)]
+    report = tmp_path / "report.jsonl"
+    report.write_bytes(payloads[0])
+    ledger = tmp_path / "ledger.jsonl"
+    served: list[bytes] = []
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == report:
+            payload = payloads[min(len(served), len(payloads) - 1)]
+            served.append(payload)
+            return io.BytesIO(payload)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+    assert len(served) == 1
+    header, rows = load_ledger(ledger)
+    assert header.raw_stream_sha256 == hashlib.sha256(served[0]).hexdigest()
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+class _FailingAfterLinesStream(io.BytesIO):
+    """BytesIO whose iteration raises OSError after N lines; read() is intact."""
+
+    def __init__(self, payload: bytes, good_lines: int) -> None:
+        super().__init__(payload)
+        self._remaining = good_lines
+
+    def __next__(self) -> bytes:
+        if self._remaining <= 0:
+            raise OSError("boom")
+        line = self.readline()
+        if line == b"":
+            raise StopIteration
+        self._remaining -= 1
+        return line
+
+
+def test_export_mid_read_failure_keeps_destination_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Input dying mid-stream: exit-2 JSON envelope, destination untouched."""
+    records = _framed(_report(NODE_A), _report(NODE_B))
+    payload = ("\n".join(json.dumps(record) for record in records) + "\n").encode("utf-8")
+    report = tmp_path / "report.jsonl"
+    report.write_bytes(payload)
+    ledger = tmp_path / "ledger.jsonl"
+    sentinel = b"ORIGINAL-LEDGER-CONTENTS\n"
+    ledger.write_bytes(sentinel)
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == report:
+            return _FailingAfterLinesStream(payload, 2)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "unreadable" in json.loads(result.stdout)["errors"][0]
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert ledger.read_bytes() == sentinel
+
+
+def test_export_unreadable_report_keeps_destination_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Input failing at open: exit-2 JSON envelope, destination untouched."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    sentinel = b"ORIGINAL-LEDGER-CONTENTS\n"
+    ledger.write_bytes(sentinel)
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == report:
+            raise OSError("boom")
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "not found or unreadable" in json.loads(result.stdout)["errors"][0]
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert ledger.read_bytes() == sentinel
+
+
+def test_export_staging_write_failure_blames_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staging-write failure: exit-2 "not writable", destination untouched.
+
+    Control for the mid-read pin: an OSError from the write side must not
+    be misattributed to the report.
+    """
+
+    class _UnwritableTextStream(io.StringIO):
+        def write(self, text: str) -> int:
+            raise OSError("No space left on device")
+
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    sentinel = b"ORIGINAL-LEDGER-CONTENTS\n"
+    ledger.write_bytes(sentinel)
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self.suffix == ".tmp" and self.parent == tmp_path:
+            return _UnwritableTextStream()
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "not writable" in json.loads(result.stdout)["errors"][0]
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert ledger.read_bytes() == sentinel
+    assert {path.name for path in tmp_path.iterdir()} == {"report.jsonl", "ledger.jsonl"}
+
+
+@pytest.mark.parametrize("dest_exists", [True, False], ids=["pre-existing", "absent"])
+def test_export_duplicate_keys_keep_destination_intact(tmp_path: Path, dest_exists: bool) -> None:
+    """Content failure (duplicate occurrence keys): exit 1, destination intact."""
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    sentinel = b"ORIGINAL-LEDGER-CONTENTS\n"
+    if dest_exists:
+        ledger.write_bytes(sentinel)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 1, result.output
+    if dest_exists:
+        assert ledger.read_bytes() == sentinel
+    else:
+        assert not ledger.exists()
+    assert {path.name for path in tmp_path.iterdir()} <= {"report.jsonl", "ledger.jsonl"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+def test_export_destination_symlink_writes_through(tmp_path: Path) -> None:
+    """Successful export through a symlinked destination updates the target."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    target = tmp_path / "target.jsonl"
+    target.write_text("STALE\n", encoding="utf-8")
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.symlink_to(target)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+    assert ledger.is_symlink()
+    _, rows = load_ledger(target)
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:
+    """Full-decode-wins at the CLI: malformed row + late non-UTF8 is exit 2."""
+    base, _ = _compare_ledgers(tmp_path)
+    header_line = base.read_text(encoding="utf-8").splitlines()[0]
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_bytes((header_line + "\n{nope\n").encode("utf-8") + b"\xff tail\n")
+    result = runner.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
