@@ -618,6 +618,13 @@ def _junit_case_identity(target: str) -> tuple[str, str]:
         return (_dotted(str(path.parent)), path.name)
 
     file_part, node_part = target.split("::", 1)
+    if not file_part:
+        # W4: cross-drive collection (Windows: target and cwd on
+        # different drives) yields empty-head nodeids ("::test").
+        # Path("").with_suffix("") raises ValueError, which killed
+        # the whole JUnit secondary -- render under the fallback
+        # classname instead (same fallback _dotted uses).
+        return ("pkcs11-check", node_part)
     class_name = _dotted(str(Path(file_part).with_suffix("")))
     return (class_name, node_part)
 

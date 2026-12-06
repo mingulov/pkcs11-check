@@ -2129,6 +2129,44 @@ class TestOutputSiblingCollision:
 
 
 class TestJunitFromPayloadRenderer:
+    def test_empty_head_nodeids_render_with_fallback_classname(self, tmp_path: Path) -> None:
+        """Cross-drive nodeids ("::test") render instead of raising (W4 pin).
+
+        On Windows CI the none path collects %TEMP% targets from a
+        checkout on another drive, so pytest emits empty-head nodeids;
+        Path("").with_suffix("") raises ValueError, which killed the
+        JUnit secondary (report.xml missing) while results.json stayed
+        valid. Such cases render under the fallback classname.
+        """
+        from pkcs11_check.core._report_writers import _junit_case_identity
+
+        assert _junit_case_identity("::test_bad") == ("pkcs11-check", "test_bad")
+        assert _junit_case_identity("") == ("pkcs11-check", "")
+        out = tmp_path / "report.xml"
+        payload = {
+            "summary": {"passed": 1, "failed": 1, "total": 2},
+            "units": [
+                {
+                    "target": "",
+                    "status": "failed",
+                    "returncode": 1,
+                    "duration_s": 0.0,
+                    "counts": {"passed": 1, "failed": 1},
+                    "tests": [
+                        {"nodeid": "::test_ok", "outcome": "passed"},
+                        {"nodeid": "::test_bad", "outcome": "failed", "longrepr": "boom"},
+                    ],
+                }
+            ],
+        }
+        _renderer()(out, payload)
+        suite = ET.parse(str(out)).getroot()
+        assert int(suite.get("tests", "-1")) == 2
+        assert int(suite.get("failures", "-1")) == 1
+        by_name = {case.get("name"): case for case in suite.findall("testcase")}
+        assert by_name["test_bad"].get("classname") == "pkcs11-check"
+        assert by_name["test_bad"].find("failure") is not None
+
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
         """Every JSON outcome lands in exactly one JUnit bucket."""
         out = tmp_path / "report.xml"
