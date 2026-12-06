@@ -1749,6 +1749,22 @@ def _emit_external_provision_banner(n: int) -> None:
 _LIFECYCLE_UNIT = "<lifecycle>"
 
 
+def _none_file_group_key(nodeid: str) -> str:
+    """File grouping key for none-path units (R3).
+
+    Empty file parts (cross-drive ``::test`` nodeids on Windows: the
+    target and the cwd sit on different drives, so pytest emits no
+    path) group under ``<collection>``. Every grouping in
+    :func:`postprocess_jsonl_to_unified` (counts hook, test records,
+    compliance notes) shares this rule, so records and counts always
+    land on ONE unit: a divergent grouping spawns a phantom ``""``
+    unit whose records render in JUnit without counts while
+    ``<collection>`` gains bleeding synthetics (4 cases vs a JSON
+    total of 3).
+    """
+    return nodeid.split("::", 1)[0] or "<collection>"
+
+
 def postprocess_jsonl_to_unified(
     jsonl_path: Path,
     output_path: Path,
@@ -1769,8 +1785,7 @@ def postprocess_jsonl_to_unified(
         if rec.get("lifecycle") == "session-teardown":
             file_part = _LIFECYCLE_UNIT
         else:
-            nodeid = str(rec.get("nodeid", ""))
-            file_part = nodeid.split("::")[0] or "<collection>"
+            file_part = _none_file_group_key(str(rec.get("nodeid", "")))
         if file_part not in file_counts:
             file_counts[file_part] = _empty_counts()
         outcome = _map_record_outcome(rec)
@@ -1799,16 +1814,14 @@ def postprocess_jsonl_to_unified(
         if isinstance(test, Mapping) and test.get("lifecycle") == "session-teardown":
             file_part = _LIFECYCLE_UNIT
         else:
-            file_part = test.get("nodeid", "").split("::")[0]
+            file_part = _none_file_group_key(str(test.get("nodeid", "")))
         by_file.setdefault(file_part, []).append(test)
 
     compliance_notes_by_file: dict[str, list[dict[str, Any]]] = {}
     for note in detail.get("compliance_notes", []):
         if not isinstance(note, Mapping):
             continue
-        file_part = str(note.get("nodeid", "")).split("::")[0]
-        if not file_part:
-            continue
+        file_part = _none_file_group_key(str(note.get("nodeid", "")))
         compliance_notes_by_file.setdefault(file_part, []).append(dict(note))
 
     raw_executions = [

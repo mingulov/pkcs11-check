@@ -2167,6 +2167,59 @@ class TestJunitFromPayloadRenderer:
         assert by_name["test_bad"].get("classname") == "pkcs11-check"
         assert by_name["test_bad"].find("failure") is not None
 
+    def test_empty_head_records_group_with_their_counts(self, tmp_path: Path) -> None:
+        """Empty-head rows must not split counts from records (R3 pin).
+
+        On Windows CI the none path collects %TEMP% targets from a checkout
+        on another drive, so every report-log row carries an empty-head
+        nodeid (``::test``). The counts hook groups those under
+        ``<collection>`` but the test-record grouping used the raw empty
+        file part, spawning a phantom ``""`` unit whose record rendered
+        WITHOUT counts while ``<collection>`` gained bleeding synthetics:
+        JUnit 4 cases against a JSON total of 3. Both groupings now share
+        the ``or "<collection>"`` rule, so the sidecar agrees with the
+        summary on every platform.
+        """
+        from pkcs11_check.core.file_runner import postprocess_jsonl_to_unified
+
+        def _row(nodeid: str, when: str, outcome: str, **extra: Any) -> str:
+            return json.dumps(
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": nodeid,
+                    "when": when,
+                    "outcome": outcome,
+                    "duration": 0.01,
+                    **extra,
+                }
+            )
+
+        lines = [json.dumps({"$report_type": "SessionStart"})]
+        for nodeid, outcome, extra in [
+            ("::test_ok", "passed", {}),
+            ("::test_bad", "failed", {"longrepr": "AssertionError: boom"}),
+            ("::test_skip", "skipped", {"longrepr": "Skipped: not today"}),
+        ]:
+            lines.append(_row(nodeid, "setup", "passed"))
+            lines.append(_row(nodeid, "call", outcome, **extra))
+            lines.append(_row(nodeid, "teardown", "passed"))
+        lines.append(json.dumps({"$report_type": "SessionFinish", "exitstatus": 1}))
+        jsonl = tmp_path / "input.jsonl"
+        jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        results_path = tmp_path / "results.json"
+        junit_path = tmp_path / "report.xml"
+
+        payload = postprocess_jsonl_to_unified(jsonl, results_path)
+        _renderer()(junit_path, payload)
+
+        assert payload["summary"]["total"] == 3
+        assert [unit["target"] for unit in payload["units"]] == ["<collection>"]
+        suite = ET.parse(str(junit_path)).getroot()
+        assert int(suite.get("tests", "-1")) == payload["summary"]["total"]
+        assert int(suite.get("failures", "-1")) == payload["summary"]["failed"]
+        assert int(suite.get("skipped", "-1")) == payload["summary"]["skipped"]
+        assert len(suite.findall("testcase")) == payload["summary"]["total"]
+
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
         """Every JSON outcome lands in exactly one JUnit bucket."""
         out = tmp_path / "report.xml"
