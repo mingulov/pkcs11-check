@@ -8223,6 +8223,37 @@ def test_cli_selection_manifest_restored_on_runner_error(
     _assert_prior_shard_loads(shard)
 
 
+def test_write_canonical_selection_stays_lf_when_text_mode_translates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staged manifest is LF-exact even where text writes translate (W1 pin).
+
+    Windows CI failed 8 byte-identity tests: Path.write_text translates
+    "\\n" to CRLF there. Simulate that translation on any platform (honoring
+    an explicit newline, as the real Windows implementation does) and
+    require LF-exact staged bytes.
+    """
+    real_write_bytes = Path.write_bytes
+
+    def _windows_write_text(
+        self: Path,
+        data: object,
+        encoding: str | None = None,
+        errors: str | None = None,
+        newline: str | None = None,
+    ) -> int:
+        del errors
+        text = data if isinstance(data, str) else bytes(data).decode(encoding or "utf-8")  # type: ignore[arg-type]
+        if newline is None:
+            text = text.replace("\n", "\r\n")
+        return real_write_bytes(self, text.encode(encoding or "utf-8"))
+
+    monkeypatch.setattr(Path, "write_text", _windows_write_text)
+    target = tmp_path / "selection.json"
+    test_cmd._write_canonical_selection(target, '{"a":1}\n')
+    assert target.read_bytes() == b'{"a":1}\n'
+
+
 def test_cli_selection_manifest_kept_when_runner_commits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1230,12 +1230,16 @@ def _write_canonical_selection(canonical_path: Path, text: str) -> None:
     leaves the prior bytes (or absence), never a torn file -- and for
     a same-path input manifest, never a missing one. Propagates
     OSError: a failed stage is a loud run error, as before.
+    newline="\\n": the manifest is a machine artifact with LF-exact
+    bytes on every platform (W1: bare write_text translates to CRLF
+    on Windows, breaking byte-identity with the parsed canonical
+    form); JSON consumers stay whitespace-insensitive either way.
     """
     tmp_path = canonical_path.with_name(
         f"{canonical_path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
     )
     try:
-        tmp_path.write_text(text, encoding="utf-8")
+        tmp_path.write_text(text, encoding="utf-8", newline="\n")
         os.replace(tmp_path, canonical_path)
     except OSError:
         try:
