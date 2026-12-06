@@ -506,11 +506,16 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     that is merely the derived TARGET (behind the link) shares no
     entry identity and still exempts. Any stat fault (including a
     dangling hop or a loop past the limit) reads as contained: the
-    refusal is the safe direction (QX2 precedent). Case follows the
-    platform convention via normcase (F2, the _identity_key
-    precedent): Windows folds case so case-variant spellings key
-    alike; on POSIX normcase is identity, so case-insensitive
-    macOS volumes remain a documented residual.
+    refusal is the safe direction (QX2 precedent). TX1: the name
+    compares EXACTLY, plus a case-variant arm that works on EVERY
+    volume -- a hop whose name differs from the derived name ONLY
+    by case is the same entry iff samestat agrees (on a
+    case-insensitive volume lstat resolves case, so samestat
+    proves one entry; on a case-sensitive volume the arm can only
+    misfire for pathological hardlinked case-variant siblings, a
+    safe-direction refusal). Independent case-variant symlinks
+    carry distinct inodes and still exempt, on folding and
+    non-folding platforms alike.
     """
 
     def _entry_key(path: Path) -> tuple[tuple[int, int], str] | None:
@@ -518,19 +523,25 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
         # final entry name -- os.stat follows the parent chain
         # (kernel resolution, never the final component), so two
         # spellings of one entry key alike while two entries to
-        # one inode key apart. The name is normcased (F2): on
-        # case-insensitive volumes case variants name one entry,
-        # and on POSIX normcase is identity (zero risk). None on
+        # one inode key apart. The name compares exactly (TX1):
+        # case-variant spellings consult samestat below instead
+        # of normcase (which misses case-insensitive POSIX
+        # volumes and over-fires on case-sensitive NTFS). None on
         # any fault: contained, the safe direction.
         try:
             parent = os.stat(path.parent)
         except OSError:
             return None
-        return ((parent.st_dev, parent.st_ino), os.path.normcase(path.name))
+        return ((parent.st_dev, parent.st_ino), path.name)
 
     derived_key = _entry_key(derived)
     if derived_key is None:
         return True
+    try:
+        derived_stat = os.lstat(derived)
+    except OSError:
+        return True
+    derived_name = derived.name
     current = configured
     for _ in range(41):
         hop_key = _entry_key(current)
@@ -539,6 +550,19 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
         try:
             hop_stat = os.lstat(current)
         except OSError:
+            return True
+        if (
+            current.name != derived_name
+            # Lower is the simple-case fold filesystems use
+            # (normcase-equivalent for names on Windows).
+            and current.name.lower() == derived_name.lower()
+            and os.path.samestat(hop_stat, derived_stat)
+        ):
+            # TX1: one entry through case-insensitive resolution
+            # (macOS APFS, ext4 casefold, Windows) -- lstat
+            # resolved both spellings to one inode. Distinct
+            # inodes (independent case-variant symlinks) fall
+            # through to the chain walk below.
             return True
         if not stat.S_ISLNK(hop_stat.st_mode):
             return False

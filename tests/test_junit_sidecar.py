@@ -1903,27 +1903,79 @@ class TestOutputSiblingCollision:
         assert alias.is_symlink()
         assert os.readlink(alias) == "policy.json"
 
-    def test_chain_entry_case_variant_is_contained_under_folded_normcase(
+    def test_chain_entry_case_variant_same_inode_is_contained(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Case-variant spellings of one entry compare alike (F2/SX2).
+        """Case-variant spellings of ONE entry compare alike (TX1).
 
-        On case-insensitive volumes SELECTION.json and selection.json
-        name ONE directory entry, so the per-hop parent+name key must
-        fold the name (normcase, the _identity_key precedent) or the
-        derived entry slips past the walk and the PX2 exemption
-        wrongly applies -- the run then unlinks the operator's
-        configured file. POSIX normcase is identity, so the fold is
-        simulated by patching os.path.normcase: no case-insensitive
-        FS required, and the pin holds on any platform (pre-fix the
-        helper ignores normcase and reports not-contained).
+        On case-insensitive volumes (macOS APFS, ext4 casefold)
+        SELECTION.json and selection.json name ONE directory entry,
+        so a hop whose name differs from the derived name ONLY by
+        case must count as the same entry when samestat agrees --
+        or the derived entry slips past the walk and the PX2
+        exemption wrongly applies (the run then unlinks the
+        operator's configured file). The volume is simulated by
+        folding os.lstat: every case-variant spelling of the
+        derived name lstates the one entry's inode, exactly what
+        the kernel does on such a volume (on a truly
+        case-insensitive volume the fold is natural and the
+        wrapper is a no-op). Pre-fix the helper keys parent +
+        exact name (POSIX normcase is identity) and reports
+        not-contained.
         """
         configured = tmp_path / "SELECTION.json"
         derived = tmp_path / "selection.json"
         configured.write_text("configured", encoding="utf-8")
         derived.write_text("derived", encoding="utf-8")
-        monkeypatch.setattr(os.path, "normcase", lambda spelling: spelling.lower())
+        real_lstat = os.lstat
+
+        def _folding_lstat(path: object, *args: Any, **kwargs: Any) -> os.stat_result:
+            if isinstance(path, (str, os.PathLike)):
+                spelling = os.fspath(path)
+                if (
+                    isinstance(spelling, str)
+                    and Path(spelling).name.lower() == derived.name.lower()
+                ):
+                    return real_lstat(derived, *args, **kwargs)
+            return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "lstat", _folding_lstat)
+        assert os.path.samestat(os.lstat(configured), os.lstat(derived))
         assert test_cmd._chain_contains_entry(configured, derived) is True
+
+    def test_chain_entry_case_variant_distinct_inodes_are_exempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Independent case-variant symlinks still exempt (TX1).
+
+        In a case-sensitive directory (case-sensitive NTFS on
+        Windows) selection.json and SELECTION.json can be SEPARATE
+        symlinks: replacing the derived entry leaves the configured
+        path usable, so the PX2 exemption must apply. Folding the
+        names (the F2 normcase rule) conflates them and refuses
+        with exit 2 -- pre-fix under Windows-style folding,
+        simulated by patching normcase (the helper no longer
+        consults it; the patch proves the exemption does not rely
+        on the platform fold). The TX1 rule consults inode
+        identity for case-variant-only pairs, so distinct inodes
+        exempt on every platform. Skipped where symlinks are
+        unavailable or the volume folds the spellings itself.
+        """
+        first = tmp_path / "first.json"
+        second = tmp_path / "second.json"
+        first.write_text("first", encoding="utf-8")
+        second.write_text("second", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        configured = tmp_path / "SELECTION.json"
+        try:
+            derived.symlink_to("first.json")
+            configured.symlink_to("second.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        if os.path.samestat(os.lstat(derived), os.lstat(configured)):
+            pytest.skip("volume folds case-variant spellings")
+        monkeypatch.setattr(os.path, "normcase", lambda spelling: spelling.lower())
+        assert test_cmd._chain_contains_entry(configured, derived) is False
 
 
 class TestJunitFromPayloadRenderer:
