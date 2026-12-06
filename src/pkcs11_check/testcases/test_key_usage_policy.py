@@ -181,34 +181,33 @@ def _record_policy_negative_rv(
     label: str,
     expected: tuple[int, ...] = (CKR_KEY_FUNCTION_NOT_PERMITTED,),
 ) -> classification.Classification | None:
-    """Record a policy return without terminating, for later precedence reduction."""
+    """Record a policy return without terminating, for later precedence reduction.
+
+    Delegates arm for arm to the shared negative-RV record form: the accept
+    arm keeps its explicit text, while every reject arm uses template
+    summaries (no-summary mode), matching this consumer's established record
+    shape. The per-call operation/mechanism identity avoids a nested
+    set/clear context that can overwrite a caller's unrelated operation.
+    """
+    from pkcs11_check.testcases.conftest import negative_rv_record
+
     if rv == CKR_OK:
-        return classification.record_as(
-            "accepted_invalid",
-            kind="policy",
+        return negative_rv_record(
+            rv,
+            expected,
             label=label,
+            kind="policy",
             operation=operation,
             mechanism=mechanism,
-            expected=expected,
-            actual=rv,
-            summary=f"{label}: accepted invalid (CKR_OK) -- must reject",
         )
-    if rv in expected:
-        return None
-    reason = (
-        "nonspec_reject"
-        if is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
-        else "self_contradiction"
-    )
-    kind = "policy" if reason == "nonspec_reject" else "metadata"
-    return classification.record_as(
-        reason,
-        kind=kind,
+    return negative_rv_record(
+        rv,
+        expected,
         label=label,
+        kind="policy",
         operation=operation,
         mechanism=mechanism,
-        expected=expected,
-        actual=rv,
+        summary=None,
     )
 
 

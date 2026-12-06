@@ -98,7 +98,9 @@ class TestLoginErrors:
                 )
             # CKR_OK here would mean the module accepted a wrong PIN -> fail;
             # a non-spec reject code -> xfail; CKR_PIN_INCORRECT -> pass.
-            classify_negative_rv(rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN")
+            classify_negative_rv(
+                rv, (CKR_PIN_INCORRECT,), label="C_Login with a wrong PIN", operation="C_Login"
+            )
         finally:
             close_session_quietly(rs.raw, sh)
 

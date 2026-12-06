@@ -37,6 +37,7 @@ class TestSeedRandomErrors:
                 rv,
                 (CKR_RANDOM_SEED_NOT_SUPPORTED, CKR_FUNCTION_NOT_SUPPORTED),
                 label="C_SeedRandom",
+                operation="C_SeedRandom",
             )
 
 
@@ -55,6 +56,7 @@ class TestGenerateRandomErrors:
             (CKR_ARGUMENTS_BAD,),
             label="C_GenerateRandom with zero length",
             allow_ok=True,
+            operation="C_GenerateRandom",
         )
 
     @pytest.mark.slow
