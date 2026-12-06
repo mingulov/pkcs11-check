@@ -467,3 +467,35 @@ def test_plain_attempt_marker_never_synthesizes_skip_evidence() -> None:
         )
         is not None
     )
+
+
+# --- single-pass byte hooks (evidence export streams digest + rows together) ---
+
+
+def test_iter_byte_hook_sees_every_raw_chunk_including_blanks(tmp_path: Path) -> None:
+    """on_bytes receives the exact file bytes, blank lines included."""
+    p = tmp_path / "report.jsonl"
+    p.write_text('{"a": 1}\n\n   \nnot json\n{"b": 2}\n', encoding="utf-8")
+    seen: list[bytes] = []
+    records = list(iter_report_log_records(p, on_bytes=seen.append))
+    assert records == [{"a": 1}, {"b": 2}]
+    assert b"".join(seen) == p.read_bytes()
+
+
+def test_iter_open_error_hook_fires_on_missing_file(tmp_path: Path) -> None:
+    """on_open_error reports the OSError; records stay empty."""
+    missing = tmp_path / "nope.jsonl"
+    errors: list[OSError] = []
+    assert list(iter_report_log_records(missing, on_open_error=errors.append)) == []
+    assert len(errors) == 1
+    assert isinstance(errors[0], OSError)
+
+
+def test_iter_open_error_hook_raise_propagates(tmp_path: Path) -> None:
+    """An on_open_error hook that raises aborts the iteration with it."""
+
+    def _refuse(exc: OSError) -> None:
+        raise RuntimeError(f"refused: {exc}")
+
+    with pytest.raises(RuntimeError, match="refused"):
+        list(iter_report_log_records(tmp_path / "nope.jsonl", on_open_error=_refuse))

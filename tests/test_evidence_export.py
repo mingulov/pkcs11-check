@@ -978,3 +978,280 @@ def test_created_by_explicit_empty_echoes_verbatim() -> None:
     sink = io.StringIO()
     header = export_ledger([_report("tests/a.py::t")], {"lane": "soft", "created_by": ""}, sink)
     assert header.created_by == ""
+
+
+# --- ledger-load streaming: error-equivalence corpus + spill bound -----------
+
+
+def _streaming_corpus() -> dict[str, tuple[bytes, str]]:
+    """Defective ledgers with their baseline-exact ValueError text ({path} = file).
+
+    Texts were captured verbatim from the whole-file loader; the streaming
+    loader must reproduce them byte-for-byte, including non-blank line
+    numbers (blank lines never consume a number).
+    """
+    header = _header_line()
+    row = _row_line("tests/a.py::t")
+    bad_counters = json.loads(header)
+    del bad_counters["counters"]["incomplete"]
+
+    def encode(text: str) -> bytes:
+        return text.encode("utf-8")
+
+    return {
+        "empty": (b"", "ledger {path}: missing header (empty file)"),
+        "blank_only": (b"\n   \n\t\n", "ledger {path}: missing header (empty file)"),
+        "header_bad_json": (
+            b"{nope\n",
+            "ledger {path} line 1: header is not valid JSON",
+        ),
+        "row_bad_json": (
+            encode(header + "\n" + row + "\n{nope\n"),
+            "ledger {path} line 3: row is not valid JSON",
+        ),
+        "nonfirst_header": (
+            encode(row + "\n" + header + "\n"),
+            "ledger {path} line 1: missing/non-first header",
+        ),
+        "non_case_row": (
+            encode(header + "\n" + json.dumps({"record": "header", "schema_v": 1}) + "\n"),
+            "ledger {path} line 2: not a case row",
+        ),
+        "bad_schema": (
+            encode(_header_line(schema_v=2) + "\n"),
+            "ledger {path} line 1: wrong/missing schema_v 2",
+        ),
+        "unsorted": (
+            encode(header + "\n" + _row_line("tests/b.py::t") + "\n" + row + "\n"),
+            "ledger {path} line 3: unsorted rows",
+        ),
+        "duplicate": (
+            encode(header + "\n" + row + "\n" + row + "\n"),
+            "ledger {path} line 3: duplicate (node_id, phase, attempt)"
+            " ('tests/a.py::t', 'call', 1)",
+        ),
+        # Schema-level rejections carry no path (bare "ledger line N" label).
+        "bad_outcome": (
+            encode(header + "\n" + _row_line("tests/a.py::t", outcome="bogus") + "\n"),
+            "ledger line 2: unknown outcome 'bogus'",
+        ),
+        "missing_counter": (
+            encode(json.dumps(bad_counters, sort_keys=True) + "\n"),
+            "ledger line 1: header counters missing keys ['incomplete']",
+        ),
+        "row_flags_mistyped": (
+            encode(header + "\n" + _row_line("tests/a.py::t", flags="x") + "\n"),
+            "ledger line 2: row flags is not a list of strings",
+        ),
+        # Non-blank numbering: the bad line is physical line 6, logical line 3.
+        "blank_lines_numbering": (
+            encode(header + "\n\n   \n" + row + "\n\n{nope\n"),
+            "ledger {path} line 3: row is not valid JSON",
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_streaming_corpus()), ids=lambda name: name)
+def test_loader_streaming_preserves_error_text(tmp_path: Path, case: str) -> None:
+    """Streaming loader reports every corpus defect with the baseline text."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    payload, expected = _streaming_corpus()[case]
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(payload)
+    with pytest.raises(ValueError) as excinfo:
+        load_ledger(ledger)
+    assert str(excinfo.value) == expected.format(path=ledger)
+
+
+def test_loader_streaming_preserves_unreadable_text(tmp_path: Path) -> None:
+    """A missing ledger still maps OSError to the unreadable ValueError."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    missing = tmp_path / "absent.jsonl"
+    with pytest.raises(ValueError) as excinfo:
+        load_ledger(missing)
+    assert str(excinfo.value).startswith(f"ledger {missing}: unreadable (")
+
+
+def test_loader_streaming_preserves_full_decode_wins(tmp_path: Path) -> None:
+    """Full-decode-wins: late non-UTF8 beats an earlier malformed row.
+
+    The whole-file loader decoded the entire file before parsing any row,
+    so undecodable bytes anywhere failed the load even past a malformed
+    row. Streaming preserves that precedence (UnicodeDecodeError, which
+    the CLI maps to exit 2); only the position basis changes (see below).
+    """
+    from pkcs11_check.core.evidence import load_ledger
+
+    header = _header_line()
+    row = _row_line("tests/a.py::t")
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_bytes((header + "\n{nope\n" + row + "\n").encode("utf-8") + b"\xff tail\n")
+    with pytest.raises(UnicodeDecodeError):
+        load_ledger(mixed)
+    bad_tail = tmp_path / "bad-tail.jsonl"
+    bad_tail.write_bytes((header + "\n" + row + "\n").encode("utf-8") + b"\xff\xfe bad\n")
+    with pytest.raises(UnicodeDecodeError):
+        load_ledger(bad_tail)
+
+
+def test_loader_decode_error_positions_are_line_relative(tmp_path: Path) -> None:
+    """Approved change: decode positions are line-relative, not file offsets.
+
+    Whole-file offsets were an artifact of the whole-file read; the
+    streaming loader decodes per line, so start/end index the failing
+    line. The exception type (and hence the CLI exit-2 mapping) is
+    unchanged.
+    """
+    from pkcs11_check.core.evidence import load_ledger
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(
+        (_header_line() + "\n" + _row_line("tests/a.py::t") + "\n").encode("utf-8") + b"\xff tail\n"
+    )
+    with pytest.raises(UnicodeDecodeError) as excinfo:
+        load_ledger(ledger)
+    assert excinfo.value.start == 0
+    assert excinfo.value.end == 1
+
+
+def test_loader_streaming_preserves_splitlines_boundaries(tmp_path: Path) -> None:
+    """str.splitlines() boundaries behave exactly as under the whole-file read.
+
+    U+2028 inside a row splits it (first half is not valid JSON); U+0085
+    acts as a line separator (header + row still parse); a trailing form
+    feed is inert; CR and CRLF line endings parse.
+    """
+    from pkcs11_check.core.evidence import load_ledger
+
+    header = _header_line()
+    row = _row_line("tests/a.py::t")
+
+    split = tmp_path / "split.jsonl"
+    split_text = header + "\n" + row.replace('"tests/', '"tests\u2028/') + "\n"
+    split.write_text(split_text, encoding="utf-8")
+    assert "\u2028" in split.read_text(encoding="utf-8"), "U+2028 must survive the fixture"
+    with pytest.raises(ValueError) as excinfo:
+        load_ledger(split)
+    assert str(excinfo.value) == f"ledger {split} line 2: row is not valid JSON"
+
+    nel = tmp_path / "nel.jsonl"
+    nel.write_text(header + "\x85" + row + "\n", encoding="utf-8")
+    _, nel_rows = load_ledger(nel)
+    assert [line.node_id for line in nel_rows] == ["tests/a.py::t"]
+
+    formfeed = tmp_path / "formfeed.jsonl"
+    formfeed.write_text(header + "\n" + row + "\x0c\n", encoding="utf-8")
+    _, formfeed_rows = load_ledger(formfeed)
+    assert [line.node_id for line in formfeed_rows] == ["tests/a.py::t"]
+
+    crlf = tmp_path / "crlf.jsonl"
+    crlf.write_bytes((header + "\r\n" + row + "\r\n").encode("utf-8"))
+    _, crlf_rows = load_ledger(crlf)
+    assert [line.node_id for line in crlf_rows] == ["tests/a.py::t"]
+
+    cr_only = tmp_path / "cr.jsonl"
+    cr_only.write_bytes((header + "\r" + row + "\r").encode("utf-8"))
+    _, cr_rows = load_ledger(cr_only)
+    assert [line.node_id for line in cr_rows] == ["tests/a.py::t"]
+
+
+class _FailingAfterLinesStream(io.BytesIO):
+    """BytesIO whose iteration raises OSError after N lines; read() is intact.
+
+    read() succeeding while iteration fails models the mid-read failure
+    the whole-file path never sees (read_text only calls read()).
+    """
+
+    def __init__(self, payload: bytes, good_lines: int) -> None:
+        super().__init__(payload)
+        self._remaining = good_lines
+
+    def __next__(self) -> bytes:
+        if self._remaining <= 0:
+            raise OSError("boom")
+        line = self.readline()
+        if line == b"":
+            raise StopIteration
+        self._remaining -= 1
+        return line
+
+
+def test_loader_mid_read_oserror_maps_to_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream dying mid-iteration maps to the unreadable ValueError."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    payload = (_header_line() + "\n" + _row_line("tests/a.py::t") + "\n").encode("utf-8")
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(payload)
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == ledger:
+            return _FailingAfterLinesStream(payload, 1)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    with pytest.raises(ValueError) as excinfo:
+        load_ledger(ledger)
+    assert str(excinfo.value) == f"ledger {ledger}: unreadable (boom)"
+
+
+def test_loader_deep_nesting_alone_propagates_recursion_error(tmp_path: Path) -> None:
+    """A deeply-nested row alone propagates RecursionError (CLI exit 2)."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(_header_line() + "\n" + "[" * 20000 + "]" * 20000 + "\n", encoding="utf-8")
+    with pytest.raises(RecursionError):
+        load_ledger(ledger)
+
+
+def test_loader_earlier_malformed_row_beats_later_deep_nesting(tmp_path: Path) -> None:
+    """First defect in line order wins: malformed row beats later nesting."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        _header_line() + "\n{nope\n" + "[" * 20000 + "]" * 20000 + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError) as excinfo:
+        load_ledger(ledger)
+    assert str(excinfo.value) == f"ledger {ledger} line 2: row is not valid JSON"
+
+
+def test_loader_streams_without_pinning_whole_file_text(tmp_path: Path) -> None:
+    """Peak-memory bound: transient allocations stay far below the file size.
+
+    The eager API keeps every parsed row (retained by design); what
+    streaming removes is the whole-file text + line list transient (the
+    baseline pins ~2.3x the file transiently). Scaled fixture: the full
+    160MB audit shape runs Task-0-only.
+    """
+    from pkcs11_check.core.evidence import load_ledger
+
+    if tracemalloc.is_tracing():
+        pytest.skip("peak-since-start belongs to an outer tracer")
+    count = 4000
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        _header_line()
+        + "\n"
+        + "\n".join(_row_line(f"tests/gen.py::test_case_{index:05d}") for index in range(count))
+        + "\n",
+        encoding="utf-8",
+    )
+    size = ledger.stat().st_size
+    tracemalloc.start()
+    try:
+        baseline, _ = tracemalloc.get_traced_memory()
+        _, rows = load_ledger(ledger)
+        current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(rows) == count
+    assert baseline < size
+    assert peak - current < size // 2
