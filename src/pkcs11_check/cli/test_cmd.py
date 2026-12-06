@@ -519,10 +519,13 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     same-entry (case-insensitive zero-ino volume) and
     distinct-files (case-sensitive zero-ino volume) both present
     as ((dev, 0), (dev, 0)) with casefold-equal names, and no
-    lexical, stat, fd, or realpath test separates them, so
-    unprovable refuses (fail closed): a false refusal is loud
-    exit 2 with a rename/use_ino workaround, while a missed
-    same-entry silently deletes the operator's configured path.
+    per-path stat/lexical test separates them (a parent directory
+    listing would -- one vs two casefold-equal names -- but that is
+    a TOCTOU-prone second probe for an absurd corner, so it stays
+    unimplemented), so unprovable refuses (fail closed): a false
+    refusal is loud exit 2 with a rename/use_ino workaround, while
+    a missed same-entry silently deletes the operator's configured
+    path.
     """
 
     def _entry_key(path: Path) -> tuple[tuple[int, int], str] | None:
