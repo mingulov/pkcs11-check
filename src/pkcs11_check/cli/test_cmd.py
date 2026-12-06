@@ -553,9 +553,10 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
             return True
         if (
             current.name != derived_name
-            # Lower is the simple-case fold filesystems use
-            # (normcase-equivalent for names on Windows).
-            and current.name.lower() == derived_name.lower()
+            # Casefold is the full case-insensitive fold (UX1:
+            # U+017F long-s folds to `s`, which lower() misses, so
+            # ext4-casefold/APFS long-s aliases slip past lower).
+            and current.name.casefold() == derived_name.casefold()
             and os.path.samestat(hop_stat, derived_stat)
         ):
             # TX1: one entry through case-insensitive resolution

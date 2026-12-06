@@ -1977,6 +1977,80 @@ class TestOutputSiblingCollision:
         monkeypatch.setattr(os.path, "normcase", lambda spelling: spelling.lower())
         assert test_cmd._chain_contains_entry(configured, derived) is False
 
+    def test_chain_entry_case_variant_long_s_same_inode_is_contained(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Long-s spellings of ONE entry compare alike (UX1).
+
+        U+017F (long s) case-folds to `s` but lower()s to itself, so
+        `<U+017F>election.json` and `selection.json` name ONE
+        directory entry on a folding volume (ext4 casefold, APFS)
+        while the TX1 `.lower()` predicate reports them distinct --
+        the arm misses, the PX2 exemption wrongly applies, and the
+        run unlinks the operator's configured file. The fix
+        compares with `.casefold()`; the samestat conjunct keeps
+        the wider predicate safe (no refusal without a shared
+        inode). The volume is simulated by mapping os.lstat of the
+        long-s spelling to the one entry's inode (the configured
+        spelling is never created on disk, so the pin is
+        encoding-proof: no non-ASCII byte ever reaches a syscall
+        and the test runs identically under a true-ASCII locale;
+        the U+017F spelling below is a backslash-u escape for the
+        same reason). Pre-fix the arm misses -- the hop lstates a
+        regular file, not a symlink -- and the helper reports
+        not-contained.
+        """
+        long_s_name = "\u017felection.json"
+        configured = tmp_path / long_s_name
+        derived = tmp_path / "selection.json"
+        derived.write_text("derived", encoding="utf-8")
+        real_lstat = os.lstat
+
+        def _folding_lstat(path: object, *args: Any, **kwargs: Any) -> os.stat_result:
+            if isinstance(path, (str, os.PathLike)):
+                spelling = os.fspath(path)
+                if isinstance(spelling, str) and Path(spelling).name == long_s_name:
+                    return real_lstat(derived, *args, **kwargs)
+            return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "lstat", _folding_lstat)
+        assert os.path.samestat(os.lstat(configured), os.lstat(derived))
+        assert test_cmd._chain_contains_entry(configured, derived) is True
+
+    def test_chain_entry_case_variant_long_s_distinct_inodes_are_exempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Long-s spellings of DISTINCT entries still exempt (UX1).
+
+        The wider `.casefold()` predicate must not over-refuse:
+        `<U+017F>election.json` (backslash-u escape, never created
+        on disk -- see the same-inode pin) resolving to a DIFFERENT
+        inode than `selection.json` is a separate entry, so the
+        PX2 exemption must apply. The samestat conjunct gates the
+        arm; only a shared inode refuses. Passes before and after
+        the fix (pre-fix the `.lower()` arm misses entirely) --
+        its teeth are against a future change that widens the
+        predicate while dropping the conjunct.
+        """
+        other = tmp_path / "other.json"
+        other.write_text("other", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        derived.write_text("derived", encoding="utf-8")
+        long_s_name = "\u017felection.json"
+        configured = tmp_path / long_s_name
+        real_lstat = os.lstat
+
+        def _split_lstat(path: object, *args: Any, **kwargs: Any) -> os.stat_result:
+            if isinstance(path, (str, os.PathLike)):
+                spelling = os.fspath(path)
+                if isinstance(spelling, str) and Path(spelling).name == long_s_name:
+                    return real_lstat(other, *args, **kwargs)
+            return real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "lstat", _split_lstat)
+        assert not os.path.samestat(os.lstat(configured), os.lstat(derived))
+        assert test_cmd._chain_contains_entry(configured, derived) is False
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
