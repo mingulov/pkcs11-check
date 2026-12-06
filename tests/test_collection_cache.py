@@ -298,10 +298,35 @@ def test_cached_dynamic_collection_never_reuses_different_mechanism_catalog(
     second = collect_pytest_item_metadata([str(target)], args_b, env=env)
     first_ids = [item.nodeid for item in first]
     second_ids = [item.nodeid for item in second]
-    # Node IDs are rootdir-relative (as in test_cwd_collections...); the
-    # mechanism param IDs are what the manifest content decides.
-    assert first_ids == ["test_mech_probe.py::test_probe[CKM_SHA256]"]
-    assert second_ids == ["test_mech_probe.py::test_probe[CKM_SHA_1]"]
+    # W3: heads are rootdir-relative on POSIX but absolute on
+    # cross-drive Windows CI (item_nodeid restores the path pytest
+    # drops when the target drive differs from the cwd drive); the
+    # CI1 signal is the parametrized tail -- what the manifest
+    # content decides -- plus head agreement (same file collected
+    # under both catalogs).
+    assert [nid.partition("::")[2] for nid in first_ids] == ["test_probe[CKM_SHA256]"]
+    assert [nid.partition("::")[2] for nid in second_ids] == ["test_probe[CKM_SHA_1]"]
+    first_heads = [nid.partition("::")[0].replace("\\", "/") for nid in first_ids]
+    second_heads = [nid.partition("::")[0].replace("\\", "/") for nid in second_ids]
+    assert first_heads == second_heads
+    assert all(head.endswith("test_mech_probe.py") for head in first_heads)
+
+
+def test_catalog_tail_compare_accepts_windows_absolute_heads() -> None:
+    """W3 pin: the CI1 tail compare holds for the Windows absolute-id shape.
+
+    Pasted from the smoke-windows failure: cross-drive collection (cwd
+    on D:, target under %TEMP% on C:) yields absolute heads via
+    item_nodeid. The catalog test compares tails plus head agreement,
+    never full ids, so both shapes pass.
+    """
+    win_first = (
+        "C:/Users/runneradmin/AppData/Local/Temp/pytest-of-runneradmin/pytest-0/"
+        "test_cached_dynamic_collection0/test_mech_probe.py::test_probe[CKM_SHA256]"
+    )
+    assert win_first != "test_mech_probe.py::test_probe[CKM_SHA256]"
+    assert win_first.partition("::")[2] == "test_probe[CKM_SHA256]"
+    assert win_first.partition("::")[0].endswith("test_mech_probe.py")
 
 
 def _identity_manifest(**overrides: Any) -> CapabilityManifest:
