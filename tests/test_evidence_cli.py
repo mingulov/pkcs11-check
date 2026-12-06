@@ -511,6 +511,51 @@ def test_compare_summary_triage_contract(tmp_path: Path) -> None:
     assert "raw:" in result.output
 
 
+def test_compare_quorum_min_repeats_flag_rejected(tmp_path: Path) -> None:
+    """Deleted surface: the quorum repeats flag is an unknown option (exit 2)."""
+    base, cand = _compare_ledgers(tmp_path)
+    result = runner.invoke(
+        app, ["evidence-compare", str(base), str(cand), "--quorum-min-repeats", "5"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "--quorum-min-repeats" in result.output
+
+
+def test_compare_quorum_frac_flag_rejected(tmp_path: Path) -> None:
+    """Deleted surface: the quorum fraction flag is an unknown option (exit 2)."""
+    base, cand = _compare_ledgers(tmp_path)
+    result = runner.invoke(app, ["evidence-compare", str(base), str(cand), "--quorum-frac", "0.9"])
+    assert result.exit_code == 2, result.output
+    assert "--quorum-frac" in result.output
+
+
+def test_compare_disagreement_gates_red_without_flags(tmp_path: Path) -> None:
+    """No-flag pin: attempt disagreement stays fail-closed (exit 1 + unstable)."""
+    base_rows = [_hb_row(NODE_A, Outcome.PASSED, attempt=n, attempts_total=3) for n in (1, 2, 3)]
+    cand_rows = [
+        _hb_row(NODE_A, Outcome.PASSED, attempt=1, attempts_total=3),
+        _hb_row(NODE_A, Outcome.PASSED, attempt=2, attempts_total=3),
+        _hb_row(NODE_A, Outcome.FAILED, attempt=3, attempts_total=3, reason="wrong_result"),
+    ]
+    base = tmp_path / "base.jsonl"
+    _write_hb_ledger(base, _hb_header(base_rows), base_rows)
+    cand = tmp_path / "cand.jsonl"
+    _write_hb_ledger(cand, _hb_header(cand_rows), cand_rows)
+    result = runner.invoke(app, ["evidence-compare", str(base), str(cand), "--output", "json"])
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["unstable"] == [f"{NODE_A}::call:attempts"]
+    assert payload["counts"] == {
+        "compared": 1,
+        "regressions": 0,
+        "improvements": 0,
+        "unstable": 1,
+        "deltas_applied": 0,
+        "deltas_stale": 0,
+    }
+    assert payload["regressions"] == []
+
+
 # --- fix round 1 helpers: hand-built ledgers ---------------------------------
 
 

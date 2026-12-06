@@ -67,7 +67,12 @@ _FINGERPRINT_LEN = 7
 
 @dataclass(frozen=True)
 class QuorumPolicy:
-    """Repeat-attempt combination policy (attempt-level flake handling)."""
+    """Repeat-attempt combination policy (attempt-level flake handling).
+
+    API-only: no CLI surface sets these fields (the CLI always uses the
+    fail-closed defaults). Python callers may still pass e.g.
+    ``disagree_is_unstable=False`` to :func:`combine_attempts`.
+    """
 
     min_repeats: int = 3
     quorum_frac: float = 2 / 3
