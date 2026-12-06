@@ -4272,7 +4272,7 @@ def test_reset_missing_step_is_harness_bug() -> None:
 
 
 def test_raise_strongest_empty_returns() -> None:
-    sopin_case._raise_strongest_qc11c([])
+    classification.raise_strongest([])
     assert classification.get_records() == []
 
 
@@ -4285,7 +4285,7 @@ def test_raise_strongest_prefers_fail_and_keeps_first_on_tie() -> None:
     assert [rec.outcome for rec in second] == ["fail"]
     classification.clear()
     with pytest.raises(Failed):
-        sopin_case._raise_strongest_qc11c(first + second)
+        classification.raise_strongest(first + second)
 
 
 def test_raise_strongest_keeps_first_maximal_on_tie() -> None:
@@ -4304,7 +4304,7 @@ def test_raise_strongest_keeps_first_maximal_on_tie() -> None:
     assert [rec.outcome for rec in first + second] == ["xfail", "xfail"]
     first_label = first[0].label
     with pytest.raises(XFailed) as exc_info:
-        sopin_case._raise_strongest_qc11c(first + second)
+        classification.raise_strongest(first + second)
     raised = getattr(exc_info.value, "_pkcs11_check_classification", None)
     assert raised is not None
     assert raised.label == first_label

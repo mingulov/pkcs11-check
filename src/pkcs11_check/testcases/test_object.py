@@ -584,8 +584,6 @@ class TestKeyImportExport:
 # precedent for CKA_VALUE and is not re-litigated here. Records carry
 # lengths only, never key bytes.
 
-_QC7_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_QC7_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 # Fixed RFC 3526-style DH private exponent for the known-material leg.
 _QC7_DH_PRIVATE_X = bytes.fromhex(
@@ -618,20 +616,6 @@ _QC7_PQC_PUBLIC: dict[str, tuple[str, int, int, int, str]] = {
         "FIPS 205 SLH-DSA-SHA2-128S public key",
     ),
 }
-
-
-def _qc7_raise_strongest(records: list[C.Classification]) -> None:
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _QC7_SEVERITY_PRIORITY.get(record.severity, 0),
-            _QC7_KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _qc7_detail(attr: int, *, producer_operation: str, **extra: Any) -> dict[str, Any]:
@@ -1311,7 +1295,7 @@ class TestAttributeValueEncodings:
             records = _qc7_check_public_value_absent(
                 rs, pub, label=f"CKA_VALUE absent on {family} public key"
             )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1388,7 +1372,7 @@ class TestAttributeValueEncodings:
                         status=status,
                     )
                 )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1491,7 +1475,7 @@ class TestAttributeValueEncodings:
                         status=status,
                     )
                 )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1539,7 +1523,7 @@ class TestAttributeValueEncodings:
                         status=status,
                     )
                 )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1562,7 +1546,7 @@ class TestAttributeValueEncodings:
                 rs, handle, label=label, producer_operation="C_CreateObject"
             )
             if not proven:
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             status, value, read_records = _qc7_read_single(
                 rs, handle, CKA_VALUE, label=label, producer_operation="C_CreateObject"
@@ -1609,7 +1593,7 @@ class TestAttributeValueEncodings:
                         status=status,
                     )
                 )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
 
@@ -1635,7 +1619,7 @@ class TestAttributeValueEncodings:
                 rs, priv, label=label, producer_operation="C_GenerateKeyPair"
             )
             if not proven:
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             status, generated, read_records = _qc7_read_single(
                 rs, priv, CKA_VALUE, label=label, producer_operation="C_GenerateKeyPair"
@@ -1654,7 +1638,7 @@ class TestAttributeValueEncodings:
                         summary=f"{label}: proven-unsealed value refused as sensitive",
                     )
                 )
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if status != "present" or not isinstance(generated, bytes):
                 if not read_records:
@@ -1666,7 +1650,7 @@ class TestAttributeValueEncodings:
                             status=status,
                         )
                     )
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if not _qc7_is_p256_scalar(generated):
                 records.append(
@@ -1682,7 +1666,7 @@ class TestAttributeValueEncodings:
                         actual_len=len(generated),
                     )
                 )
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             status_p, point, point_records = _qc7_read_single(
                 rs, pub, CKA_EC_POINT, label=label, producer_operation="C_GenerateKeyPair"
@@ -1693,7 +1677,7 @@ class TestAttributeValueEncodings:
                 # public object (PKCS#11 v3.2 section 6.3.9); an unreadable
                 # point is a structured deviation, never a silent binding
                 # skip. The value legs below still run, and any stronger
-                # readback finding wins via _qc7_raise_strongest. R6-2: a
+                # readback finding wins via the canonical raise_strongest. R6-2: a
                 # sentinel absence arrives via point_records (shared fix),
                 # so this branch only mints clean-TYPE_INVALID (observed),
                 # missing, or sensitive shapes -- never an invented CKR.
@@ -1710,7 +1694,7 @@ class TestAttributeValueEncodings:
             )
             if binding is not None:
                 records.append(binding)
-                _qc7_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             imported = _import_or_xfail(
                 lambda: import_ec_private_key_negotiated(
@@ -1778,7 +1762,7 @@ class TestAttributeValueEncodings:
                             status=status2,
                         )
                     )
-            _qc7_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             if imported is not None:
                 destroy_quietly(rs.raw, rs.sh, imported)

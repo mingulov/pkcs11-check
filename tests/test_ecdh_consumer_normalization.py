@@ -492,7 +492,7 @@ def test_nested_claim_reader_records_malformed_and_runs_later_policy(
     )
     assert [record.reason for record in deferred] == ["wrong_result", "honest_deviation"]
     with pytest.raises(pytest.fail.Exception, match="invalid nested-template shape"):
-        nested_case._raise_strongest(deferred)
+        C.raise_strongest(deferred)
 
 
 @pytest.mark.parametrize(

@@ -119,9 +119,6 @@ _KEM_OPERATION_REJECT_RVS = (
 _KEM_WRONG_KEY_CLEAN_REJECT_RVS = (CKR_ENCRYPTED_DATA_INVALID, CKR_ENCRYPTED_DATA_LEN_RANGE)
 _ML_KEM_PUBLIC_VALUE_UNAVAILABLE_RVS = (CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 def _read_attr_or_record(
     raw: Any,
@@ -221,19 +218,6 @@ def _record_policy_enforcement(
         hard_results.append(record)
     else:
         C.raise_for_record(record)
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest hard result after all provider objects are cleaned up."""
-    if records:
-        strongest = max(
-            records,
-            key=lambda record: (
-                _KIND_PRIORITY.get(record.kind or "", 0),
-                _SEVERITY_PRIORITY.get(record.severity, 0),
-            ),
-        )
-        C.raise_for_record(strongest)
 
 
 def _check_equal_attribute(
@@ -452,7 +436,7 @@ class TestMLKEMKeyGeneration:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_ml_kem_keypair_classes(self, p11_module_session: Any) -> None:
         """ML-KEM public key is PublicKey, private is PrivateKey."""
@@ -496,7 +480,7 @@ class TestMLKEMKeyGeneration:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_ml_kem_keypair_key_type(self, p11_module_session: Any) -> None:
         """ML-KEM keys report correct key type."""
@@ -540,7 +524,7 @@ class TestMLKEMKeyGeneration:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_ml_kem_private_key_derive_false(self, p11_module_session: Any) -> None:
         """Generated ML-KEM private keys must not claim CKA_DERIVE=True."""
@@ -570,7 +554,7 @@ class TestMLKEMKeyGeneration:
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_ml_kem_two_keypairs_distinct(self, p11_module_session: Any) -> None:
         """Two ML-KEM key pair generations produce distinct keys."""
@@ -617,7 +601,7 @@ class TestMLKEMKeyGeneration:
                 destroy_quietly(rs.raw, rs.sh, pub_b)
             if priv_b:
                 destroy_quietly(rs.raw, rs.sh, priv_b)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 @pytest.mark.v32
@@ -675,7 +659,7 @@ class TestMLKEMEncapsulateDecapsulate:
             destroy_quietly(rs.raw, rs.sh, priv)
             if shared:
                 destroy_quietly(rs.raw, rs.sh, shared)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_encapsulate_ciphertext_nonzero(self, p11_module_session: Any) -> None:
         """Ciphertext from encapsulate_key is non-trivially non-zero."""
@@ -706,7 +690,7 @@ class TestMLKEMEncapsulateDecapsulate:
             destroy_quietly(rs.raw, rs.sh, priv)
             if shared:
                 destroy_quietly(rs.raw, rs.sh, shared)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_encapsulate_decapsulate_shared_secret_matches(self, p11_module_session: Any) -> None:
         """Encapsulated and decapsulated shared secrets match."""
@@ -785,7 +769,7 @@ class TestMLKEMEncapsulateDecapsulate:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if decap_handle:
                 destroy_quietly(rs.raw, rs.sh, decap_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_two_encapsulations_produce_different_ciphertexts(
         self, p11_module_session: Any
@@ -929,7 +913,7 @@ class TestMLKEMEncapsulateDecapsulate:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if wrong_handle:
                 destroy_quietly(rs.raw, rs.sh, wrong_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 @pytest.mark.v32
@@ -995,7 +979,7 @@ class TestMLKEMCiphertextSize:
             destroy_quietly(rs.raw, rs.sh, priv)
             if shared:
                 destroy_quietly(rs.raw, rs.sh, shared)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 @pytest.mark.v32
@@ -1083,7 +1067,7 @@ class TestMLKEMKeyDerivation:
             destroy_quietly(rs.raw, rs.sh, priv)
             if aes_handle:
                 destroy_quietly(rs.raw, rs.sh, aes_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_encapsulate_produces_aes256_key(self, p11_module_session: Any) -> None:
         """encapsulate_key with key_type=AES and VALUE_LEN=32 produces AES-256."""
@@ -1153,7 +1137,7 @@ class TestMLKEMKeyDerivation:
             destroy_quietly(rs.raw, rs.sh, priv)
             if aes_handle:
                 destroy_quietly(rs.raw, rs.sh, aes_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.parametrize(
         "param_set_name,expected_ct_len",
@@ -1206,7 +1190,7 @@ class TestMLKEMKeyDerivation:
             destroy_quietly(rs.raw, rs.sh, priv)
             if shared:
                 destroy_quietly(rs.raw, rs.sh, shared)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 @pytest.mark.v32
@@ -1299,7 +1283,7 @@ class TestMLKEMDecapsulation:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if decap_handle:
                 destroy_quietly(rs.raw, rs.sh, decap_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_decapsulate_generic_secret(self, p11_module_session: Any) -> None:
         """Decapsulate to CKK_GENERIC_SECRET (default 32 bytes for ML-KEM)."""
@@ -1347,7 +1331,7 @@ class TestMLKEMDecapsulation:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if decap_handle:
                 destroy_quietly(rs.raw, rs.sh, decap_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_decapsulate_extractability_flags(self, p11_module_session: Any) -> None:
         """Decapsulate with specific security flags (if supported by provider)."""
@@ -1418,7 +1402,7 @@ class TestMLKEMDecapsulation:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
             if decap_handle:
                 destroy_quietly(rs.raw, rs.sh, decap_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 @pytest.mark.v32
@@ -1620,7 +1604,7 @@ class TestMLKEMNegative:
             destroy_quietly(rs.raw, rs.sh, priv)
             if encap_handle:
                 destroy_quietly(rs.raw, rs.sh, encap_handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_encapsulate_missing_permission_flag(self, p11_module_session: Any) -> None:
         """Encapsulate fails if CKA_ENCAPSULATE is False on public key.
@@ -1777,7 +1761,7 @@ class TestMLKEMNegative:
                     cleaned_handles.add(returned_handle)
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_kem_mechanisms_with_wrong_key_type(self, p11_module_session: Any) -> None:
         """ML-KEM mechanisms should reject RSA/other keys."""

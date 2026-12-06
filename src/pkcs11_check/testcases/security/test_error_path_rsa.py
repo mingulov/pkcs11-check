@@ -604,19 +604,6 @@ def _record_rv(
     )
 
 
-def _raise_strongest(records: list[C.Classification]) -> None:
-    for reason in ("wrong_result", "accepted_invalid", "self_contradiction", "crash"):
-        item = next((record for record in records if record.reason == reason), None)
-        if item is not None:
-            C.raise_for_record(item)
-    item = next((record for record in records if record.outcome == "fail"), None)
-    if item is not None:
-        C.raise_for_record(item)
-    item = next((record for record in records if record.outcome == "xfail"), None)
-    if item is not None:
-        C.raise_for_record(item)
-
-
 def _measurement_summary(
     attrs: list[dict[str, Any]], rvs: list[dict[str, Any]], dones: list[dict[str, Any]]
 ) -> dict[str, list[dict[str, Any]]]:
@@ -1150,14 +1137,14 @@ def _check_protocol(
     if setup_lines and not (attrs or rvs or dones):
         assert setup_record is not None
         if process_harness is not None:
-            _raise_strongest([process_harness])
+            C.raise_strongest([process_harness])
         if protocol_records:
-            _raise_strongest([setup_record, *protocol_records])
-        _raise_strongest([setup_record])
+            C.raise_strongest([setup_record, *protocol_records])
+        C.raise_strongest([setup_record])
         return
 
     if process_harness is not None:
-        _raise_strongest(
+        C.raise_strongest(
             [
                 *semantic,
                 *protocol_records,
@@ -1166,10 +1153,10 @@ def _check_protocol(
             ]
         )
     if protocol_records:
-        _raise_strongest(semantic + protocol_records + ([setup_record] if setup_record else []))
+        C.raise_strongest(semantic + protocol_records + ([setup_record] if setup_record else []))
     if setup_record is not None:
-        _raise_strongest(semantic + [setup_record])
-    _raise_strongest(semantic)
+        C.raise_strongest(semantic + [setup_record])
+    C.raise_strongest(semantic)
 
 
 def _run_decrypt_probe(p11_config: Any, *, mech: str, variant: str, context: str) -> None:

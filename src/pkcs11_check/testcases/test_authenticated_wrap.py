@@ -95,9 +95,6 @@ _WRAP_RUNTIME_REJECT_RVS = (
     CKR_MECHANISM_PARAM_INVALID,
 ) + TEMPLATE_SHAPE_REJECTS
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 def _read_attr_or_record(
     raw: Any,
@@ -184,19 +181,6 @@ def _check_aes128_value(
 def _has_nonzero_bytes(value: Any) -> bool:
     """Return whether a provider output is a non-empty, non-zero byte string."""
     return isinstance(value, bytes) and bool(value) and any(value)
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest hard result once all returned objects are destroyed."""
-    if records:
-        strongest = max(
-            records,
-            key=lambda record: (
-                _KIND_PRIORITY.get(record.kind or "", 0),
-                _SEVERITY_PRIORITY.get(record.severity, 0),
-            ),
-        )
-        C.raise_for_record(strongest)
 
 
 def _record_discrimination(
@@ -520,7 +504,7 @@ class TestAuthenticatedWrap:
                 destroy_quietly(rs.raw, rs.sh, wrap_h)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.needs_function("C_WrapKeyAuthenticated")
     def test_aes_gcm_authenticated_wrap_generated_iv_and_tag(
@@ -682,7 +666,7 @@ class TestAuthenticatedWrap:
                 destroy_quietly(rs.raw, rs.sh, wrap_h)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.needs_function("C_WrapKeyAuthenticated")
     def test_tampered_tag_rejected(
@@ -858,7 +842,7 @@ class TestAuthenticatedWrap:
                 destroy_quietly(rs.raw, rs.sh, wrap_h)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_authenticated_wrap_requires_v32(
         self, p11_raw_session: Any, p11_interface_version: str
@@ -1107,7 +1091,7 @@ class TestAuthenticatedWrapAAD:
                 destroy_quietly(rs.raw, rs.sh, wrap_h)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestWrapIntegrity:
@@ -1291,7 +1275,7 @@ class TestWrapIntegrity:
                 destroy_quietly(rs.raw, rs.sh, wrap_h)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.needs_function("C_WrapKeyAuthenticated")
     def test_aes_gcm_wrap_bit_flip_detected(
@@ -1472,7 +1456,7 @@ class TestWrapIntegrity:
         finally:
             destroy_quietly(rs.raw, rs.sh, wrap_h)
             destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestEcdhAesKeyWrap:
@@ -1623,7 +1607,7 @@ class TestEcdhAesKeyWrap:
                 destroy_quietly(rs.raw, rs.sh, target)
             if unwrapped:
                 destroy_quietly(rs.raw, rs.sh, unwrapped)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.parametrize(
         "case",
@@ -1796,4 +1780,4 @@ class TestEcdhAesKeyWrap:
                 destroy_quietly(rs.raw, rs.sh, priv)
             if target:
                 destroy_quietly(rs.raw, rs.sh, target)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)

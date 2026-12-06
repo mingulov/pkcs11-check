@@ -49,14 +49,6 @@ _MAX_VALUE_TYPE = 64
 _MAX_VALUE_REPR = 256
 
 
-def _raise_strongest(records: list[C.Classification]) -> None:
-    strongest = next((item for item in records if item.outcome == "fail"), None)
-    if strongest is None:
-        strongest = next((item for item in records if item.outcome == "xfail"), None)
-    if strongest is not None:
-        C.raise_for_record(strongest)
-
-
 def _protocol_error(
     label: str,
     summary: str,
@@ -470,7 +462,7 @@ def _check_permission_probe(
             if strongest is not None:
                 C.raise_for_record(strongest)
         raise
-    _raise_strongest(semantic)
+    C.raise_strongest(semantic)
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:

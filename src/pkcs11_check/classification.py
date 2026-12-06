@@ -261,6 +261,55 @@ def raise_for_record(rec: Classification) -> NoReturn:
     raise ValueError(f"record is not terminating: {rec.outcome!r}")
 
 
+#: Canonical deferred-record strength ranks, shared by every reducer.
+#: Lifecycle and policy findings share one kind rank; kind-less and unknown
+#: kinds rank below every known kind.
+_OUTCOME_RANK = {"pass": 0, "xfail": 1, "fail": 2}
+_SEVERITY_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+_KIND_RANK = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
+
+
+def _strength_key(record: Classification, index: int) -> tuple[int, int, int, int]:
+    # Pass selection ignores severity/kind: a lone pass list keeps its first
+    # record instead of ranking a kind="policy" pass above a kind-less one.
+    if record.outcome == "pass":
+        return (0, 0, 0, -index)
+    return (
+        _OUTCOME_RANK.get(record.outcome, 0),
+        _SEVERITY_RANK.get(record.severity, 0),
+        _KIND_RANK.get(record.kind or "", 0),
+        -index,
+    )
+
+
+def strongest_record(records: list[Classification]) -> Classification | None:
+    """Return the strongest deferred record under the canonical ordering.
+
+    ``fail`` beats ``xfail`` beats ``pass``; severity breaks outcome ties,
+    kind breaks severity ties, and the first occurrence breaks kind ties.
+    Empty input returns ``None`` (preserving the callers' ``is not None``
+    contract); a pass-only list returns its first record.
+    """
+    if not records:
+        return None
+    # max() keeps the first maximal element: full ties keep first occurrence,
+    # and a pass-only list keeps its first record (pass keys ignore kind).
+    return max(enumerate(records), key=lambda pair: _strength_key(pair[1], pair[0]))[1]
+
+
+def raise_strongest(records: list[Classification]) -> None:
+    """Raise the terminal outcome of the strongest deferred record.
+
+    Empty and pass-only input return ``None`` and emit nothing
+    (``raise_for_record`` rejects a pass record). Selection is pure: no
+    record is added to the collector here.
+    """
+    strongest = strongest_record(records)
+    if strongest is None or strongest.outcome == "pass":
+        return None
+    raise_for_record(strongest)
+
+
 def get_records() -> list[Classification]:
     """Return all classification records collected so far."""
     return list(_records)

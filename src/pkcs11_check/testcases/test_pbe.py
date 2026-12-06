@@ -131,10 +131,6 @@ def _expect_pbe_gen_key_rv(rv: int, mech_type: int) -> None:
     expect_rv(rv, CKR_OK, context=f"{mech_name} C_GenerateKey")
 
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
 def _record_attribute_mismatch(
     *,
     label: str,
@@ -183,20 +179,6 @@ def _record_parameter_mismatch(
             }
         },
     )
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest recorded hard result after all cleanup has completed."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _read_attribute(
@@ -434,7 +416,7 @@ class TestLegacyPBEVariants:
                     )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestPBESHA1DES3:
@@ -478,7 +460,7 @@ class TestPBESHA1DES3:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_generate_key_writes_init_vector(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -508,7 +490,7 @@ class TestPBESHA1DES3:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_generate_key_deterministic(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -565,7 +547,7 @@ class TestPBESHA1DES3:
         finally:
             destroy_quietly(rs.raw, rs.sh, h1)
             destroy_quietly(rs.raw, rs.sh, h2)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_salt_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -622,7 +604,7 @@ class TestPBESHA1DES3:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_password_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -679,7 +661,7 @@ class TestPBESHA1DES3:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestPBESHA1DES2:
@@ -723,7 +705,7 @@ class TestPBESHA1DES2:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_generate_key_writes_init_vector(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -753,7 +735,7 @@ class TestPBESHA1DES2:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_generate_key_deterministic(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -810,7 +792,7 @@ class TestPBESHA1DES2:
         finally:
             destroy_quietly(rs.raw, rs.sh, h1)
             destroy_quietly(rs.raw, rs.sh, h2)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_password_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -867,7 +849,7 @@ class TestPBESHA1DES2:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestPBASHA1:
@@ -947,7 +929,7 @@ class TestPBASHA1:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_generate_key_deterministic(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1008,7 +990,7 @@ class TestPBASHA1:
         finally:
             destroy_quietly(rs.raw, rs.sh, h1)
             destroy_quietly(rs.raw, rs.sh, h2)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_salt_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1069,7 +1051,7 @@ class TestPBASHA1:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
 
 class TestPKCS5PBKD2:
@@ -1123,7 +1105,7 @@ class TestPKCS5PBKD2:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_derive_generic_secret_sha1(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1159,7 +1141,7 @@ class TestPKCS5PBKD2:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_derive_deterministic(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1216,7 +1198,7 @@ class TestPKCS5PBKD2:
         finally:
             destroy_quietly(rs.raw, rs.sh, h1)
             destroy_quietly(rs.raw, rs.sh, h2)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_salt_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1273,7 +1255,7 @@ class TestPKCS5PBKD2:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_different_password_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1330,7 +1312,7 @@ class TestPKCS5PBKD2:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_more_iterations_produces_different_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1387,7 +1369,7 @@ class TestPKCS5PBKD2:
         finally:
             destroy_quietly(rs.raw, rs.sh, ha)
             destroy_quietly(rs.raw, rs.sh, hb)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def test_derive_aes_key(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
@@ -1442,4 +1424,4 @@ class TestPKCS5PBKD2:
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)

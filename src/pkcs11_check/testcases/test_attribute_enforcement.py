@@ -101,10 +101,6 @@ def _attribute_value(
     return attr_or_record(attrs, attr, inherit_mechanism=False, label=label, kind="metadata")
 
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
 def _record_malformed_attribute(
     value: Any,
     *,
@@ -142,20 +138,6 @@ def _record_malformed_attribute(
         },
         summary=f"{label}: present value has invalid {expected} shape: {value!r}",
     )
-
-
-def _raise_strongest(records: list[classification.Classification]) -> None:
-    """Raise the strongest deferred hard finding after sibling evidence/cleanup."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
-    classification.raise_for_record(strongest)
 
 
 def _require_bool(
@@ -1169,7 +1151,7 @@ class TestCheckValue:
                 strict_delivery=True,
             )
             if kcv is MISSING_ATTRIBUTE:
-                _raise_strongest(classification.get_records()[record_count:])
+                classification.raise_strongest(classification.get_records()[record_count:])
                 pytest.skip("CKA_CHECK_VALUE is not supported")
                 return
             if not isinstance(kcv, bytes) or len(kcv) != 3:
@@ -1222,7 +1204,7 @@ class TestCheckValue:
                 strict_delivery=True,
             )
             if kcv is MISSING_ATTRIBUTE:
-                _raise_strongest(classification.get_records()[record_count:])
+                classification.raise_strongest(classification.get_records()[record_count:])
                 pytest.skip("CKA_CHECK_VALUE is not supported")
                 return
             if not isinstance(kcv, bytes) or len(kcv) != 3:
@@ -1368,7 +1350,7 @@ class TestCheckValue:
                     },
                 )
             )
-        _raise_strongest(hard_results)
+        classification.raise_strongest(hard_results)
         if not normal_supported and not disabled_supported:
             pytest.skip("CKA_CHECK_VALUE is not supported")
 
@@ -1490,7 +1472,7 @@ class TestCheckValue:
                         detail={"attribute": CKA_CHECK_VALUE},
                     )
                 )
-            _raise_strongest(hard_results)
+            classification.raise_strongest(hard_results)
             if kcv1 is MISSING_ATTRIBUTE and kcv2 is MISSING_ATTRIBUTE:
                 pytest.skip("CKA_CHECK_VALUE is not supported")
 
@@ -1913,7 +1895,7 @@ class TestDateAttributes:
                 )
                 if end_record is not None:
                     hard_results.append(end_record)
-            _raise_strongest(hard_results)
+            classification.raise_strongest(hard_results)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 

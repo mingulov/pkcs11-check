@@ -22,7 +22,7 @@ carry only handle lists, counts and RV names -- never key material.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from ctypes import byref
 from dataclasses import dataclass
 from typing import Any
@@ -244,9 +244,10 @@ def observe_exact_search(
         # delivered pages are preserved for proved-hit checks. Preserve
         # the stronger verdict (P5): a Final FAIL outranks a Find xfail;
         # an existing FAIL -- or the first xfail -- stands.
-        strongest = record
-        if final_record is not None and final_record.outcome == "fail" and record.outcome != "fail":
-            strongest = final_record
+        candidates = [record]
+        if final_record is not None:
+            candidates.append(final_record)
+        strongest = C.strongest_record(candidates)
         return ExactSearchObservation(
             handles=None,
             record=strongest,
@@ -343,18 +344,6 @@ def expected_not_among_record(
             "found_handles": list(observation.handles),
         },
     )
-
-
-def raise_for_exact_search_records(
-    records: Iterable[C.Classification | None],
-) -> None:
-    """Raise the strongest recorded verdict (any fail beats any xfail)."""
-    pending = [record for record in records if record is not None]
-    for record in pending:
-        if record.outcome == "fail":
-            C.raise_for_record(record)
-    if pending:
-        C.raise_for_record(pending[0])
 
 
 def separate_search_records(
@@ -471,9 +460,13 @@ def check_exact_and_changed_search(
     """
     exact = observe_exact_search(rs, exact_template, label=f"{label}:exact")
     changed = observe_exact_search(rs, changed_template, label=f"{label}:changed")
-    raise_for_exact_search_records(
+    C.raise_strongest(
         [
-            expected_among_record(exact, expected_handle, label=f"{label}:exact"),
-            expected_not_among_record(changed, expected_handle, label=f"{label}:changed"),
+            record
+            for record in (
+                expected_among_record(exact, expected_handle, label=f"{label}:exact"),
+                expected_not_among_record(changed, expected_handle, label=f"{label}:changed"),
+            )
+            if record is not None
         ]
     )

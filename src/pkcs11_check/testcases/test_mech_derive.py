@@ -123,7 +123,6 @@ from pkcs11_check.testcases._ec_export import (
 from pkcs11_check.testcases._exact_search import (
     check_exact_and_changed_search,
     flip_last_byte,
-    raise_for_exact_search_records,
     separate_search_records,
 )
 from pkcs11_check.testcases.conftest import (
@@ -1908,7 +1907,7 @@ class TestDerivedECPublicSearch:
                         label=label,
                     )
                 )
-            raise_for_exact_search_records(records)
+            C.raise_strongest([record for record in records if record is not None])
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_a)
             destroy_quietly(rs.raw, rs.sh, priv_a)

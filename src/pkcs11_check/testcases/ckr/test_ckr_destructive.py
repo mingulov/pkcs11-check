@@ -31,7 +31,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import Classification, record_as
+from pkcs11_check.classification import Classification, raise_strongest, record_as
 from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CKF_TOKEN_INITIALIZED,
@@ -56,7 +56,6 @@ from pkcs11_check.testcases.test_so_pin import (
     _gate_journey_phase_trace,
     _qc11c_snapshot_detail,
     _raise_qc11c_fail_grades,
-    _raise_strongest_qc11c,
 )
 
 pytestmark = [pytest.mark.access, pytest.mark.subprocess, pytest.mark.destructive]
@@ -458,7 +457,7 @@ def _run_qc11c_reset_node(
         records_p, reached = _assess_provision_journey(provision)
         if not reached:
             assert records_p, "QC11c reset: unreached provision without any record"
-            _raise_strongest_qc11c(records_p)
+            raise_strongest(records_p)
             return
         rc2, out2, err2 = _launch(minted, "qc11c_reset", {}, p11_config=p11_config)
         # R19-02 collect-then-judge: when the reset leg would skip, provision
@@ -476,7 +475,7 @@ def _run_qc11c_reset_node(
             )
         reset = token_admin.gate_child_trace(reset_raw, label="QC11c reset", no_slots="fail")
         records_r = _assess_sacrificial_reset(reset)
-        _raise_strongest_qc11c(records_p + records_r)
+        raise_strongest(records_p + records_r)
 
 
 class TestSacrificialResetSemantics:

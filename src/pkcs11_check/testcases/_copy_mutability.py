@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import Any, NoReturn
 
 from pkcs11_check import classification as C  # noqa: N812
-from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
+from pkcs11_check.classification import (
+    fail_as,
+    raise_for_record,
+    raise_strongest,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.recipes import (
     copy_object,
@@ -330,14 +336,6 @@ def _record_rv_validity(
             f"{label}: refused with undefined {ckr_name(rv)} (return-value contract violation)"
         ),
     )
-
-
-def _strongest_record(records: list[Any]) -> Any:
-    """The strongest retained outcome: first FAIL, else first xfail (N7)."""
-    for record in records:
-        if record.outcome == "fail":
-            return record
-    return records[0]
 
 
 def read_qc3_attributes(
@@ -757,7 +755,7 @@ def judge_guess_confirm(
                 if rec is not None:
                     use_retained.append(rec)
         if use_retained:
-            raise_for_record(_strongest_record(use_retained))
+            raise_strongest(use_retained)
         use_legs = (("correct", correct_use), ("wrong", wrong_use))
         refused_uses = [(leg, use) for leg, use in use_legs if use.preserved is None]
         if correct_use.preserved is False or wrong_use.preserved is False:
