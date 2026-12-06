@@ -8014,10 +8014,30 @@ def test_cli_selection_manifest_restore_write_failure_keeps_refusal(
 
     assert result.exit_code == 2, result.output
     assert "belongs to a different isolated run" in " ".join(result.output.split())
-    assert "selection mismatch" in result.output
+    assert "selection mismatch" in " ".join(result.output.split())
     assert quarantine_calls, "refused evidence scope was never quarantined"
     assert evidence_path.read_bytes() == prior_evidence
     assert (shard / "results.json").read_bytes() == prior_results
+
+
+def test_cli_selection_mismatch_assert_survives_rich_wrapping() -> None:
+    """The mismatch warning wraps mid-phrase on narrow terminals (M1 pin).
+
+    macOS CI failed the GX2-R tests: rich wrapped "selection mismatch"
+    across lines ("selection \\nmismatch"), breaking a naive substring
+    assert. The GX2-R tests therefore assert against
+    whitespace-normalized output; this pins the idiom against the
+    observed wrapped bytes (the naive form must fail on them, or the
+    fixture no longer reproduces the wrap).
+    """
+    wrapped = (
+        "Warning: prior selection manifest could not be restored "
+        "(/tmp/x/shard/selection.json: read-only filesystem); "
+        "the shard keeps this run's manifest and the merge may report a selection \n"
+        "mismatch\n"
+    )
+    assert "selection mismatch" not in wrapped
+    assert "selection mismatch" in " ".join(wrapped.split())
 
 
 def test_cli_selection_manifest_restore_unlink_failure_keeps_refusal(
@@ -8066,7 +8086,7 @@ def test_cli_selection_manifest_restore_unlink_failure_keeps_refusal(
 
     assert result.exit_code == 2, result.output
     assert "belongs to a different isolated run" in " ".join(result.output.split())
-    assert "selection mismatch" in result.output
+    assert "selection mismatch" in " ".join(result.output.split())
     assert quarantine_calls, "refused evidence scope was never quarantined"
     assert evidence_path.read_bytes() == prior_evidence
     assert (shard / "results.json").read_bytes() == prior_results
