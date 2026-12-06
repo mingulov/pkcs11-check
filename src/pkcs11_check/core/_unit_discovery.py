@@ -322,6 +322,18 @@ def collect_pytest_nodeids(
             )
         )
 
+    # Empty-head repair (GH #143 R2): cross-drive collection on Windows
+    # (target and cwd on different drives) makes pytest emit node-ids with
+    # an EMPTY path portion ("::test_case"). With exactly one file target
+    # every line belongs to it, so the head repairs to the target's
+    # basename -- the spelling pytest prints when rootdir resolution
+    # works. Directory/multiple/missing targets stay unrepaired: no
+    # single owner exists there (same ambiguous shape as before).
+    repair_head: str | None = None
+    if len(targets) == 1:
+        sole_file = targets[0].split("::", 1)[0]
+        if sole_file and Path(sole_file).is_file():
+            repair_head = Path(sole_file).name
     nodeids: list[str] = []
     saw_file_summary = False
     for raw_line in completed.stdout.splitlines():
@@ -336,7 +348,11 @@ def collect_pytest_nodeids(
         # path separators in node-ids, but disabled/deselect sets are normalized
         # (core/nodeids.py), so a raw comparison in the escalation path would never
         # match and a disabled crashing test would be re-included. No-op on POSIX.
-        nodeids.append(normalize_nodeid(line))
+        normalized = normalize_nodeid(line)
+        head, sep, tail = normalized.partition("::")
+        if not head and sep and repair_head is not None:
+            normalized = f"{repair_head}{sep}{tail}"
+        nodeids.append(normalized)
 
     if not nodeids and completed.returncode == 0 and saw_file_summary:
         raise ValueError(

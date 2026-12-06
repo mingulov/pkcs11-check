@@ -605,6 +605,136 @@ def test_collect_pytest_nodeids_scrubs_pytest_addopts(
     assert "PYTEST_ADDOPTS" not in seen
 
 
+def test_collect_pytest_nodeids_repairs_empty_head_single_file_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An empty-head line from a single file target anchors to that file (GH #143 R2).
+
+    Cross-drive collection on Windows (target and cwd on different drives) makes
+    pytest emit node-ids with an EMPTY path portion (``::test_case``: rootdir
+    lands on the cwd's drive, ``relative_to`` fails, and the initialpaths
+    fallback returns "" for the collected file itself). A bare ``::test``
+    carries no file identity, so same-named tests across files would collapse
+    onto one id. With exactly one file target every line belongs to it, so the
+    parser repairs the head to the target's basename -- the spelling pytest
+    prints when rootdir resolution works.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, env, encoding, errors
+        return SimpleNamespace(
+            returncode=0,
+            stdout="::test_case\n::test_other\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    assert collect_pytest_nodeids([str(target)], []) == [
+        f"{target.name}::test_case",
+        f"{target.name}::test_other",
+    ]
+
+
+def test_collect_pytest_nodeids_keeps_empty_head_for_directory_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Empty heads from a directory target pass through (ambiguous which file)."""
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, env, encoding, errors
+        return SimpleNamespace(returncode=0, stdout="::test_case\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    assert collect_pytest_nodeids([str(tmp_path)], []) == ["::test_case"]
+
+
+def test_collect_pytest_nodeids_keeps_empty_head_for_multiple_targets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Empty heads from several targets pass through (no single owner)."""
+    first = tmp_path / "test_a.py"
+    first.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    second = tmp_path / "test_b.py"
+    second.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, env, encoding, errors
+        return SimpleNamespace(returncode=0, stdout="::test_case\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    assert collect_pytest_nodeids([str(first), str(second)], []) == ["::test_case"]
+
+
+def test_collect_pytest_nodeids_normalizes_windows_drive_spellings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Backslash and forward-slash drive spellings both normalize (GH #143 R2).
+
+    Same-drive Windows collection prints OS-native ``C:\\...`` node-ids; the
+    parser folds the path portion to forward slashes (backslash within a
+    parametrization id stays byte-identical per normalize_nodeid).
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, env, encoding, errors
+        return SimpleNamespace(
+            returncode=0,
+            stdout=("C:\\shard\\test_demo.py::test_case\nC:/shard/test_demo.py::test_other\n"),
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    assert collect_pytest_nodeids([str(target)], []) == [
+        "C:/shard/test_demo.py::test_case",
+        "C:/shard/test_demo.py::test_other",
+    ]
+
+
 def test_file_isolation_mode_defaults_to_file(tmp_path: Path) -> None:
     assert file_isolation_mode(set()) == "file"
 
