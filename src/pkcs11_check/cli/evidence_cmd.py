@@ -744,16 +744,10 @@ def evidence_compare_command(
     deltas: Path | None = typer.Option(
         None, "--deltas", readable=False, help="Rotation deltas JSON"
     ),
-    quorum_min_repeats: int = typer.Option(3, "--quorum-min-repeats", help="Quorum repeats"),
-    quorum_frac: float = typer.Option(2 / 3, "--quorum-frac", help="Quorum fraction"),
     output: str = typer.Option("summary", "--output", "-o", help="Output: summary|json"),
 ) -> None:
     """Compare baseline vs candidate ledgers for one lane under rotation deltas."""
     _check_output(output)
-    if quorum_min_repeats < 1:
-        _die(output, 2, "Error", "--quorum-min-repeats must be >= 1")
-    if not 0.0 < quorum_frac <= 1.0:
-        _die(output, 2, "Error", "--quorum-frac must be in (0, 1]")
     base_header, base_rows = _load_ledger(baseline, output)
     cand_header, cand_rows = _load_ledger(candidate, output)
     rotation = (
@@ -761,11 +755,7 @@ def evidence_compare_command(
         if deltas is None
         else _build_deltas(_load_json_doc(deltas, output), output)
     )
-    quorum = QuorumPolicy(
-        min_repeats=quorum_min_repeats,
-        quorum_frac=quorum_frac,
-        disagree_is_unstable=True,
-    )
+    quorum = QuorumPolicy()
     try:
         verdict = compare_lanes(
             (base_header, base_rows), (cand_header, cand_rows), rotation, quorum

@@ -17,8 +17,9 @@ experimentation, not enforcing anything.
   --obligations <catalog.json>` -- admit a lane ledger against its
   predeclared roster and obligation inventory (`summary` or `json` output).
 - `pkcs11-check evidence-compare <baseline.jsonl> <candidate.jsonl>` --
-  compare two ledgers for one lane under rotation deltas, with quorum
-  repeats (`--quorum-min-repeats`, `--quorum-frac`).
+  compare two ledgers for one lane under rotation deltas. Repeat
+  attempts combine under a fixed fail-closed policy (any disagreement
+  gates red).
 
 ## Receipt checks: what `verify_round_receipt.py` actually verifies
 
