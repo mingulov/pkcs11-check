@@ -2507,16 +2507,22 @@ def _assemble_json_artifacts_from_jsonl(
                     "beside the prior stream"
                 )
 
-    # SX1: identities phase 2a already restored -- phase 2b skips a
-    # write-through to any of them (the same snapshot bytes 2a just
-    # wrote, so reopening the target truncating could only destroy
-    # them on a fault after truncation). Populated on success only:
-    # a failed 2a restore leaves no record, so 2b still repairs
-    # through the link. Keyed on file identity (st_dev, st_ino),
-    # not realpath strings: TX2 -- bind mounts alias one file
-    # under two strings, so a string set misses and the original
-    # fault-after-truncation destroys the prior bytes again.
+    # SX1: identities AND realpaths phase 2a already restored --
+    # phase 2b skips a write-through to any of them (the same
+    # snapshot bytes 2a just wrote, so reopening the target
+    # truncating could only destroy them on a fault after
+    # truncation). Populated on success only: a failed 2a restore
+    # leaves no record, so 2b still repairs through the link.
+    # Keyed on file identity (st_dev, st_ino) -- TX2: bind mounts
+    # alias one file under two strings, so a string-only set misses
+    # and the original fault-after-truncation destroys the prior
+    # bytes again -- PLUS the realpath strings: UX2 -- zero-inode
+    # filesystems (SSHFS without use_ino, some FUSE) alias
+    # DISTINCT files under (st_dev, 0), so an identity-only set
+    # over-skips a required write. Skip iff a NONZERO identity
+    # matches or the realpath string matches.
     _restored_identities: set[tuple[int, int]] = set()
+    _restored_realpaths: set[str] = set()
 
     def _restore_prior_file(path: Path, label: str) -> None:
         # RX1 phase 2a: plain-file contents via temp-file + rename for
@@ -2569,15 +2575,24 @@ def _assemble_json_artifacts_from_jsonl(
                     # at the wrong mode.
                     os.chmod(tmp_path, prior_mode)
                 os.replace(tmp_path, path)
-                # SX1: record the restored target identity (never
-                # raises: a stat fault simply leaves no record, so
-                # 2b writes through as before).
+                # SX1: record the restored target identity AND its
+                # realpath string (never raises: a stat/resolve
+                # fault simply leaves no record, so 2b writes
+                # through as before). UX2: zero-inode filesystems
+                # report st_ino == 0 for EVERY file, so the
+                # identity alone cannot tell restored targets from
+                # strangers there -- the string arm below keeps
+                # those distinct paths separate.
                 try:
                     _restored_stat = os.stat(path)
                 except OSError:
                     pass
                 else:
                     _restored_identities.add((_restored_stat.st_dev, _restored_stat.st_ino))
+                try:
+                    _restored_realpaths.add(os.path.realpath(path))
+                except OSError:
+                    pass
             except OSError:
                 try:
                     tmp_path.unlink(missing_ok=True)
@@ -2608,7 +2623,9 @@ def _assemble_json_artifacts_from_jsonl(
         # target phase 2a already restored is skipped silently (same
         # snapshot bytes -- a second truncating open could only
         # destroy them on a fault); the compare is file identity
-        # (TX2), proven by stat -- never path strings.
+        # (TX2: a nonzero (st_dev, st_ino) match) OR the realpath
+        # string (UX2: a zero inode proves nothing on SSHFS/FUSE
+        # mounts, so zero-ino targets match by string only).
         # Hardlinked entries (MX1) write through as before. No-op for
         # plain/absent snapshots. Never raises.
         prior = _prior_bytes[path]
@@ -2640,10 +2657,29 @@ def _assemble_json_artifacts_from_jsonl(
                         # fault).
                         path.write_bytes(prior)
                     else:
-                        if (
+                        # UX2: skip on a NONZERO identity match (TX2
+                        # bind-mount alias) or a realpath-string
+                        # match (the same path 2a restored). A zero
+                        # inode proves nothing -- SSHFS/FUSE report
+                        # 0 for every file -- so zero-ino targets
+                        # with differing strings write through (as
+                        # before the TX2 change); an empty string
+                        # (resolve fault) never matches.
+                        try:
+                            _through_real = os.path.realpath(path)
+                        except OSError:
+                            _through_real = ""
+                        _through_identity = (
                             _through_stat.st_dev,
                             _through_stat.st_ino,
-                        ) not in _restored_identities:
+                        )
+                        if not (
+                            (
+                                _through_stat.st_ino != 0
+                                and _through_identity in _restored_identities
+                            )
+                            or (_through_real != "" and _through_real in _restored_realpaths)
+                        ):
                             path.write_bytes(prior)
             elif _path_is_linked(path) and not path.is_symlink():
                 path.write_bytes(prior)
