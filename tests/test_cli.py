@@ -10745,6 +10745,129 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through(
     assert list(shard.glob("pkcs11-check-jsonl-*")) == []
 
 
+def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An LX2 rollback skips restored IDENTITY, not path strings (TX2).
+
+    Bind mounts alias one file under two realpath strings, so the
+    SX1 realpath-keyed restored set misses and phase 2b re-opens
+    an already-restored file truncating. TX2 keys the set on file
+    identity (st_dev, st_ino) instead. No mounts are needed to pin
+    it: coverage.json -> h2.json, and h2.json is hardlinked to the
+    FRESH provisioning.json inode right after phase 2a commits it
+    (an os.replace hook -- the inode does not exist before the
+    restore, and a static hardlink would make 2a skip provisioning
+    as MX1-linked). Same identity, different realpath strings:
+    pre-fix 2b writes through and the truncating fault fires;
+    post-fix 2b proves the identity already restored and skips.
+    The no-write flag is the red/green signal (provisioning's own
+    2b hardlink arm rewrites the same bytes after a RED write, so
+    bytes alone cannot distinguish); bytes + alias asserts guard
+    the layout.
+    """
+    probe_a = tmp_path / "hardlink-probe-a"
+    probe_b = tmp_path / "hardlink-probe-b"
+    probe_a.write_bytes(b"probe")
+    try:
+        os.link(probe_a, probe_b)
+    except OSError:
+        pytest.skip("hardlinks unavailable")
+    finally:
+        probe_a.unlink(missing_ok=True)
+        probe_b.unlink(missing_ok=True)
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    truncated = b'{"summary": {"failed": 1, '
+    (shard / "results.json").write_bytes(truncated)
+    prior_jsonl = (
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_encrypt.py::test_alpha",
+                "when": "call",
+                "outcome": "failed",
+                "duration": 0.01,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    (shard / "report.jsonl").write_bytes(prior_jsonl)
+    prior_selection = (shard / "selection.json").read_bytes()
+    prior_provisioning = b'{"tx2": "prior-bytes"}\n'
+    provisioning = shard / "provisioning.json"
+    provisioning.write_bytes(prior_provisioning)
+    h2 = shard / "h2.json"
+    h2.write_bytes(b'{"tx2": "h2-bytes"}\n')
+    coverage = shard / "coverage.json"
+    try:
+        coverage.symlink_to("h2.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    orig_write_bytes = Path.write_bytes
+    write_attempted = False
+
+    def _truncate_then_fail(self: Path, data: bytes) -> int:
+        nonlocal write_attempted
+        if self.name == "coverage.json":
+            # A fault AFTER truncation: the open already emptied
+            # the target before the write failed.
+            write_attempted = True
+            fd = os.open(self, os.O_WRONLY | os.O_TRUNC)
+            os.close(fd)
+            raise OSError("fault after truncation")
+        return orig_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", _truncate_then_fail)
+    orig_os_replace = os.replace
+    aliased = False
+
+    def _replace_and_alias(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        nonlocal aliased
+        orig_os_replace(src, dst, *args, **kwargs)  # type: ignore[arg-type]
+        if not aliased and os.path.realpath(os.fspath(dst)) == os.path.realpath(provisioning):
+            aliased = True
+            h2.unlink(missing_ok=True)
+            os.link(provisioning, h2)
+
+    monkeypatch.setattr(os, "replace", _replace_and_alias)
+    orig_replace = Path.replace
+
+    def _denied_stream_replace(self: Path, target: Path) -> None:
+        if self.name.startswith("pkcs11-check-jsonl-"):
+            raise PermissionError("denied")
+        orig_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _denied_stream_replace)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert coverage.is_symlink()
+    assert os.readlink(coverage) == "h2.json"
+    assert aliased
+    assert os.path.samefile(h2, provisioning)
+    assert not write_attempted
+    assert provisioning.read_bytes() == prior_provisioning
+    assert h2.read_bytes() == prior_provisioning
+    assert (shard / "results.json").read_bytes() == truncated
+    assert (shard / "report.jsonl").read_bytes() == prior_jsonl
+    assert (shard / "selection.json").read_bytes() == prior_selection
+    assert list(shard.glob("pkcs11-check-jsonl-*")) == []
+
+
 def test_cli_none_failed_stream_replace_relink_warning_names_absence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

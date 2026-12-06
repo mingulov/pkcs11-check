@@ -2506,13 +2506,16 @@ def _assemble_json_artifacts_from_jsonl(
                     "beside the prior stream"
                 )
 
-    # SX1: realpaths phase 2a already restored -- phase 2b skips a
+    # SX1: identities phase 2a already restored -- phase 2b skips a
     # write-through to any of them (the same snapshot bytes 2a just
     # wrote, so reopening the target truncating could only destroy
     # them on a fault after truncation). Populated on success only:
     # a failed 2a restore leaves no record, so 2b still repairs
-    # through the link.
-    _restored_realpaths: set[str] = set()
+    # through the link. Keyed on file identity (st_dev, st_ino),
+    # not realpath strings: TX2 -- bind mounts alias one file
+    # under two strings, so a string set misses and the original
+    # fault-after-truncation destroys the prior bytes again.
+    _restored_identities: set[tuple[int, int]] = set()
 
     def _restore_prior_file(path: Path, label: str) -> None:
         # RX1 phase 2a: plain-file contents via temp-file + rename for
@@ -2565,13 +2568,15 @@ def _assemble_json_artifacts_from_jsonl(
                     # at the wrong mode.
                     os.chmod(tmp_path, prior_mode)
                 os.replace(tmp_path, path)
-                # SX1: record the restored target (never raises: a
-                # resolution fault simply leaves no record, so 2b
-                # writes through as before).
+                # SX1: record the restored target identity (never
+                # raises: a stat fault simply leaves no record, so
+                # 2b writes through as before).
                 try:
-                    _restored_realpaths.add(os.path.realpath(path))
+                    _restored_stat = os.stat(path)
                 except OSError:
                     pass
+                else:
+                    _restored_identities.add((_restored_stat.st_dev, _restored_stat.st_ino))
             except OSError:
                 try:
                     tmp_path.unlink(missing_ok=True)
@@ -2601,7 +2606,8 @@ def _assemble_json_artifacts_from_jsonl(
         # entry, so the contents are skipped loudly instead. SX1: a
         # target phase 2a already restored is skipped silently (same
         # snapshot bytes -- a second truncating open could only
-        # destroy them on a fault).
+        # destroy them on a fault); the compare is file identity
+        # (TX2), proven by stat -- never path strings.
         # Hardlinked entries (MX1) write through as before. No-op for
         # plain/absent snapshots. Never raises.
         prior = _prior_bytes[path]
@@ -2623,11 +2629,21 @@ def _assemble_json_artifacts_from_jsonl(
                     )
                 else:
                     try:
-                        _through_real = os.path.realpath(path)
+                        _through_stat = os.stat(path)
                     except OSError:
-                        _through_real = ""
-                    if _through_real not in _restored_realpaths:
+                        # TX2: unproven target -- write anyway (the
+                        # link may have gone dangling since the
+                        # exists check above, and NX1 says the write
+                        # then CREATES the target with the prior
+                        # bytes; pre-fix behavior on resolution
+                        # fault).
                         path.write_bytes(prior)
+                    else:
+                        if (
+                            _through_stat.st_dev,
+                            _through_stat.st_ino,
+                        ) not in _restored_identities:
+                            path.write_bytes(prior)
             elif _path_is_linked(path) and not path.is_symlink():
                 path.write_bytes(prior)
         except OSError as restore_exc:
