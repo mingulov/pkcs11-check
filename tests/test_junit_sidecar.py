@@ -2051,6 +2051,77 @@ class TestOutputSiblingCollision:
         assert not os.path.samestat(os.lstat(configured), os.lstat(derived))
         assert test_cmd._chain_contains_entry(configured, derived) is False
 
+    def test_chain_entry_case_variant_zero_ino_distinct_entries_are_exempt(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Zero-ino case-variant symlinks still exempt (VX1).
+
+        SSHFS without use_ino (and some FUSE mounts) report st_ino == 0
+        for EVERY file, so independent `selection.json` and
+        `SELECTION.json` symlinks (distinct entries, same `policy.json`
+        target -- Codex's probe shape) both lstat (st_dev, 0): the
+        `.casefold()` predicate matches and `samestat` agrees, so the
+        TX1/UX1 arm refuses with exit 2 even though unlinking the
+        derived entry leaves the configured path usable. VX1 requires
+        NONZERO inodes on both sides of the samestat arm (UX2
+        precedent); zero-ino pairs fall through to exempt (pre-UX1
+        behavior for fold-variants). The zero-ino mount is simulated
+        by wrapping os.lstat to zero st_ino for the two entries only
+        (parent stat uses os.stat, untouched). Pre-fix the helper
+        reports contained; post-fix it exempts, and the unlink
+        survival check proves the configured path stays usable.
+        Skipped where symlinks are unavailable or the volume folds
+        the spellings itself. Pure ASCII: runs identically under a
+        true-ASCII locale.
+        """
+        policy = tmp_path / "policy.json"
+        policy.write_text("sentinel", encoding="utf-8")
+        derived = tmp_path / "selection.json"
+        configured = tmp_path / "SELECTION.json"
+        try:
+            derived.symlink_to("policy.json")
+            configured.symlink_to("policy.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        if os.path.samestat(os.lstat(derived), os.lstat(configured)):
+            pytest.skip("volume folds case-variant spellings")
+        real_lstat = os.lstat
+        parent = os.fspath(tmp_path)
+        zero_names = frozenset({"selection.json", "SELECTION.json"})
+
+        def _zero_ino_lstat(path: object, *args: Any, **kwargs: Any) -> os.stat_result:
+            result = real_lstat(path, *args, **kwargs)  # type: ignore[arg-type]
+            if isinstance(path, (str, os.PathLike)):
+                spelling = os.fspath(path)
+                if (
+                    isinstance(spelling, str)
+                    and os.path.dirname(spelling) == parent
+                    and os.path.basename(spelling) in zero_names
+                ):
+                    return os.stat_result(
+                        (
+                            result.st_mode,
+                            0,
+                            result.st_dev,
+                            result.st_nlink,
+                            result.st_uid,
+                            result.st_gid,
+                            result.st_size,
+                            result.st_atime,
+                            result.st_mtime,
+                            result.st_ctime,
+                        )
+                    )
+            return result
+
+        monkeypatch.setattr(os, "lstat", _zero_ino_lstat)
+        assert os.path.samestat(os.lstat(configured), os.lstat(derived))
+        assert test_cmd._chain_contains_entry(configured, derived) is False
+        derived.unlink()
+        assert configured.is_symlink()
+        assert os.readlink(configured) == "policy.json"
+        assert configured.read_text(encoding="utf-8") == "sentinel"
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:
