@@ -54,6 +54,8 @@ _SHARD_REF_RE = re.compile(rf"shard ({_REPR_TOKEN})")
 _BUCKET_REF_RE = re.compile(rf"bucket ({_REPR_TOKEN})")
 _ROW_INDEX_RE = re.compile(r"row (\d+)")
 _OCCURRENCE_GROUP_RE = re.compile(r"group \((.*)\) (?:has|disagrees)")
+#: E2's producer cap on typed_fields index lists (admit.py prints 10 + this).
+_MORE_SUFFIX_RE = re.compile(r"\(\+(\d+) more\)")
 
 
 def _parse_repr_token(match: re.Match[str] | None) -> str | None:
@@ -475,14 +477,20 @@ def _admit_failure_lines(
     elif predicate == "typed_fields":
         indexes = [int(text) for text in _ROW_INDEX_RE.findall(failure)]
         in_range = [index for index in indexes if 0 <= index < len(rows)]
-        if not in_range:
+        # E2 prints at most 10 indexes plus "(+N more)"; the total must add the
+        # producer-omitted tail or the triage undercounts the E2-claimed total.
+        suffix = _MORE_SUFFIX_RE.search(failure)
+        omitted = int(suffix.group(1)) if suffix else 0
+        if not in_range and not omitted:
             lines.append("    note: implicated row indexes out of range; raw message above")
         else:
-            lines.append(f"    {len(indexes)} row(s) implicated")
+            lines.append(f"    {len(indexes) + omitted} row(s) implicated")
             lines.extend(_capped_row_lines(lane, [rows[i] for i in in_range], prefix))
+            if omitted:
+                lines.append(f"    +{omitted} more row(s) omitted by producer (not indexed)")
             skipped = len(indexes) - len(in_range)
             if skipped:
-                lines.append(f"    +{skipped} more rows (index out of range)")
+                lines.append(f"    note: {skipped} index(es) out of range (not rendered)")
     elif predicate == "occurrence_preserved":
         key = _parse_occurrence_group(failure)
         if key is None:

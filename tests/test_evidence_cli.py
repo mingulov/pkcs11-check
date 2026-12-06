@@ -1616,3 +1616,39 @@ def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:
     _assert_error_envelope(result)
     assert "Traceback" not in result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
+
+
+# --- honest capped accounting in admit triage ---------------------------------
+
+
+def test_admit_typed_fields_capped_total_accounts_all_rows(tmp_path: Path) -> None:
+    """typed_fields: 11 bad rows account as 11 total = 5 shown + 5 capped + 1 omitted."""
+    rows = [_hb_row(f"tests/g.py::test_g{i:02d}", Outcome.PASSED, attempt=0) for i in range(11)]
+    header = _hb_header(rows)
+    ledger, roster, obligations = _write_admit_files(tmp_path, header, rows)
+    result = _invoke_admit(ledger, roster, obligations)
+    assert result.exit_code == 1, result.output
+    assert "typed_fields" in result.output
+    assert "11 row(s) implicated" in result.output
+    assert "10 row(s) implicated" not in result.output
+    # The typed_fields triage block precedes the occurrence blocks (admit_lane
+    # failure order), so the prefix holds exactly its 5 rendered locator lines.
+    assert "occurrence_preserved" in result.output
+    triage = result.output.split("occurrence_preserved")[0]
+    assert "typed_fields" in triage
+    assert triage.count("raw:") == 5
+    assert "+5 more rows" in result.output
+    assert "+1 more row(s) omitted by producer (not indexed)" in result.output
+
+
+def test_admit_typed_fields_mixed_range_indexes_label_unresolvable() -> None:
+    """typed_fields: a resolvable + unresolvable pair renders one row + a note."""
+    header, rows = _clean_hb_lane()
+    failure = (
+        "typed_fields: 2 row(s) with missing/mistyped outcome/node_id/phase/attempt: row 0, row 99"
+    )
+    joined = "\n".join(evidence_cmd._admit_failure_lines(failure, header, rows))
+    assert "2 row(s) implicated" in joined
+    assert f"soft/s0/{NODE_A}::call@1 raw:" in joined
+    assert "+1 more rows (index out of range)" not in joined
+    assert "note: 1 index(es) out of range (not rendered)" in joined
