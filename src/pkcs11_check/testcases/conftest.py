@@ -1161,6 +1161,156 @@ def xfail_if_known_ckr(
     raise  # Not a known CKR -- propagate as real failure
 
 
+class _NoSummarySentinel:
+    """Sentinel type: no summary override -- use the per-arm default text.
+
+    The negative-RV record form needs three summary modes: the raising form's
+    per-arm texts (explicit for the accept/vendor/undefined arms, template for
+    other clean rejects), template summaries for every arm, and one explicit
+    string for every arm. ``None`` already means "template summary" in
+    ``record_as``/``classify``, so a bare ``summary=None`` default cannot serve
+    both the per-arm default and the template mode; this sentinel marks the
+    per-arm default. It never crosses modules: callers select template mode
+    with the public ``summary=None`` spelling.
+    """
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "_NO_SUMMARY"
+
+
+_NO_SUMMARY = _NoSummarySentinel()
+
+
+def _negative_rv_unexpected_arm(
+    rv: int,
+    expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any],
+    *,
+    label: str,
+    kind: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Pure decision for an unexpected reject (``rv`` is neither OK nor expected).
+
+    Returns ``(reason, kind, default_summary)``: vendor-defined codes stay
+    ``nonspec_reject`` xfails with explicit text, undefined CK_RV values are
+    metadata ``self_contradiction`` fails with explicit text, and other clean
+    rejects are ``nonspec_reject`` xfails with a template summary (``None``).
+    """
+    expected_names = [ckr_name(c) for c in expected_rvs]
+    if is_vendor_defined_ckr(rv):
+        return (
+            "nonspec_reject",
+            kind,
+            f"{label}: rejected with vendor-defined CK_RV {ckr_name(rv)}, "
+            f"expected {expected_names}",
+        )
+    if not is_standard_ckr(rv):
+        # An undefined CK_RV is a return-value-contract violation: the module returned
+        # a value outside the defined PKCS#11 CK_RV enum (metadata-class
+        # self-inconsistency).  Force kind="metadata" so the verdict is fail/HIGH
+        # (not escalated to CRITICAL by a crypto kind), and never emit the reserved
+        # backlog-gate marker (that reason belongs only to the plugin runtime gate).
+        return (
+            "self_contradiction",
+            "metadata",
+            f"{label}: rejected with undefined CK_RV {ckr_name(rv)}, expected {expected_names}",
+        )
+    return ("nonspec_reject", kind, None)
+
+
+def _negative_rv_entry(
+    reason: str,
+    *,
+    kind: str | None,
+    label: str,
+    operation: str | None,
+    mechanism: str | None,
+    expected: tuple[Any, ...],
+    actual: object,
+    summary: str | None,
+) -> _classification.Classification:
+    """Shared constructor: the ONE record call for every negative-RV arm.
+
+    ``summary=None`` keeps the ``record_as`` meaning (template summary);
+    explicit-text arms pass their strings. Returns the recorded
+    classification; raising callers then raise it via ``raise_for_record``
+    without re-recording, so emission stays exactly-once.
+    """
+    from pkcs11_check import classification as C
+
+    return C.record_as(
+        reason,
+        kind=kind,
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+        expected=expected,
+        actual=actual,
+        summary=summary,
+    )
+
+
+def negative_rv_record(
+    rv: int,
+    expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any],
+    *,
+    label: str,
+    allow_ok: bool = False,
+    kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
+    summary: str | None | _NoSummarySentinel = _NO_SUMMARY,
+) -> _classification.Classification | None:
+    """Record-form negative classifier: return the record instead of raising.
+
+    Mirrors ``classify_negative_rv`` arm for arm, but returns the
+    ``Classification`` (already appended to the collector by ``record_as``) so
+    deferred reducers can retain it and raise the terminal later via
+    ``raise_for_record``. Returns ``None`` -- emitting nothing -- on the pass
+    arm (``rv`` expected); ``allow_ok`` applies only to ``CKR_OK``.
+
+    ``summary`` selects the per-arm text: the ``_NO_SUMMARY`` default reuses
+    the raising form's texts, ``None`` selects template summaries for every
+    arm (the deferred consumers' no-summary mode), and an explicit string
+    overrides every arm.
+    """
+    if rv == CKR_OK:
+        if allow_ok:
+            return None
+        accepted_summary: str | None
+        if isinstance(summary, _NoSummarySentinel):
+            accepted_summary = f"{label}: accepted invalid (CKR_OK) -- must reject"
+        else:
+            accepted_summary = summary
+        return _negative_rv_entry(
+            "accepted_invalid",
+            kind=kind,
+            label=label,
+            operation=operation,
+            mechanism=mechanism,
+            expected=tuple(expected_rvs),
+            actual=rv,
+            summary=accepted_summary,
+        )
+    if rv in expected_rvs:
+        return None
+    reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
+        rv, expected_rvs, label=label, kind=kind
+    )
+    resolved = default_summary if isinstance(summary, _NoSummarySentinel) else summary
+    return _negative_rv_entry(
+        reason,
+        kind=arm_kind,
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+        expected=tuple(expected_rvs),
+        actual=rv,
+        summary=resolved,
+    )
+
+
 def classify_negative_rv(
     rv: int,
     expected_rvs: tuple[Any, ...] | set[Any] | frozenset[Any],
@@ -1168,6 +1318,8 @@ def classify_negative_rv(
     label: str,
     allow_ok: bool = False,
     kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
 ) -> None:
     """Raw-rv negative classifier (provider-general 3-way).
 
@@ -1184,24 +1336,23 @@ def classify_negative_rv(
     self-contradiction warrants ``fail``; a different honest reject code is
     ``xfail``. This helper decides direction by the model, never to silence a
     finding.
+
+    ``operation``/``mechanism`` land on the emitted record, overriding any
+    ambient context; when absent the ambient context still applies.
     """
     from pkcs11_check import classification as C
 
-    if rv == CKR_OK:
-        if allow_ok:
-            return
-        C.classify(
-            "accepted_invalid",
-            kind=kind,
-            label=label,
-            actual=rv,
-            expected=tuple(expected_rvs),
-            summary=f"{label}: accepted invalid (CKR_OK) -- must reject",
-        )
-        return
-    if rv in expected_rvs:
-        return
-    _classify_unexpected_clean_rv(rv, expected_rvs, label=label, kind=kind)
+    record = negative_rv_record(
+        rv,
+        expected_rvs,
+        label=label,
+        allow_ok=allow_ok,
+        kind=kind,
+        operation=operation,
+        mechanism=mechanism,
+    )
+    if record is not None:
+        C.raise_for_record(record)
 
 
 def _classify_unexpected_clean_rv(
@@ -1210,44 +1361,25 @@ def _classify_unexpected_clean_rv(
     *,
     label: str,
     kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
 ) -> None:
     from pkcs11_check import classification as C
 
-    expected_names = [ckr_name(c) for c in expected_rvs]
-    if is_vendor_defined_ckr(rv):
-        C.classify(
-            "nonspec_reject",
-            kind=kind,
-            label=label,
-            actual=rv,
-            expected=tuple(expected_rvs),
-            summary=f"{label}: rejected with vendor-defined CK_RV {ckr_name(rv)}, "
-            f"expected {expected_names}",
-        )
-        return
-    if not is_standard_ckr(rv):
-        # An undefined CK_RV is a return-value-contract violation: the module returned
-        # a value outside the defined PKCS#11 CK_RV enum (metadata-class
-        # self-inconsistency).  Force kind="metadata" so the verdict is fail/HIGH
-        # (not escalated to CRITICAL by a crypto kind), and never emit the reserved
-        # backlog-gate marker (that reason belongs only to the plugin runtime gate).
-        C.classify(
-            "self_contradiction",
-            kind="metadata",
-            label=label,
-            actual=rv,
-            expected=tuple(expected_rvs),
-            summary=f"{label}: rejected with undefined CK_RV {ckr_name(rv)}, "
-            f"expected {expected_names}",
-        )
-        return
-    C.classify(
-        "nonspec_reject",
-        kind=kind,
-        label=label,
-        actual=rv,
-        expected=tuple(expected_rvs),
+    reason, arm_kind, default_summary = _negative_rv_unexpected_arm(
+        rv, expected_rvs, label=label, kind=kind
     )
+    record = _negative_rv_entry(
+        reason,
+        kind=arm_kind,
+        label=label,
+        operation=operation,
+        mechanism=mechanism,
+        expected=tuple(expected_rvs),
+        actual=rv,
+        summary=default_summary,
+    )
+    C.raise_for_record(record)
 
 
 def reject_or_classify(
@@ -1256,6 +1388,8 @@ def reject_or_classify(
     *,
     label: str,
     kind: str | None = None,
+    operation: str | None = None,
+    mechanism: str | None = None,
 ) -> None:
     """Recipe-site negative classifier (exception-shaped, provider-general 3-way).
 
@@ -1269,25 +1403,36 @@ def reject_or_classify(
     - any other clean reject code -> ``xfail`` (honest non-spec deviation).
 
     Mirrors ``classify_negative_rv`` for the exception path, reusing
-    ``is_known_error`` for the match.
+    ``is_known_error`` for the match. ``operation``/``mechanism`` land on the
+    emitted record, overriding any ambient context.
     """
     from pkcs11_check import classification as C
 
     if exc is None:
-        C.classify(
+        record = _negative_rv_entry(
             "accepted_invalid",
             kind=kind,
             label=label,
-            actual="CKR_OK",
+            operation=operation,
+            mechanism=mechanism,
             expected=tuple(expected_rvs),
+            actual="CKR_OK",
             summary=f"{label}: accepted invalid (CKR_OK) -- must reject",
         )
+        C.raise_for_record(record)
         return
     if not isinstance(exc, CkrAssertionError):
         raise exc
     if is_known_error(exc, expected_rvs):
         return
-    _classify_unexpected_clean_rv(exc.rv, expected_rvs, label=label, kind=kind)
+    _classify_unexpected_clean_rv(
+        exc.rv,
+        expected_rvs,
+        label=label,
+        kind=kind,
+        operation=operation,
+        mechanism=mechanism,
+    )
 
 
 def classify_policy_enforcement(*, claimed: bool, violated: bool, label: str) -> None:

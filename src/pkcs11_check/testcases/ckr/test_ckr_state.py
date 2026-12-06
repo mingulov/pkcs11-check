@@ -57,4 +57,6 @@ class TestSetOperationStateErrors:
             CKR_FUNCTION_NOT_SUPPORTED,
         )
         # Any non-OK error is acceptable; spec-mandated is CKR_SAVED_STATE_INVALID
-        classify_negative_rv(rv, tuple(acceptable), label="C_SetOperationState")
+        classify_negative_rv(
+            rv, tuple(acceptable), label="C_SetOperationState", operation="C_SetOperationState"
+        )

@@ -49,6 +49,7 @@ class TestGetMechanismInfoErrors:
             rv,
             (CKR_MECHANISM_INVALID,),
             label="C_GetMechanismInfo for a non-existent mechanism",
+            operation="C_GetMechanismInfo",
         )
 
     def test_mechanism_info_rejects_standard_unadvertised_mechanism(
@@ -80,6 +81,7 @@ class TestGetMechanismInfoErrors:
             rv,
             (CKR_MECHANISM_INVALID,),
             label=f"C_GetMechanismInfo for unadvertised standard mechanism {mechanism}",
+            operation="C_GetMechanismInfo",
         )
 
 
