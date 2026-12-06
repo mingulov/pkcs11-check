@@ -10220,6 +10220,100 @@ def test_relink_absence_assert_survives_rich_wrapping() -> None:
     assert "may be absent" in " ".join(wrapped.split())
 
 
+def _missing_parent_write_faults(tmp_path: Path) -> bool:
+    """Whether opening through a missing-parent ``..`` link faults here (R1 probe).
+
+    POSIX resolves component-wise, so ``open()`` through
+    ``missing/../notes.json`` with ``missing`` absent faults ENOENT --
+    the premise the unreachable-link rollback test needs. Windows
+    collapses ``..`` lexically, so the same open lands on the collapsed
+    target instead of faulting and the premise does not hold there.
+    Probes the real platform with the test's exact spelling shape
+    instead of branching on ``os.name``; leaves no residue either way.
+    """
+    probe = tmp_path / "r1-probe-link.json"
+    try:
+        probe.symlink_to(os.path.join("r1-missing", "..", "r1-notes.json"))
+    except OSError:
+        # Link creation itself unavailable: proceed so the test's own
+        # symlink arm reports the skip for its own paths.
+        return True
+    try:
+        with open(probe, "wb"):
+            pass
+    except OSError:
+        return True
+    finally:
+        probe.unlink(missing_ok=True)
+    # The platform resolved through the missing parent, and the probe
+    # open created the collapsed file: remove it before reporting.
+    (tmp_path / "r1-notes.json").unlink(missing_ok=True)
+    return False
+
+
+def test_missing_parent_probe_simulated_fault_reports_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A faulting open (the POSIX shape) keeps the rollback test live (R1 pin)."""
+    import builtins
+
+    real_open = builtins.open
+
+    def _faulting_open(file, mode="r", *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if str(file).endswith("r1-probe-link.json"):
+            raise FileNotFoundError(2, "simulated missing parent", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _faulting_open)
+
+    assert _missing_parent_write_faults(tmp_path) is True
+    assert not os.path.lexists(tmp_path / "r1-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r1-notes.json")
+    assert not os.path.lexists(tmp_path / "r1-missing")
+
+
+def test_missing_parent_probe_simulated_resolve_reports_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A succeeding open (the Windows lexical-collapse shape) skips it (R1 pin).
+
+    The sentinel stands in for the collapsed file the probe open
+    creates on such a platform: the probe must remove it.
+    """
+    import builtins
+
+    (tmp_path / "r1-notes.json").write_bytes(b"sentinel")
+    real_open = builtins.open
+
+    class _Dummy:
+        def __enter__(self) -> _Dummy:
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            return False
+
+    def _resolving_open(file, mode="r", *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if str(file).endswith("r1-probe-link.json"):
+            return _Dummy()
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _resolving_open)
+
+    assert _missing_parent_write_faults(tmp_path) is False
+    assert not os.path.lexists(tmp_path / "r1-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r1-notes.json")
+    assert not os.path.lexists(tmp_path / "r1-missing")
+
+
+def test_missing_parent_probe_leaves_no_residue(tmp_path: Path) -> None:
+    """The real-platform probe answers either way but litters nothing (R1 pin)."""
+    _missing_parent_write_faults(tmp_path)
+
+    assert not os.path.lexists(tmp_path / "r1-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r1-notes.json")
+    assert not os.path.lexists(tmp_path / "r1-missing")
+
+
 def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10236,10 +10330,20 @@ def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     pins the unlink arm too: coverage.json is the same unreachable
     shape, the absent-data unlink drops the entry, and rollback
     recreates the link without touching shade.json either.
+
+    Skipped where the platform resolves missing-parent ``..`` links
+    instead of faulting the open (Windows collapses ``..`` lexically,
+    so the summary write succeeds and the premise does not hold): the
+    probe above detects that from real behavior, not ``os.name``.
     """
     from pkcs11_check.core.merge import _load_shard_payload
     from pkcs11_check.core.test_selection import get_testcases_root, load_case_selection
 
+    if not _missing_parent_write_faults(tmp_path):
+        pytest.skip(
+            "platform resolves missing-parent '..' links instead of faulting "
+            "(Windows collapses '..' lexically, so the summary write succeeds)"
+        )
     manifest_a = _write_single_case_manifest(
         tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
     )
