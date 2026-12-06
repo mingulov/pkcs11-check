@@ -1687,7 +1687,7 @@ class TestOutputSiblingCollision:
     def test_policy_file_at_selection_symlink_relative_spelling_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Same-entry detection is lstat-identity, not spelling (QX2).
+        """Same-entry detection is entry-identity, not spelling (QX2/SX2).
 
         Same layout as the absolute-spelling pin, but the configured
         path is passed bare-relative (selection.json) from the output
