@@ -56,10 +56,6 @@ def _require_wrap_flags(rs: Any, mechanism: CKM | int, name: str) -> None:
         pytest.skip(f"{name} does not advertise CKF_WRAP and CKF_UNWRAP")
 
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
 def _read_attribute(
     attrs: Mapping[Any, Any],
     attr: Any,
@@ -187,20 +183,6 @@ def _is_trustworthy_value(value: Any) -> bool:
     if value is MISSING_ATTRIBUTE:
         return False
     return isinstance(value, bytes) and len(value) == 16
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest hard output finding after all key handles are destroyed."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _make_keys(rs: Any, mechanism: str = "CKM_AES_GCM") -> tuple[int, int, Any]:
@@ -351,7 +333,7 @@ def test_gcm_wrap_generated_iv_roundtrip(
             destroy_quietly(rs.raw, rs.sh, wrap_h)
         if target:
             destroy_quietly(rs.raw, rs.sh, target)
-    _raise_strongest(hard_results)
+    C.raise_strongest(hard_results)
 
 
 def test_ccm_wrap_generated_nonce_roundtrip(
@@ -469,4 +451,4 @@ def test_ccm_wrap_generated_nonce_roundtrip(
             destroy_quietly(rs.raw, rs.sh, wrap_h)
         if target:
             destroy_quietly(rs.raw, rs.sh, target)
-    _raise_strongest(hard_results)
+    C.raise_strongest(hard_results)

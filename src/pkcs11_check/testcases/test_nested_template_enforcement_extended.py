@@ -159,8 +159,6 @@ _DERIVE_TEMPLATE_ENFORCEMENT_RVS = (
 )
 
 _CLAIMED_TEMPLATE_READ_REFUSAL_RVS = (CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TYPE_INVALID)
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 
 def _read_claimed_template(
@@ -240,21 +238,6 @@ def _read_claimed_template(
         ),
     )
     return False, record
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest deferred finding after all sibling paths and cleanup."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-            _KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _defer_policy_result(records: list[C.Classification], *, claimed: bool, label: str) -> None:
@@ -476,7 +459,7 @@ class TestOaepUnwrapTemplateEnforcement:
             ):
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(deferred_records)
+        C.raise_strongest(deferred_records)
 
 
 class TestEcdhDeriveTemplateEnforcement:
@@ -681,7 +664,7 @@ class TestEcdhDeriveTemplateEnforcement:
             ):
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(deferred_records)
+        C.raise_strongest(deferred_records)
 
 
 class TestHkdfDeriveTemplateEnforcement:
@@ -818,4 +801,4 @@ class TestHkdfDeriveTemplateEnforcement:
             ):
                 if handle:
                     destroy_quietly(rs.raw, rs.sh, handle)
-        _raise_strongest(deferred_records)
+        C.raise_strongest(deferred_records)

@@ -46,7 +46,9 @@ from pkcs11_check.classification import (
     fail_as,
     get_records,
     raise_for_record,
+    raise_strongest,
     record_as,
+    strongest_record,
     xfail_as,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
@@ -1452,7 +1454,7 @@ def _assert_no_labeled_objects(
                 },
             )
             records.append(void)
-            raise_for_record(_strongest_record(records))
+            raise_strongest(records)
         if retained is not None:
             raise_for_record(retained)
         return
@@ -1550,7 +1552,7 @@ def _assert_no_labeled_objects(
         errors = _destroy_all(rs, owned)
         try:
             records.append(record)
-            raise_for_record(_strongest_record(records))
+            raise_strongest(records)
         except BaseException as terminal:
             for error in errors:
                 terminal.add_note(f"cleanup also raised {type(error).__name__}: {error}")
@@ -1594,7 +1596,7 @@ def _assert_no_labeled_objects(
             )
         )
     if records:
-        raise_for_record(_strongest_record(records))
+        raise_strongest(records)
 
 
 def _run_derive_policy_leg(rs: Any, leg: str, use: str) -> None:
@@ -3668,14 +3670,6 @@ def _record_rv_validity(
     )
 
 
-def _strongest_record(records: list[Any]) -> Any:
-    """The strongest retained outcome: first FAIL, else first xfail (N7)."""
-    for record in records:
-        if record.outcome == "fail":
-            return record
-    return records[0]
-
-
 #: Expected refusals per malformed-cell kind (R3F9, §5.18.1-literal).
 #: A swap (incompatible class or type) is specified
 #: CKR_TEMPLATE_INCONSISTENT; a missing required attribute is specified
@@ -3768,7 +3762,8 @@ def _adjudicate_malformed_refusal(
             )
         candidates = [rec for rec in (retained, inventory_retained) if rec is not None]
         if candidates:
-            strongest = _strongest_record(candidates)
+            strongest = strongest_record(candidates)
+            assert strongest is not None  # candidates is non-empty on this path
             detail = strongest.detail if isinstance(strongest.detail, dict) else {}
             detail.setdefault("refusal_rv", ckr_name(rv))
             detail["inventory_rv"] = ckr_name(exc.rv)

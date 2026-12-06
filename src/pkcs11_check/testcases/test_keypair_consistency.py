@@ -56,9 +56,6 @@ from pkcs11_check.testcases.conftest import (
 
 pytestmark = pytest.mark.keymgmt
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 def _attribute_info(attr: int) -> dict[str, Any]:
     """Return the stable structured identity for a provider attribute."""
@@ -302,21 +299,6 @@ def _read_pair(
     return public, private, observations
 
 
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest result after every independent observation ran."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-            _KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
-
-
 def _destroy_pair(rs: Any, pub: int, priv: int) -> None:
     """Destroy both handles once, preferring a provider access violation."""
     first_error: BaseException | None = None
@@ -369,7 +351,7 @@ class TestRSAKeypairConsistency:
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     )
                 )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -404,7 +386,7 @@ class TestRSAKeypairConsistency:
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     )
                 )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -440,7 +422,7 @@ class TestRSAKeypairConsistency:
                         mechanism="CKM_RSA_PKCS_KEY_PAIR_GEN",
                     )
                 )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -480,7 +462,7 @@ class TestECKeypairConsistency:
                         mechanism="CKM_EC_KEY_PAIR_GEN",
                     )
                 )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -513,7 +495,7 @@ class TestECKeypairConsistency:
             )
             if malformed is not None:
                 records.append(malformed)
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -563,7 +545,7 @@ class TestECKeypairConsistency:
             )
             if private_shape is not None:
                 records.append(private_shape)
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -779,7 +761,7 @@ class TestRSAModulusBits:
                 label=f"RSA-{bits} CKA_MODULUS_BITS",
                 producer_operation="C_GenerateKeyPair",
             )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -800,7 +782,7 @@ class TestRSAModulusBits:
                 producer_operation="C_CreateObject",
                 expected_modulus_int=n,
             )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
 
@@ -825,7 +807,7 @@ class TestRSAModulusBits:
                 producer_operation="C_CreateObject",
                 expected_modulus_int=n,
             )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             destroy_quietly(rs.raw, rs.sh, handle)
 
@@ -1117,4 +1099,4 @@ class TestRSAModulusBits:
         finally:
             for leaked_handle in dict.fromkeys(leaked):
                 destroy_quietly(rs.raw, rs.sh, leaked_handle)
-        _raise_strongest(records)
+        C.raise_strongest(records)

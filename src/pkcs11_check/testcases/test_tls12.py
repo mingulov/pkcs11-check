@@ -93,12 +93,6 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._tls_recorders import (
-    _KIND_PRIORITY as _KIND_PRIORITY,
-)
-from pkcs11_check.testcases._tls_recorders import (
-    _SEVERITY_PRIORITY as _SEVERITY_PRIORITY,
-)
-from pkcs11_check.testcases._tls_recorders import (
     _ClassificationFailureError as _ClassificationFailureError,
 )
 from pkcs11_check.testcases._tls_recorders import (
@@ -272,16 +266,15 @@ def _validate_output(
 
 
 def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest hard output finding after all cleanup has completed."""
-    if not records:
+    """Raise the strongest hard output finding after all cleanup has completed.
+
+    Selection is the canonical strongest-record ordering; the tagged
+    ``_ClassificationFailureError`` keeps migrated failures compatible with
+    callers expecting ``AssertionError``.
+    """
+    strongest = C.strongest_record(records)
+    if strongest is None or strongest.outcome == "pass":
         return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
     try:
         C.raise_for_record(strongest)
     except Failed as exc:

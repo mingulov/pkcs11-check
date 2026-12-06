@@ -664,13 +664,6 @@ def _assert_values_differ(
         )
 
 
-def _raise_strongest(hard_results: list[C.Classification]) -> None:
-    """Raise the highest-severity deferred finding after sibling work completes."""
-    if hard_results:
-        rank = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-        C.raise_for_record(max(hard_results, key=lambda result: rank[result.severity]))
-
-
 def _record_derive_rejection(
     exc: AssertionError,
     *,
@@ -800,7 +793,7 @@ def _run_pair_oracle(
                 label=relation_label,
                 hard_results=hard_results,
             )
-    _raise_strongest(hard_results)
+    C.raise_strongest(hard_results)
     if read_errors:
         raise read_errors[0]
     if read_rejections:

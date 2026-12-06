@@ -122,14 +122,6 @@ def _close_owned_sessions(
     return closed
 
 
-def _strongest_deferred(
-    records: list[classification.Classification],
-) -> classification.Classification:
-    """Choose a terminal deferred record without dropping earlier observations."""
-    rank = {"pass": 0, "xfail": 1, "fail": 2}
-    return max(records, key=lambda record: rank[record.outcome])
-
-
 def _finish_session_attempt(
     pending: BaseException | None,
     cleanup_errors: list[BaseException],
@@ -143,7 +135,8 @@ def _finish_session_attempt(
         raise BaseExceptionGroup("session lifecycle failures", errors)
     if pending is not None:
         if isinstance(pending, pytest.skip.Exception) and deferred:
-            selected = _strongest_deferred(deferred)
+            selected = classification.strongest_record(deferred)
+            assert selected is not None  # deferred is non-empty on this path
             selected.detail = {
                 **(selected.detail or {}),
                 "capability_skip": {
@@ -164,7 +157,7 @@ def _finish_session_attempt(
                 )
         raise pending
     if deferred:
-        classification.raise_for_record(_strongest_deferred(deferred))
+        classification.raise_strongest(deferred)
 
 
 class TestSessionExhaustion:
@@ -774,7 +767,7 @@ def _judge_pin_lengths(trace: token_admin.AdminTrace, *, op: str) -> None:
             )
         )
     if records:
-        classification.raise_for_record(_strongest_deferred(records))
+        classification.raise_strongest(records)
 
 
 def _run_qc11b_pin_length_node(

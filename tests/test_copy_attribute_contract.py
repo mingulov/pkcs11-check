@@ -4923,10 +4923,13 @@ def _compare_captures(
 
     def _record_validity(reason: str, **kw: Any) -> Any:
         seen["record"].append((reason, kw))
+        outcome, severity = C.derive_verdict(reason, kw.get("kind"))
         return SimpleNamespace(
             reason=reason,
             kw=kw,
-            outcome="fail" if reason == "self_contradiction" else "xfail",
+            outcome=outcome,
+            severity=severity,
+            kind=kw.get("kind"),
         )
 
     def _raise_for_record(rec: Any) -> Any:
@@ -4936,10 +4939,19 @@ def _compare_captures(
         seen["xfail"].append((rec.reason, rec.kw))
         raise _CompareVerdictError(f"xfail_as {rec.reason}")
 
+    def _raise_strongest(records: list[Any]) -> Any:
+        # The terminal seam moved to raise_strongest; run the REAL canonical
+        # selection over the enriched fakes, then capture the terminal.
+        strongest = C.strongest_record(records)
+        if strongest is None or strongest.outcome == "pass":
+            return None
+        return _raise_for_record(strongest)
+
     monkeypatch.setattr(cm, "fail_as", _fail)
     monkeypatch.setattr(cm, "xfail_as", _xfail)
     monkeypatch.setattr(cm, "record_as", _record_validity)
     monkeypatch.setattr(cm, "raise_for_record", _raise_for_record)
+    monkeypatch.setattr(cm, "raise_strongest", _raise_strongest)
     monkeypatch.setattr(cm.C, "classify", _record)
     return seen
 

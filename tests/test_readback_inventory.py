@@ -1891,8 +1891,8 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
     matches the ("name", "<64-hex>") digest tuples below, so keep that shape.
     """
     pins: list[tuple[str, object, object]] = [
-        ("total", 2469, characterization.total),
-        ("candidate_total", 1943, characterization.candidate_total),
+        ("total", 2465, characterization.total),
+        ("candidate_total", 1939, characterization.candidate_total),
         ("file_total", 261, characterization.file_total),
         (
             "statuses",
@@ -1901,18 +1901,18 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 58),
                 ("non_readback", 526),
                 ("safe_mechanism_free_readback", 305),
-                ("unresolved", 796),
+                ("unresolved", 792),
             ),
             characterization.statuses,
         ),
         (
             "digest",
-            "ccabb51eddcc27d7c11cac187f62626019bcff7bd5ea266aaa795e90e5f7053d",
+            "907156f982037b9adad48e225016302304ee17bb7f11350c51509083039efcf2",
             characterization.digest,
         ),
         (
             "candidate_digest",
-            "d2f76d81418b4326235e3d837fde7fc959d50020978b731ba7c4091dedd909fe",
+            "a5e91b4de8d25a4b7f067404c090f2b54eec0fda81a8e843feab804280eb81ab",
             characterization.candidate_digest,
         ),
         (
@@ -1922,7 +1922,7 @@ def _assert_characterization_pins(characterization: InventoryCharacterization, r
                 ("explicit_mechanism_readback", 326),
                 ("non_readback", 1681),
                 ("safe_mechanism_free_readback", 3317),
-                ("unresolved", 2945),
+                ("unresolved", 2941),
                 ("unsafe_inherited_readback", 22),
             ),
             characterization.state_statuses,

@@ -127,9 +127,6 @@ _BLAKE2B_VALUE_INJECTION_REJECT_RVS = (
     CKR_ATTRIBUTE_READ_ONLY,
 )
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 class _Blake2bKeyedCase(NamedTuple):
     bits: int
@@ -421,20 +418,6 @@ def _check_bytes_attribute(
             operation=operation,
         )
     return None
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest deferred hard finding after provider cleanup."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 class TestBlake2bDigestLength:
@@ -1117,7 +1100,7 @@ class TestBlake2bKeyed:
                     hard_results.append(output_mismatch)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     @pytest.mark.parametrize(
         "case",
@@ -1223,7 +1206,7 @@ class TestBlake2bKeyed:
             destroy_quietly(rs.raw, rs.sh, base)
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def _key_derive_default_template_value(
         self,
@@ -1294,7 +1277,7 @@ class TestBlake2bKeyed:
             destroy_quietly(rs.raw, rs.sh, base)
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def _key_derive_length_only_template_value(
         self,
@@ -1366,7 +1349,7 @@ class TestBlake2bKeyed:
             destroy_quietly(rs.raw, rs.sh, base)
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
-        _raise_strongest(hard_results)
+        C.raise_strongest(hard_results)
 
     def _key_derive_rejects_overlong_requested_key(
         self,
@@ -1630,8 +1613,8 @@ class TestBlake2bKeyed:
             if derived:
                 destroy_quietly(rs.raw, rs.sh, derived)
         if hard_results:
-            _raise_strongest(hard_results)
-        _raise_strongest(soft_results)
+            C.raise_strongest(hard_results)
+        C.raise_strongest(soft_results)
 
     @pytest.mark.parametrize(
         "case",

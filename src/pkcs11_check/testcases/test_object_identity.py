@@ -116,22 +116,6 @@ _KEM_STAGING_REJECT_RVS = (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
-def _raise_strongest(records: list[C.Classification]) -> None:
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-            _KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _detail(*, producer_operation: str, **extra: Any) -> dict[str, Any]:
@@ -903,7 +887,7 @@ class TestUniqueIdGeneration:
         _require_unique_id_applicable(rs)
         staged = _stage_created_objects(rs)
         try:
-            _raise_strongest(_collect_ids(rs, staged, stable=True))
+            C.raise_strongest(_collect_ids(rs, staged, stable=True))
         finally:
             _destroy_all(rs, [h for h, _, _ in staged])
 
@@ -913,7 +897,7 @@ class TestUniqueIdGeneration:
         _require_unique_id_applicable(rs)
         staged = _stage_generated_objects(rs)
         try:
-            _raise_strongest(_collect_ids(rs, staged, stable=True))
+            C.raise_strongest(_collect_ids(rs, staged, stable=True))
         finally:
             _destroy_all(rs, [h for h, _, _ in staged])
 
@@ -1006,7 +990,7 @@ class TestUniqueIdGeneration:
                         summary="source CKA_UNIQUE_ID changed after copy",
                     )
                 )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             if copied:
                 destroy_quietly(rs.raw, rs.sh, copied)
@@ -1049,7 +1033,7 @@ class TestUniqueIdGeneration:
             ):
                 if leg_pending is not None:
                     pending.append(leg_pending)
-            _raise_strongest(_collect_ids(rs, staged) + pending)
+            C.raise_strongest(_collect_ids(rs, staged) + pending)
         finally:
             _destroy_all(rs, [h for h, _, _ in staged])
 
@@ -1155,7 +1139,7 @@ class TestUniqueIdGeneration:
                 expect_label="qc7c-kem-decapped",
                 expect_token=False,
             )
-            _raise_strongest(_collect_ids(rs, staged))
+            C.raise_strongest(_collect_ids(rs, staged))
         finally:
             _destroy_all(rs, [h for h, _, _ in staged])
 
@@ -1473,7 +1457,7 @@ class TestUniqueIdOverride:
             )
         finally:
             _destroy_all(rs, leaked)
-        _raise_strongest(records)
+        C.raise_strongest(records)
 
     def test_unique_id_override_rejected_on_generate_and_copy(self, p11_raw_session: Any) -> None:
         """Raw C_GenerateKey and C_CopyObject override legs; both observed."""
@@ -1583,4 +1567,4 @@ class TestUniqueIdOverride:
             _destroy_all(rs, leaked)
             if source:
                 destroy_quietly(rs.raw, rs.sh, source)
-        _raise_strongest(records)
+        C.raise_strongest(records)

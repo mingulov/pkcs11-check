@@ -134,9 +134,6 @@ _WTLS_PRF_SECRET = bytes(range(20))
 _WTLS_PRF_LABEL = b"key expansion"
 _WTLS_PRF_SEED = bytes(range(32))
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 class _ClassificationFailureError(Failed, AssertionError):
     """Keep migrated failures compatible with callers expecting AssertionError."""
@@ -274,16 +271,15 @@ def _validate_output(
 
 
 def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest hard output finding after all cleanup has completed."""
-    if not records:
+    """Raise the strongest hard output finding after all cleanup has completed.
+
+    Selection is the canonical strongest-record ordering; the tagged
+    ``_ClassificationFailureError`` keeps migrated failures compatible with
+    callers expecting ``AssertionError``.
+    """
+    strongest = C.strongest_record(records)
+    if strongest is None or strongest.outcome == "pass":
         return
-    strongest = max(
-        records,
-        key=lambda record: (
-            _KIND_PRIORITY.get(record.kind or "", 0),
-            _SEVERITY_PRIORITY.get(record.severity, 0),
-        ),
-    )
     try:
         C.raise_for_record(strongest)
     except Failed as exc:

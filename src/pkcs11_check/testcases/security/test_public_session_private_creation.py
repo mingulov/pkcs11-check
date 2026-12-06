@@ -270,25 +270,6 @@ def _read_private_claim(
     return False, record
 
 
-_POLICY_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_POLICY_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
-
-def _raise_strongest_policy_observation(records: list[C.Classification]) -> None:
-    """Raise a deferred policy result after the public-session cleanup ran."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _POLICY_SEVERITY_PRIORITY.get(record.severity, 0),
-            _POLICY_KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
-
-
 def _classify_private_policy(
     *,
     claimed: bool,
@@ -306,7 +287,7 @@ def _classify_private_policy(
         if policy_record is None:
             raise
         records.append(policy_record)
-    _raise_strongest_policy_observation(records)
+    C.raise_strongest(records)
 
 
 class TestPublicSessionPrivateCreation:

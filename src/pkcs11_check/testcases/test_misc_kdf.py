@@ -23,6 +23,7 @@ from pkcs11_check.classification import (
     fail_as,
     get_records,
     raise_for_record,
+    raise_strongest,
     record_as,
     xfail_as,
 )
@@ -2428,21 +2429,6 @@ def _consult_matching_operability(
     xfail_vacuous_reject(result, label=f"{label}: downgrade refusal")
 
 
-def _raise_strongest_terminal(verdicts: list[Classification]) -> None:
-    """Raise the strongest collected verdict: first fail, else first xfail (S5).
-
-    Returns normally when every check passed. History-skip observations
-    never reach this list (the history check keeps them ledger-only by
-    design); only history CONTRADICTIONS (fail) are terminal.
-    """
-    for verdict in verdicts:
-        if verdict.outcome == "fail":
-            raise_for_record(verdict)
-    for verdict in verdicts:
-        if verdict.outcome == "xfail":
-            raise_for_record(verdict)
-
-
 def _record_accepted_downgrade_fallback(*, label: str, mechanism: str, note: str) -> Classification:
     """Record the template-contract failure for an accepted downgrade (S5).
 
@@ -2502,7 +2488,7 @@ def _run_success_checks(
                     label=label, mechanism=mechanism, note="child protection unreadable"
                 )
             )
-        _raise_strongest_terminal(terminal)
+        raise_strongest(terminal)
         return
     observed_sensitive, observed_extractable = flags
     history_verdict = _verify_child_histories(
@@ -2535,7 +2521,7 @@ def _run_success_checks(
                 label=label, mechanism=mechanism, note="child sealed defensively"
             )
         )
-    _raise_strongest_terminal(terminal)
+    raise_strongest(terminal)
 
 
 def _run_protection_case(

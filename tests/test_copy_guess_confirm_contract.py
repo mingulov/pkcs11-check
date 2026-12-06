@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import pkcs11_check.testcases._copy_mutability as cm
+from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
@@ -52,10 +53,13 @@ def captures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, dict[
         raise _SimulatedVerdictError(f"xfail_as {reason}")
 
     def _record_validity(reason: str, **kw: Any) -> Any:
+        outcome, severity = C.derive_verdict(reason, kw.get("kind"))
         return SimpleNamespace(
             reason=reason,
             kw=kw,
-            outcome="fail" if reason == "self_contradiction" else "xfail",
+            outcome=outcome,
+            severity=severity,
+            kind=kw.get("kind"),
         )
 
     def _raise_for_record(rec: Any) -> Any:
@@ -65,10 +69,19 @@ def captures(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, dict[
         seen["xfail"].append((rec.reason, rec.kw))
         raise _SimulatedVerdictError(f"xfail_as {rec.reason}")
 
+    def _raise_strongest(records: list[Any]) -> Any:
+        # The terminal seam moved to raise_strongest; run the REAL canonical
+        # selection over the enriched fakes, then capture the terminal.
+        strongest = C.strongest_record(records)
+        if strongest is None or strongest.outcome == "pass":
+            return None
+        return _raise_for_record(strongest)
+
     monkeypatch.setattr(cm, "fail_as", _fail)
     monkeypatch.setattr(cm, "xfail_as", _xfail)
     monkeypatch.setattr(cm, "record_as", _record_validity)
     monkeypatch.setattr(cm, "raise_for_record", _raise_for_record)
+    monkeypatch.setattr(cm, "raise_strongest", _raise_strongest)
     return seen
 
 

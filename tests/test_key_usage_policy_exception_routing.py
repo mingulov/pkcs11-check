@@ -254,18 +254,16 @@ def test_deferred_terminal_matches_raise_for_record_mapping() -> None:
     assert isinstance(terminal, XFailed)
     assert getattr(terminal, "_pkcs11_check_classification", None) is record
     with pytest.raises(XFailed):
-        policy._raise_deferred_hard([record])
+        C.raise_strongest([record])
 
 
-def test_deferred_terminal_non_terminating_strongest_is_value_error() -> None:
-    """F15: a pass-outcome strongest record builds the ValueError the raise path throws."""
+def test_deferred_terminal_pass_only_builds_no_pending_outcome() -> None:
+    """F15: a pass-only deferred list builds no pending outcome, like the raise path."""
     record = C.record_as(
         "sanctioned_refusal", kind="policy", label="L", operation="op", summary="S"
     )
-    terminal = policy._deferred_terminal([record])
-    assert isinstance(terminal, ValueError)
-    with pytest.raises(ValueError, match="not terminating"):
-        policy._raise_deferred_hard([record])
+    assert policy._deferred_terminal([record]) is None
+    assert C.raise_strongest([record]) is None
 
 
 def test_decapsulate_deferred_terminal_reaches_cleanup_without_primary(

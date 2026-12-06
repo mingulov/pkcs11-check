@@ -130,39 +130,6 @@ def _record_bool_readback(
     )
 
 
-def _strongest_record(
-    records: list[classification.Classification],
-) -> classification.Classification | None:
-    """Reduce deferred observations to the single strongest terminal record.
-
-    A later honest deviation must never hide an earlier hard contradiction.
-    The reduction is independent of probe/append order.
-    """
-    if not records:
-        return None
-    priorities = {
-        "CRITICAL": 3,
-        "HIGH": 2,
-        "MEDIUM": 1,
-        "LOW": 0,
-        "INFO": 0,
-    }
-    return max(
-        records,
-        key=lambda record: (
-            record.outcome == "fail",
-            priorities.get(record.severity, 0),
-        ),
-    )
-
-
-def _raise_deferred_hard(records: list[classification.Classification]) -> None:
-    """Raise a deferred provider contradiction after independent probes complete."""
-    strongest = _strongest_record(records)
-    if strongest is not None:
-        classification.raise_for_record(strongest)
-
-
 def _deferred_terminal(
     records: list[classification.Classification],
 ) -> BaseException | None:
@@ -173,8 +140,8 @@ def _deferred_terminal(
     is built by the same ``raise_for_record`` mapping the post-cleanup raise
     uses, so the grouped pending outcome is identical to the clean-path one.
     """
-    strongest = _strongest_record(records)
-    if strongest is None:
+    strongest = classification.strongest_record(records)
+    if strongest is None or strongest.outcome == "pass":
         return None
     try:
         classification.raise_for_record(strongest)
@@ -332,7 +299,7 @@ class TestAESKeyUsagePolicy:
                 mechanism="CKM_AES_ECB",
                 label="C_EncryptInit on an AES key created CKA_ENCRYPT=False",
             )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -476,7 +443,7 @@ class TestRSAKeyUsagePolicy:
                 mechanism="CKM_RSA_PKCS",
                 label="C_EncryptInit on an RSA public key created CKA_ENCRYPT=False",
             )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -560,7 +527,7 @@ class TestRSAKeyUsagePolicy:
                 mechanism="CKM_SHA256_RSA_PKCS",
                 label="C_SignInit on an RSA private key created CKA_SIGN=False",
             )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -617,7 +584,7 @@ class TestCapabilityReadback:
                 )
                 if record is not None:
                     hard_records.append(record)
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -682,7 +649,7 @@ class TestCapabilityReadback:
                 )
                 if record is not None:
                     hard_records.append(record)
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -1217,7 +1184,7 @@ class TestKEMKeyUsagePolicy:
                 returned_handles,
                 pending=pending,
             )
-        _raise_deferred_hard(deferred_records)
+        classification.raise_strongest(deferred_records)
 
     def test_decapsulate_flag_false_rejected(self, p11_raw_session: Any) -> None:
         """C_DecapsulateKey is rejected when private key has CKA_DECAPSULATE=False.
@@ -1299,7 +1266,7 @@ class TestKEMKeyUsagePolicy:
                 )
                 if query_handle_record is not None:
                     deferred_records.append(query_handle_record)
-                _raise_deferred_hard(deferred_records)
+                classification.raise_strongest(deferred_records)
             query_handle_record = _record_handle_on_rejection(
                 operation="C_EncapsulateKey",
                 rv=size_rv,
@@ -1357,7 +1324,7 @@ class TestKEMKeyUsagePolicy:
                 )
                 if full_handle_record is not None:
                     deferred_records.append(full_handle_record)
-                _raise_deferred_hard(deferred_records)
+                classification.raise_strongest(deferred_records)
             full_length_record = (
                 _record_kem_length(
                     phase="full-call",
@@ -1521,4 +1488,4 @@ class TestKEMKeyUsagePolicy:
                 returned_handles,
                 pending=pending,
             )
-        _raise_deferred_hard(deferred_records)
+        classification.raise_strongest(deferred_records)

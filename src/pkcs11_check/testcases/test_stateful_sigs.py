@@ -102,8 +102,6 @@ _SIGN_MECHANISMS = {
     "XMSS^MT": "CKM_XMSSMT",
 }
 
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 def _attribute_detail(attr: int) -> dict[str, object]:
     """Return stable identity for a provider-returned attribute."""
@@ -162,14 +160,6 @@ def _record_attribute_mismatch(
             summary=f"{label}: present value is {value!r}, expected {expected!r}",
         )
     return None
-
-
-def _raise_strongest(records: list[classification.Classification]) -> None:
-    """Raise a deferred hard finding after all sibling attributes were read."""
-    if records:
-        classification.raise_for_record(
-            max(records, key=lambda record: _SEVERITY_PRIORITY[record.severity])
-        )
 
 
 def _check_expected_attributes(
@@ -709,7 +699,7 @@ class TestHSSKeyGeneration:
                     mechanism="CKM_HSS_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -742,7 +732,7 @@ class TestHSSKeyGeneration:
                     mechanism="CKM_HSS_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -752,7 +742,7 @@ class TestHSSKeyGeneration:
         _skip_if_no(rs, "HSS_KEY_PAIR_GEN")
         pub, priv = _try_keygen(_generate_hss_keypair, rs, "HSS")
         try:
-            _raise_strongest(
+            classification.raise_strongest(
                 _read_expected_attributes(
                     rs.raw,
                     rs.sh,
@@ -866,7 +856,7 @@ class TestXMSSKeyGeneration:
                     mechanism="CKM_XMSS_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -899,7 +889,7 @@ class TestXMSSKeyGeneration:
                     mechanism="CKM_XMSS_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -909,7 +899,7 @@ class TestXMSSKeyGeneration:
         _skip_if_no(rs, "XMSS_KEY_PAIR_GEN")
         pub, priv = _try_keygen(_generate_xmss_keypair, rs, "XMSS")
         try:
-            _raise_strongest(
+            classification.raise_strongest(
                 _read_expected_attributes(
                     rs.raw,
                     rs.sh,
@@ -1023,7 +1013,7 @@ class TestXMSSMTKeyGeneration:
                     mechanism="CKM_XMSSMT_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -1056,7 +1046,7 @@ class TestXMSSMTKeyGeneration:
                     mechanism="CKM_XMSSMT_KEY_PAIR_GEN",
                 )
             )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)
 
@@ -1066,7 +1056,7 @@ class TestXMSSMTKeyGeneration:
         _skip_if_no(rs, "XMSSMT_KEY_PAIR_GEN")
         pub, priv = _try_keygen(_generate_xmssmt_keypair, rs, "XMSS^MT")
         try:
-            _raise_strongest(
+            classification.raise_strongest(
                 _read_expected_attributes(
                     rs.raw,
                     rs.sh,
@@ -1198,6 +1188,6 @@ class TestHSSKeyExhaustion:
                         success_signature=signature,
                     )
                 )
-            _raise_strongest(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             _destroy_pair(rs, pub, priv)

@@ -479,27 +479,11 @@ class TestDataObjectDefaults:
 # nonzero byte as True, masking a malformed 0x02. Records carry lengths
 # and the observed byte only.
 
-_QC7D_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_QC7D_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 _QC7D_HANDLE_SENTINEL = 0x51515151
 _QC7D_UNAVAILABLE_LENS = {
     int(CK_UNAVAILABLE_INFORMATION),
     int(CK_UNAVAILABLE_INFORMATION_32),
 }
-
-
-def _qc7d_raise_strongest(records: list[C.Classification]) -> None:
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _QC7D_SEVERITY_PRIORITY.get(record.severity, 0),
-            _QC7D_KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
 
 
 def _qc7d_detail(attr: int, **extra: Any) -> dict[str, Any]:
@@ -654,7 +638,7 @@ def _check_derive_defaults(rs: Any, pub: int, priv: int, *, family: str) -> None
                     ),
                 )
             )
-    _qc7d_raise_strongest(records)
+    C.raise_strongest(records)
 
 
 def _check_recover_defaults(rs: Any, pub: int, priv: int, *, family: str) -> None:
@@ -668,7 +652,7 @@ def _check_recover_defaults(rs: Any, pub: int, priv: int, *, family: str) -> Non
         rs, priv, CKA_SIGN_RECOVER, label=f"CKA_SIGN_RECOVER default:{family}-private"
     )
     records.extend(priv_records)
-    _qc7d_raise_strongest(records)
+    C.raise_strongest(records)
 
 
 class TestOmittedUsageFlagDefaults:
@@ -752,10 +736,10 @@ class TestOmittedUsageFlagDefaults:
                         ),
                     )
                 )
-                _qc7d_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if claim is not False:
-                _qc7d_raise_strongest(records)
+                C.raise_strongest(records)
                 return
 
             curve_oid = encode_named_curve_parameters("secp256r1")
@@ -787,7 +771,7 @@ class TestOmittedUsageFlagDefaults:
                             ),
                         )
                     )
-                    _qc7d_raise_strongest(records)
+                    C.raise_strongest(records)
                     return
                 raise
 
@@ -835,7 +819,7 @@ class TestOmittedUsageFlagDefaults:
                             ),
                         )
                     )
-                    _qc7d_raise_strongest(records)
+                    C.raise_strongest(records)
                     return
                 raise
             derived.append(control_key)
@@ -891,7 +875,7 @@ class TestOmittedUsageFlagDefaults:
                         summary="derive leak inventory failed; zero-delta unproved",
                     )
                 )
-                _qc7d_raise_strongest(records)
+                C.raise_strongest(records)
                 return
             mech = mech_ecdh(CKM_ECDH1_DERIVE, kdf=CKD_NULL, public_data=peer_point)
             tmpl = template(*pack_attrs(derived_attrs))
@@ -994,7 +978,7 @@ class TestOmittedUsageFlagDefaults:
                         summary=f"derive returned undefined CK_RV {ckr_name(rv)}",
                     )
                 )
-            _qc7d_raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             for handle in dict.fromkeys(derived):
                 destroy_quietly(rs.raw, rs.sh, handle)

@@ -232,7 +232,8 @@ def test_rsa_protocol_parses_independent_rv_after_malformed_attribute() -> None:
     # FABLE I-3: CKR_OK on a CKM_RSA_PKCS decrypt of malformed ciphertext is classified
     # honest_deviation (implicit-rejection countermeasure), not accepted_invalid --
     # it no longer outranks the independent harness_error from the malformed
-    # attribute marker, so that is what _raise_strongest surfaces here. The rv is
+    # attribute marker, so that is what the canonical raise_strongest surfaces
+    # here. The rv is
     # still parsed and recorded independently of the malformed attribute, which is
     # the property this test exists to prove.
     with pytest.raises(pytest.fail.Exception, match="malformed RSA child protocol"):

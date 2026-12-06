@@ -6,8 +6,8 @@ Consumer: the TLS classification shim shared helper (the classification shim sha
 ``src/pkcs11_check/testcases/test_ssl3.py`` /
 ``src/pkcs11_check/testcases/test_tls12.py``) and the suite.
 
-Characterization record (frozen): ``test_ssl3.py:[128:202]`` +
-``test_tls12.py:[126:201]``; both IN-PLACE; the only CF pair with
+Characterization record (frozen): ``test_ssl3.py:[122:196]`` +
+``test_tls12.py:[120:195]``; both IN-PLACE; the only CF pair with
 cross-file fp identity. Every pin runs against BOTH copies with identical
 stimuli. The ``_record_wrong_attribute`` tail below the span diverges per
 file (SSL3 mechanism-specific summary prefix); the tail pins document that
@@ -36,10 +36,17 @@ def _missing(module: str) -> Any:
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])
 def test_priorities(module: str) -> None:
-    """Both shims rank kinds and severities identically."""
+    """Both shims select identically through the canonical ordering."""
     mod = _MODULES[module]
-    assert mod._KIND_PRIORITY == {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-    assert mod._SEVERITY_PRIORITY == {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+    meta_fail = C.record_as("self_contradiction", kind="metadata", label="meta-fail")
+    crypto_fail = C.record_as("wrong_result", kind="crypto", label="crypto-fail")
+    with pytest.raises(mod._ClassificationFailureError) as exc_info:
+        mod._raise_strongest([meta_fail, crypto_fail])
+    assert getattr(exc_info.value, "_pkcs11_check_classification", None) is crypto_fail
+    crypto_xfail = C.record_as("honest_deviation", kind="crypto", label="crypto-xfail")
+    with pytest.raises(mod._ClassificationFailureError) as exc_info:
+        mod._raise_strongest([crypto_xfail, meta_fail])
+    assert getattr(exc_info.value, "_pkcs11_check_classification", None) is meta_fail
 
 
 @pytest.mark.parametrize("module", ["ssl3", "tls12"])

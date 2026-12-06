@@ -78,8 +78,6 @@ _CURVES: dict[str, ec.EllipticCurve] = {
     "secp521r1": ec.SECP521R1(),
 }
 
-_KIND_PRIORITY = {"metadata": 1, "crypto": 2}
-
 
 @dataclass(frozen=True)
 class _ECPointObservation:
@@ -341,20 +339,6 @@ def _decode_point(
     return _ECPointObservation(value, decoded, deviation), None
 
 
-def _raise_strongest(records: list[C.Classification]) -> None:
-    """Raise the strongest retained classification after independent checks."""
-    if not records:
-        return
-    strongest = max(
-        records,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            _KIND_PRIORITY.get(record.kind or "", 0),
-        ),
-    )
-    C.raise_for_record(strongest)
-
-
 def _destroy_handles(rs: Any, *handles: int) -> None:
     """Destroy all returned handles, preserving access violations and first error."""
     first_error: BaseException | None = None
@@ -420,20 +404,20 @@ class TestECPublicKeyImport:
             if point_error is not None:
                 records.append(point_error)
             if point_observation is None:
-                _raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if ec_point_value is MISSING_ATTRIBUTE:
-                _raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if not isinstance(ec_point_value, bytes) or not ec_point_value:
-                _raise_strongest(records)
+                C.raise_strongest(records)
                 return
             if (
                 ec_params_value is MISSING_ATTRIBUTE
                 or not isinstance(ec_params_value, bytes)
                 or not ec_params_value
             ):
-                _raise_strongest(records)
+                C.raise_strongest(records)
                 return
 
             # Sign with original private key
@@ -449,7 +433,7 @@ class TestECPublicKeyImport:
                     mechanism="CKM_ECDSA",
                     summary="EC import/export: C_Sign returned an empty signature",
                 )
-                _raise_strongest([*records, record])
+                C.raise_strongest([*records, record])
                 return
 
             # Import the exported public key as a new object
@@ -479,9 +463,9 @@ class TestECPublicKeyImport:
                     mechanism="CKM_ECDSA",
                     summary="EC import/export: C_Verify rejected a signature from the paired key",
                 )
-                _raise_strongest([*records, record])
+                C.raise_strongest([*records, record])
                 return
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_handles(rs, imported_pub, pub, priv)
 
@@ -512,7 +496,7 @@ class TestECPointExport:
                 records.append(error)
             if observation is not None and observation.strict_deviation is not None:
                 records.append(observation.strict_deviation)
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_handles(rs, pub, priv)
 
@@ -532,7 +516,7 @@ class TestECPointExport:
             _value, records = _read_params_attribute(
                 rs, pub, curve, label=f"EC params representation {curve_name}", strict=True
             )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_handles(rs, pub, priv)
 
@@ -576,6 +560,6 @@ class TestECPointExport:
                             ),
                         )
                     )
-            _raise_strongest(records)
+            C.raise_strongest(records)
         finally:
             _destroy_handles(rs, pub1, priv1, pub2, priv2)

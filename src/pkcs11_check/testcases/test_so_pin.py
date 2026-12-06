@@ -24,7 +24,7 @@ import pytest
 from pkcs11_check.classification import (
     Classification,
     fail_as,
-    raise_for_record,
+    raise_strongest,
     record_as,
     xfail_as,
 )
@@ -704,19 +704,11 @@ def _assess_provision_persistence(
     return records
 
 
-def _raise_strongest_qc11c(records: list[Classification]) -> None:
-    """Raise the strongest collected record (fail beats xfail; ties keep first)."""
-    if not records:
-        return
-    rank = {"pass": 0, "xfail": 1, "fail": 2}
-    raise_for_record(max(records, key=lambda rec: rank[rec.outcome]))
-
-
 def _raise_qc11c_fail_grades(records: list[Classification]) -> None:
     """Raise the strongest fail-grade record; xfail grades never preempt a skip."""
     fails = [rec for rec in records if rec.outcome == "fail"]
     if fails:
-        _raise_strongest_qc11c(fails)
+        raise_strongest(fails)
 
 
 def _qc11c_snapshot_detail(trace: token_admin.AdminTrace) -> dict[str, Any]:
@@ -770,7 +762,7 @@ def _run_qc11c_journey_node(
         records1, reached = _assess_provision_journey(phase1)
         if not reached:
             assert records1, "QC11c journey: unreached without any record"
-            _raise_strongest_qc11c(records1)
+            raise_strongest(records1)
             return
         rc2, out2, err2 = _launch(minted, "qc11c_verify", {}, p11_config=p11_config)
         # R19-02 collect-then-judge: when phase two would skip, phase-one FAIL
@@ -782,7 +774,7 @@ def _run_qc11c_journey_node(
         records2 = _assess_provision_persistence(
             phase2, canary_established=_canary_established(phase1)
         )
-        _raise_strongest_qc11c(records1 + records2)
+        raise_strongest(records1 + records2)
 
 
 def _prescan_concurrent_pin_fails(trace: token_admin.AdminTrace) -> None:

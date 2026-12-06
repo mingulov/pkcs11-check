@@ -173,7 +173,7 @@ def test_missing_attribute_does_not_hide_malformed_sibling() -> None:
     attrs = {CKA_KEY_TYPE: "wrong-shape"}
 
     with pytest.raises(Failed) as exc_info:
-        tss._raise_strongest(
+        C.raise_strongest(
             tss._check_expected_attributes(
                 attrs,
                 expected=(

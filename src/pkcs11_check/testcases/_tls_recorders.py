@@ -90,9 +90,6 @@ def _record_relation_mismatch(
 # each file, so MISSING-plumbing cannot move cross-file (like the
 # per-file _read_attr_or_record copies elsewhere).
 
-_KIND_PRIORITY = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-_SEVERITY_PRIORITY = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-
 
 class _ClassificationFailureError(Failed, AssertionError):
     """Keep migrated failures compatible with callers expecting AssertionError."""
