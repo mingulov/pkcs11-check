@@ -1903,6 +1903,28 @@ class TestOutputSiblingCollision:
         assert alias.is_symlink()
         assert os.readlink(alias) == "policy.json"
 
+    def test_chain_entry_case_variant_is_contained_under_folded_normcase(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Case-variant spellings of one entry compare alike (F2/SX2).
+
+        On case-insensitive volumes SELECTION.json and selection.json
+        name ONE directory entry, so the per-hop parent+name key must
+        fold the name (normcase, the _identity_key precedent) or the
+        derived entry slips past the walk and the PX2 exemption
+        wrongly applies -- the run then unlinks the operator's
+        configured file. POSIX normcase is identity, so the fold is
+        simulated by patching os.path.normcase: no case-insensitive
+        FS required, and the pin holds on any platform (pre-fix the
+        helper ignores normcase and reports not-contained).
+        """
+        configured = tmp_path / "SELECTION.json"
+        derived = tmp_path / "selection.json"
+        configured.write_text("configured", encoding="utf-8")
+        derived.write_text("derived", encoding="utf-8")
+        monkeypatch.setattr(os.path, "normcase", lambda spelling: spelling.lower())
+        assert test_cmd._chain_contains_entry(configured, derived) is True
+
 
 class TestJunitFromPayloadRenderer:
     def test_counts_match_json_summary(self, tmp_path: Path) -> None:

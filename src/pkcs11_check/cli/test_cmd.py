@@ -506,7 +506,11 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     that is merely the derived TARGET (behind the link) shares no
     entry identity and still exempts. Any stat fault (including a
     dangling hop or a loop past the limit) reads as contained: the
-    refusal is the safe direction (QX2 precedent).
+    refusal is the safe direction (QX2 precedent). Case follows the
+    platform convention via normcase (F2, the _identity_key
+    precedent): Windows folds case so case-variant spellings key
+    alike; on POSIX normcase is identity, so case-insensitive
+    macOS volumes remain a documented residual.
     """
 
     def _entry_key(path: Path) -> tuple[tuple[int, int], str] | None:
@@ -514,13 +518,15 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
         # final entry name -- os.stat follows the parent chain
         # (kernel resolution, never the final component), so two
         # spellings of one entry key alike while two entries to
-        # one inode key apart. None on any fault: contained, the
-        # safe direction.
+        # one inode key apart. The name is normcased (F2): on
+        # case-insensitive volumes case variants name one entry,
+        # and on POSIX normcase is identity (zero risk). None on
+        # any fault: contained, the safe direction.
         try:
             parent = os.stat(path.parent)
         except OSError:
             return None
-        return ((parent.st_dev, parent.st_ino), path.name)
+        return ((parent.st_dev, parent.st_ino), os.path.normcase(path.name))
 
     derived_key = _entry_key(derived)
     if derived_key is None:
