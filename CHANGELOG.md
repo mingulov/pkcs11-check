@@ -1,5 +1,57 @@
 # Changelog
 
+## [0.3.6] - 2026-12-05
+
+Correctness and usability release. Downloading test data is now
+faster and more transparent (fresh sets are skipped, forced refreshes
+and machine-readable status are available), reports gain provenance
+and safer writes, tokens without a random-number generator work via a
+recorded host fallback, and stale or mismatched installs are reported
+instead of silently accepted.
+
+### Added
+
+- Fetching test data now skips sets that are already fresh, retries
+  transient download failures, supports `--force` for a clean
+  re-download, and offers a JSON status report.
+- Reports can now be written as a JUnit sidecar via `--junit-file`.
+- Tokens without a random-number generator are supported through a
+  host-bytes fallback that is recorded in the results; generator
+  tests themselves are unchanged.
+- Results now record provenance: platform, run identity, fetch
+  identity, and module identity, with reads that survive concurrent
+  interruption.
+- Disabled-baseline matching now works across install layouts, with
+  loud warnings when matching is uncertain.
+- The KMAC limitation is documented: no standard code point exists
+  through v3.2, so vendor opt-in is required.
+
+### Fixed
+
+- The vector cache never skips a download it should not: directory,
+  receipt, checksum, and selection checks all run, and replacement
+  is crash-safe.
+- Evidence files can no longer be clobbered by mis-aimed outputs:
+  entry collision guards refuse overlapping targets.
+- Reports write atomically and keep their permissions.
+- Interrupted runs roll back instead of leaving mixed evidence.
+- Stale installs are detected rather than silently accepted.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- Runs without process isolation still match disabled baselines
+  exactly only (the cross-layout matching needs the isolated path).
+- The first fetch after upgrade re-downloads vector sets once
+  (receipts gain a selection record).
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; 0.4.0 follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  0.4.0 follow-up recorded).
+
 ## [0.3.5] - 2026-12-03
 
 Crash-fix and correctness release. Test modules that used to crash
