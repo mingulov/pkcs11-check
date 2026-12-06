@@ -509,16 +509,20 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     refusal is the safe direction (QX2 precedent). TX1: the name
     compares EXACTLY, plus a case-variant arm that works on EVERY
     volume -- a hop whose name differs from the derived name only
-    by case fold is the same entry iff samestat agrees with
-    NONZERO inodes on both sides (on a case-insensitive volume
-    lstat resolves case, so samestat proves one entry; on a
-    case-sensitive volume the arm can only misfire for
-    pathological hardlinked case-variant siblings, a
+    by case fold is the same entry iff samestat agrees (on a
+    case-insensitive volume lstat resolves case, so samestat
+    proves one entry; on a case-sensitive volume the arm can only
+    misfire for pathological hardlinked case-variant siblings, a
     safe-direction refusal). Independent case-variant symlinks
     carry distinct inodes and still exempt, on folding and
-    non-folding platforms alike. VX1: a zero inode proves nothing
-    (UX2 precedent -- SSHFS/FUSE report 0 for every file), so
-    zero-ino pairs fall through to exempt (pre-UX1 behavior).
+    non-folding platforms alike. WX1: zero-ino pairs refuse too --
+    same-entry (case-insensitive zero-ino volume) and
+    distinct-files (case-sensitive zero-ino volume) both present
+    as ((dev, 0), (dev, 0)) with casefold-equal names, and no
+    lexical, stat, fd, or realpath test separates them, so
+    unprovable refuses (fail closed): a false refusal is loud
+    exit 2 with a rename/use_ino workaround, while a missed
+    same-entry silently deletes the operator's configured path.
     """
 
     def _entry_key(path: Path) -> tuple[tuple[int, int], str] | None:
@@ -560,20 +564,16 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
             # U+017F long-s folds to `s`, which lower() misses, so
             # ext4-casefold/APFS long-s aliases slip past lower).
             and current.name.casefold() == derived_name.casefold()
-            # VX1: a zero inode proves nothing (UX2 precedent --
-            # SSHFS/FUSE report 0 for every file), so the samestat
-            # arm requires NONZERO inodes on both sides; zero-ino
-            # pairs fall through to exempt (pre-UX1 behavior).
-            and hop_stat.st_ino != 0
-            and derived_stat.st_ino != 0
             and os.path.samestat(hop_stat, derived_stat)
         ):
             # TX1: one entry through case-insensitive resolution
             # (macOS APFS, ext4 casefold, Windows) -- lstat
-            # resolved both spellings to one inode. Distinct or
-            # zero inodes (independent case-variant symlinks, VX1
-            # unprovable pairs) fall through to the chain walk
-            # below.
+            # resolved both spellings to one inode. Distinct
+            # inodes (independent case-variant symlinks) fall
+            # through to the chain walk below. WX1: zero-ino
+            # pairs refuse here too -- same-entry and
+            # distinct-files are indistinguishable at ino 0, so
+            # unprovable refuses (fail closed).
             return True
         if not stat.S_ISLNK(hop_stat.st_mode):
             return False

@@ -2051,28 +2051,34 @@ class TestOutputSiblingCollision:
         assert not os.path.samestat(os.lstat(configured), os.lstat(derived))
         assert test_cmd._chain_contains_entry(configured, derived) is False
 
-    def test_chain_entry_case_variant_zero_ino_distinct_entries_are_exempt(
+    def test_chain_entry_case_variant_zero_ino_is_contained(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Zero-ino case-variant symlinks still exempt (VX1).
+        """Zero-ino case-variant pairs refuse (WX1, fail closed).
 
         SSHFS without use_ino (and some FUSE mounts) report st_ino == 0
-        for EVERY file, so independent `selection.json` and
-        `SELECTION.json` symlinks (distinct entries, same `policy.json`
-        target -- Codex's probe shape) both lstat (st_dev, 0): the
-        `.casefold()` predicate matches and `samestat` agrees, so the
-        TX1/UX1 arm refuses with exit 2 even though unlinking the
-        derived entry leaves the configured path usable. VX1 requires
-        NONZERO inodes on both sides of the samestat arm (UX2
-        precedent); zero-ino pairs fall through to exempt (pre-UX1
-        behavior for fold-variants). The zero-ino mount is simulated
-        by wrapping os.lstat to zero st_ino for the two entries only
-        (parent stat uses os.stat, untouched). Pre-fix the helper
-        reports contained; post-fix it exempts, and the unlink
-        survival check proves the configured path stays usable.
-        Skipped where symlinks are unavailable or the volume folds
-        the spellings itself. Pure ASCII: runs identically under a
-        true-ASCII locale.
+        for EVERY file, so `selection.json` and `SELECTION.json` both
+        lstat (st_dev, 0): the `.casefold()` predicate matches and
+        `samestat` agrees. That shape is INDISTINGUISHABLE and reads
+        two ways: one entry on a case-insensitive zero-ino volume
+        (the run's entry unlink would destroy the operator's
+        configured --policy-file path, and the next run would
+        silently load empty policy) or two independent symlinks on a
+        case-sensitive zero-ino volume (distinct entries, same
+        `policy.json` target -- Codex's probe shape -- where refusal
+        is a false positive). No lexical, stat, fd, or realpath test
+        separates the readings, so unprovable refuses: a false
+        refusal is loud exit 2 with a clear message (workaround:
+        rename or `use_ino`), while a missed same-entry silently
+        loses operator state. VX1's nonzero-inode guard exempted both
+        readings and is reverted. The zero-ino mount is simulated by
+        wrapping os.lstat to zero st_ino for the two entries only
+        (parent stat uses os.stat, untouched). The pre-wrapper
+        assertion is the keep-pin: with real (nonzero) inodes the
+        same layout exempts, so WX1 changes nothing for identifiable
+        pairs. Skipped where symlinks are unavailable or the volume
+        folds the spellings itself. Pure ASCII: runs identically
+        under a true-ASCII locale.
         """
         policy = tmp_path / "policy.json"
         policy.write_text("sentinel", encoding="utf-8")
@@ -2085,6 +2091,9 @@ class TestOutputSiblingCollision:
             pytest.skip("symlinks unavailable")
         if os.path.samestat(os.lstat(derived), os.lstat(configured)):
             pytest.skip("volume folds case-variant spellings")
+        # Keep-pin: with real (nonzero) inodes the same layout
+        # exempts -- independent symlinks carry distinct inodes.
+        assert test_cmd._chain_contains_entry(configured, derived) is False
         real_lstat = os.lstat
         parent = os.fspath(tmp_path)
         zero_names = frozenset({"selection.json", "SELECTION.json"})
@@ -2116,11 +2125,7 @@ class TestOutputSiblingCollision:
 
         monkeypatch.setattr(os, "lstat", _zero_ino_lstat)
         assert os.path.samestat(os.lstat(configured), os.lstat(derived))
-        assert test_cmd._chain_contains_entry(configured, derived) is False
-        derived.unlink()
-        assert configured.is_symlink()
-        assert os.readlink(configured) == "policy.json"
-        assert configured.read_text(encoding="utf-8") == "sentinel"
+        assert test_cmd._chain_contains_entry(configured, derived) is True
 
 
 class TestJunitFromPayloadRenderer:
