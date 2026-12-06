@@ -2,28 +2,26 @@
 
 The inventory lives under ``tests`` deliberately.  It is a source-review aid rather than
 runtime framework code: it follows classification emitters through the helpers in the
-testcase tree and reports the *relational* state reaching each emitter.  A future release
-gate can turn reviewed slices into a zero assertion without teaching the production package
-about repository-specific source layout.
+testcase tree and reports the *relational* state reaching each emitter.  Consumers are
+``scan_tree`` (whole-tree emitter findings with resolved caller states, used by the
+X9.42 regression tests and the census digest) and ``labeled_call_shapes`` (call-site
+coupling for replay-style regression tests).
 
 The analysis is conservative.  Unknown expressions, unresolved local calls, and unknown
 defaults are retained as ``unresolved`` findings.  ``readback_only`` therefore means
 "readback candidates plus every uncertainty", never "silently drop things we could not
-understand".  Two narrow exemptions exist, each pinned by the gate file: aliases
-rooted at out-of-tree module attributes, and classification-module members proven
-not to emit (``set_mechanism``/``Classification``).
+understand".  Two narrow exemptions exist: aliases rooted at out-of-tree module
+attributes, and classification-module members proven not to emit
+(``set_mechanism``/``Classification``).
 """
 
 from __future__ import annotations
 
 import ast
 import hashlib
-import io
 import itertools
 import json
-import subprocess
-import tarfile
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,10 +44,6 @@ STATUS_SAFE_MECHANISM_FREE_READBACK: Final = "safe_mechanism_free_readback"
 STATUS_EXPLICIT_MECHANISM_GROUPING: Final = "explicit_mechanism_grouping"
 STATUS_NON_READBACK: Final = "non_readback"
 STATUS_UNRESOLVED: Final = "unresolved"
-GATE_REJECT: Final = "reject"
-GATE_SAFE: Final = "safe"
-GATE_GROUPING: Final = "grouping"
-GATE_EXCLUDED: Final = "excluded"
 
 _CLASSIFICATION_MODULES: Final = frozenset({"pkcs11_check.classification", "pkcs11_check"})
 _CONFTES_MODULE: Final = "pkcs11_check.testcases.conftest"
@@ -94,34 +88,6 @@ class EffectiveState:
 
 
 @dataclass(frozen=True, order=True, slots=True)
-class FlattenedEffectiveState:
-    """One effective state with the finding identity that emitted it."""
-
-    finding: EmitterFinding
-    state: EffectiveState
-
-    @property
-    def operation(self) -> str:
-        return self.state.operation
-
-    @property
-    def mechanism(self) -> str:
-        return self.state.mechanism
-
-    @property
-    def inherit_mechanism(self) -> str:
-        return self.state.inherit_mechanism
-
-    @property
-    def caller(self) -> CallerCoordinate:
-        return self.state.caller
-
-    @property
-    def status(self) -> str:
-        return self.state.status
-
-
-@dataclass(frozen=True, order=True, slots=True)
 class EmitterFinding:
     """One deterministic emitter finding, retaining all effective states."""
 
@@ -157,54 +123,6 @@ class EmitterFinding:
     def is_readback(self) -> bool:
         """Whether this is a readback candidate or an uncertainty that must be gated."""
         return self.status != STATUS_NON_READBACK
-
-    @property
-    def effective_states(self) -> tuple[EffectiveState, ...]:
-        """Expose the relational states in their deterministic flattened form."""
-        return self.states
-
-    @property
-    def gate_action(self) -> str:
-        """Return the conservative release-gate action for this finding."""
-        statuses = {state.status for state in self.states}
-        if (
-            self.uncertain
-            or not statuses
-            or STATUS_UNRESOLVED in statuses
-            or STATUS_UNSAFE_INHERITED_READBACK in statuses
-        ):
-            return GATE_REJECT
-        if statuses == {STATUS_SAFE_MECHANISM_FREE_READBACK}:
-            return GATE_SAFE
-        if statuses == {STATUS_EXPLICIT_MECHANISM_READBACK}:
-            return GATE_GROUPING
-        if statuses <= {STATUS_EXPLICIT_MECHANISM_GROUPING, STATUS_NON_READBACK}:
-            return GATE_EXCLUDED
-        return GATE_REJECT
-
-
-@dataclass(frozen=True, slots=True)
-class InventoryCharacterization:
-    """Pinned, machine-readable totals for a current-tree characterization."""
-
-    total: int
-    candidate_total: int
-    file_total: int
-    statuses: tuple[tuple[str, int], ...]
-    state_statuses: tuple[tuple[str, int], ...]
-    mixed_unsafe_states: int
-    digest: str
-    candidate_digest: str
-    corpus_digest: str
-    direct_emitter_census: tuple[tuple[str, int], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class CoordinateCensus:
-    """Independent AST coordinates used to audit analyzer registration coverage."""
-
-    definition_coordinates: tuple[CallerCoordinate, ...]
-    emitter_coordinates: tuple[tuple[CallerCoordinate, str], ...]
 
 
 @dataclass
@@ -349,80 +267,11 @@ def _module_name(path: str) -> str:
     return ".".join(parts) or "<source>"
 
 
-def _source_coordinate_census(sources: Mapping[str, str]) -> CoordinateCensus:
-    """Collect definition/emitter coordinates without consulting ``_Analyzer``."""
-
-    definitions: list[CallerCoordinate] = []
-    emitters: list[tuple[CallerCoordinate, str]] = []
-
-    def visit(
-        path: str,
-        node: ast.AST,
-        prefix: str,
-        function: str,
-    ) -> None:
-        current_prefix = prefix
-        current_function = function
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            name = f"{prefix}.{node.name}" if prefix else node.name
-            coordinate = CallerCoordinate(path, node.lineno, node.col_offset, name)
-            definitions.append(coordinate)
-            current_prefix = name
-            current_function = name
-        elif isinstance(node, ast.ClassDef):
-            current_prefix = f"{prefix}.{node.name}" if prefix else node.name
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name):
-                emitter = node.func.id
-            elif isinstance(node.func, ast.Attribute):
-                emitter = node.func.attr
-            else:
-                emitter = None
-            if emitter in _EMITTERS:
-                emitters.append(
-                    (
-                        CallerCoordinate(path, node.lineno, node.col_offset, function),
-                        emitter,
-                    )
-                )
-        for child in ast.iter_child_nodes(node):
-            visit(path, child, current_prefix, current_function)
-
-    for path in sorted(sources):
-        visit(path, ast.parse(sources[path], filename=path), "", "<module>")
-    return CoordinateCensus(
-        definition_coordinates=tuple(sorted(definitions)),
-        emitter_coordinates=tuple(sorted(emitters)),
-    )
-
-
 def _tree_sources(root: Path) -> dict[str, str]:
     return {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*.py"))
     }
-
-
-def coordinate_census(root: Path) -> CoordinateCensus:
-    """Return independent source/AST coordinates for the live testcase tree."""
-    return _source_coordinate_census(_tree_sources(root))
-
-
-def registered_definition_coordinates(root: Path) -> tuple[CallerCoordinate, ...]:
-    """Return function coordinates currently registered by the analyzer."""
-    analyzer, _ = _cached_tree_analyzer(root)
-    return tuple(
-        sorted(
-            CallerCoordinate(
-                scope.unit.path,
-                scope.node.lineno,
-                scope.node.col_offset,
-                scope.display_name,
-            )
-            for scope in analyzer.scopes.values()
-            if isinstance(scope.node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        )
-    )
 
 
 def _relative_import(module: str, current: str, level: int) -> str:
@@ -1964,77 +1813,6 @@ class _Analyzer:
         return result
 
 
-def _canonical_finding(finding: EmitterFinding) -> dict[str, object]:
-    return {
-        "path": finding.path,
-        "line": finding.line,
-        "column": finding.column,
-        "function": finding.function,
-        "emitter": finding.emitter,
-        "uncertain": finding.uncertain,
-        "expression": finding.expression,
-        "forwarded_parameters": list(finding.forwarded_parameters),
-        "states": [
-            {
-                "operation": state.operation,
-                "mechanism": state.mechanism,
-                "inherit_mechanism": state.inherit_mechanism,
-                "status": state.status,
-                "caller": {
-                    "path": state.caller.path,
-                    "line": state.caller.line,
-                    "column": state.caller.column,
-                    "function": state.caller.function,
-                },
-            }
-            for state in finding.states
-        ],
-    }
-
-
-def _coordinate_free_finding_payload(finding: EmitterFinding) -> str:
-    """Serialize one finding with every line/column zeroed for move-proof hashing."""
-    return json.dumps(
-        _coordinate_free_finding(finding),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    )
-
-
-def inventory_digest(findings: Iterable[EmitterFinding]) -> str:
-    """Return a stable SHA-256 over the complete canonical finding inventory.
-
-    Identity is coordinate-free: findings hash by (path, function, emitter,
-    expression, states) with lines/columns zeroed, and entries sort by
-    serialized payload rather than source order. Inserting, deleting, or
-    reordering unrelated code therefore leaves the digest untouched; only
-    added/removed findings and status/content changes drift it. Coordinate
-    moves remain visible in :func:`format_inventory_diff` for review.
-    """
-    payload = sorted(_coordinate_free_finding_payload(finding) for finding in findings)
-    return hashlib.sha256("\n".join(payload).encode()).hexdigest()
-
-
-def flatten_effective_states(
-    findings: Iterable[EmitterFinding],
-) -> tuple[FlattenedEffectiveState, ...]:
-    """Flatten findings while retaining the emitter identity for every state."""
-    return tuple(
-        FlattenedEffectiveState(finding, state)
-        for finding in sorted(findings)
-        for state in finding.effective_states
-    )
-
-
-def direct_emitter_census(
-    findings: Iterable[EmitterFinding],
-) -> tuple[tuple[str, int], ...]:
-    """Count source-level recognized emitters independently of state classification."""
-    counts = Counter(finding.emitter for finding in findings if finding.emitter in _EMITTERS)
-    return tuple(sorted(counts.items()))
-
-
 def corpus_digest(sources: Mapping[str, str]) -> str:
     """Hash canonical source text and syntax trees, independently of findings."""
     payload = [
@@ -2056,30 +1834,6 @@ def corpus_digest(sources: Mapping[str, str]) -> str:
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
-
-
-def should_gate_readback(finding: EmitterFinding) -> bool:
-    """Return whether a finding must block a reviewed readback gate."""
-    return finding.gate_action == GATE_REJECT
-
-
-def scan_sources(
-    sources: Mapping[str, str],
-    *,
-    readback_only: bool = False,
-) -> tuple[EmitterFinding, ...]:
-    """Analyze several source files as one repository, including cross-file helper edges."""
-    return _Analyzer(sources).findings(readback_only=readback_only)
-
-
-def scan_source(
-    source: str,
-    *,
-    path: str = "<source>.py",
-    readback_only: bool = False,
-) -> tuple[EmitterFinding, ...]:
-    """Analyze one Python source string."""
-    return scan_sources({path: source}, readback_only=readback_only)
 
 
 _TREE_ANALYZER_CACHE: dict[str, _Analyzer] = {}
@@ -2170,263 +1924,3 @@ def labeled_call_shapes(source_path: Path, func_name: str) -> tuple[LabeledCallS
             kwargs["mechanism"] = DYNAMIC_ARG
         shapes.append(LabeledCallShape(node.lineno, args, kwargs, label_source))
     return tuple(shapes)
-
-
-def characterize_tree(root: Path) -> InventoryCharacterization:
-    """Return pinned totals/digests without asserting that the tree is clean."""
-    analyzer, corpus = _cached_tree_analyzer(root)
-    all_findings = analyzer.findings(readback_only=False)
-    candidates = tuple(finding for finding in all_findings if finding.is_readback)
-    statuses = tuple(sorted(Counter(finding.status for finding in all_findings).items()))
-    state_statuses = tuple(
-        sorted(Counter(state.status for state in flatten_effective_states(all_findings)).items())
-    )
-    mixed_unsafe_states = sum(
-        1
-        for finding in all_findings
-        if finding.status == STATUS_UNRESOLVED
-        for state in finding.states
-        if state.status == STATUS_UNSAFE_INHERITED_READBACK
-    )
-    return InventoryCharacterization(
-        total=len(all_findings),
-        candidate_total=len(candidates),
-        file_total=len({finding.path for finding in candidates}),
-        statuses=statuses,
-        state_statuses=state_statuses,
-        mixed_unsafe_states=mixed_unsafe_states,
-        digest=inventory_digest(all_findings),
-        candidate_digest=inventory_digest(candidates),
-        corpus_digest=corpus,
-        direct_emitter_census=direct_emitter_census(all_findings),
-    )
-
-
-def git_head_tree_sources(tree_root: Path) -> dict[str, str]:
-    """Read the HEAD-tree ``*.py`` sources for *tree_root* without touching the worktree.
-
-    The mapping uses the same root-relative POSIX keys as :func:`scan_tree`, so
-    HEAD findings diff cleanly against worktree findings. Raises
-    :class:`subprocess.CalledProcessError` when git fails (not a checkout, no
-    HEAD), :class:`RuntimeError` when the archive holds no Python sources,
-    :class:`ValueError` when *tree_root* escapes the work tree, and
-    :class:`UnicodeDecodeError`/:class:`tarfile.ReadError` on undecodable or
-    corrupt archives.
-    """
-    toplevel = subprocess.run(
-        ["git", "-C", str(tree_root), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    ).stdout.strip()
-    prefix = tree_root.resolve().relative_to(Path(toplevel).resolve()).as_posix()
-    archive = subprocess.run(
-        ["git", "-C", toplevel, "archive", "HEAD", "--", prefix],
-        capture_output=True,
-        check=True,
-    ).stdout
-    sources: dict[str, str] = {}
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for member in tar.getmembers():
-            if not member.isfile() or not member.name.endswith(".py"):
-                continue
-            name = member.name
-            if prefix != ".":
-                name = name.removeprefix(prefix + "/")
-            extracted = tar.extractfile(member)
-            if extracted is None:
-                continue
-            # `git archive` smudges LF to CRLF under core.autocrlf=true: undo it so
-            # HEAD bytes compare identically on every platform.
-            sources[name] = extracted.read().decode("utf-8").replace("\r\n", "\n")
-    if not sources:
-        raise RuntimeError(f"no HEAD sources found for {tree_root}")
-    return sources
-
-
-def _coordinate_free_finding(finding: EmitterFinding) -> dict[str, object]:
-    """Return the canonical finding with every line/column zeroed for move diffing."""
-    canonical = _canonical_finding(finding)
-    canonical["line"] = 0
-    canonical["column"] = 0
-    states = canonical["states"]
-    if isinstance(states, list):
-        for state in states:
-            if not isinstance(state, dict):
-                continue
-            caller = state.get("caller")
-            if isinstance(caller, dict):
-                caller["line"] = 0
-                caller["column"] = 0
-    return canonical
-
-
-_DIFF_LIST_CAP = 50
-
-
-def _capped(lines: list[str]) -> list[str]:
-    if len(lines) <= _DIFF_LIST_CAP:
-        return lines
-    return [*lines[:_DIFF_LIST_CAP], f"  ... +{len(lines) - _DIFF_LIST_CAP} more"]
-
-
-def _counter_delta_lines(header: str, old: Counter[str], new: Counter[str]) -> list[str]:
-    """Render per-value ``old -> new`` lines for values whose count moved."""
-    changed = sorted(value for value in set(old) | set(new) if old[value] != new[value])
-    if not changed:
-        return [f"{header}: unchanged"]
-    lines = [f"{header}:"]
-    for value in changed:
-        delta = new[value] - old[value]
-        lines.append(f"  {value}: {old[value]} -> {new[value]} ({delta:+d})")
-    return lines
-
-
-def _change_detail(former: EmitterFinding, latter: EmitterFinding) -> str:
-    """Describe what differs between two paired findings, omitting equal fields."""
-    parts: list[str] = []
-    if former.status != latter.status:
-        parts.append(f"status {former.status} -> {latter.status}")
-    if former.operations != latter.operations:
-        parts.append(f"ops {former.operations} -> {latter.operations}")
-    if former.mechanisms != latter.mechanisms:
-        parts.append(f"mechs {former.mechanisms} -> {latter.mechanisms}")
-    return "; ".join(parts) if parts else "content changed"
-
-
-def format_inventory_diff(
-    old: Iterable[EmitterFinding],
-    new: Iterable[EmitterFinding],
-) -> str:
-    """Render what moved between two finding inventories.
-
-    Sections cover paths, emitter and status censuses, coordinate-only
-    moves, status/content changes, and added/removed findings. Within each
-    (path, function, emitter) group, findings pair content-first: identical
-    findings cancel, then coordinate-free matches pair as moves (a match at
-    the same coordinates means only its callers moved). A lone leftover on
-    each side is one edit; any other leftovers are added/removed — so a
-    mid-group insert/delete never fabricates a change or misattributes the
-    removal to a surviving finding.
-    """
-    before = tuple(sorted(old))
-    after = tuple(sorted(new))
-    lines = [f"inventory drift: HEAD {len(before)} findings -> worktree {len(after)} findings"]
-    old_paths = {finding.path for finding in before}
-    new_paths = {finding.path for finding in after}
-    added_paths = sorted(new_paths - old_paths)
-    removed_paths = sorted(old_paths - new_paths)
-    if added_paths or removed_paths:
-        lines.append(f"paths: +{len(added_paths)} -{len(removed_paths)}")
-        path_lines = [f"  + {path}" for path in added_paths]
-        path_lines.extend(f"  - {path}" for path in removed_paths)
-        lines.extend(_capped(path_lines))
-    else:
-        lines.append("paths: unchanged")
-    lines.extend(
-        _counter_delta_lines(
-            "emitters",
-            Counter(finding.emitter for finding in before),
-            Counter(finding.emitter for finding in after),
-        )
-    )
-    lines.extend(
-        _counter_delta_lines(
-            "statuses",
-            Counter(finding.status for finding in before),
-            Counter(finding.status for finding in after),
-        )
-    )
-
-    def _group(
-        findings: tuple[EmitterFinding, ...],
-    ) -> dict[tuple[str, str, str], list[EmitterFinding]]:
-        grouped: dict[tuple[str, str, str], list[EmitterFinding]] = defaultdict(list)
-        for finding in findings:
-            grouped[(finding.path, finding.function, finding.emitter)].append(finding)
-        for group in grouped.values():
-            group.sort(key=lambda finding: (finding.line, finding.column))
-        return grouped
-
-    old_groups = _group(before)
-    new_groups = _group(after)
-    moves: list[str] = []
-    changes: list[str] = []
-    added: list[str] = []
-    removed: list[str] = []
-    for key in sorted(set(old_groups) | set(new_groups)):
-        unmatched_new = list(new_groups.get(key, []))
-        still_old: list[EmitterFinding] = []
-        for former in old_groups.get(key, []):
-            try:
-                unmatched_new.remove(former)
-            except ValueError:
-                still_old.append(former)
-        candidates = [(_coordinate_free_finding(latter), latter) for latter in unmatched_new]
-        leftovers_old: list[EmitterFinding] = []
-        for former in still_old:
-            shape = _coordinate_free_finding(former)
-            hit = next(
-                (entry for entry in candidates if entry[0] == shape),
-                None,
-            )
-            if hit is None:
-                leftovers_old.append(former)
-                continue
-            candidates.remove(hit)
-            latter = hit[1]
-            if (former.line, former.column) != (latter.line, latter.column):
-                moves.append(
-                    f"  {former.path} {former.function} {former.emitter}: "
-                    f"({former.line},{former.column}) -> ({latter.line},{latter.column})"
-                )
-            else:
-                moves.append(
-                    f"  {former.path}:{former.line} {former.function} {former.emitter}: "
-                    "callers moved"
-                )
-        leftovers_new = [latter for _, latter in candidates]
-        if len(leftovers_old) == 1 and len(leftovers_new) == 1:
-            former, latter = leftovers_old[0], leftovers_new[0]
-            changes.append(
-                f"  {former.path}:{former.line} {former.function} {former.emitter}: "
-                f"{_change_detail(former, latter)}"
-            )
-        else:
-            for entries, bucket in ((leftovers_old, removed), (leftovers_new, added)):
-                for entry in entries:
-                    bucket.append(
-                        f"  {entry.path}:{entry.line} {entry.function} "
-                        f"{entry.emitter} [{entry.status}]"
-                    )
-    lines.append(f"coordinate-only moves ({len(moves)}):")
-    lines.extend(_capped(moves))
-    lines.append(f"status/content changes ({len(changes)}):")
-    lines.extend(_capped(changes))
-    lines.append(f"added ({len(added)}):")
-    lines.extend(_capped(added))
-    lines.append(f"removed ({len(removed)}):")
-    lines.extend(_capped(removed))
-    return "\n".join(lines)
-
-
-def head_inventory_diff(tree_root: Path, current: Iterable[EmitterFinding]) -> str:
-    """Diff *current* findings against the git HEAD tree; never raises Exception.
-
-    Diagnostics must not mask the gate failure they explain, so every failure
-    (not a checkout, no HEAD, unreadable archive, unformattable input)
-    degrades to a placeholder.
-    """
-    try:
-        head_findings = scan_sources(git_head_tree_sources(tree_root))
-        after = tuple(sorted(current))
-        if head_findings == after:
-            return (
-                f"inventory drift: HEAD {len(head_findings)} findings "
-                f"-> worktree {len(after)} findings "
-                "(identical findings; drift is in corpus text or the pinned constants)"
-            )
-        return format_inventory_diff(head_findings, after)
-    except Exception as exc:
-        return f"<inventory diff unavailable: {exc}>"
