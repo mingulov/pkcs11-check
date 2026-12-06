@@ -10183,6 +10183,43 @@ def test_cli_none_failed_stream_replace_restores_link_in_symlinked_dir(
     assert all("test_beta" not in nodeid for nodeid in nodeids)
 
 
+def test_strict_created_target_missing_parent_is_unreachable(tmp_path: Path) -> None:
+    """A missing-parent ".." link records no created target (W2 pin).
+
+    Pins the PX1 product path the unreachable-link rollback tests rely
+    on, using the same platform-separator planting: with the parent
+    absent the writer's open faults, so strict resolution returns None
+    (rollback unlinks nothing); with the parents present but the final
+    missing, it returns the exact path the write would create.
+    """
+    link = tmp_path / "current.json"
+    target = os.path.join("missing", "..", "notes.json")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert os.readlink(link) == target
+    assert test_cmd._strict_created_target(link) is None
+    (tmp_path / "missing").mkdir()
+    assert test_cmd._strict_created_target(link) == tmp_path / "notes.json"
+
+
+def test_relink_absence_assert_survives_rich_wrapping() -> None:
+    """The relink warning wraps mid-phrase on narrow terminals (W2 pin).
+
+    Windows CI wrapped "may be absent" across lines ("may \\nbe
+    absent"); the relink test asserts against whitespace-normalized
+    output (M1 idiom). Pinned against the observed wrapped bytes.
+    """
+    wrapped = (
+        "Warning: prior coverage entry could not be restored "
+        "(C:\\shard\\coverage.json: denied-symlink); the entry may \n"
+        "be absent beside the prior stream\n"
+    )
+    assert "may be absent" not in wrapped
+    assert "may be absent" in " ".join(wrapped.split())
+
+
 def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -10237,9 +10274,14 @@ def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     state_file = shard / "state.json"
     current = shard / "current.json"
     coverage = shard / "coverage.json"
+    # W2: targets use the platform separator -- Windows cannot resolve
+    # a symlink target containing "/" (the open faults EINVAL, not
+    # ENOENT), so a POSIX-spelled target would test nothing there.
+    current_target = os.path.join("missing", "..", "notes.json")
+    coverage_target = os.path.join("gone", "..", "shade.json")
     try:
-        current.symlink_to("missing/../notes.json")
-        coverage.symlink_to("gone/../shade.json")
+        current.symlink_to(current_target)
+        coverage.symlink_to(coverage_target)
     except OSError:
         pytest.skip("symlinks unavailable")
 
@@ -10277,10 +10319,10 @@ def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     # with their raw targets, both collapse victims are byte-identical,
     # and the missing parents were never created.
     assert current.is_symlink()
-    assert os.readlink(current) == "missing/../notes.json"
+    assert os.readlink(current) == current_target
     assert notes.read_bytes() == b'{"operator": "notes"}\n'
     assert coverage.is_symlink()
-    assert os.readlink(coverage) == "gone/../shade.json"
+    assert os.readlink(coverage) == coverage_target
     assert shade.read_bytes() == b'{"operator": "shade"}\n'
     assert not os.path.lexists(shard / "missing")
     assert not os.path.lexists(shard / "gone")
@@ -10355,9 +10397,12 @@ def test_cli_none_failed_stream_replace_restores_flipped_chain_links(
     state_file = shard / "state.json"
     current = shard / "results.json"
     coverage = shard / "coverage.json"
+    # W2: the platform separator (Windows cannot resolve "/" in a
+    # link target -- the open faults EINVAL, not ENOENT).
+    coverage_target = os.path.join("missing", "..", "old.json")
     try:
         current.symlink_to("coverage.json")
-        coverage.symlink_to("missing/../old.json")
+        coverage.symlink_to(coverage_target)
     except OSError:
         pytest.skip("symlinks unavailable")
 
@@ -10384,7 +10429,7 @@ def test_cli_none_failed_stream_replace_restores_flipped_chain_links(
     assert current.is_symlink()
     assert os.readlink(current) == "coverage.json"
     assert coverage.is_symlink()
-    assert os.readlink(coverage) == "missing/../old.json"
+    assert os.readlink(coverage) == coverage_target
     assert not os.path.lexists(shard / "missing")
     assert not os.path.lexists(shard / "old.json")
     assert (shard / "report.jsonl").read_bytes() == prior_jsonl
@@ -11354,8 +11399,11 @@ def test_cli_none_failed_stream_replace_relink_warning_names_absence(
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, PermissionError)
-    assert "may be absent" in result.output
-    assert "keeps this run's file" not in result.output
+    # W2/M1: the warning wraps mid-phrase on narrow terminals ("may
+    # \nbe absent" on Windows CI), so both the positive and the
+    # negative phrase assert against normalized output.
+    assert "may be absent" in " ".join(result.output.split())
+    assert "keeps this run's file" not in " ".join(result.output.split())
     assert not os.path.lexists(coverage)
     assert not os.path.lexists(shard / "gone.json")
     assert (shard / "results.json").read_bytes() == truncated
