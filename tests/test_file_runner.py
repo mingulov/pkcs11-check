@@ -400,7 +400,7 @@ def test_collect_pytest_nodeids(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
         errors: str | None = None,
     ) -> SimpleNamespace:
         del check, capture_output, text, env, encoding, errors
-        assert cmd[-2:] == ["--collect-only", "-qq"]
+        assert cmd[-2:] == ["--collect-only", "-q"]
         return SimpleNamespace(
             returncode=0,
             stdout=(
@@ -466,6 +466,143 @@ def test_collect_pytest_nodeids_reports_collection_failure(
     # a bare "<stderr>" told a Windows user nothing about why the run could not start (GH #3).
     with pytest.raises(ValueError, match=r"(?s)exit code 4.*usage error"):
         collect_pytest_nodeids([str(target)], ["--p11-module", "/tmp/module.so"])
+
+
+def test_collect_pytest_nodeids_uses_single_quiet_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Collection must use single -q: pytest 9 -qq emits per-file summaries (GH #143)."""
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del check, capture_output, text, env, encoding, errors
+        assert cmd[-4:] == ["-o", "addopts=", "--collect-only", "-q"]
+        return SimpleNamespace(
+            returncode=0,
+            stdout=f"{target}::test_case\n\n1 test collected in 0.03s\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    assert collect_pytest_nodeids([str(target)], []) == [f"{target.as_posix()}::test_case"]
+
+
+def test_collect_pytest_nodeids_rejects_pytest9_file_summaries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A summary-shaped collection (pytest 9 -qq: 'path: count') must fail loud (GH #143).
+
+    Returning [] there silently emptied every list-tests selection; a loud error names
+    the shape mismatch instead.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, env, encoding, errors
+        return SimpleNamespace(
+            returncode=0,
+            stdout=f"{target.name}: 2\n",
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError, match=r"(?s)no node-id lines.*file summary"):
+        collect_pytest_nodeids([str(target)], [])
+
+
+def test_collection_args_strips_double_quiet_flag() -> None:
+    """A caller -qq must not leak through: quiet flags stack, re-hiding node-ids (GH #143)."""
+    result = _collection_args(["-qq", "--p11-module", "/tmp/module.so"])
+
+    assert "-qq" not in result
+    assert "--p11-module" in result
+    assert result[-2:] == ["--collect-only", "-q"]
+
+
+def test_collect_pytest_nodeids_lists_live_test_file(tmp_path: Path) -> None:
+    """Live collection through the installed pytest must yield node-ids (GH #143).
+
+    RED on pytest 9 before the fix (-qq summaries parse to []), green on 8 and 9 after.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text(
+        "def test_case():\n    assert True\n\ndef test_other():\n    assert True\n",
+        encoding="utf-8",
+    )
+
+    units = collect_pytest_nodeids([str(target)], [])
+
+    # pytest prints node-ids relative to the tmp rootdir, not the absolute target.
+    assert units == [f"{target.name}::test_case", f"{target.name}::test_other"]
+
+
+def test_collect_pytest_nodeids_ignores_repo_addopts(tmp_path: Path) -> None:
+    """Live collection must survive a repo addopts -v (GH #143).
+
+    addopts verbosity stacks with the collector's -q: without -o addopts= the net
+    verbosity is default and --collect-only prints a tree with no node-ids.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\naddopts = "-v"\n', encoding="utf-8"
+    )
+
+    assert collect_pytest_nodeids([str(target)], []) == [f"{target.name}::test_case"]
+
+
+def test_collect_pytest_nodeids_scrubs_pytest_addopts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PYTEST_ADDOPTS must not leak into the collection child (GH #143).
+
+    Ambient -v there would stack with -q exactly like repo addopts and hide node-ids.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    seen: dict[str, str] = {}
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        check: bool,
+        capture_output: bool,
+        text: bool,
+        env: dict[str, str],
+        encoding: str | None = None,
+        errors: str | None = None,
+    ) -> SimpleNamespace:
+        del cmd, check, capture_output, text, encoding, errors
+        seen.update(env)
+        return SimpleNamespace(returncode=0, stdout=f"{target}::test_case\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+
+    collect_pytest_nodeids([str(target)], [], env={**os.environ, "PYTEST_ADDOPTS": "-v"})
+
+    assert "PYTEST_ADDOPTS" not in seen
 
 
 def test_file_isolation_mode_defaults_to_file(tmp_path: Path) -> None:
@@ -10013,8 +10150,8 @@ def test_collection_args_strips_report_log(tmp_path: Path) -> None:
     assert "--p11-pin" in result
     assert "1234" in result
 
-    # Always ends with --collect-only -qq
-    assert result[-2:] == ["--collect-only", "-qq"]
+    # Always ends with --collect-only -q (single -q lists node-ids on pytest 8 and 9)
+    assert result[-2:] == ["--collect-only", "-q"]
 
 
 def test_unit_timeout_seconds_with_num_tests() -> None:

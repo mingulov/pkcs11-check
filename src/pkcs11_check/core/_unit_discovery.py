@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -251,7 +252,7 @@ def _collection_args(pytest_args: list[str]) -> list[str]:
             skip_next = False
             continue
 
-        if arg in {"-q", "-v", "--no-header", "--report-log"}:
+        if arg in {"-q", "-qq", "-v", "--no-header", "--report-log"}:
             continue
         if arg.startswith("--tb="):
             continue
@@ -265,8 +266,25 @@ def _collection_args(pytest_args: list[str]) -> list[str]:
 
         args.append(arg)
 
-    args.extend(["--collect-only", "-qq"])
+    # Single -q: it lists node-ids on pytest 8 and 9, while -qq on pytest 9
+    # switched to per-file "path: count" summaries with no node-ids (GH #143).
+    # -o addopts=: pytest verbosity flags stack, so a repo addopts -v would net
+    # the -q back to default verbosity and --collect-only would print a tree
+    # with no node-ids. Same precedent as nodeids._guard_collection_args.
+    args.extend(["-o", "addopts=", "--collect-only", "-q"])
     return args
+
+
+_PYTEST_FILE_SUMMARY_RE = re.compile(r".+: \d+")
+
+
+def _is_pytest_file_summary(line: str) -> bool:
+    """Return True for pytest ``--collect-only`` per-file summary lines.
+
+    pytest 9 ``-qq`` emits ``path: count`` lines instead of node-ids; such a line
+    never contains ``::``, so it parses to nothing and must fail loud (GH #143).
+    """
+    return "::" not in line and _PYTEST_FILE_SUMMARY_RE.fullmatch(line) is not None
 
 
 def collect_pytest_nodeids(
@@ -277,6 +295,11 @@ def collect_pytest_nodeids(
 ) -> list[str]:
     """Collect pytest nodeids for the requested targets using a subprocess."""
     cmd = [sys.executable, "-m", "pytest", *targets, *_collection_args(pytest_args)]
+    child_env = dict(env or os.environ)
+    # Ambient PYTEST_ADDOPTS stacks like repo addopts (a -v there would net the
+    # -q back to default verbosity and hide the node-ids); scrub it so the
+    # collection shape is deterministic (GH #143).
+    child_env.pop("PYTEST_ADDOPTS", None)
     completed = subprocess.run(
         cmd,
         check=False,
@@ -285,7 +308,7 @@ def collect_pytest_nodeids(
         encoding="utf-8",
         # F18: a stray provider byte must not lose the collected nodeids.
         errors="replace",
-        env=dict(env or os.environ),
+        env=child_env,
     )
 
     if completed.returncode not in {0, 5}:
@@ -300,15 +323,27 @@ def collect_pytest_nodeids(
         )
 
     nodeids: list[str] = []
+    saw_file_summary = False
     for raw_line in completed.stdout.splitlines():
         line = raw_line.strip()
-        if not line or "::" not in line:
+        if not line:
+            continue
+        if "::" not in line:
+            if _is_pytest_file_summary(line):
+                saw_file_summary = True
             continue
         # Canonicalize to forward slashes: on Windows pytest emits OS-native (\)
         # path separators in node-ids, but disabled/deselect sets are normalized
         # (core/nodeids.py), so a raw comparison in the escalation path would never
         # match and a disabled crashing test would be re-included. No-op on POSIX.
         nodeids.append(normalize_nodeid(line))
+
+    if not nodeids and completed.returncode == 0 and saw_file_summary:
+        raise ValueError(
+            "pytest --collect-only produced no node-id lines, only pytest file summary "
+            f"lines ('path: count'): targets={targets}; single -q collection no longer "
+            "lists node-ids on this pytest version"
+        )
 
     return nodeids
 
