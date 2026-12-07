@@ -1962,7 +1962,7 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(
     and, downstream of it, the publication flush. The gate sits
     downstream of the blocking preflight open, preserving the
     open-pairing overlap -- the reader pairs first (or the export
-    would block forever), then vanishes, then the export consumes.
+    would block forever), then vanishes, then `export_ledger` consumes.
     """
     rows_in = [_report(f"tests/vanish.py::test_{i}") for i in range(2)]
     probe = io.StringIO()
@@ -2027,8 +2027,10 @@ def test_export_piped_stdout_ledger_precedes_summary(tmp_path: Path) -> None:
     flushed mid-copy around the summary (180-row mid-row splice,
     corrupting the ledger). Closing inside the publication try puts
     all ledger bytes before the summary (order, proven here). EOF is
-    not claimed: /dev/stdout opens a second write end on fd 1's pipe;
-    fd 1 stays open, so no EOF lands; reader-visible EOF applies only
+    not claimed: the /dev/stdout open yields another descriptor
+    writing to fd 1's pipe (a fresh write-end open file description
+    on Linux; a dup of fd 1 on macOS); fd 1 stays open, so no EOF
+    lands; reader-visible EOF applies only
     to real-FIFO destinations whose held writer is the last writer (F2
     covers that shape). A real subprocess is required: in-process
     runners capture the summary separately, so the two streams can
