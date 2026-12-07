@@ -1609,14 +1609,15 @@ def test_reread_paired_shrink_to_prefix_records_whole_capacity_leak() -> None:
     assert record.outcome == "fail"
 
 
-def test_reread_template_like_ok_without_write_withholds() -> None:
-    """An unwritten template re-read never decodes (R4-2, fail closed).
+def test_reread_template_like_ok_without_write_withholds_marked() -> None:
+    """An unwritten template re-read withholds WITH the mark (B2).
 
     The template's single re-read claims OK over untouched zero fill
-    (nested template storage is never pattern-filled, so nothing can
-    prove delivery); accepting it would mistake harness allocation
-    for provider data. It withholds with the aggregate refusal and no
-    key -- and, with nothing observed at all, no mark either.
+    (nested template storage is never pattern-filled); accepting it
+    would mistake harness allocation for provider data. All-zero
+    proves nothing either way, so it withholds with the aggregate
+    refusal and no key -- but the unproved mark rides (nothing
+    proven, never silent).
     """
 
     def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
@@ -1639,17 +1640,19 @@ def test_reread_template_like_ok_without_write_withholds() -> None:
     assert template_refusal.leaked_len is None
     assert template_refusal.reported_len == 16
     assert template_refusal.capacity == 16
-    assert CKA_WRAP_TEMPLATE not in attrs.unproved_delivery
+    assert CKA_WRAP_TEMPLATE in attrs.unproved_delivery
 
 
-def test_reread_template_like_ok_with_write_withholds_marked() -> None:
-    """A written-but-unprovable template re-read withholds with a mark (R4-2).
+def test_reread_template_like_consistent_write_decodes_marked() -> None:
+    """A template write on BOTH calls decodes with the mark, never a leak (B2).
 
-    The template's single re-read claims OK and the buffer holds
-    bytes -- but zero-filled nested storage proves nothing about
-    their genuineness, so they withhold like the unwritten shape.
-    Unlike it, bytes were observed, so the unproved mark rides: the
-    honest fail-closed statement, never a decoded value.
+    Zero-fill is exact, so nonzero bytes in the template-like
+    re-read buffer prove the module wrote: the value decodes with
+    the unproved-delivery mark (the established flat-attr contract --
+    lenient callers get the value, strict callers fail closed), the
+    paired proof never attaches on a decode, and no refusal rides.
+    The paired call writes too (nonzero proof), so a decode-path
+    attach would still fail here.
     """
     nested = bytes(range(1, 17))
 
@@ -1658,21 +1661,84 @@ def test_reread_template_like_ok_with_write_withholds_marked() -> None:
         if tmpl[0].pValue is None:
             for i in range(count):
                 tmpl[i].ulValueLen = len(nested) if attrs[i] == int(CKA_WRAP_TEMPLATE) else 4
-        elif count == 1 and attrs[0] == int(CKA_WRAP_TEMPLATE):
+        elif count == 2:
+            for i in range(count):
+                if attrs[i] == int(CKA_WRAP_TEMPLATE):
+                    ctypes.memmove(tmpl[i].pValue, nested, len(nested))
+        elif attrs[0] == int(CKA_WRAP_TEMPLATE):
             ctypes.memmove(tmpl[0].pValue, nested, len(nested))
         if count == 2:
             return int(CKR_ATTRIBUTE_SENSITIVE)
         return int(CKR_OK) if attrs[0] == int(CKA_WRAP_TEMPLATE) else int(CKR_ATTRIBUTE_SENSITIVE)
 
     attrs = read_attributes(_raw(_get), 1, 1, [CKA_WRAP_TEMPLATE, CKA_LABEL])
-    assert CKA_WRAP_TEMPLATE not in attrs
-    assert dict(attrs) == {}
+    assert attrs[CKA_WRAP_TEMPLATE] == nested
     assert CKA_WRAP_TEMPLATE in attrs.unproved_delivery
+    assert CKA_WRAP_TEMPLATE not in attrs.refusals
+    value = attr_or_record(
+        attrs,
+        CKA_WRAP_TEMPLATE,
+        label="consistent template write",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value == nested
+    assert get_records() == []
+    strict = attr_or_record(
+        attrs,
+        CKA_WRAP_TEMPLATE,
+        label="consistent template write",
+        reason="honest_deviation",
+        kind="metadata",
+        strict_delivery=True,
+    )
+    assert strict is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.outcome == "xfail"
+
+
+def test_reread_template_like_refused_reread_with_paired_write_is_leak() -> None:
+    """A refusing template re-read with paired bytes stays a loud leak (B2 guard).
+
+    Paired proof attaches whenever the merge withholds: the single
+    re-read refuses while the paired call wrote, so the record names
+    both calls and attr_or_record fails self-contradiction. The B2
+    decode path only triggers on a proven (OK + nonzero) re-read, so
+    this shape is unchanged -- the guard pins it.
+    """
+    nested = bytes(range(1, 17))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(nested) if attrs[i] == int(CKA_WRAP_TEMPLATE) else 4
+        elif count == 2:
+            for i in range(count):
+                if attrs[i] == int(CKA_WRAP_TEMPLATE):
+                    ctypes.memmove(tmpl[i].pValue, nested, len(nested))
+        # Singles refuse cleanly without writing; the paired call
+        # wrote the template value under its own refusal.
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_WRAP_TEMPLATE, CKA_LABEL])
+    assert CKA_WRAP_TEMPLATE not in attrs
     template_refusal = attrs.refusals[CKA_WRAP_TEMPLATE]
-    assert template_refusal.malformed is True
-    assert template_refusal.leaked_len is None
-    assert template_refusal.reported_len == len(nested)
-    assert template_refusal.capacity == len(nested)
+    assert template_refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert template_refusal.leaked_len == len(nested)
+    assert template_refusal.paired_ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    value = attr_or_record(
+        attrs,
+        CKA_WRAP_TEMPLATE,
+        label="refused template re-read with paired write",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
 
 
 def test_reread_releases_paired_buffers_before_realloc(

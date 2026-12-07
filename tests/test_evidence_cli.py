@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1841,16 +1842,17 @@ def test_export_preflight_consults_parent_probe_for_missing_ledger(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
 def test_export_to_fifo_destination_completes(tmp_path: Path) -> None:
-    """A FIFO destination exports without stalling (R3-2).
+    """A FIFO destination exports without stalling (R3-2, held-handle design).
 
-    The preflight open probe plus close hands an EOF-exiting reader its
-    EOF before publication re-opens, stalling forever. FIFOs skip the
-    probe; publication enforces. The bounded join keeps the pre-fix
-    stall shape (worker stuck in the publication open) from hanging
-    the suite. The 40k-row report stretches the export between the
-    probe close and the publication open past any thread-scheduling
-    jitter, so the pre-fix reader deterministically EOF-exits mid-run
-    (a tiny report can slip through in one GIL quantum).
+    The FIFO is opened once at preflight and the handle is held
+    through publication: a probe open plus close would hand an
+    EOF-exiting reader its EOF before publication re-opens, stalling
+    forever. The bounded join keeps the pre-fix stall shape (worker
+    stuck in the publication open) from hanging the suite. The
+    40k-row report stretches the export between the preflight open
+    and publication past any thread-scheduling jitter, so the
+    pre-fix reader deterministically EOF-exits mid-run (a tiny
+    report can slip through in one GIL quantum).
     """
     rows_in = [_report(f"tests/fifo.py::test_{i}") for i in range(40000)]
     report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))
@@ -1939,6 +1941,181 @@ def test_export_failed_content_to_fifo_still_releases_reader(tmp_path: Path) -> 
     assert result.exit_code == 1, result.output
     assert "duplicate" in result.output
     assert received == [b""]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_to_fifo_with_vanished_reader_fails_not_writable(tmp_path: Path) -> None:
+    """A reader that vanishes before publication fails the export (B1).
+
+    The reader pairs with the export's blocking open, then closes
+    without reading: publication's flush then raises EPIPE. The
+    payload fits the fifo writer buffer (st_blksize, 4 KiB), so
+    pre-fix the whole copy sits in the buffer, the success summary
+    prints, and the finally close swallows the flush failure (exit 0
+    false green). Closing inside the publication try surfaces it as
+    exit 2 instead. The ordering is strict -- the reader's close
+    follows the open pairing, and publication follows the full
+    export loop -- so no sleep keeps this deterministic.
+    """
+    rows_in = [_report(f"tests/vanish.py::test_{i}") for i in range(2)]
+    probe = io.StringIO()
+    export_ledger(_framed(*rows_in), IDENTITY, probe)
+    assert len(probe.getvalue().encode("utf-8")) < 4096, "payload must fit the fifo buffer"
+    report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))
+    ledger = tmp_path / "ledger.jsonl"
+    os.mkfifo(ledger)
+    assert stat.S_ISFIFO(os.stat(ledger).st_mode)
+
+    def _open_then_vanish() -> None:
+        fd = os.open(ledger, os.O_RDONLY)
+        os.close(fd)
+
+    reader = threading.Thread(target=_open_then_vanish, daemon=True)
+    reader.start()
+    result_box: list[Any] = []
+
+    def _export() -> None:
+        result_box.append(
+            runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+        )
+
+    worker = threading.Thread(target=_export, daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert not worker.is_alive(), "export stalled on a FIFO destination"
+    reader.join(timeout=30)
+    assert not reader.is_alive(), "vanished reader thread never returned"
+    result = result_box[0]
+    assert result.exit_code == 2, result.output
+    assert "not writable" in result.output
+    assert "exported clean ledger" not in result.output
+
+
+#: Static child entry for the piped-stdout test (no interpolation: every
+#: path travels as argv, never inside the script).
+_CLI_MAIN = "from pkcs11_check.cli.app import main; main()"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_piped_stdout_ledger_precedes_summary(tmp_path: Path) -> None:
+    """Piped `--ledger /dev/stdout` keeps every ledger byte before the summary (B1).
+
+    With stdout piped, /dev/stdout is a FIFO sharing the pipe with the
+    human summary. Pre-fix the ledger sat in the writer buffer while
+    the summary printed first (1-row reorder), and a larger export
+    flushed mid-copy around the summary (180-row mid-row splice,
+    corrupting the ledger). Closing inside the publication try puts
+    data + EOF before the summary. A real subprocess is required:
+    in-process runners capture the summary separately, so the two
+    streams can never share a channel there.
+    """
+    rows_in = [_report(f"tests/piped.py::test_{i}") for i in range(180)]
+    report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _CLI_MAIN,
+            "evidence-export",
+            str(report),
+            "/dev/stdout",
+            "--lane",
+            "soft",
+        ],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    lines = proc.stdout.decode("utf-8").splitlines()
+    # Header + 180 rows, each intact JSON: a mid-row splice would
+    # corrupt a line and fail the parse.
+    assert len(lines) > 181
+    for line in lines[:181]:
+        json.loads(line)
+    assert lines[181].startswith("evidence export:")
+    ledger_text = "\n".join(lines[:181])
+    for i in range(180):
+        assert f"tests/piped.py::test_{i}" in ledger_text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_fifo_swapped_for_regular_file_truncates_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fifo->regular swap between stat and open truncates nothing (R5-3).
+
+    Classification says FIFO but the open lands on a regular file:
+    the pre-fix truncating open destroyed the replacement before any
+    validation. The no-truncate open + fstat gate closes the fd and
+    fails closed instead, so the sentinel survives and the export
+    exits 2.
+    """
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(b"SENTINEL-NOT-A-FIFO\n")
+    real_stat = os.stat
+
+    def _fifo_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        st = real_stat(path, *args, **kwargs)
+        if str(path) == str(ledger):
+            vals = list(st)
+            vals[stat.ST_MODE] = (int(st.st_mode) & ~0o170000) | stat.S_IFIFO
+            return os.stat_result(tuple(vals))
+        return st
+
+    monkeypatch.setattr(os, "stat", _fifo_stat)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 2, result.output
+    assert ledger.read_bytes() == b"SENTINEL-NOT-A-FIFO\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_fifo_vanishing_before_open_probes_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FIFO vanishing before the open takes the missing-parent probe (R5-3).
+
+    Classification says FIFO but the path is truly absent, so the
+    open raises a real ENOENT: like the stat-time miss (and the
+    append-probe vanish arm), the export probes the parent and
+    proceeds instead of exiting 2 -- the race collapses to identical
+    diagnostics. The content-error report proves the choice (exit 1
+    from content, meaning preflight passed) and that nothing is
+    created early: pre-fix the truncating preflight open
+    materialized the ledger before validation failed.
+    """
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    assert not ledger.exists()
+    real_stat = os.stat
+
+    def _fifo_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path) == str(ledger):
+            st = real_stat(tmp_path)
+            vals = list(st)
+            vals[stat.ST_MODE] = stat.S_IFIFO | 0o600
+            return os.stat_result(tuple(vals))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", _fifo_stat)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 1, result.output
+    assert "duplicate" in result.output
+    # The stub reports the ledger present; undo it so the absence
+    # check below reads the real filesystem.
+    monkeypatch.undo()
+    assert not ledger.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")

@@ -329,11 +329,16 @@ def evidence_export_command(
     # EOF-exiting reader its EOF before publication re-opens (the R3-2
     # stall), while never opening before publication leaves a reader
     # blocked in open() on every failed export. The held handle's
-    # close -- in the finally below, covering every _die path -- hands
-    # the reader its EOF on success and on failure alike (0.3.6 parity:
-    # base opened the sink up front with _die inside its with block).
-    # One owner (this handle), one close: publication copies into it
-    # without closing, so no fd can double-close.
+    # close hands the reader its EOF on success and on failure alike
+    # (0.3.6 parity: base opened the sink up front with _die inside
+    # its with block): on success publication closes it inside the
+    # publication try (B1 -- data + EOF land before the summary, and
+    # a flush failure is exit 2, not a swallowed finally error); on
+    # every _die path the finally below closes it instead. One owner
+    # (this handle), one fd release: the finally close after a
+    # publication close is a silent no-op (file close is idempotent,
+    # and the object stays marked closed even when its flush raised,
+    # so the released fd number is never touched twice).
     # B3-1: ENOENT does not prove the leaf is absent -- a dangling
     # symlink's ENOENT means the TARGET is absent. Distinguish via
     # is_symlink (exists() is False for both shapes): a dangling link
@@ -361,13 +366,50 @@ def evidence_export_command(
         else:
             if ledger_is_fifo:
                 try:
-                    # Blocking open: no reader yet means wait, as in
-                    # base (base opened the sink up front too). An open
-                    # failure is destination-first exit 2, like the
-                    # probe below.
-                    fifo_sink = ledger.open("wb")
+                    # Blocking open WITHOUT O_CREAT/O_TRUNC (R5-3): the
+                    # fd must refer to the classified node without
+                    # mutating anything, so a fifo->regular swap
+                    # between the stat and the open cannot truncate
+                    # the replacement before any validation. No
+                    # O_NOFOLLOW: symlinked FIFOs keep working. No
+                    # reader yet means wait, as in base (base opened
+                    # the sink up front too).
+                    fifo_fd = os.open(ledger, os.O_WRONLY)
+                except FileNotFoundError:
+                    # Vanished between the stat and the open: same
+                    # treatment as a stat-time ENOENT -- the parent
+                    # probe below decides, so the race collapses to
+                    # identical diagnostics.
+                    _probe_missing_parent()
                 except OSError as exc:
                     _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+                else:
+                    try:
+                        fifo_still_fifo = stat.S_ISFIFO(os.fstat(fifo_fd).st_mode)
+                    except OSError:
+                        fifo_still_fifo = False
+                    if not fifo_still_fifo:
+                        # A swap landed: the fd is not a FIFO. Close
+                        # it once and fail closed -- nothing was
+                        # written or truncated. Near-impossible
+                        # innocently, so no recovery is attempted.
+                        try:
+                            os.close(fifo_fd)
+                        except OSError:
+                            pass
+                        _die(output, 2, "Error", f"{ledger} not writable (replaced during export)")
+                    try:
+                        # Single owner from here: the wrapper owns the
+                        # fd, and no path below closes the raw fd
+                        # again (the publication/finally closes below
+                        # release it exactly once).
+                        fifo_sink = os.fdopen(fifo_fd, "wb")
+                    except OSError as exc:
+                        try:
+                            os.close(fifo_fd)
+                        except OSError:
+                            pass
+                        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
             else:
                 try:
                     probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
@@ -422,9 +464,16 @@ def evidence_export_command(
                     _die(output, 2, "Error", f"{ledger} not writable ({exc})")
             if fifo_sink is not None:
                 # No second open: publish into the handle preflight held.
+                # The close sits INSIDE the try (B1): buffered bytes
+                # flush -- and the reader sees EOF -- before the
+                # success summary prints, and a flush failure
+                # (vanished reader) is exit 2, not a swallowed
+                # finally error. The finally below closes again as a
+                # silent no-op (see the F2 note above).
                 try:
                     with staging_path.open("rb") as source:
                         shutil.copyfileobj(source, fifo_sink)
+                    fifo_sink.close()
                 except OSError as exc:
                     _die(output, 2, "Error", f"{ledger} not writable ({exc})")
             else:
