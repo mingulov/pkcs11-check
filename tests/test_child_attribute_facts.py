@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -142,6 +142,88 @@ def test_serialization_failures_propagate(monkeypatch: pytest.MonkeyPatch) -> No
         )
 
 
+def _scripted_read(mapping: dict[int, object], calls: list[list[int]] | None = None) -> Any:
+    def _read(raw: object, sh: int, handle: int, attributes: list[int]) -> dict[int, object]:
+        if calls is not None:
+            calls.append(list(attributes))
+        return mapping
+
+    return _read
+
+
+def test_read_required_attribute_returns_present_rsa_modulus_without_fact(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    value = b"modulus"
+    calls: list[list[int]] = []
+    monkeypatch.setattr(
+        _attribute_facts, "read_attributes", _scripted_read({int(CKA_MODULUS): value}, calls)
+    )
+
+    result = _attribute_facts.read_required_attribute(
+        object(), 7, 9, int(CKA_MODULUS), protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+    )
+
+    assert result is value
+    assert calls == [[int(CKA_MODULUS)]]
+    assert capsys.readouterr().out == ""
+
+
+def test_read_required_attribute_emits_missing_fact_for_absent_rsa_modulus(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}))
+
+    result = _attribute_facts.read_required_attribute(
+        object(), 7, 9, int(CKA_MODULUS), protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+    )
+
+    assert result is MISSING_ATTRIBUTE
+    assert _payload(capsys, "RSA_ATTRIBUTE") == {
+        "schema": 1,
+        "case": "decrypt:pkcs:random",
+        "operation": "C_GetAttributeValue",
+        "attribute": {"name": ATTR_NAMES[int(CKA_MODULUS)], "id": int(CKA_MODULUS)},
+        "state": "missing",
+    }
+
+
+def test_read_required_attribute_emits_present_ec_fact_and_preserves_bytes_identity(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    value = b"point"
+    monkeypatch.setattr(
+        _attribute_facts, "read_attributes", _scripted_read({int(CKA_EC_POINT): value})
+    )
+
+    result = _attribute_facts.read_required_attribute(
+        object(),
+        7,
+        9,
+        int(CKA_EC_POINT),
+        protocol="EC_SETUP",
+        context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+    )
+
+    assert result is value
+    assert _payload(capsys, "EC_SETUP") == {
+        "schema": 1,
+        "probe": "ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+        "event": "attribute",
+        "operation": "C_GetAttributeValue",
+        "attribute": {"name": "CKA_EC_POINT", "id": int(CKA_EC_POINT)},
+        "state": "present",
+        "value_len": len(value),
+    }
+
+
 @pytest.mark.parametrize(
     ("attribute", "value", "expected_type", "expected_len"),
     [
@@ -153,18 +235,26 @@ def test_serialization_failures_propagate(monkeypatch: pytest.MonkeyPatch) -> No
         (CKA_EC_PARAMS, b"", "bytes", 0),
     ],
 )
-def test_observe_ec_attribute_emits_unusable_for_every_nonusable_value(
+def test_read_required_attribute_emits_unusable_ec_fact_for_nonusable_values(
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     attribute: int,
     value: object,
     expected_type: str,
     expected_len: int | None,
 ) -> None:
-    from pkcs11_check.testcases._probes._attribute_facts import observe_ec_attribute
+    from pkcs11_check.testcases._probes import _attribute_facts
 
-    result = observe_ec_attribute(
-        {attribute: value},
-        attribute,
+    monkeypatch.setattr(
+        _attribute_facts, "read_attributes", _scripted_read({int(attribute): value})
+    )
+
+    result = _attribute_facts.read_required_attribute(
+        object(),
+        7,
+        9,
+        int(attribute),
+        protocol="EC_SETUP",
         context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
     )
 
@@ -184,89 +274,139 @@ def test_observe_ec_attribute_emits_unusable_for_every_nonusable_value(
     }
 
 
-def test_observe_ec_attribute_emits_present_and_preserves_bytes_identity(
-    capsys: pytest.CaptureFixture[str],
+def test_read_required_attribute_emits_missing_ec_fact_for_absent_attribute(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from pkcs11_check.testcases._probes._attribute_facts import observe_ec_attribute
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
 
-    value = b"point"
-    result = observe_ec_attribute(
-        {CKA_EC_POINT: value},
-        CKA_EC_POINT,
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}))
+
+    result = _attribute_facts.read_required_attribute(
+        object(),
+        7,
+        9,
+        int(CKA_EC_POINT),
+        protocol="EC_SETUP",
         context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
     )
 
-    assert result is value
-    assert _payload(capsys, "EC_SETUP") == {
-        "schema": 1,
-        "probe": "ecdh_aes_wrap_compressed_public_key_buffer_too_small",
-        "event": "attribute",
-        "operation": "C_GetAttributeValue",
-        "attribute": {"name": "CKA_EC_POINT", "id": int(CKA_EC_POINT)},
-        "state": "present",
-        "value_len": len(value),
-    }
-
-
-def test_observe_ec_attribute_missing_reuses_existing_missing_fact(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from pkcs11_check.testcases._probes._attribute_facts import observe_ec_attribute
-
-    assert (
-        observe_ec_attribute(
-            {},
-            CKA_EC_POINT,
-            context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
-        )
-        is None
-    )
+    assert result is MISSING_ATTRIBUTE
     assert _payload(capsys, "EC_SETUP")["state"] == "missing"
 
 
-@pytest.mark.parametrize(
-    ("attributes", "attribute", "context"),
-    [
-        ({}, True, "ecdh_aes_wrap_compressed_public_key_buffer_too_small"),
-        ({}, CKA_MODULUS, "ecdh_aes_wrap_compressed_public_key_buffer_too_small"),
-        ({}, CKA_EC_POINT, "other"),
-        ({}, CKA_EC_POINT, 1),
-    ],
-)
-def test_observe_ec_attribute_rejects_invalid_key_context_without_output(
-    capsys: pytest.CaptureFixture[str],
-    attributes: object,
-    attribute: object,
-    context: object,
+def test_read_required_attribute_emits_uaf_fact_for_absent_peer_point(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from pkcs11_check.testcases._probes._attribute_facts import observe_ec_attribute
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
 
-    with pytest.raises((TypeError, ValueError)):
-        observe_ec_attribute(attributes, attribute, context=context)  # type: ignore[arg-type]
-    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}))
+
+    result = _attribute_facts.read_required_attribute(
+        object(), 7, 9, int(CKA_EC_POINT), protocol="UAF", context="derive"
+    )
+
+    assert result is MISSING_ATTRIBUTE
+    assert _payload(capsys, "UAF") == {
+        "schema": 1,
+        "probe": "derive",
+        "event": "SETUP_ATTRIBUTE",
+        "attribute": {"name": "CKA_EC_POINT", "id": int(CKA_EC_POINT)},
+        "state": "missing",
+        "value_type": None,
+        "value_len": None,
+    }
 
 
-def test_observe_ec_attribute_flushes_each_event_and_preserves_first_on_second_failure(
+def test_read_required_attribute_treats_refused_attribute_as_missing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
+    from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_SENSITIVE
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    refused = AttrReadResult()
+    refused.refusals[int(CKA_EC_POINT)] = AttrRefusal(
+        ckr=int(CKR_ATTRIBUTE_SENSITIVE), leaked_len=8
+    )
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read(refused))  # type: ignore[arg-type]
+
+    result = _attribute_facts.read_required_attribute(
+        object(),
+        7,
+        9,
+        int(CKA_EC_POINT),
+        protocol="EC_SETUP",
+        context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+    )
+
+    assert result is MISSING_ATTRIBUTE
+    assert _payload(capsys, "EC_SETUP")["state"] == "missing"
+
+
+@pytest.mark.parametrize("attribute", [True, "CKA_MODULUS", None])
+def test_read_required_attribute_rejects_noninteger_attribute_without_read(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    attribute: object,
 ) -> None:
     from pkcs11_check.testcases._probes import _attribute_facts
 
-    original_print = print
-    calls = 0
+    calls: list[list[int]] = []
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}, calls))
 
-    def fail_second(*args: object, **kwargs: object) -> None:
-        nonlocal calls
-        calls += 1
-        if calls == 2:
-            raise OSError("broken stdout")
-        cast(Any, original_print)(*args, **kwargs)
+    with pytest.raises(TypeError, match="non-boolean integer"):
+        _attribute_facts.read_required_attribute(
+            object(),
+            7,
+            9,
+            attribute,
+            protocol="RSA_ATTRIBUTE",
+            context="decrypt:pkcs:random",  # type: ignore[arg-type]
+        )
 
-    monkeypatch.setattr(_attribute_facts, "print", fail_second, raising=False)
-    context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
-    _attribute_facts.observe_ec_attribute({}, CKA_EC_POINT, context=context)
-    with pytest.raises(OSError, match="broken stdout"):
-        _attribute_facts.observe_ec_attribute({}, CKA_EC_PARAMS, context=context)
+    assert calls == []
+    assert capsys.readouterr().out == ""
 
-    output = capsys.readouterr().out
-    assert output.count("EC_SETUP:") == 1
+
+def test_read_required_attribute_invalid_adapter_combination_raises_without_output(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    calls: list[list[int]] = []
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}, calls))
+
+    with pytest.raises(ValueError, match="invalid EC_SETUP missing-attribute adapter"):
+        _attribute_facts.read_required_attribute(
+            object(),
+            7,
+            9,
+            int(CKA_MODULUS),
+            protocol="EC_SETUP",
+            context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+        )
+
+    assert calls == [[int(CKA_MODULUS)]]
+    assert capsys.readouterr().out == ""
+
+
+def test_read_required_attribute_returns_present_none_value_without_fact(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    monkeypatch.setattr(
+        _attribute_facts, "read_attributes", _scripted_read({int(CKA_MODULUS): None})
+    )
+
+    result = _attribute_facts.read_required_attribute(
+        object(), 7, 9, int(CKA_MODULUS), protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+    )
+
+    assert result is None
+    assert result is not MISSING_ATTRIBUTE
+    assert capsys.readouterr().out == ""

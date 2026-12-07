@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
-from typing import Literal
+from typing import Any, Literal
 
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
+from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.types_std import CKA_EC_PARAMS, CKA_EC_POINT, CKA_MODULUS
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 
 _RSA_CASES = frozenset(
     f"decrypt:{mechanism}:{variant}"
@@ -159,28 +160,39 @@ def emit_missing_attribute(
     print(f"{marker}:{json.dumps(payload, separators=(',', ':'))}", flush=True)
 
 
-def observe_ec_attribute(
-    attributes: Mapping[object, object],
+def read_required_attribute(
+    raw: Any,
+    sh: int,
+    handle: int,
     attribute: int,
     *,
+    protocol: Literal["RSA_ATTRIBUTE", "EC_SETUP", "UAF"],
     context: str,
-) -> bytes | None:
-    """Record one EC setup observation without interpreting provider behavior."""
+) -> Any:
+    """Read one required attribute, emitting the child setup fact when absent.
+
+    Presence returns the provider value as-is, even a ``None`` one (EC
+    callers additionally get a present/unusable setup fact). Absence --
+    including a refused read, whose contradicted bytes are never surfaced --
+    emits the protocol's missing fact and returns ``MISSING_ATTRIBUTE``, so
+    callers can tell omission from a present ``None``. The presence check
+    records through the shared helper; in a child probe that record dies
+    with the process and the stdout fact is the parent-visible channel.
+    """
     if isinstance(attribute, bool) or not isinstance(attribute, int):
         raise TypeError("attribute must be a non-boolean integer")
-    if attribute not in {int(CKA_EC_POINT), int(CKA_EC_PARAMS)}:
-        raise ValueError("invalid EC setup attribute")
-    if not isinstance(context, str):
-        raise TypeError("context must be a string")
-    if context != _EC_PROBE:
-        raise ValueError("invalid EC setup observer context")
-
-    if attribute not in attributes:
-        emit_missing_attribute(attribute, protocol="EC_SETUP", context=context)
+    attrs = read_attributes(raw, sh, handle, [attribute])
+    # A child probe has no ambient mechanism to inherit (no set_mechanism in
+    # _probes), so the record stays explicitly mechanism-free like the other
+    # approved callers rather than inheriting whatever a parent left behind.
+    result = attr_or_record(attrs, attribute, label=context, inherit_mechanism=False)
+    if result is MISSING_ATTRIBUTE:
+        emit_missing_attribute(attribute, protocol=protocol, context=context)
+        return MISSING_ATTRIBUTE
+    if protocol == "EC_SETUP":
+        if isinstance(result, bytes) and result:
+            _emit_ec_attribute_fact(attribute, state="present", value=result)
+            return result
+        _emit_ec_attribute_fact(attribute, state="unusable", value=result)
         return None
-    value = attributes[attribute]
-    if isinstance(value, bytes) and value:
-        _emit_ec_attribute_fact(attribute, state="present", value=value)
-        return value
-    _emit_ec_attribute_fact(attribute, state="unusable", value=value)
-    return None
+    return result

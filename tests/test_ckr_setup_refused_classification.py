@@ -19,6 +19,7 @@ from pkcs11_check.classification import get_records, serialize
 from pkcs11_check.raw.types_std import _CK_ULONG_MAX
 from pkcs11_check.report.extract import extract_groups
 from pkcs11_check.report.health import outcome_counts
+from pkcs11_check.testcases._probes import _attribute_facts
 from pkcs11_check.testcases._probes.session import ProbeContext
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
 from pkcs11_check.testcases.ckr._subprocess import assert_ckr_subprocess_ok
@@ -445,7 +446,7 @@ def _raw_p256_point_for_ec_guard() -> bytes:
 def _patch_ec_attributes(monkeypatch: pytest.MonkeyPatch, raw_probe: Any) -> None:
     point = _raw_p256_point_for_ec_guard()
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: point,

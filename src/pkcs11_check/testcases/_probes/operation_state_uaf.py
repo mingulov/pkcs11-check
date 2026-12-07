@@ -35,8 +35,6 @@ Dispatch on ``params.extra["probe"]``:
 
 from __future__ import annotations
 
-# ruff: noqa: I001 - the standalone reader import is required by the source analyzer
-
 import ctypes
 import sys
 from collections.abc import Callable
@@ -47,23 +45,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.ec import encode_named_curve_parameters
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
-from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.testcases._ec_export import (
-    InvalidProviderECPointError,
-    ProviderECPointEncodingError,
-    parse_provider_ec_point,
-)
-
-# Keep this reader import standalone: the source analyzer's child-evidence contract
-# recognizes the canonical import shape only in this form.
-from pkcs11_check.raw.recipes import read_attributes  # noqa: I001
 from pkcs11_check.raw.recipes import (
     RSAUsage,
     gen_aes_key,
     gen_ec_keypair,
     gen_rsa_keypair,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_AES_CTR_PARAMS,
     CK_AES_GCM_PARAMS,
@@ -100,6 +88,11 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_HMAC,
     CKO_SECRET_KEY,
     CKR_OK,
+)
+from pkcs11_check.testcases._ec_export import (
+    InvalidProviderECPointError,
+    ProviderECPointEncodingError,
+    parse_provider_ec_point,
 )
 from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
 from pkcs11_check.testcases.conftest import (
@@ -483,14 +476,16 @@ def _destroy_derive_setup_handles(
 
 def _read_derive_peer_point(raw: Any, sh: int, pub_b_h: int) -> tuple[bool, Any]:
     """Read the peer point while distinguishing omission from a present value."""
-    attrs_b = read_attributes(raw, sh, pub_b_h, [CKA_EC_POINT])
-    if CKA_EC_POINT not in attrs_b:
-        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes._attribute_facts import read_required_attribute
 
-        emit_missing_attribute(CKA_EC_POINT, protocol="UAF", context="derive")
+    value = read_required_attribute(
+        raw, sh, pub_b_h, CKA_EC_POINT, protocol="UAF", context="derive"
+    )
+    if value is MISSING_ATTRIBUTE:
         sys.stdout.flush()
         return False, None
-    return True, attrs_b[CKA_EC_POINT]
+    return True, value
 
 
 def _run_derive(ctx: ProbeContext, _extra: dict[str, Any]) -> None:
