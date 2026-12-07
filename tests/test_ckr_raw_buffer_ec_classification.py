@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Mapping
 
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -545,7 +544,7 @@ def test_ec_child_emits_ready_before_import_and_flushes_measurement(
     monkeypatch.setattr(raw_probe, "print", capture, raising=False)
     monkeypatch.setattr(_attribute_facts, "print", capture, raising=False)
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: raw_point,
@@ -591,20 +590,33 @@ def test_ec_child_observes_missing_and_unusable_attributes_in_order(
     point_case: str,
     params_case: str,
 ) -> None:
-    """The actual child routes each requested EC attribute through the observer."""
+    """The actual child routes each requested EC attribute through the reader."""
     attributes: dict[object, object] = {}
     if point_case == "unusable":
         attributes[raw_probe.CKA_EC_POINT] = None
     if params_case == "unusable":
         attributes[raw_probe.CKA_EC_PARAMS] = False
-    observer_calls: list[tuple[int, str]] = []
-    original_observer = _attribute_facts.observe_ec_attribute
+    reader_calls: list[tuple[int, str]] = []
+    original_reader = _attribute_facts.read_required_attribute
 
-    def record_observation(
-        values: Mapping[object, object], attribute: int, *, context: str
-    ) -> bytes | None:
-        observer_calls.append((attribute, context))
-        return original_observer(values, attribute, context=context)
+    def record_read(
+        raw: object,
+        sh: int,
+        handle: int,
+        attribute: int,
+        *,
+        protocol: str,
+        context: str,
+    ) -> object:
+        reader_calls.append((attribute, context))
+        return original_reader(
+            raw,
+            sh,
+            handle,
+            attribute,
+            protocol=protocol,
+            context=context,  # type: ignore[arg-type]
+        )
 
     class FakeRaw:
         def C_GenerateKeyPair(self, *_args: object) -> int:  # noqa: N802
@@ -615,15 +627,15 @@ def test_ec_child_observes_missing_and_unusable_attributes_in_order(
         def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
             return int(raw_probe.CKR_OK)
 
-    monkeypatch.setattr(_attribute_facts, "observe_ec_attribute", record_observation)
-    monkeypatch.setattr(raw_probe, "read_attributes", lambda *_args: attributes)
+    monkeypatch.setattr(_attribute_facts, "read_required_attribute", record_read)
+    monkeypatch.setattr(_attribute_facts, "read_attributes", lambda *_args: attributes)
 
     raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
         raw_probe.ProbeContext(FakeRaw(), 9, 1, lambda: None, "module")
     )
 
     context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
-    assert observer_calls == [
+    assert reader_calls == [
         (raw_probe.CKA_EC_POINT, context),
         (raw_probe.CKA_EC_PARAMS, context),
     ]
@@ -647,14 +659,27 @@ def test_ec_child_validates_present_point_before_unavailable_with_missing_params
     """A malformed point remains visible even when the sibling params are absent."""
     malformed_point = b"\x04\x01"
     attributes: dict[object, object] = {raw_probe.CKA_EC_POINT: malformed_point}
-    observer_calls: list[tuple[int, str]] = []
-    original_observer = _attribute_facts.observe_ec_attribute
+    reader_calls: list[tuple[int, str]] = []
+    original_reader = _attribute_facts.read_required_attribute
 
-    def record_observation(
-        values: Mapping[object, object], attribute: int, *, context: str
-    ) -> bytes | None:
-        observer_calls.append((attribute, context))
-        return original_observer(values, attribute, context=context)
+    def record_read(
+        raw: object,
+        sh: int,
+        handle: int,
+        attribute: int,
+        *,
+        protocol: str,
+        context: str,
+    ) -> object:
+        reader_calls.append((attribute, context))
+        return original_reader(
+            raw,
+            sh,
+            handle,
+            attribute,
+            protocol=protocol,
+            context=context,  # type: ignore[arg-type]
+        )
 
     class FakeRaw:
         def C_GenerateKeyPair(self, *_args: object) -> int:  # noqa: N802
@@ -665,15 +690,15 @@ def test_ec_child_validates_present_point_before_unavailable_with_missing_params
         def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
             return int(raw_probe.CKR_OK)
 
-    monkeypatch.setattr(_attribute_facts, "observe_ec_attribute", record_observation)
-    monkeypatch.setattr(raw_probe, "read_attributes", lambda *_args: attributes)
+    monkeypatch.setattr(_attribute_facts, "read_required_attribute", record_read)
+    monkeypatch.setattr(_attribute_facts, "read_attributes", lambda *_args: attributes)
 
     raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
         raw_probe.ProbeContext(FakeRaw(), 9, 1, lambda: None, "module")
     )
 
     context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
-    assert observer_calls == [
+    assert reader_calls == [
         (raw_probe.CKA_EC_POINT, context),
         (raw_probe.CKA_EC_PARAMS, context),
     ]
@@ -717,7 +742,7 @@ def test_ec_child_classifies_raw_compressed_p256_as_unavailable(
         raising=False,
     )
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: point,
@@ -770,7 +795,7 @@ def test_ec_child_classifies_raw_compressed_p384_as_wrong_curve(
         raising=False,
     )
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: point,
@@ -821,7 +846,7 @@ def test_ec_child_ready_then_import_refusal_reaches_parent(monkeypatch: pytest.M
         raising=False,
     )
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: _raw_p256_point(),
@@ -884,7 +909,7 @@ def test_each_post_ready_refusal_is_flushed_before_cleanup_crash(
     monkeypatch.setattr(raw_probe, "print", capture, raising=False)
     monkeypatch.setattr(_attribute_facts, "print", capture, raising=False)
     monkeypatch.setattr(
-        raw_probe,
+        _attribute_facts,
         "read_attributes",
         lambda *_args: {
             raw_probe.CKA_EC_POINT: _raw_p256_point(),

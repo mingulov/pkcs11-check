@@ -17,7 +17,6 @@ from typing import Any
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
 # isort: split
-from pkcs11_check.raw.recipes import read_attributes  # noqa: I001
 from pkcs11_check.raw.recipes import (  # noqa: I001
     RSAUsage,
     destroy_quietly,
@@ -119,13 +118,15 @@ def _destroy_pair(raw: Any, sh: int, pub: int, priv: int) -> None:
 
 
 def _read_modulus_or_emit_missing(raw: Any, sh: int, pub: int, case: str) -> tuple[bool, Any]:
-    attrs = read_attributes(raw, sh, pub, [CKA_MODULUS])
-    if CKA_MODULUS not in attrs:
-        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes._attribute_facts import read_required_attribute
 
-        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+    value = read_required_attribute(
+        raw, sh, pub, CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case
+    )
+    if value is MISSING_ATTRIBUTE:
         return False, None
-    return True, attrs[CKA_MODULUS]
+    return True, value
 
 
 def _make_bad_ct(variant: str, modulus: bytes, mod_len: int) -> bytes:

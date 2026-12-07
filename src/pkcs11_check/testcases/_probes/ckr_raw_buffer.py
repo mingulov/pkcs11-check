@@ -90,7 +90,6 @@ from pkcs11_check.raw.pack import (
     mech_simple,
     template,
 )
-from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
@@ -257,20 +256,29 @@ def _bounded_diagnostic(exc: BaseException) -> str:
 def _read_and_observe_ec_attributes(
     raw: Any, sh: int, handle: int
 ) -> tuple[bytes | None, bytes | None]:
-    attrs = read_attributes(raw, sh, handle, [CKA_EC_POINT, CKA_EC_PARAMS])
-    from pkcs11_check.testcases._probes._attribute_facts import observe_ec_attribute
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes._attribute_facts import read_required_attribute
 
-    point_value = observe_ec_attribute(
-        attrs,  # type: ignore[arg-type]
+    point = read_required_attribute(
+        raw,
+        sh,
+        handle,
         CKA_EC_POINT,
+        protocol="EC_SETUP",
         context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
     )
-    params_value = observe_ec_attribute(
-        attrs,  # type: ignore[arg-type]
+    params = read_required_attribute(
+        raw,
+        sh,
+        handle,
         CKA_EC_PARAMS,
+        protocol="EC_SETUP",
         context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
     )
-    return point_value, params_value
+    return (
+        None if point is MISSING_ATTRIBUTE else point,
+        None if params is MISSING_ATTRIBUTE else params,
+    )
 
 
 def _destroy_ec_object(raw: Any, sh: int | None, handle: CK_OBJECT_HANDLE, role: str) -> None:

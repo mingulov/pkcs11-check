@@ -878,14 +878,14 @@ def test_derive_peer_point_helper_emits_exact_fact_and_distinguishes_presence(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {})
     present, value = probe._read_derive_peer_point(object(), 1, 2)
     assert (present, value) == (False, None)
     assert capsys.readouterr().out == _missing_point_fact()
 
     for candidate in (None, b"", False, 0, "bad"):
         monkeypatch.setattr(
-            probe,
+            facts,
             "read_attributes",
             lambda *_args, value=candidate: {CKA_EC_POINT: value},
         )
@@ -912,7 +912,7 @@ def test_derive_child_missing_peer_point_cleans_all_objects_and_skips_derive(
 
     pairs = iter(((11, 12), (13, 14)))
     monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {})
     cleanups: list[str] = []
     ctx = SimpleNamespace(
         raw=Raw(),
@@ -956,7 +956,7 @@ def test_derive_child_unusable_peer_point_cleans_all_objects_and_skips_derive(
 
     pairs = iter(((11, 12), (13, 14)))
     monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     cleanups: list[str] = []
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: cleanups.append("cleanup"))
 
@@ -995,7 +995,7 @@ def test_derive_child_attribute_ckr_is_a_bounded_read_error_and_cleans_all_objec
     def read_error(*_args: object) -> dict[int, object]:
         raise CkrAssertionError("reader rejected", 0x10)
 
-    monkeypatch.setattr(probe, "read_attributes", read_error)
+    monkeypatch.setattr(facts, "read_attributes", read_error)
     cleanups: list[str] = []
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: cleanups.append("cleanup"))
 
@@ -1058,7 +1058,7 @@ def test_derive_child_passes_only_normalized_sec1_to_ecdh(
         return Packed()
 
     monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     monkeypatch.setattr(probe, "mech_ecdh", pack)
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
 
@@ -1150,7 +1150,7 @@ def test_derive_child_invalid_peer_point_cleans_all_objects_and_skips_stale_hand
 
     pairs = iter(((11, 12), (13, 14)))
     monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {CKA_EC_POINT: value})
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
 
     probe._run_derive(cast(ProbeContext, ctx), {})
@@ -1171,7 +1171,7 @@ def test_derive_child_native_cleanup_fault_does_not_hide_flushed_fact(
 
     pairs = iter(((11, 12), (13, 14)))
     monkeypatch.setattr(probe, "gen_ec_keypair", lambda *_args, **_kwargs: next(pairs))
-    monkeypatch.setattr(probe, "read_attributes", lambda *_args: {})
+    monkeypatch.setattr(facts, "read_attributes", lambda *_args: {})
     ctx = SimpleNamespace(raw=Raw(), sh=7, cleanup=lambda: None)
 
     with pytest.raises(OSError, match="provider cleanup fault"):

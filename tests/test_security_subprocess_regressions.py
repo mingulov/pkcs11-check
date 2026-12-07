@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
+from pkcs11_check.testcases._probes import _attribute_facts as attribute_facts_probe
 from pkcs11_check.testcases._probes import error_path_kwp as error_path_kwp_probe
 from pkcs11_check.testcases._probes import error_path_rsa as error_path_rsa_probe
 from pkcs11_check.testcases._probes import ffi_length as ffi_length_probe
@@ -1281,7 +1282,7 @@ def test_rsa_child_attribute_refusal_is_case_bound_rv(
     """A modulus read refusal identifies C_GetAttributeValue and disables the oracle."""
     monkeypatch.setattr(error_path_rsa_probe, "gen_rsa_keypair", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(
-        error_path_rsa_probe,
+        attribute_facts_probe,
         "read_attributes",
         lambda *_a, **_k: (_ for _ in ()).throw(
             error_path_rsa_probe.CkrAssertionError("refused", 0x54)
@@ -1305,7 +1306,7 @@ def test_rsa_child_missing_modulus_emits_one_fact_and_cleans_both_handles(
     """A missing modulus omits decrypt while preserving exact evidence and cleanup."""
     handles: list[int] = []
     monkeypatch.setattr(error_path_rsa_probe, "gen_rsa_keypair", lambda *_a, **_k: (11, 12))
-    monkeypatch.setattr(error_path_rsa_probe, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(attribute_facts_probe, "read_attributes", lambda *_a, **_k: {})
     monkeypatch.setattr(
         error_path_rsa_probe,
         "destroy_quietly",
@@ -1335,7 +1336,7 @@ def test_rsa_child_present_none_modulus_is_malformed_and_cleans_both_handles(
     decrypt_calls: list[object] = []
     monkeypatch.setattr(error_path_rsa_probe, "gen_rsa_keypair", lambda *_a, **_k: (11, 12))
     monkeypatch.setattr(
-        error_path_rsa_probe,
+        attribute_facts_probe,
         "read_attributes",
         lambda *_a, **_k: {error_path_rsa_probe.CKA_MODULUS: None},
     )
