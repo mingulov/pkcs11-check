@@ -243,7 +243,7 @@ def observe_exact_search(
         # Incomplete search: full membership stays unevaluated, but the
         # delivered pages are preserved for proved-hit checks. Preserve
         # the stronger verdict (P5): a Final FAIL outranks a Find xfail;
-        # an existing FAIL -- or the first xfail -- stands.
+        # xfail-vs-xfail follows strongest_record: severity, kind, then order.
         candidates = [record]
         if final_record is not None:
             candidates.append(final_record)
