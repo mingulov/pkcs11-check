@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sys
 import tempfile
 from dataclasses import replace
@@ -1498,6 +1499,42 @@ def test_export_mid_read_failure_keeps_destination_intact(
     assert ledger.read_bytes() == sentinel
 
 
+def test_export_read_failure_before_first_record_is_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Input dying before the first record: exit-2 JSON envelope, destination untouched.
+
+    The eager prime must map a mid-stream failure the same way the export
+    loop does -- an I/O fault is usage (exit 2), never an evidence failure
+    (exit 1) or an uncaught traceback.
+    """
+    records = _framed(_report(NODE_A), _report(NODE_B))
+    payload = ("\n".join(json.dumps(record) for record in records) + "\n").encode("utf-8")
+    report = tmp_path / "report.jsonl"
+    report.write_bytes(payload)
+    ledger = tmp_path / "ledger.jsonl"
+    sentinel = b"ORIGINAL-LEDGER-CONTENTS\n"
+    ledger.write_bytes(sentinel)
+    real_open = Path.open
+
+    def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == report:
+            return _FailingAfterLinesStream(payload, 0)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _fake_open)
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "unreadable" in json.loads(result.stdout)["errors"][0]
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert ledger.read_bytes() == sentinel
+
+
 def test_export_unreadable_report_keeps_destination_intact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1665,6 +1702,139 @@ def test_export_opens_report_exactly_once(tmp_path: Path, monkeypatch: pytest.Mo
     result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
     assert result.exit_code == 0, result.output
     assert report_opens == ["rb"]
+
+
+def test_export_bad_destination_beats_content_error(tmp_path: Path) -> None:
+    """Destination-first precedence: a bad destination beats a content failure (exit 2)."""
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    ledger = tmp_path / "absent-dir" / "ledger.jsonl"
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 2, result.output
+    assert "not writable" in result.output
+    assert "duplicate" not in result.output
+
+
+def test_export_missing_destination_parent_is_exit_2(tmp_path: Path) -> None:
+    """A missing destination parent fails exit 2 even with clean content."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "absent-dir" / "ledger.jsonl"
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 2, result.output
+    assert "not writable" in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root writes through read-only dirs",
+)
+def test_export_preexisting_ledger_in_read_only_dir_succeeds(tmp_path: Path) -> None:
+    """An existing writable ledger in a read-only dir exports in place (exit 0).
+
+    The destination probe must not consult the parent directory when the
+    ledger itself opens: publication truncates the existing file, which
+    needs no directory write.
+    """
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    rodir = tmp_path / "rodir"
+    rodir.mkdir()
+    ledger = rodir / "ledger.jsonl"
+    ledger.write_text("STALE\n", encoding="utf-8")
+    os.chmod(rodir, 0o555)
+    try:
+        result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    finally:
+        os.chmod(rodir, 0o755)
+    assert result.exit_code == 0, result.output
+    _, rows = load_ledger(ledger)
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="/dev/stdout needs POSIX")
+def test_export_to_dev_stdout_succeeds(tmp_path: Path) -> None:
+    """A writable node in a non-creatable directory exports (exit 0).
+
+    ``/dev/stdout`` is the N1 shape live: fd 1 is redirected to a temp
+    file, so the ledger bytes land there hermetically.
+    """
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    target = tmp_path / "target.jsonl"
+    saved = os.dup(1)
+    try:
+        with target.open("wb") as handle:
+            os.dup2(handle.fileno(), 1)
+            try:
+                result = runner.invoke(
+                    app,
+                    [
+                        "evidence-export",
+                        str(report),
+                        "/dev/stdout",
+                        "--lane",
+                        "soft",
+                        "--output",
+                        "json",
+                    ],
+                )
+            finally:
+                os.dup2(saved, 1)
+    finally:
+        os.close(saved)
+    assert result.exit_code == 0, result.output
+    _, rows = load_ledger(target)
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+def test_export_preflight_skips_parent_probe_for_existing_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exists-branch never consults the parent directory (N1 shape guard)."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text("STALE\n", encoding="utf-8")
+    real_staging = tempfile.NamedTemporaryFile
+
+    def _guarded(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("dir") is not None:
+            raise AssertionError("parent probe consulted for an existing ledger")
+        return real_staging(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _guarded)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+
+
+def test_export_preflight_consults_parent_probe_for_missing_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The missing-branch diagnoses the destination before consuming content."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    real_staging = tempfile.NamedTemporaryFile
+
+    def _guarded(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("dir") is not None:
+            raise OSError("parent busy")
+        return real_staging(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _guarded)
+    result = runner.invoke(
+        app,
+        ["evidence-export", str(report), str(ledger), "--lane", "soft", "--output", "json"],
+    )
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "not writable" in json.loads(result.stdout)["errors"][0]
 
 
 def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:

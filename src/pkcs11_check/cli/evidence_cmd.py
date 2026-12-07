@@ -6,6 +6,7 @@ import ast
 import hashlib
 import itertools
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -298,12 +299,45 @@ def evidence_export_command(
     # Input-before-output ordering: the report stream opens eagerly, so a
     # missing input dies here (exit 2) before any staging exists. Priming
     # pulls at most one record and chains it back, so the stream is still
-    # opened once and consumed in a single pass.
+    # opened once and consumed in a single pass. The prime maps a mid-stream
+    # failure exactly like the export loop below: an input dying before its
+    # first record is unreadable (exit 2), never an evidence failure.
     records = _records()
-    head = next(records, None)
+    try:
+        head = next(records, None)
+    except _ReportStreamError as exc:
+        _die(output, 2, "Error", f"{report} unreadable ({exc})")
     pending: Iterator[dict[str, Any]] = (
         iter(()) if head is None else itertools.chain((head,), records)
     )
+
+    # Non-destructive destination preflight BEFORE consumption: restores the
+    # base exit-2-first precedence (a bad destination beats content errors)
+    # without the base's up-front truncation. Split by shape: an existing
+    # ledger gets a no-create append-mode open probe (no write, closed at
+    # once), so writable nodes in non-creatable directories (/dev/stdout)
+    # proceed; a missing ledger gets a parent tmp-create-delete probe. The
+    # probe opens WITHOUT O_CREAT, so a ledger that vanishes mid-check
+    # surfaces as ENOENT and falls through to the parent probe instead of
+    # materializing an empty file. Diagnostic-only: publication below
+    # remains the enforcement point -- if the filesystem changes between
+    # preflight and publication, publication fails with the SAME exit-2
+    # shape, so the race collapses to identical diagnostics.
+    try:
+        probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
+    except FileNotFoundError:
+        try:
+            with tempfile.NamedTemporaryFile(dir=ledger.parent, prefix=ledger.name + ".preflight-"):
+                pass
+        except OSError as exc:
+            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+    except OSError as exc:
+        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+    else:
+        try:
+            os.close(probe_fd)
+        except OSError as exc:
+            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
 
     # Destination-intact ordering: the export lands in a staging file first
     # and is published only after the input is fully consumed and valid, so
@@ -312,7 +346,8 @@ def evidence_export_command(
     # bytes through ledger.open, so no same-filesystem rename is needed and
     # destinations in non-creatable directories (/dev/stdout) still work.
     # The copy preserves symlink write-through and the existing file's
-    # mode; only the direct open's up-front truncation is gone, by design.
+    # mode. The direct open's up-front truncation is gone by design; its
+    # early destination diagnosis survives as the preflight above.
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",

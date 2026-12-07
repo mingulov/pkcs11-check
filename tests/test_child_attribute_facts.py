@@ -469,3 +469,47 @@ def test_read_required_attributes_rejects_noninteger_element_without_read(
 
     assert calls == []
     assert capsys.readouterr().out == ""
+
+
+def test_read_required_attributes_passes_present_peer_and_withholds_aggregate_refusal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Paired reads pass present peers through and read withheld values as missing.
+
+    Characterization pin for the aggregate-refusal contract: an attribute
+    the core withheld under an aggregate refusal (aggregate CKR recorded as
+    unattributed context, no per-attribute cause) reads missing with one
+    missing fact, while a present peer in the same result passes through
+    with its present fact.
+    """
+    from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
+    from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_TYPE_INVALID
+    from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    point = b"point-bytes"
+    mixed = AttrReadResult()
+    mixed[int(CKA_EC_POINT)] = point
+    mixed.refusals[int(CKA_EC_PARAMS)] = AttrRefusal(
+        ckr=int(CKR_ATTRIBUTE_TYPE_INVALID), malformed=True, reported_len=8, capacity=8
+    )
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read(mixed))
+
+    result = _attribute_facts.read_required_attributes(
+        object(),
+        7,
+        9,
+        [int(CKA_EC_POINT), int(CKA_EC_PARAMS)],
+        protocol="EC_SETUP",
+        context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+    )
+
+    assert result == (point, MISSING_ATTRIBUTE)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0].removeprefix("EC_SETUP:"))
+    second = json.loads(lines[1].removeprefix("EC_SETUP:"))
+    assert first["attribute"] == {"name": "CKA_EC_POINT", "id": int(CKA_EC_POINT)}
+    assert first["state"] == "present"
+    assert second["attribute"] == {"name": "CKA_EC_PARAMS", "id": int(CKA_EC_PARAMS)}
+    assert second["state"] == "missing"

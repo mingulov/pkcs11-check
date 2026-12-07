@@ -39,6 +39,9 @@ from pkcs11_check.classification import get_records
 from pkcs11_check.raw.recipes import AttrRefusal, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
+    CKA_EXTRACTABLE,
     CKA_LABEL,
     CKA_PRIVATE_EXPONENT,
     CKA_VALUE,
@@ -541,7 +544,13 @@ def test_overrun_length_beats_cached_size_query_refusal() -> None:
 
 
 def test_overrun_multi_attribute_refusal_withholds_and_records() -> None:
-    """R17-1: an oversized attr under an aggregate refusal is withheld."""
+    """R17-1: an oversized attr under an aggregate refusal is withheld.
+
+    The bounded sibling withholds too: with no sentinel anywhere in the
+    call the aggregate refusal is unattributed, so even its written bytes
+    are untrustworthy and withhold as aggregate malformed (fail-closed
+    arm -- the same hole as the Devin-R2-1 repro shape, closed here).
+    """
 
     def _get(_session: int, _handle: int, attrs: Any, count: int) -> int:
         assert count == 2
@@ -556,7 +565,13 @@ def test_overrun_multi_attribute_refusal_withholds_and_records() -> None:
         return int(CKR_ATTRIBUTE_TYPE_INVALID)
 
     result = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
-    assert result[CKA_VALUE] == b"\x01\x02"
+    assert CKA_VALUE not in result
+    peer = result.refusals[CKA_VALUE]
+    assert peer.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert peer.malformed is True
+    assert peer.leaked_len is None
+    assert peer.reported_len == 2
+    assert peer.capacity == 2
     assert CKA_LABEL not in result
     refusal = result.refusals[CKA_LABEL]
     assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
@@ -1065,3 +1080,71 @@ def test_attr_refusal_equality_and_defaults() -> None:
     assert AttrRefusal(ckr=1) == AttrRefusal(ckr=1)
     assert AttrRefusal(ckr=1).leaked_len is None
     assert AttrRefusal(ckr=1, leaked_len=4) != AttrRefusal(ckr=1)
+
+
+def test_paired_read_withholds_finite_values_under_unexplained_aggregate_refusal() -> None:
+    """Finite lengths on a refused paired call with no sentinel are withheld, never decoded.
+
+    The call failed with CKR_ATTRIBUTE_TYPE_INVALID yet neither attribute
+    shows the CK_UNAVAILABLE_INFORMATION sentinel, so the refusal cannot be
+    attributed without guessing -- including the written point (a failed
+    call's bytes are untrustworthy) and especially the untouched params
+    (harness zero-fill, not provider data). Both withhold as aggregate
+    malformed refusals carrying the call RV as unattributed context.
+    """
+
+    point = b"\x04" + bytes(range(1, 65))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert count == 2
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(point) if attrs[i] == int(CKA_EC_POINT) else 8
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        for i in range(count):
+            if attrs[i] == int(CKA_EC_POINT):
+                ctypes.memmove(tmpl[i].pValue, point, len(point))
+                tmpl[i].ulValueLen = len(point)
+        return int(CKR_ATTRIBUTE_TYPE_INVALID)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EC_POINT, CKA_EC_PARAMS])
+    assert CKA_EC_POINT not in result
+    assert CKA_EC_PARAMS not in result
+    assert result.refusals.keys() == {CKA_EC_POINT, CKA_EC_PARAMS}
+    for attr, size in ((CKA_EC_POINT, len(point)), (CKA_EC_PARAMS, 8)):
+        refusal = result.refusals[attr]
+        assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+        assert refusal.malformed is True
+        assert refusal.leaked_len is None
+        assert refusal.reported_len == size
+        assert refusal.capacity == size
+
+
+def test_paired_read_preserves_zero_valued_peer_of_sentinel_explained_refusal() -> None:
+    """A written zero-valued peer of a sentinel refusal still decodes.
+
+    The sentinel attributes the aggregate refusal to CKA_VALUE, so the
+    CKA_EXTRACTABLE peer decodes per the module's own attribution signal --
+    including a written FALSE (``b"\\x00"``): a FALSE flag is not
+    fabrication, and zero-fill cannot distinguish it from untouched fill,
+    so withholding it would trade the hole for systematic false-malformed
+    noise on routine reads. (Residual: an UNWRITTEN zero peer of a
+    sentinel refusal shares this shape and still decodes -- per-attribute
+    write proofs for multi reads remain 0.4.0 design input.)
+    """
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert count == 2
+        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        if tmpl[1].pValue:
+            ctypes.memmove(tmpl[1].pValue, b"\x00", 1)
+        tmpl[1].ulValueLen = 1
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_EXTRACTABLE])
+    assert CKA_VALUE not in result
+    assert result.refusals[CKA_VALUE].ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert result.refusals[CKA_VALUE].malformed is False
+    assert result[CKA_EXTRACTABLE] is False
+    assert CKA_EXTRACTABLE not in result.refusals

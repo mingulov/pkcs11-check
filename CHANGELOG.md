@@ -3,7 +3,7 @@
 ## [0.3.7] - 2026-12-07
 
 Correctness and resource-use release. Checks that raise several
-findings at once now always report the most serious one first,
+findings at once now report the most serious one first,
 evidence files are read incrementally so large rounds use far less
 memory, and two evidence-compare options that never changed results
 are removed (see below). Unexpected-return-code reports from the
@@ -15,12 +15,14 @@ updated checks now name the operation involved.
   reported first by the unified finding selection: a real failure
   can no longer hide behind a deferred one, and ties break by
   severity and finding kind instead of list position. A few checks
-  (sensitive-attribute and restricted-attribute checks, plus some
-  low-level return-code checks) still order deferred findings
-  their own way for now. One key-encapsulation permission test now
-  reports a failure instead of a deferred result when the provider
-  both rejects the call and returns a garbage flag value (the same
-  bug, observed live).
+  still order deferred findings their own way for now:
+  sensitive-attribute and restricted-attribute checks, some
+  low-level return-code checks, and the key-wrap confusion and
+  unwrap-and-reimport checks, which report the first failure they
+  recorded, or the first finding when nothing failed. One
+  key-encapsulation permission test now reports a failure instead
+  of a deferred result when the provider both rejects the call and
+  returns a garbage flag value (the same bug, observed live).
 - Failure reports for unexpected return codes now name the
   operation involved at the six checks this release updated, so
   multi-operation failures are easier to attribute; their reference
@@ -30,11 +32,16 @@ updated checks now name the operation involved.
   of loaded whole: comparing large rounds uses far less peak
   memory. Error behavior is otherwise unchanged (same exit
   statuses, destination files left intact on failure): only
-  corrupt-file reports now locate undecodable bytes by line
-  instead of by file offset.
+  corrupt-file reports changed, and only in that byte positions
+  are now relative to the line instead of the file offset (the
+  line number is not reported).
 - The evidence-admit summary now reports honest totals when the
   row list is capped (displayed plus capped plus producer-omitted)
   instead of understating how many rows are implicated.
+- A paired attribute read the provider refuses without saying
+  which attribute it refused now reports those values as refused
+  instead of as zero bytes, so the harness no longer mistakes
+  empty memory for provider data on such calls.
 
 ### Removed
 
@@ -52,7 +59,11 @@ reports a failure instead of a deferred result when the provider
 rejects the full call after a successful size query and the
 permission-flag readback is garbage. A few other multi-finding
 checks now select a stronger headline record with the same
-overall outcome.
+overall outcome. Separately, a paired attribute read the provider
+refuses without saying which attribute it refused now reports
+those values as refused instead of as zero bytes, so a probe that
+hits that provider defect ends without a measurement instead of
+measuring fabricated inputs.
 
 ### Known limitations
 
