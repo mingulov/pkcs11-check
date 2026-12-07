@@ -1888,6 +1888,59 @@ def test_export_to_fifo_destination_completes(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_failed_content_to_fifo_still_releases_reader(tmp_path: Path) -> None:
+    """A failed export to a FIFO still releases a reader blocked in open (F2).
+
+    The FIFO is opened once at preflight and held: a content error
+    dies before publication, but closing the held handle hands the
+    reader its EOF (0.3.6 parity -- base opened the sink up front).
+    Failed exports publish nothing, so the reader sees an empty
+    stream, then EOF. The bounded joins keep the pre-fix stall shape
+    (reader stuck in open, nobody ever opening the FIFO) from
+    hanging the suite.
+    """
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    os.mkfifo(ledger)
+    assert stat.S_ISFIFO(os.stat(ledger).st_mode)
+    received: list[bytes] = []
+
+    def _read_to_eof() -> None:
+        with ledger.open("rb") as handle:
+            received.append(handle.read())
+
+    reader = threading.Thread(target=_read_to_eof, daemon=True)
+    reader.start()
+    result_box: list[Any] = []
+
+    def _export() -> None:
+        result_box.append(
+            runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+        )
+
+    worker = threading.Thread(target=_export, daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert not worker.is_alive(), "export stalled on a FIFO destination"
+    reader.join(timeout=30)
+    assert not reader.is_alive(), "FIFO reader never saw EOF"
+    result = result_box[0]
+    assert result.exit_code == 1, result.output
+    assert "duplicate" in result.output
+    assert received == [b""]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0,

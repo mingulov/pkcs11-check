@@ -1255,6 +1255,14 @@ class AttrRefusal:
     withhold whose paired bytes were non-zero additionally carries
     ``leaked_len`` (R3-1 paired-only leak).
 
+    ``paired_ckr`` is set only when a paired-only leak proof lands on a
+    single-call record: ``ckr`` then names the single re-read's own CKR
+    while ``paired_ckr`` names the paired call's aggregate RV, so the
+    leak record names both calls instead of blaming the single one
+    for bytes it never wrote (F3). ``None`` everywhere else -- in
+    particular on aggregate records, where ``ckr`` already is the
+    paired call's RV, and on single reads, which never re-read.
+
     Whether a given refusal is *conformant* (the attribute may legitimately
     be sensitive, e.g. a private-key component) or a *defect* (refused an
     attribute -- e.g. public metadata -- that can never legitimately be
@@ -1268,6 +1276,7 @@ class AttrRefusal:
     malformed: bool = False
     reported_len: int | None = None
     capacity: int | None = None
+    paired_ckr: int | None = None
 
 
 class AttrReadResult(dict[int, Any]):
@@ -1413,10 +1422,10 @@ def _merge_single_reread(
     at: int,
     *,
     first_size: int,
-    first_buf: Any,
+    first_capacity: int,
+    paired_proof: int,
     aggregate_ckr: int,
     raw_bool: bool,
-    verify_delivery: bool,
 ) -> None:
     """Resolve one paired attribute with a single re-read (R3-1).
 
@@ -1426,16 +1435,40 @@ def _merge_single_reread(
     genuine zeros -- that the paired zero-fill cannot distinguish from
     untouched fill. Termination is structural: the re-read is a
     single-attribute call, and the re-read arm requires a multi-attribute
-    one, so a re-read never re-triggers (recursion depth at most one).
+    one, so a re-read never re-triggers (recursion depth at most one);
+    the forced delivery verification below retries at most once (the
+    retry runs unverified with the alternate fill, so its own gate
+    never re-triggers) -- one re-read plus one retry at most.
+
+    The re-read ALWAYS verifies delivery (F1): the retry proves
+    byte-stable genuine content -- including coincidental fill bytes
+    and genuine zeros -- while truly unwritten buffers stay marked
+    and withhold. Passing the caller's flag through instead would
+    drop genuine values a direct single read returns.
+
+    The paired proof arrives pre-scanned at whole allocation capacity
+    (R4-1: a length resized after writing cannot hide proven bytes)
+    as a bounded count, never a buffer ref (R4-3): the caller
+    releases every paired buffer before the first re-read allocates
+    (the R13-3 discipline), so this merge never holds two buffer
+    generations at once.
 
     Fail-closed merge, per attribute:
 
     - proven re-read value (present, with no refusal, unavailable, or
-      unproved mark): decodes. The single call is the authoritative
-      per-attribute observation and supersedes the unattributed
-      aggregate context -- retaining the aggregate RV here would
-      misattribute an unrelated call's CKR to a cleanly answered
-      attribute and re-hide the proven value (the R3-1 false green).
+      unproved mark): decodes -- unless the attribute is template-like
+      (R4-2): zero-filled nested storage proves nothing (no fill
+      baseline, no cheap validity check), so a template-like success
+      withholds with the aggregate record below, plus the unproved
+      mark when bytes were actually observed (written but
+      unprovable). Unwritten template re-reads withhold unmarked:
+      nothing was observed at all. Genuine nested-template recovery
+      needs a separate sound design. The single call is the
+      authoritative per-attribute observation and supersedes the
+      unattributed aggregate context -- retaining the aggregate RV
+      here would misattribute an unrelated call's CKR to a cleanly
+      answered attribute and re-hide the proven value (the R3-1
+      false green).
     - re-read refusal: withholds with the single call's own record --
       attributed (a lone call's CKR is unambiguous), strictly more
       informative than the aggregate context it supersedes.
@@ -1445,24 +1478,29 @@ def _merge_single_reread(
       (never surfaced), and the re-read's unavailable/unproved marks
       propagate for evidence.
 
-    Paired-only leak: non-zero first-call bytes prove the module wrote
-    on the paired call (zero-fill cannot produce them), so when the
+    Paired-only leak: non-zero first-call bytes anywhere in the
+    allocation prove the module wrote on the paired call (zero-fill
+    cannot produce them, at any reported length), so when the
     attribute withholds they fill ``leaked_len`` -- loud by
     construction, since a set ``leaked_len`` renders as
     self-contradiction downstream. A leak the re-read proved itself
     (pattern fill) is kept instead: the attributed call's own proof
-    wins. Raises from the re-read (unexpected CKR, success-claimed
-    overrun) propagate -- fail loud, as for any read.
+    wins. When the paired proof lands on a single-call record, the
+    paired CKR rides alongside as ``paired_ckr`` (F3): the record's
+    own CKR names the single re-read, so the leak names both calls
+    instead of blaming the single one for bytes it never wrote. On
+    an aggregate record the CKR already is the paired call's, so no
+    second CKR is stored. Raises from the re-read (unexpected CKR,
+    success-claimed overrun) propagate -- fail loud, as for any read.
     """
-    single = read_attributes(
-        raw, session, handle, [at], raw_bool=raw_bool, verify_delivery=verify_delivery
-    )
-    if (
+    single = read_attributes(raw, session, handle, [at], raw_bool=raw_bool, verify_delivery=True)
+    single_proved = (
         at in single
         and at not in single.refusals
         and at not in single.unavailable_without_ckr
         and at not in single.unproved_delivery
-    ):
+    )
+    if single_proved and not _is_template_like(at):
         result[at] = single[at]
         return
     refusal = single.refusals.get(at)
@@ -1471,23 +1509,33 @@ def _merge_single_reread(
             ckr=aggregate_ckr,
             malformed=True,
             reported_len=first_size,
-            capacity=len(first_buf),
+            capacity=first_capacity,
         )
-    if refusal.leaked_len is None:
-        paired_proof = _nonzero_byte_count(first_buf, first_size)
-        if paired_proof:
-            refusal = AttrRefusal(
-                ckr=refusal.ckr,
-                leaked_len=paired_proof,
-                malformed=refusal.malformed,
-                reported_len=refusal.reported_len,
-                capacity=refusal.capacity,
-            )
+    if refusal.leaked_len is None and paired_proof:
+        refusal = AttrRefusal(
+            ckr=refusal.ckr,
+            leaked_len=paired_proof,
+            malformed=refusal.malformed,
+            reported_len=refusal.reported_len,
+            capacity=refusal.capacity,
+            # F3: on a single-call record (capacity-less) the paired
+            # proof's CKR differs in provenance from the record's own,
+            # so both ride the record. On an aggregate record the CKR
+            # already is the paired call's.
+            paired_ckr=aggregate_ckr if refusal.capacity is None else refusal.paired_ckr,
+        )
     result.refusals[at] = refusal
     if at in single.unavailable_without_ckr:
         result.unavailable_without_ckr.add(at)
     if at in single.unproved_delivery:
         result.unproved_delivery.add(at)
+    if single_proved:
+        # R4-2: only template-like successes reach here (proven flat
+        # values decoded above). Bytes observed in unprovable storage
+        # mark the withhold; all-zero storage withholds unmarked.
+        observed = single[at]
+        if isinstance(observed, bytes) and any(observed):
+            result.unproved_delivery.add(at)
 
 
 def read_attributes(
@@ -1546,14 +1594,20 @@ def read_attributes(
 
     A multi-attribute read refused with no sentinel anywhere in the call
     (R3-1) re-reads each bounded finite-length attribute singly --
-    ``raw_bool``/``verify_delivery`` pass through -- and merges
-    fail-closed: a proven re-read value decodes (the single call is the
-    authoritative per-attribute observation), a re-read refusal
-    withholds with its own attributed record, and anything unproven
-    keeps the aggregate refusal with its bounded evidence. Non-zero
-    paired bytes on a withheld attribute record a paired-only leak
-    (zero-fill cannot produce them). The re-read never re-triggers, and
-    runs only on failure paths, so conformant reads pay nothing.
+    ``raw_bool`` passes through and delivery is always verified, so
+    genuine values with coincidental fill bytes still decode -- and
+    merges fail-closed: a proven re-read value decodes (the single
+    call is the authoritative per-attribute observation), a re-read
+    refusal withholds with its own attributed record, and anything
+    unproven keeps the aggregate refusal with its bounded evidence.
+    Non-zero paired bytes anywhere in the allocation on a withheld
+    attribute record a paired-only leak (zero-fill cannot produce
+    them, at any reported length). Template-like re-read successes
+    withhold instead of decoding: zero-filled nested storage proves
+    nothing, and no sound template-aware proof exists yet. The
+    re-read never re-triggers, releases the paired buffers before
+    allocating its own, and runs only on failure paths, so
+    conformant reads pay nothing.
 
     Returns `dict[int, Any]`-shaped values (not a precise union) because
     callers typically know the expected attribute type and call
@@ -1630,6 +1684,12 @@ def read_attributes(
     )
 
     result = AttrReadResult()
+    # R4-3: single re-reads pending resolution -- one (attribute,
+    # paired report length, paired capacity, whole-capacity paired
+    # proof, aggregate CKR) per entry, all bounded ints, never buffer
+    # refs. The re-read phase runs after the loop releases every
+    # paired buffer.
+    _reread_pending: list[tuple[int, int, int, int, int]] = []
     for i, at in enumerate(attr_types):
         size = tmpl[i].ulValueLen
         buf = buffers[i]
@@ -1737,11 +1797,14 @@ def read_attributes(
             # without guessing -- and neither blanket rule is correct:
             # withholding hides genuinely written values security oracles
             # need to fail on, while decoding mistakes harness zero-fill
-            # for provider data. So each such attribute is re-read singly
-            # (pattern fill proves the write, including genuine zeros)
-            # and merged fail-closed: proven values decode, re-read
-            # refusals withhold with their own attributed record, and
-            # anything unproven keeps the aggregate refusal -- which
+            # for provider data. So each such attribute is recorded for
+            # a single re-read after the loop (pattern fill proves the
+            # write, including genuine zeros): its paired proof is
+            # pre-scanned at whole capacity (R4-1) into a bounded count,
+            # all paired buffers release (R4-3), and only then each
+            # re-read runs and merges fail-closed: proven values decode,
+            # re-read refusals withhold with their own attributed record,
+            # and anything unproven keeps the aggregate refusal -- which
             # stays explicitly aggregate (see AttrRefusal.capacity): no
             # per-attribute cause is guessed. Peers of a
             # sentinel-explained refusal keep decoding below per the
@@ -1753,17 +1816,14 @@ def read_attributes(
             # one attribute yet retains an unwritten finite length for
             # another still decodes zeros -- per-attribute write proofs
             # for multi reads (pattern fill) remain 0.4.0 design input.
-            _merge_single_reread(
-                result,
-                raw,
-                session,
-                handle,
-                at,
-                first_size=size,
-                first_buf=buf,
-                aggregate_ckr=int(_observed_refusal_ckr),
-                raw_bool=raw_bool,
-                verify_delivery=verify_delivery,
+            _reread_pending.append(
+                (
+                    at,
+                    size,
+                    len(buf),
+                    _nonzero_byte_count(buf, len(buf)),
+                    int(_observed_refusal_ckr),
+                )
             )
             continue
         # R14-3: a retry runs the stability check at every length --
@@ -1859,6 +1919,29 @@ def read_attributes(
         else:
             # 'bytes' or any unrecognized type
             result[at] = raw_bytes
+    if _reread_pending:
+        # R4-3: two-phase lifetime -- the paired buffers release BEFORE
+        # the first single re-read allocates its own (the R13-3
+        # discipline): the template holds only addresses, and every
+        # decoded value above is a copy, never a view, so dropping
+        # these names frees the paired generation deterministically and
+        # the re-read phase never holds two generations at once. Each
+        # pending entry carries only bounded ints (no buffer refs), so
+        # nothing aliases the freed buffers.
+        del buf, buffers, tmpl
+        for _at, _first_size, _first_capacity, _paired_proof, _aggregate_ckr in _reread_pending:
+            _merge_single_reread(
+                result,
+                raw,
+                session,
+                handle,
+                _at,
+                first_size=_first_size,
+                first_capacity=_first_capacity,
+                paired_proof=_paired_proof,
+                aggregate_ckr=_aggregate_ckr,
+                raw_bool=raw_bool,
+            )
     return result
 
 

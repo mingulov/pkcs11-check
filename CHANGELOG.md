@@ -43,11 +43,14 @@ updated checks now name the operation involved.
 - A paired attribute read the provider refuses without saying
   which attribute it refused now re-reads each attribute on its
   own: values the single read proves genuine are reported
-  (including genuine zeros), and only values no read can prove
-  stay reported as refused instead of as zero bytes -- so the
-  harness neither mistakes empty memory for provider data nor
-  hides genuine values. Bytes the refused paired call provably
-  wrote anyway are reported as conflicting provider behavior.
+  (including genuine zeros; template attributes such as key-wrap
+  templates stay reported as refused until their values can be
+  proved too), and only values no read can prove stay reported as
+  refused instead of as zero bytes -- so the harness neither
+  mistakes empty memory for provider data nor hides genuine
+  values. Bytes the refused paired call provably wrote anyway are
+  reported as conflicting provider behavior when the single
+  re-read cannot confirm the value.
 
 ### Removed
 
@@ -68,12 +71,14 @@ checks now select a stronger headline record with the same
 overall outcome. Separately, a paired attribute read the provider
 refuses without saying which attribute it refused now re-reads
 each attribute on its own: genuinely written values are reported
-as measured (as in 0.3.6, so genuine failures still fail), values
-no read can prove are reported as refused instead of as zero
-bytes (a probe that hits that provider defect ends without a
-measurement instead of measuring fabricated inputs), and bytes
-the refused paired call provably wrote anyway are reported as
-conflicting provider behavior.
+as measured (as in 0.3.6, so genuine failures still fail; template
+attributes such as key-wrap templates stay reported as refused
+until their values can be proved too), values no read can prove
+are reported as refused instead of as zero bytes (a probe that
+hits that provider defect ends without a measurement instead of
+measuring fabricated inputs), and bytes the refused paired call
+provably wrote anyway are reported as conflicting provider
+behavior when the single re-read cannot confirm the value.
 
 ### Known limitations
 

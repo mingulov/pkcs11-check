@@ -13,7 +13,7 @@ import stat
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, BinaryIO, NoReturn
 
 import typer
 from rich.console import Console
@@ -324,10 +324,16 @@ def evidence_export_command(
     # remains the enforcement point -- if the filesystem changes between
     # preflight and publication, publication fails with the SAME exit-2
     # shape, so the race collapses to identical diagnostics.
-    # R3-2: a FIFO ledger skips the open probe entirely -- open+close
-    # hands an EOF-exiting reader its EOF, and the publication re-open
-    # then blocks forever. Publication (the single open, as in base)
-    # enforces FIFO writability.
+    # F2: a FIFO ledger is opened ONCE at preflight and the handle is
+    # held through publication. A probe open+close would hand an
+    # EOF-exiting reader its EOF before publication re-opens (the R3-2
+    # stall), while never opening before publication leaves a reader
+    # blocked in open() on every failed export. The held handle's
+    # close -- in the finally below, covering every _die path -- hands
+    # the reader its EOF on success and on failure alike (0.3.6 parity:
+    # base opened the sink up front with _die inside its with block).
+    # One owner (this handle), one close: publication copies into it
+    # without closing, so no fd can double-close.
     # B3-1: ENOENT does not prove the leaf is absent -- a dangling
     # symlink's ENOENT means the TARGET is absent. Distinguish via
     # is_symlink (exists() is False for both shapes): a dangling link
@@ -344,99 +350,125 @@ def evidence_export_command(
         except OSError as exc:
             _die(output, 2, "Error", f"{ledger} not writable ({exc})")
 
+    fifo_sink: BinaryIO | None = None
     try:
-        ledger_is_fifo = stat.S_ISFIFO(os.stat(ledger).st_mode)
-    except FileNotFoundError:
-        _probe_missing_parent()
-    except OSError as exc:
-        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-    else:
-        if not ledger_is_fifo:
-            try:
-                probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
-            except FileNotFoundError:
-                # Vanished between the stat and the probe: same
-                # treatment as a stat-time ENOENT.
-                _probe_missing_parent()
-            except OSError as exc:
-                _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-            else:
+        try:
+            ledger_is_fifo = stat.S_ISFIFO(os.stat(ledger).st_mode)
+        except FileNotFoundError:
+            _probe_missing_parent()
+        except OSError as exc:
+            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+        else:
+            if ledger_is_fifo:
                 try:
-                    os.close(probe_fd)
+                    # Blocking open: no reader yet means wait, as in
+                    # base (base opened the sink up front too). An open
+                    # failure is destination-first exit 2, like the
+                    # probe below.
+                    fifo_sink = ledger.open("wb")
                 except OSError as exc:
                     _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+            else:
+                try:
+                    probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
+                except FileNotFoundError:
+                    # Vanished between the stat and the probe: same
+                    # treatment as a stat-time ENOENT.
+                    _probe_missing_parent()
+                except OSError as exc:
+                    _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+                else:
+                    try:
+                        os.close(probe_fd)
+                    except OSError as exc:
+                        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
 
-    # Destination-intact ordering: the export lands in a staging file first
-    # and is published only after the input is fully consumed and valid, so
-    # a read failure or a content failure never truncates the destination.
-    # Staging lives in the system temp dir: publication streams the staged
-    # bytes through ledger.open, so no same-filesystem rename is needed and
-    # destinations in non-creatable directories (/dev/stdout) still work.
-    # The copy preserves symlink write-through and the existing file's
-    # mode. The direct open's up-front truncation is gone by design; its
-    # early destination diagnosis survives as the preflight above.
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            prefix=ledger.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as staging:
-            staging_path = Path(staging.name)
-    except OSError as exc:
-        _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-    try:
+        # Destination-intact ordering: the export lands in a staging file first
+        # and is published only after the input is fully consumed and valid, so
+        # a read failure or a content failure never truncates the destination.
+        # Staging lives in the system temp dir: publication streams the staged
+        # bytes through ledger.open (or the held FIFO handle), so no
+        # same-filesystem rename is needed and destinations in non-creatable
+        # directories (/dev/stdout) still work.
+        # The copy preserves symlink write-through and the existing file's
+        # mode. The direct open's up-front truncation is gone by design; its
+        # early destination diagnosis survives as the preflight above.
         try:
-            sink = staging_path.open("w", encoding="utf-8")
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                prefix=ledger.name + ".",
+                suffix=".tmp",
+                delete=False,
+            ) as staging:
+                staging_path = Path(staging.name)
         except OSError as exc:
             _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-        with sink:
+        try:
             try:
-                header = export_ledger(
-                    pending, identity, sink, reader_invalid_lines=lambda: invalid
-                )
-            except ValueError as exc:
-                _die(output, 1, "Evidence failure", str(exc))
-            except _ReportStreamError as exc:
-                _die(output, 2, "Error", f"{report} unreadable ({exc})")
+                sink = staging_path.open("w", encoding="utf-8")
             except OSError as exc:
                 _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-        try:
-            with (
-                staging_path.open("rb") as source,
-                ledger.open("wb") as destination,
-            ):
-                shutil.copyfileobj(source, destination)
-        except OSError as exc:
-            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
-    finally:
-        try:
-            staging_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-    # Every row increments exactly one outcome counter; incomplete is the only
-    # other counter this exporter can set (missing/child_* stay 0).
-    rows = sum(header.counters.values()) - header.counters.get("incomplete", 0)
-    red = header.malformed_lines > 0 or header.counters.get("incomplete", 0) > 0
+            with sink:
+                try:
+                    header = export_ledger(
+                        pending, identity, sink, reader_invalid_lines=lambda: invalid
+                    )
+                except ValueError as exc:
+                    _die(output, 1, "Evidence failure", str(exc))
+                except _ReportStreamError as exc:
+                    _die(output, 2, "Error", f"{report} unreadable ({exc})")
+                except OSError as exc:
+                    _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+            if fifo_sink is not None:
+                # No second open: publish into the handle preflight held.
+                try:
+                    with staging_path.open("rb") as source:
+                        shutil.copyfileobj(source, fifo_sink)
+                except OSError as exc:
+                    _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+            else:
+                try:
+                    with (
+                        staging_path.open("rb") as source,
+                        ledger.open("wb") as destination,
+                    ):
+                        shutil.copyfileobj(source, destination)
+                except OSError as exc:
+                    _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+        finally:
+            try:
+                staging_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        # Every row increments exactly one outcome counter; incomplete is the only
+        # other counter this exporter can set (missing/child_* stay 0).
+        rows = sum(header.counters.values()) - header.counters.get("incomplete", 0)
+        red = header.malformed_lines > 0 or header.counters.get("incomplete", 0) > 0
 
-    if output == "json":
-        typer.echo(json.dumps({"header": header.to_record(), "rows": rows}, indent=2))
-    else:
-        console.print(
-            f"evidence export: lane {escape(repr(lane))} -> {escape(str(ledger))} ({rows} rows)"
-        )
-        console.print(
-            f"  malformed_lines: {header.malformed_lines}  "
-            f"incomplete: {header.counters.get('incomplete', 0)}"
-        )
-        if red:
-            console.print("[red]evidence failure:[/red] exported ledger is not clean")
+        if output == "json":
+            typer.echo(json.dumps({"header": header.to_record(), "rows": rows}, indent=2))
         else:
-            console.print("[green]exported clean ledger[/green]")
+            console.print(
+                f"evidence export: lane {escape(repr(lane))} -> {escape(str(ledger))} ({rows} rows)"
+            )
+            console.print(
+                f"  malformed_lines: {header.malformed_lines}  "
+                f"incomplete: {header.counters.get('incomplete', 0)}"
+            )
+            if red:
+                console.print("[red]evidence failure:[/red] exported ledger is not clean")
+            else:
+                console.print("[green]exported clean ledger[/green]")
 
-    if red:
-        raise typer.Exit(code=1)
+        if red:
+            raise typer.Exit(code=1)
+    finally:
+        if fifo_sink is not None:
+            try:
+                fifo_sink.close()
+            except OSError:
+                pass
 
 
 def _build_roster(doc: Any, output: str) -> PredeclaredRoster:
