@@ -1927,11 +1927,12 @@ def test_ec_paired_aggregate_refusal_withholds_fabricated_params(
     """A paired EC read under an unattributed aggregate refusal fabricates nothing.
 
     The provider fails the two-attribute call with CKR_ATTRIBUTE_TYPE_INVALID,
-    writes the point, but retains a finite params length without writing it.
-    Neither the untouched params (harness zero-fill) nor the point (a failed
-    call's bytes are untrustworthy with no sentinel to attribute the refusal)
-    may surface as present: params reads missing, the probe ends unavailable,
-    and the import template is never built.
+    writes the point, but retains a finite params length without writing it --
+    and behaves the same on the single re-reads. The point resolves to a
+    proven leak (missing to the parent protocol), while the untouched
+    params (harness fill on both calls, never provider data) withholds:
+    params reads missing, the probe ends unavailable, and the import
+    template is never built.
     """
 
     point = b"\x04" + bytes(range(1, 65))
@@ -1954,7 +1955,8 @@ def test_ec_paired_aggregate_refusal_withholds_fabricated_params(
         def C_GetAttributeValue(  # noqa: N802
             self, _session: int, _handle: int, tmpl: Any, count: int
         ) -> int:
-            assert count == 2
+            # Coherent provider: the same refuse-and-write-point shape on
+            # the paired call and on each single re-read.
             attrs = [int(tmpl[i].type) for i in range(count)]
             if tmpl[0].pValue is None:
                 for i in range(count):

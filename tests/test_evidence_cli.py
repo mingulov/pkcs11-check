@@ -6,8 +6,10 @@ import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tempfile
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1835,6 +1837,159 @@ def test_export_preflight_consults_parent_probe_for_missing_ledger(
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)
     assert "not writable" in json.loads(result.stdout)["errors"][0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
+def test_export_to_fifo_destination_completes(tmp_path: Path) -> None:
+    """A FIFO destination exports without stalling (R3-2).
+
+    The preflight open probe plus close hands an EOF-exiting reader its
+    EOF before publication re-opens, stalling forever. FIFOs skip the
+    probe; publication enforces. The bounded join keeps the pre-fix
+    stall shape (worker stuck in the publication open) from hanging
+    the suite. The 40k-row report stretches the export between the
+    probe close and the publication open past any thread-scheduling
+    jitter, so the pre-fix reader deterministically EOF-exits mid-run
+    (a tiny report can slip through in one GIL quantum).
+    """
+    rows_in = [_report(f"tests/fifo.py::test_{i}") for i in range(40000)]
+    report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))
+    ledger = tmp_path / "ledger.jsonl"
+    os.mkfifo(ledger)
+    assert stat.S_ISFIFO(os.stat(ledger).st_mode)
+    received: list[bytes] = []
+
+    def _read_to_eof() -> None:
+        with ledger.open("rb") as handle:
+            received.append(handle.read())
+
+    reader = threading.Thread(target=_read_to_eof, daemon=True)
+    reader.start()
+    result_box: list[Any] = []
+
+    def _export() -> None:
+        result_box.append(
+            runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+        )
+
+    worker = threading.Thread(target=_export, daemon=True)
+    worker.start()
+    worker.join(timeout=30)
+    assert not worker.is_alive(), "export stalled on a FIFO destination"
+    reader.join(timeout=30)
+    assert not reader.is_alive(), "FIFO reader never saw EOF"
+    result = result_box[0]
+    assert result.exit_code == 0, result.output
+    got = tmp_path / "received.jsonl"
+    got.write_bytes(b"".join(received))
+    _, rows = load_ledger(got)
+    assert sorted(row.node_id for row in rows) == sorted(
+        f"tests/fifo.py::test_{i}" for i in range(40000)
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root writes through read-only dirs",
+)
+def test_export_dangling_symlink_in_read_only_dir_writes_through(tmp_path: Path) -> None:
+    """Shape A (B3-1): ro link-dir + dangling link to a writable target exports.
+
+    The preflight must probe the write-through target's parent, not the
+    link's own directory: creation happens in the target's parent.
+    """
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    target_dir = tmp_path / "writable"
+    target_dir.mkdir()
+    target = target_dir / "target.jsonl"
+    rodir = tmp_path / "rodir"
+    rodir.mkdir()
+    ledger = rodir / "ledger.jsonl"
+    ledger.symlink_to(target)
+    assert not target.exists()
+    os.chmod(rodir, 0o555)
+    try:
+        result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    finally:
+        os.chmod(rodir, 0o755)
+    assert result.exit_code == 0, result.output
+    assert ledger.is_symlink()
+    _, rows = load_ledger(target)
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+def test_export_dangling_symlink_missing_target_parent_beats_content_error(
+    tmp_path: Path,
+) -> None:
+    """Shape B (B3-1): dangling link to a missing target parent beats content errors.
+
+    Destination-first precedence holds for symlinks too: the target's
+    parent is probed, so a duplicate-row report still exits 2, like base.
+    """
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.symlink_to(tmp_path / "absent-dir" / "target.jsonl")
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 2, result.output
+    assert "not writable" in result.output
+    assert "duplicate" not in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink semantics")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root writes through read-only dirs",
+)
+def test_export_dangling_symlink_proven_destination_yields_content_error(
+    tmp_path: Path,
+) -> None:
+    """Valid dangling link + bad content: exit 1 after the destination is proven.
+
+    The read-only link directory proves the target-parent probe (not the
+    link-parent probe) ran: the destination diagnoses writable through
+    the link, so the duplicate-row content error wins and nothing is
+    created at the target.
+    """
+    marker = {"$report_type": "IsolatedUnitReport", "target": NODE_A, "attempt": 0}
+    report = _write_report(
+        tmp_path / "report.jsonl",
+        [
+            {"$report_type": "SessionStart"},
+            marker,
+            _report(NODE_A),
+            _report(NODE_A),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    target_dir = tmp_path / "writable"
+    target_dir.mkdir()
+    target = target_dir / "target.jsonl"
+    rodir = tmp_path / "rodir"
+    rodir.mkdir()
+    ledger = rodir / "ledger.jsonl"
+    ledger.symlink_to(target)
+    assert not target.exists()
+    os.chmod(rodir, 0o555)
+    try:
+        result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    finally:
+        os.chmod(rodir, 0o755)
+    assert result.exit_code == 1, result.output
+    assert "duplicate" in result.output
+    assert not target.exists()
+    assert ledger.is_symlink()
 
 
 def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:

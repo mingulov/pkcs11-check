@@ -1224,9 +1224,12 @@ class AttrRefusal:
     CKR but *also* wrote real attribute data into the template -- a
     self-contradiction worth recording. It counts proven-changed bytes (a
     lower bound: zero-writes are invisible against zeroed allocation), so
-    a retained length alone never counts as a write. The decoded bytes
-    themselves are never carried here or anywhere derived from this class;
-    only the length is bounded metadata.
+    a retained length alone never counts as a write. The proof is either
+    the single call's own pattern fill, or -- for an attribute withheld
+    after its single re-read -- the paired call's zero fill, under which
+    non-zero bytes prove a write (R3-1 paired-only leak). The decoded
+    bytes themselves are never carried here or anywhere derived from this
+    class; only the length is bounded metadata.
 
     ``malformed`` marks a refusal that retained a finite length without
     writing anything (R8-1): sloppy but not a leak -- the refusal is
@@ -1247,8 +1250,10 @@ class AttrRefusal:
     is per-attribute proven by its own length vs its own buffer, and the
     value is withheld, never a sliced prefix; a bounded withhold
     (``reported_len`` within ``capacity``) is fail-closed on a call no
-    sibling attributed via the sentinel -- unattributed, and likewise
-    never decoded.
+    sibling attributed via the sentinel whose single re-read proved
+    nothing -- unattributed, and likewise never decoded. A bounded
+    withhold whose paired bytes were non-zero additionally carries
+    ``leaked_len`` (R3-1 paired-only leak).
 
     Whether a given refusal is *conformant* (the attribute may legitimately
     be sensitive, e.g. a private-key component) or a *defect* (refused an
@@ -1382,6 +1387,109 @@ def _digest_range(buf: Any, size: int) -> bytes:
     return digest.digest()
 
 
+def _nonzero_byte_count(buf: Any, size: int) -> int:
+    """Bytes in ``buf[0:size]`` that are non-zero (R3-1 paired-leak proof).
+
+    Multi-attribute buffers are zero-filled (never pattern-filled), so a
+    non-zero byte proves the module wrote -- a lower bound on changed
+    bytes, since fill-matching bytes are invisible. Chunked raw reads:
+    bounded space regardless of buffer size. Call only for zero-filled
+    multi-attribute buffers, with a clamped size.
+    """
+    bound = min(size, len(buf))
+    base = ctypes.addressof(buf)
+    nonzero = 0
+    for off in range(0, bound, _PATTERN_CHUNK):
+        clen = min(_PATTERN_CHUNK, bound - off)
+        nonzero += clen - ctypes.string_at(base + off, clen).count(0)
+    return nonzero
+
+
+def _merge_single_reread(
+    result: AttrReadResult,
+    raw: RawPKCS11,
+    session: int,
+    handle: int,
+    at: int,
+    *,
+    first_size: int,
+    first_buf: Any,
+    aggregate_ckr: int,
+    raw_bool: bool,
+    verify_delivery: bool,
+) -> None:
+    """Resolve one paired attribute with a single re-read (R3-1).
+
+    Called only for a bounded finite length under an aggregate refusal
+    no sibling attributed via the sentinel. The single re-read
+    pattern-fills, so it proves per-attribute writes -- including
+    genuine zeros -- that the paired zero-fill cannot distinguish from
+    untouched fill. Termination is structural: the re-read is a
+    single-attribute call, and the re-read arm requires a multi-attribute
+    one, so a re-read never re-triggers (recursion depth at most one).
+
+    Fail-closed merge, per attribute:
+
+    - proven re-read value (present, with no refusal, unavailable, or
+      unproved mark): decodes. The single call is the authoritative
+      per-attribute observation and supersedes the unattributed
+      aggregate context -- retaining the aggregate RV here would
+      misattribute an unrelated call's CKR to a cleanly answered
+      attribute and re-hide the proven value (the R3-1 false green).
+    - re-read refusal: withholds with the single call's own record --
+      attributed (a lone call's CKR is unambiguous), strictly more
+      informative than the aggregate context it supersedes.
+    - anything else (sentinel without CKR, unproved delivery, plain
+      omission): fail closed -- the aggregate refusal sticks with its
+      bounded evidence, any decoded-but-unproven value is dropped
+      (never surfaced), and the re-read's unavailable/unproved marks
+      propagate for evidence.
+
+    Paired-only leak: non-zero first-call bytes prove the module wrote
+    on the paired call (zero-fill cannot produce them), so when the
+    attribute withholds they fill ``leaked_len`` -- loud by
+    construction, since a set ``leaked_len`` renders as
+    self-contradiction downstream. A leak the re-read proved itself
+    (pattern fill) is kept instead: the attributed call's own proof
+    wins. Raises from the re-read (unexpected CKR, success-claimed
+    overrun) propagate -- fail loud, as for any read.
+    """
+    single = read_attributes(
+        raw, session, handle, [at], raw_bool=raw_bool, verify_delivery=verify_delivery
+    )
+    if (
+        at in single
+        and at not in single.refusals
+        and at not in single.unavailable_without_ckr
+        and at not in single.unproved_delivery
+    ):
+        result[at] = single[at]
+        return
+    refusal = single.refusals.get(at)
+    if refusal is None:
+        refusal = AttrRefusal(
+            ckr=aggregate_ckr,
+            malformed=True,
+            reported_len=first_size,
+            capacity=len(first_buf),
+        )
+    if refusal.leaked_len is None:
+        paired_proof = _nonzero_byte_count(first_buf, first_size)
+        if paired_proof:
+            refusal = AttrRefusal(
+                ckr=refusal.ckr,
+                leaked_len=paired_proof,
+                malformed=refusal.malformed,
+                reported_len=refusal.reported_len,
+                capacity=refusal.capacity,
+            )
+    result.refusals[at] = refusal
+    if at in single.unavailable_without_ckr:
+        result.unavailable_without_ckr.add(at)
+    if at in single.unproved_delivery:
+        result.unproved_delivery.add(at)
+
+
 def read_attributes(
     raw: RawPKCS11,
     session: int,
@@ -1436,6 +1544,17 @@ def read_attributes(
     internal retry machinery, not caller knobs. Opt in at callers whose
     verdicts must not rest on partially proven bytes.
 
+    A multi-attribute read refused with no sentinel anywhere in the call
+    (R3-1) re-reads each bounded finite-length attribute singly --
+    ``raw_bool``/``verify_delivery`` pass through -- and merges
+    fail-closed: a proven re-read value decodes (the single call is the
+    authoritative per-attribute observation), a re-read refusal
+    withholds with its own attributed record, and anything unproven
+    keeps the aggregate refusal with its bounded evidence. Non-zero
+    paired bytes on a withheld attribute record a paired-only leak
+    (zero-fill cannot produce them). The re-read never re-triggers, and
+    runs only on failure paths, so conformant reads pay nothing.
+
     Returns `dict[int, Any]`-shaped values (not a precise union) because
     callers typically know the expected attribute type and call
     type-specific methods (`.hex()`, `len()`, etc.); a precise union would
@@ -1478,12 +1597,13 @@ def read_attributes(
         # somewhere. No snapshot is stored: comparisons run against the
         # known pattern in bounded chunks. Multi-attribute reads keep
         # today's zero-fill: under an aggregate refusal no sibling
-        # attributed via the sentinel, their finite lengths withhold
-        # (fail-closed arm below) with the aggregate CKR recorded
-        # explicitly unattributed -- per-attribute cause stays unguessed
-        # by design. Template-like attributes are never filled: their
-        # buffer IS the nested CK_ATTRIBUTE array, so fill bytes would
-        # pose as inner pointers (fw#113).
+        # attributed via the sentinel, each bounded finite length is
+        # re-read singly and merged fail-closed (R3-1 arm below) --
+        # proven values decode, anything unproven keeps the aggregate
+        # CKR recorded explicitly unattributed, so per-attribute cause
+        # stays unguessed by design. Template-like attributes are never
+        # filled: their buffer IS the nested CK_ATTRIBUTE array, so fill
+        # bytes would pose as inner pointers (fw#113).
         filled = count == 1 and size > 0 and not _is_template_like(at)
         filled_flags.append(filled)
         if filled:
@@ -1569,9 +1689,9 @@ def read_attributes(
             # leak needs proven-changed bytes (never a bare length); a
             # retained finite length without a write is malformed, not a
             # leak. With multiple requested attributes the overall rv alone
-            # cannot attribute the refusal, so the multi arm below withholds
-            # every finite length on a call no sibling attributed via the
-            # sentinel -- likewise without guessing a per-attribute cause.
+            # cannot attribute the refusal, so the multi arm below re-reads
+            # each finite length singly and merges fail-closed -- likewise
+            # without guessing a per-attribute cause.
             if changed_all:
                 result.refusals[at] = AttrRefusal(
                     ckr=_observed_refusal_ckr,
@@ -1612,26 +1732,38 @@ def read_attributes(
             and not _is_unavailable_length(size)
             and not _any_sentinel
         ):
-            # Fail-closed multi-attribute refusal handling: a finite length
-            # under an aggregate refusal that NO sibling attributed via the
-            # sentinel withholds -- the refusal cannot be attributed without
-            # guessing, and a failed call's bytes (even written ones) are
-            # untrustworthy. Peers of a sentinel-explained refusal keep
-            # decoding below per the module's own attribution signal,
-            # including zero-valued ones: a FALSE flag is not fabrication,
-            # and zero-fill cannot distinguish it from untouched fill, so
-            # withholding it would trade the hole for systematic
-            # false-malformed noise on routine reads. Residual: a module
-            # that sentinels one attribute yet retains an unwritten finite
-            # length for another still decodes zeros -- per-attribute write
-            # proofs for multi reads (pattern fill) remain 0.4.0 design
-            # input. The RV stays explicitly aggregate (see
-            # AttrRefusal.capacity): no per-attribute cause is guessed.
-            result.refusals[at] = AttrRefusal(
-                ckr=int(_observed_refusal_ckr),
-                malformed=True,
-                reported_len=size,
-                capacity=len(buf),
+            # R3-1: a finite length under an aggregate refusal that NO
+            # sibling attributed via the sentinel cannot be attributed
+            # without guessing -- and neither blanket rule is correct:
+            # withholding hides genuinely written values security oracles
+            # need to fail on, while decoding mistakes harness zero-fill
+            # for provider data. So each such attribute is re-read singly
+            # (pattern fill proves the write, including genuine zeros)
+            # and merged fail-closed: proven values decode, re-read
+            # refusals withhold with their own attributed record, and
+            # anything unproven keeps the aggregate refusal -- which
+            # stays explicitly aggregate (see AttrRefusal.capacity): no
+            # per-attribute cause is guessed. Peers of a
+            # sentinel-explained refusal keep decoding below per the
+            # module's own attribution signal, including zero-valued
+            # ones: a FALSE flag is not fabrication, and zero-fill
+            # cannot distinguish it from untouched fill, so withholding
+            # it would trade the hole for systematic false-malformed
+            # noise on routine reads. Residual: a module that sentinels
+            # one attribute yet retains an unwritten finite length for
+            # another still decodes zeros -- per-attribute write proofs
+            # for multi reads (pattern fill) remain 0.4.0 design input.
+            _merge_single_reread(
+                result,
+                raw,
+                session,
+                handle,
+                at,
+                first_size=size,
+                first_buf=buf,
+                aggregate_ckr=int(_observed_refusal_ckr),
+                raw_bool=raw_bool,
+                verify_delivery=verify_delivery,
             )
             continue
         # R14-3: a retry runs the stability check at every length --

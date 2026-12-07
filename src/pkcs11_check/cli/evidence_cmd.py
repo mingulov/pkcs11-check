@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterator, Sequence
 from pathlib import Path
@@ -323,21 +324,47 @@ def evidence_export_command(
     # remains the enforcement point -- if the filesystem changes between
     # preflight and publication, publication fails with the SAME exit-2
     # shape, so the race collapses to identical diagnostics.
-    try:
-        probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
-    except FileNotFoundError:
+    # R3-2: a FIFO ledger skips the open probe entirely -- open+close
+    # hands an EOF-exiting reader its EOF, and the publication re-open
+    # then blocks forever. Publication (the single open, as in base)
+    # enforces FIFO writability.
+    # B3-1: ENOENT does not prove the leaf is absent -- a dangling
+    # symlink's ENOENT means the TARGET is absent. Distinguish via
+    # is_symlink (exists() is False for both shapes): a dangling link
+    # probes the resolved target's parent (the directory publication
+    # creates in), a truly-absent leaf probes the ledger's own parent.
+    def _probe_missing_parent() -> None:
+        if ledger.is_symlink():
+            probe_dir = Path(os.path.realpath(ledger)).parent
+        else:
+            probe_dir = ledger.parent
         try:
-            with tempfile.NamedTemporaryFile(dir=ledger.parent, prefix=ledger.name + ".preflight-"):
+            with tempfile.NamedTemporaryFile(dir=probe_dir, prefix=ledger.name + ".preflight-"):
                 pass
         except OSError as exc:
             _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+
+    try:
+        ledger_is_fifo = stat.S_ISFIFO(os.stat(ledger).st_mode)
+    except FileNotFoundError:
+        _probe_missing_parent()
     except OSError as exc:
         _die(output, 2, "Error", f"{ledger} not writable ({exc})")
     else:
-        try:
-            os.close(probe_fd)
-        except OSError as exc:
-            _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+        if not ledger_is_fifo:
+            try:
+                probe_fd = os.open(ledger, os.O_WRONLY | os.O_APPEND)
+            except FileNotFoundError:
+                # Vanished between the stat and the probe: same
+                # treatment as a stat-time ENOENT.
+                _probe_missing_parent()
+            except OSError as exc:
+                _die(output, 2, "Error", f"{ledger} not writable ({exc})")
+            else:
+                try:
+                    os.close(probe_fd)
+                except OSError as exc:
+                    _die(output, 2, "Error", f"{ledger} not writable ({exc})")
 
     # Destination-intact ordering: the export lands in a staging file first
     # and is published only after the input is fully consumed and valid, so

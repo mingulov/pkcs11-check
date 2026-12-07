@@ -178,9 +178,10 @@ def read_required_attributes(
     fact for an attribute the failing call never requested. Results align
     with the requested order; each follows the singular contract below,
     except aggregate-refusal attribution: a paired read that observes an
-    aggregate refusal withholds every finite-length value on a call no
-    sibling attributed via the sentinel (see ``read_attributes``),
-    recording the aggregate CKR as unattributed context rather than any
+    aggregate refusal re-reads each finite-length value singly on a call
+    no sibling attributed via the sentinel (see ``read_attributes``) --
+    proven values pass through, anything unproven withholds with the
+    aggregate CKR recorded as unattributed context rather than any
     attribute's cause.
     """
     requested = list(attributes)

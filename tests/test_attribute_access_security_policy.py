@@ -21,6 +21,7 @@ Three behavior classes are proven per site class:
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable, Generator
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,9 +42,11 @@ from pkcs11_check.raw.types_std import (
     CKA_VALUE_LEN,
     CKK_AES,
     CKK_DES3,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DATA_LEN_RANGE,
     CKR_GENERAL_ERROR,
     CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_OK,
     CKR_WRAPPED_KEY_LEN_RANGE,
 )
 from pkcs11_check.testcases.security import test_api_security as api_sec
@@ -572,6 +575,147 @@ def test_unwrapped_key_malformed_readback_is_still_recorded(
     assert [r.reason for r in records] == ["honest_deviation"]
     assert records[0].label == "Tookan unwrapped key protection readback"
     assert "malformed" in (records[0].summary or "")
+
+
+# ---------------------------------------------------------------------------
+# R3-1: the real Tookan oracle under an unattributed aggregate refusal.
+# ---------------------------------------------------------------------------
+# Unlike the tests above, these do NOT stub read_attributes: a fake
+# provider answers the real paired read (and the real single re-reads),
+# and the assertions are on the real oracle's verdict.
+
+
+def _patch_tookan_scaffold(
+    monkeypatch: pytest.MonkeyPatch, destroyed: list[int], first_handle: int
+) -> None:
+    handles = iter([first_handle, first_handle + 1])
+    monkeypatch.setattr(cve, "gen_aes_key", lambda *_a, **_k: next(handles))
+    monkeypatch.setattr(cve, "wrap_key_recipe", lambda *_a, **_k: b"wrapped")
+    monkeypatch.setattr(cve, "unwrap_key", lambda *_a, **_k: first_handle + 2)
+    monkeypatch.setattr(cve, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
+
+
+class _PairedRefusalRaw:
+    """Fake provider: refuses paired reads, answers singles per ``single_rv``.
+
+    ``paired_writes`` maps attribute type to the bytes written on the
+    paired data call (absent means untouched); ``single_writes`` is the
+    same for single calls. Every length is one byte (bool flags).
+    """
+
+    def __init__(
+        self,
+        *,
+        single_rv: int,
+        paired_writes: dict[int, bytes],
+        single_writes: dict[int, bytes],
+    ) -> None:
+        self._single_rv = single_rv
+        self._paired_writes = paired_writes
+        self._single_writes = single_writes
+
+    def C_GetAttributeValue(self, _session: int, _handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 1
+            return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else self._single_rv
+        writes = self._paired_writes if count == 2 else self._single_writes
+        for i in range(count):
+            blob = writes.get(attrs[i])
+            if blob is not None:
+                ctypes.memmove(tmpl[i].pValue, blob, len(blob))
+            tmpl[i].ulValueLen = 1
+        return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else self._single_rv
+
+
+def test_tookan_unwrap_contradiction_survives_unattributed_aggregate_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-1: genuine EXTRACTABLE=True under an unattributed refusal still fails hard.
+
+    The provider refuses the paired read without a sentinel but writes
+    contradicting bytes, then answers both single re-reads cleanly. The
+    re-read proves the values genuine, so the oracle's
+    self-contradiction fires instead of a not_operational xfail.
+    """
+    destroyed: list[int] = []
+    _patch_tookan_scaffold(monkeypatch, destroyed, 801)
+    true = b"\x01"
+    false = b"\x00"
+    raw = _PairedRefusalRaw(
+        single_rv=int(CKR_OK),
+        paired_writes={int(CKA_EXTRACTABLE): true, int(CKA_SENSITIVE): false},
+        single_writes={int(CKA_EXTRACTABLE): true, int(CKA_SENSITIVE): false},
+    )
+    session = _session(raw=raw, has_mechanism=lambda _n: True)
+    _expect_hard_fail(
+        lambda: cve.TestTookanUnwrapAttrs().test_unwrapped_key_preserves_extractable(session)
+    )
+
+    assert destroyed == [803, 801, 802]
+    records = C.get_records()
+    assert records[-1].reason == "self_contradiction"
+    assert records[-1].outcome == "fail"
+    assert "contradicting its requested protection" in (records[-1].summary or "")
+
+
+def test_tookan_unwrap_unwritten_readback_stays_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-1: unwritten paired bytes under refusal stay withheld (no fabrication).
+
+    Neither the paired call nor the single re-reads write anything, so
+    both attributes withhold and the oracle completes with two
+    not_operational records -- never a fail tripped by fabricated zeros
+    (the 0.3.6 shape decoded FALSE/FALSE and fired the
+    sensitive_after-is-False arm).
+    """
+    destroyed: list[int] = []
+    _patch_tookan_scaffold(monkeypatch, destroyed, 811)
+    raw = _PairedRefusalRaw(
+        single_rv=int(CKR_ATTRIBUTE_TYPE_INVALID),
+        paired_writes={},
+        single_writes={},
+    )
+    session = _session(raw=raw, has_mechanism=lambda _n: True)
+    _expect_completion(
+        lambda: cve.TestTookanUnwrapAttrs().test_unwrapped_key_preserves_extractable(session)
+    )
+
+    assert destroyed == [813, 811, 812]
+    records = C.get_records()
+    assert [record.reason for record in records] == ["not_operational", "not_operational"]
+
+
+def test_tookan_unwrap_paired_only_leak_is_recorded_loud(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-1: paired-written bytes with refused re-reads record self-contradiction.
+
+    The EXTRACTABLE byte is written on the paired call only; both single
+    re-reads refuse without writing. The oracle cannot measure (both
+    attributes missing) but the proven paired write records a
+    fail-outcome self-contradiction, never a quiet xfail.
+    """
+    destroyed: list[int] = []
+    _patch_tookan_scaffold(monkeypatch, destroyed, 821)
+    raw = _PairedRefusalRaw(
+        single_rv=int(CKR_ATTRIBUTE_TYPE_INVALID),
+        paired_writes={int(CKA_EXTRACTABLE): b"\x01"},
+        single_writes={},
+    )
+    session = _session(raw=raw, has_mechanism=lambda _n: True)
+    _expect_completion(
+        lambda: cve.TestTookanUnwrapAttrs().test_unwrapped_key_preserves_extractable(session)
+    )
+
+    assert destroyed == [823, 821, 822]
+    records = C.get_records()
+    assert [record.reason for record in records] == ["self_contradiction", "not_operational"]
+    assert records[0].outcome == "fail"
+    assert records[0].detail is not None
+    assert records[0].detail.get("leaked_len") == 1
 
 
 def _patch_unbound_unwrap(
