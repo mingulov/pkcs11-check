@@ -53,8 +53,8 @@ updated checks now name the operation involved.
 
 ### Verdict changes
 
-Compared to 0.3.6, one verdict changes by design (a fix, not a
-regression): the key-encapsulation missing-permission-flag test
+Compared to 0.3.6, verdicts change in two places by design (fixes,
+not regressions): the key-encapsulation missing-permission-flag test
 reports a failure instead of a deferred result when the provider
 rejects the full call after a successful size query and the
 permission-flag readback is garbage. A few other multi-finding
