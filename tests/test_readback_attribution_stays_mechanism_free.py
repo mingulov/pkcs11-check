@@ -279,7 +279,13 @@ _ULONG_STATE_PROBES = [
     ),
     (
         "short-length",
-        [(CKR_OK, ctypes.sizeof(CK_ULONG)), (CKR_OK, 4)],
+        # Literal 1: short on every width (never equals sizeof(CK_ULONG)),
+        # unlike the old hardcoded 4, which is exact-width on LLP64
+        # Windows and took the no-record path. Spelled as a literal (not
+        # sizeof(CK_ULONG) - 1) because the S2 width guard forbids local
+        # sizeof-minus-one recomputes; same precedent as the malformed
+        # lengths in test_attribute_invariants_runtime_classification.py.
+        [(CKR_OK, ctypes.sizeof(CK_ULONG)), (CKR_OK, 1)],
         "wrong_result",
     ),
 ]
