@@ -191,7 +191,21 @@ def attr_or_record(
             detail["reported_len"] = refusal.reported_len
         if delivery_unproved(attrs, attr):
             detail["unproved_delivery"] = True
-        if refusal.capacity is not None:
+        if refusal.paired_ckr is not None:
+            # F3 paired-only leak on a refusing re-read: the bytes are
+            # proven in this attribute's own paired buffer, but the
+            # record's CKR names the single re-read's own refusal --
+            # which wrote nothing -- so the summary names both calls
+            # instead of blaming the single one. Same loud kind/reason
+            # as any leak proof.
+            detail["paired_ckr"] = refusal.paired_ckr
+            leak_summary = (
+                f"{label}: module answered {ckr_name(refusal.ckr)} on the single re-read "
+                f"and {ckr_name(refusal.paired_ckr)} on the paired call "
+                f"but still wrote {refusal.leaked_len} bytes into this attribute's "
+                f"template"
+            )
+        elif refusal.capacity is not None:
             # R3-1 paired-only leak: the bytes are proven in this
             # attribute's own paired buffer, but the CKR is the aggregate
             # call RV -- unattributed context, never this attribute's

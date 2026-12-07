@@ -37,6 +37,7 @@ from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.recipes import AttrRefusal, read_attributes
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_EC_PARAMS,
@@ -46,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE_EXPONENT,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKA_WRAP_TEMPLATE,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
@@ -1090,7 +1092,9 @@ def test_require_bool_attr_present_malformed_fails() -> None:
 def test_attr_refusal_equality_and_defaults() -> None:
     assert AttrRefusal(ckr=1) == AttrRefusal(ckr=1)
     assert AttrRefusal(ckr=1).leaked_len is None
+    assert AttrRefusal(ckr=1).paired_ckr is None
     assert AttrRefusal(ckr=1, leaked_len=4) != AttrRefusal(ckr=1)
+    assert AttrRefusal(ckr=1, paired_ckr=2) != AttrRefusal(ckr=1)
 
 
 def test_paired_read_withholds_finite_values_under_unexplained_aggregate_refusal() -> None:
@@ -1367,14 +1371,17 @@ def test_reread_passes_raw_bool_through() -> None:
     assert result.refusals == {}
 
 
-def test_reread_passes_verify_delivery_through() -> None:
-    """Single re-reads honor the caller's delivery verification (R3-1).
+def test_reread_always_verifies_delivery() -> None:
+    """Single re-reads always verify delivery, even for default callers (F1).
 
-    The singles claim success over untouched fill, so each verified
-    re-read retries once with the alternate fill (four calls per
-    attribute, not two) -- the retry then also proves nothing, so the
-    aggregate refusal sticks with the unproved mark riding. The call
-    count pins that ``verify_delivery`` reached the re-read.
+    The singles claim success over untouched fill, so each re-read
+    retries once with the alternate fill (four calls per attribute,
+    not two) -- the retry then also proves nothing, so the aggregate
+    refusal sticks with the unproved mark riding. The call count pins
+    that verification reached the re-read although the caller never
+    asked: a default caller's genuine values with coincidental fill
+    bytes must still decode (see the fill-coincidence test), while
+    truly unwritten values stay withheld here.
     """
     singles: list[int] = []
 
@@ -1389,7 +1396,7 @@ def test_reread_passes_verify_delivery_through() -> None:
         # Singles claim success without writing: untouched fill.
         return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
 
-    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE], verify_delivery=True)
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
     assert sorted(singles) == sorted([int(CKA_LABEL)] * 4 + [int(CKA_VALUE)] * 4)
     assert dict(attrs) == {}
     assert CKA_LABEL in attrs.unproved_delivery
@@ -1430,3 +1437,284 @@ def test_reread_unavailable_without_ckr_keeps_aggregate_refusal() -> None:
     value_refusal = attrs.refusals[CKA_VALUE]
     assert value_refusal.malformed is True
     assert value_refusal.leaked_len is None
+
+
+def test_reread_decodes_fill_coincidence_and_genuine_zeros() -> None:
+    """Forced-verify re-reads decode genuine bytes the fill cannot prove alone (F1).
+
+    The value holds one fill-matching byte (``val[5] == 0xAA``) and the
+    label is eight genuine zero bytes: without verification the value
+    marks unproved and the merge drops it, while a direct single read
+    returns it. The re-read always verifies, so the retry proves the
+    value byte-stable genuine and both decode -- no over-withhold.
+    """
+    val = bytes((0xA5 + i + 1) & 0xFF if i != 5 else 0xAA for i in range(32))
+    assert val[5] == 0xAA
+    zeros = b"\x00" * 8
+    singles: list[int] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if count == 1:
+            singles.append(attrs[0])
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(val) if attrs[i] == int(CKA_VALUE) else len(zeros)
+            return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+        if count == 1:
+            for i in range(count):
+                blob = val if attrs[i] == int(CKA_VALUE) else zeros
+                ctypes.memmove(tmpl[i].pValue, blob, len(blob))
+        # Paired data call: writes nothing, refuses without a sentinel.
+        return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert result[CKA_VALUE] == val
+    assert result[CKA_LABEL] == zeros.decode("utf-8")
+    assert result.refusals == {}
+    assert result.unproved_delivery == set()
+    # The zeros prove fully against the pattern on the first try (two
+    # calls); the fill-coincidence value retried once (four calls)
+    # although the caller never asked -- the retry is what proves it
+    # genuine.
+    assert sorted(singles) == sorted([int(CKA_LABEL)] * 2 + [int(CKA_VALUE)] * 4)
+
+
+def test_reread_paired_leak_names_both_calls_on_ckr_disagreement() -> None:
+    """A paired-only leak on a refusing re-read names both calls (F3).
+
+    The paired call answers SENSITIVE and writes the secret; the
+    value's single re-read answers TYPE_INVALID and writes nothing.
+    Blaming the single call for the write would be false (a lone
+    single read shows no write), so the record names the single
+    re-read's own refusal alongside the paired call's CKR.
+    """
+    secret = b"sek!"
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+        if count == 2:
+            if tmpl[0].pValue is not None:
+                ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        # Singles refuse cleanly without writing; the value's single
+        # disagrees with the paired call's CKR.
+        return (
+            int(CKR_ATTRIBUTE_TYPE_INVALID)
+            if attrs[0] == int(CKA_VALUE)
+            else int(CKR_ATTRIBUTE_SENSITIVE)
+        )
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert CKA_VALUE not in attrs
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="disagreeing leak",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+    assert ckr_name(int(CKR_ATTRIBUTE_TYPE_INVALID)) in (record.summary or "")
+    assert ckr_name(int(CKR_ATTRIBUTE_SENSITIVE)) in (record.summary or "")
+    assert "single" in (record.summary or "")
+    assert "paired call" in (record.summary or "")
+    refusal = attrs.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert refusal.leaked_len == len(secret)
+    assert refusal.capacity is None
+    assert refusal.paired_ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert record.detail is not None
+    assert record.detail.get("paired_ckr") == int(CKR_ATTRIBUTE_SENSITIVE)
+
+
+def test_reread_paired_shrink_to_zero_still_records_leak() -> None:
+    """A paired write hidden by shrinking the length to zero is still a leak (R4-1).
+
+    The paired call writes the secret, then shrinks both lengths to
+    zero under its refusal; the single re-reads refuse cleanly. The
+    proof scans the whole zero-filled allocation, not the resized
+    report length, so the write records a loud self-contradiction.
+    """
+    secret = b"sek!"
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+        elif count == 2:
+            ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+            for i in range(count):
+                tmpl[i].ulValueLen = 0
+        else:
+            tmpl[0].ulValueLen = len(secret)
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert attrs.refusals[CKA_VALUE].leaked_len == len(secret)
+    assert attrs.refusals[CKA_LABEL].leaked_len is None
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="shrink-to-zero leak",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+
+
+def test_reread_paired_shrink_to_prefix_records_whole_capacity_leak() -> None:
+    """A paired write hidden by shrinking to a prefix counts whole (R4-1).
+
+    The paired call writes 32 bytes, then shrinks the report length to
+    8 under its refusal; the single re-reads refuse cleanly. The
+    proof scans the whole allocation, so all 32 proven bytes count --
+    never just the 8 the resized length still admits.
+    """
+    secret = bytes(range(1, 33))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+        elif count == 2:
+            ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+            tmpl[1].ulValueLen = 8
+        else:
+            tmpl[0].ulValueLen = len(secret)
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert attrs.refusals[CKA_VALUE].leaked_len == len(secret)
+    assert attrs.refusals[CKA_LABEL].leaked_len is None
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="shrink-to-prefix leak",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+
+
+def test_reread_template_like_ok_without_write_withholds() -> None:
+    """An unwritten template re-read never decodes (R4-2, fail closed).
+
+    The template's single re-read claims OK over untouched zero fill
+    (nested template storage is never pattern-filled, so nothing can
+    prove delivery); accepting it would mistake harness allocation
+    for provider data. It withholds with the aggregate refusal and no
+    key -- and, with nothing observed at all, no mark either.
+    """
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 16 if attrs[i] == int(CKA_WRAP_TEMPLATE) else 4
+        if count == 2:
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        # Template single claims OK without writing; label single
+        # refuses cleanly; the paired call writes nothing.
+        return int(CKR_OK) if attrs[0] == int(CKA_WRAP_TEMPLATE) else int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_WRAP_TEMPLATE, CKA_LABEL])
+    assert CKA_WRAP_TEMPLATE not in attrs
+    assert CKA_LABEL not in attrs
+    assert dict(attrs) == {}
+    template_refusal = attrs.refusals[CKA_WRAP_TEMPLATE]
+    assert template_refusal.malformed is True
+    assert template_refusal.leaked_len is None
+    assert template_refusal.reported_len == 16
+    assert template_refusal.capacity == 16
+    assert CKA_WRAP_TEMPLATE not in attrs.unproved_delivery
+
+
+def test_reread_template_like_ok_with_write_withholds_marked() -> None:
+    """A written-but-unprovable template re-read withholds with a mark (R4-2).
+
+    The template's single re-read claims OK and the buffer holds
+    bytes -- but zero-filled nested storage proves nothing about
+    their genuineness, so they withhold like the unwritten shape.
+    Unlike it, bytes were observed, so the unproved mark rides: the
+    honest fail-closed statement, never a decoded value.
+    """
+    nested = bytes(range(1, 17))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(nested) if attrs[i] == int(CKA_WRAP_TEMPLATE) else 4
+        elif count == 1 and attrs[0] == int(CKA_WRAP_TEMPLATE):
+            ctypes.memmove(tmpl[0].pValue, nested, len(nested))
+        if count == 2:
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        return int(CKR_OK) if attrs[0] == int(CKA_WRAP_TEMPLATE) else int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_WRAP_TEMPLATE, CKA_LABEL])
+    assert CKA_WRAP_TEMPLATE not in attrs
+    assert dict(attrs) == {}
+    assert CKA_WRAP_TEMPLATE in attrs.unproved_delivery
+    template_refusal = attrs.refusals[CKA_WRAP_TEMPLATE]
+    assert template_refusal.malformed is True
+    assert template_refusal.leaked_len is None
+    assert template_refusal.reported_len == len(nested)
+    assert template_refusal.capacity == len(nested)
+
+
+def test_reread_releases_paired_buffers_before_realloc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Single re-reads allocate only after the paired buffers release (R4-3).
+
+    The two paired buffers coexist for the paired call, but every
+    single re-read runs after both release -- the re-read phase holds
+    only bounded pre-scanned counts, never paired buffer refs (the
+    R13-3 discipline). Three live at once is the double-hold.
+    """
+    import gc
+    import weakref
+
+    from pkcs11_check.raw import recipes as raw_recipes
+
+    live: list[weakref.ReferenceType[Any]] = []
+    max_live = 0
+    orig = raw_recipes._alloc_module_output
+
+    def _tracking(size: int, *, what: str) -> Any:
+        nonlocal max_live
+        buf = orig(size, what=what)
+        live[:] = [ref for ref in live if ref() is not None]
+        live.append(weakref.ref(buf))
+        max_live = max(max_live, len(live))
+        return buf
+
+    monkeypatch.setattr(raw_recipes, "_alloc_module_output", _tracking)
+    n = 1024 * 1024
+
+    def _get(_session: int, _handle: int, attrs: Any, count: int) -> int:
+        if attrs[0].pValue is None:
+            for i in range(count):
+                attrs[i].ulValueLen = n
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    gc.disable()
+    try:
+        result = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    finally:
+        gc.enable()
+    assert dict(result) == {}
+    assert max_live == 2
