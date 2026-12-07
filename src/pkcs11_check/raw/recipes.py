@@ -1239,14 +1239,16 @@ class AttrRefusal:
     resized after writing. ``None`` when no finite length was reported
     (sentinel-shaped refusals).
 
-    ``capacity`` is set only for an overrun withheld under an aggregate
-    multi-attribute refusal (R17-1): the allocated buffer size the
-    ``reported_len`` exceeded. The ``ckr`` on such a refusal is the
-    aggregate call RV -- contextual call evidence, never this
-    attribute's attributed cause (per-attribute cause stays the
-    documented residual gap); the overrun itself (own length vs own
-    buffer) is per-attribute proven, and the value is withheld, never
-    a sliced prefix.
+    ``capacity`` is set only for a value withheld under an aggregate
+    multi-attribute refusal: the allocated buffer size. The ``ckr`` on
+    such a refusal is the aggregate call RV -- contextual call evidence,
+    never this attribute's attributed cause (no per-attribute cause is
+    guessed). An overrun (R17-1: ``reported_len`` exceeding ``capacity``)
+    is per-attribute proven by its own length vs its own buffer, and the
+    value is withheld, never a sliced prefix; a bounded withhold
+    (``reported_len`` within ``capacity``) is fail-closed on a call no
+    sibling attributed via the sentinel -- unattributed, and likewise
+    never decoded.
 
     Whether a given refusal is *conformant* (the attribute may legitimately
     be sensitive, e.g. a private-key component) or a *defect* (refused an
@@ -1475,10 +1477,13 @@ def read_attributes(
         # even FALSE/zero bytes or sixteen 0xA5 bytes -- differs from it
         # somewhere. No snapshot is stored: comparisons run against the
         # known pattern in bounded chunks. Multi-attribute reads keep
-        # today's zero-fill (their refusal attribution stays the
-        # documented residual gap below). Template-like attributes are
-        # never filled: their buffer IS the nested CK_ATTRIBUTE array,
-        # so fill bytes would pose as inner pointers (fw#113).
+        # today's zero-fill: under an aggregate refusal no sibling
+        # attributed via the sentinel, their finite lengths withhold
+        # (fail-closed arm below) with the aggregate CKR recorded
+        # explicitly unattributed -- per-attribute cause stays unguessed
+        # by design. Template-like attributes are never filled: their
+        # buffer IS the nested CK_ATTRIBUTE array, so fill bytes would
+        # pose as inner pointers (fw#113).
         filled = count == 1 and size > 0 and not _is_template_like(at)
         filled_flags.append(filled)
         if filled:
@@ -1494,6 +1499,14 @@ def read_attributes(
     # only on the size-query call is not lost.
     _observed_refusal_ckr = (
         rv2 if rv2 in _ATTR_REFUSAL_CODES else (rv1 if rv1 in _ATTR_REFUSAL_CODES else None)
+    )
+
+    # Whether any attribute in this call took the CK_UNAVAILABLE_INFORMATION
+    # sentinel path (post-data-call lengths, mirroring the per-attribute gate
+    # in the loop): a sentinel attributes the aggregate refusal to its own
+    # attribute, so the call RV is explained for the remaining peers.
+    _any_sentinel = any(
+        buffers[i] is None or _is_unavailable_length(tmpl[i].ulValueLen) for i in range(count)
     )
 
     result = AttrReadResult()
@@ -1555,9 +1568,10 @@ def read_attributes(
             # material the module just declared sensitive/invalid). R8-1: a
             # leak needs proven-changed bytes (never a bare length); a
             # retained finite length without a write is malformed, not a
-            # leak. With multiple requested attributes this per-attribute
-            # attribution is not reliable from the overall rv alone, so it is
-            # intentionally left as a residual gap (documented, not guessed at).
+            # leak. With multiple requested attributes the overall rv alone
+            # cannot attribute the refusal, so the multi arm below withholds
+            # every finite length on a call no sibling attributed via the
+            # sentinel -- likewise without guessing a per-attribute cause.
             if changed_all:
                 result.refusals[at] = AttrRefusal(
                     ckr=_observed_refusal_ckr,
@@ -1582,10 +1596,39 @@ def read_attributes(
             # (never a silently sliced prefix) and retain capacity +
             # reported length + the aggregate call RV. The RV stays
             # explicitly aggregate (see AttrRefusal.capacity): no
-            # per-attribute cause is guessed. Bounded peers keep decoding
-            # below; single-attribute shapes never reach here.
+            # per-attribute cause is guessed. Bounded peers fall to the
+            # fail-closed arm below; single-attribute shapes never reach here.
             result.refusals[at] = AttrRefusal(
                 ckr=int(_observed_refusal_ckr) if _observed_refusal_ckr is not None else int(rv2),
+                malformed=True,
+                reported_len=size,
+                capacity=len(buf),
+            )
+            continue
+        if (
+            _observed_refusal_ckr is not None
+            and count != 1
+            and buf is not None
+            and not _is_unavailable_length(size)
+            and not _any_sentinel
+        ):
+            # Fail-closed multi-attribute refusal handling: a finite length
+            # under an aggregate refusal that NO sibling attributed via the
+            # sentinel withholds -- the refusal cannot be attributed without
+            # guessing, and a failed call's bytes (even written ones) are
+            # untrustworthy. Peers of a sentinel-explained refusal keep
+            # decoding below per the module's own attribution signal,
+            # including zero-valued ones: a FALSE flag is not fabrication,
+            # and zero-fill cannot distinguish it from untouched fill, so
+            # withholding it would trade the hole for systematic
+            # false-malformed noise on routine reads. Residual: a module
+            # that sentinels one attribute yet retains an unwritten finite
+            # length for another still decodes zeros -- per-attribute write
+            # proofs for multi reads (pattern fill) remain 0.4.0 design
+            # input. The RV stays explicitly aggregate (see
+            # AttrRefusal.capacity): no per-attribute cause is guessed.
+            result.refusals[at] = AttrRefusal(
+                ckr=int(_observed_refusal_ckr),
                 malformed=True,
                 reported_len=size,
                 capacity=len(buf),

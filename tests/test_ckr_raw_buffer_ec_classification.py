@@ -14,7 +14,12 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKA_EC_PARAMS, CKA_EC_POINT, CKR_GENERAL_ERROR
+from pkcs11_check.raw.types_std import (
+    CKA_EC_PARAMS,
+    CKA_EC_POINT,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_GENERAL_ERROR,
+)
 from pkcs11_check.testcases._ec_export import (
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
@@ -1914,3 +1919,73 @@ def test_ec_pair_read_unexpected_ckr_emits_read_error_alone(
     assert len(exact) == 1
     assert exact[0].reason == "harness_error"
     assert "unexpected C_GetAttributeValue CKR" in exact[0].summary
+
+
+def test_ec_paired_aggregate_refusal_withholds_fabricated_params(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A paired EC read under an unattributed aggregate refusal fabricates nothing.
+
+    The provider fails the two-attribute call with CKR_ATTRIBUTE_TYPE_INVALID,
+    writes the point, but retains a finite params length without writing it.
+    Neither the untouched params (harness zero-fill) nor the point (a failed
+    call's bytes are untrustworthy with no sentinel to attribute the refusal)
+    may surface as present: params reads missing, the probe ends unavailable,
+    and the import template is never built.
+    """
+
+    point = b"\x04" + bytes(range(1, 65))
+    created: list[str] = []
+
+    class AggregateRefusalRaw:
+        def C_GenerateKeyPair(self, *_args: object) -> int:  # noqa: N802
+            _args[-2]._obj.value = 1  # type: ignore[attr-defined]
+            _args[-1]._obj.value = 2  # type: ignore[attr-defined]
+            return int(raw_probe.CKR_OK)
+
+        def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
+            return int(raw_probe.CKR_OK)
+
+        def C_CreateObject(self, *_args: object) -> int:  # noqa: N802
+            created.append("import")
+            _args[-1]._obj.value = 3  # type: ignore[attr-defined]
+            return int(raw_probe.CKR_OK)
+
+        def C_GetAttributeValue(  # noqa: N802
+            self, _session: int, _handle: int, tmpl: Any, count: int
+        ) -> int:
+            assert count == 2
+            attrs = [int(tmpl[i].type) for i in range(count)]
+            if tmpl[0].pValue is None:
+                for i in range(count):
+                    tmpl[i].ulValueLen = len(point) if attrs[i] == int(CKA_EC_POINT) else 8
+                return int(CKR_ATTRIBUTE_TYPE_INVALID)
+            for i in range(count):
+                if attrs[i] == int(CKA_EC_POINT):
+                    ctypes.memmove(tmpl[i].pValue, point, len(point))
+                    tmpl[i].ulValueLen = len(point)
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+
+    raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
+        raw_probe.ProbeContext(AggregateRefusalRaw(), 9, 1, lambda: None, "module")
+    )
+
+    events = [
+        json.loads(line.removeprefix("EC_SETUP:"))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("EC_SETUP:")
+    ]
+    assert [(event["event"], event.get("state", event.get("status"))) for event in events] == [
+        ("attribute", "missing"),
+        ("attribute", "missing"),
+        ("done", "unavailable"),
+    ]
+    assert created == []
+    assert '"status":"ready"' not in json.dumps(events)
+    params_events = [
+        event
+        for event in events
+        if event["event"] == "attribute" and event["attribute"]["name"] == "CKA_EC_PARAMS"
+    ]
+    assert len(params_events) == 1
+    assert params_events[0]["state"] == "missing"

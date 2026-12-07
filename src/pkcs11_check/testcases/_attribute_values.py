@@ -222,17 +222,39 @@ def attr_or_record(
         # no per-attribute write is proven against zero-fill, and the call
         # itself signaled failure (success-claimed overruns stay fail-loud
         # via the N-003 raise instead).
+        # A bounded fail-closed withhold (capacity set, reported length
+        # within it) reports through this same site as well: same detail
+        # shape, and its own summary naming the aggregate RV -- never the
+        # plain "no write" wording, which is unproven for a withheld
+        # multi-read buffer that may hold provider bytes.
         overrun = (
             refusal.capacity is not None
             and refusal.reported_len is not None
             and refusal.reported_len > refusal.capacity
         )
+        aggregate_withhold = refusal.capacity is not None and refusal.reported_len is not None
         detail["malformed_refusal"] = True
-        if overrun:
+        if aggregate_withhold:
             detail["reported_len"] = refusal.reported_len
             detail["capacity"] = refusal.capacity
         if delivery_unproved(attrs, attr):
             detail["unproved_delivery"] = True
+        if overrun:
+            summary = (
+                f"{label}: attribute claims {refusal.reported_len} bytes in a "
+                f"{refusal.capacity}-byte buffer on a call returning "
+                f"{ckr_name(refusal.ckr)} (aggregate RV, unattributed)"
+            )
+        elif aggregate_withhold:
+            summary = (
+                f"{label}: attribute value withheld on a call returning "
+                f"{ckr_name(refusal.ckr)} (aggregate RV, unattributed)"
+            )
+        else:
+            summary = (
+                f"{label}: attribute refusal malformed "
+                f"({ckr_name(refusal.ckr)} with a retained finite length, no write)"
+            )
         record_as(
             reason,
             kind=kind,
@@ -241,14 +263,7 @@ def attr_or_record(
             mechanism=mechanism,
             inherit_mechanism=inherit_mechanism,
             actual=refusal.ckr,
-            summary=(
-                f"{label}: attribute claims {refusal.reported_len} bytes in a "
-                f"{refusal.capacity}-byte buffer on a call returning "
-                f"{ckr_name(refusal.ckr)} (aggregate RV, unattributed)"
-                if overrun
-                else f"{label}: attribute refusal malformed "
-                f"({ckr_name(refusal.ckr)} with a retained finite length, no write)"
-            ),
+            summary=summary,
             detail=detail,
         )
         return MISSING_ATTRIBUTE
