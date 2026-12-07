@@ -410,3 +410,62 @@ def test_read_required_attribute_returns_present_none_value_without_fact(
     assert result is None
     assert result is not MISSING_ATTRIBUTE
     assert capsys.readouterr().out == ""
+
+
+def test_read_required_attributes_issues_one_paired_call_with_one_fact_each(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    point = b"point-bytes"
+    params = b"params-bytes"
+    calls: list[list[int]] = []
+    monkeypatch.setattr(
+        _attribute_facts,
+        "read_attributes",
+        _scripted_read({int(CKA_EC_POINT): point, int(CKA_EC_PARAMS): params}, calls),
+    )
+
+    result = _attribute_facts.read_required_attributes(
+        object(),
+        7,
+        9,
+        [int(CKA_EC_POINT), int(CKA_EC_PARAMS)],
+        protocol="EC_SETUP",
+        context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+    )
+
+    assert result == (point, params)
+    assert calls == [[int(CKA_EC_POINT), int(CKA_EC_PARAMS)]]
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 2
+    first = json.loads(lines[0].removeprefix("EC_SETUP:"))
+    second = json.loads(lines[1].removeprefix("EC_SETUP:"))
+    assert first["attribute"] == {"name": "CKA_EC_POINT", "id": int(CKA_EC_POINT)}
+    assert first["state"] == "present"
+    assert first["value_len"] == len(point)
+    assert second["attribute"] == {"name": "CKA_EC_PARAMS", "id": int(CKA_EC_PARAMS)}
+    assert second["state"] == "present"
+    assert second["value_len"] == len(params)
+
+
+def test_read_required_attributes_rejects_noninteger_element_without_read(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases._probes import _attribute_facts
+
+    calls: list[list[int]] = []
+    monkeypatch.setattr(_attribute_facts, "read_attributes", _scripted_read({}, calls))
+
+    with pytest.raises(TypeError, match="non-boolean integer"):
+        _attribute_facts.read_required_attributes(
+            object(),
+            7,
+            9,
+            [int(CKA_EC_POINT), True],  # type: ignore[list-item]
+            protocol="EC_SETUP",
+            context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+        )
+
+    assert calls == []
+    assert capsys.readouterr().out == ""

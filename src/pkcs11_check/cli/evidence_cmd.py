@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import itertools
 import json
 import re
 import shutil
@@ -294,16 +295,28 @@ def evidence_export_command(
         identity["raw_stream_bytes"] = str(streamed)
         identity["raw_stream_sha256"] = digest.hexdigest()
 
+    # Input-before-output ordering: the report stream opens eagerly, so a
+    # missing input dies here (exit 2) before any staging exists. Priming
+    # pulls at most one record and chains it back, so the stream is still
+    # opened once and consumed in a single pass.
+    records = _records()
+    head = next(records, None)
+    pending: Iterator[dict[str, Any]] = (
+        iter(()) if head is None else itertools.chain((head,), records)
+    )
+
     # Destination-intact ordering: the export lands in a staging file first
     # and is published only after the input is fully consumed and valid, so
     # a read failure or a content failure never truncates the destination.
-    # Publication is a byte copy through ledger.open, which keeps the direct
-    # open's semantics exactly (symlink write-through, existing-file mode).
+    # Staging lives in the system temp dir: publication streams the staged
+    # bytes through ledger.open, so no same-filesystem rename is needed and
+    # destinations in non-creatable directories (/dev/stdout) still work.
+    # The copy preserves symlink write-through and the existing file's
+    # mode; only the direct open's up-front truncation is gone, by design.
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
-            dir=ledger.parent,
             prefix=ledger.name + ".",
             suffix=".tmp",
             delete=False,
@@ -319,7 +332,7 @@ def evidence_export_command(
         with sink:
             try:
                 header = export_ledger(
-                    _records(), identity, sink, reader_invalid_lines=lambda: invalid
+                    pending, identity, sink, reader_invalid_lines=lambda: invalid
                 )
             except ValueError as exc:
                 _die(output, 1, "Evidence failure", str(exc))

@@ -257,21 +257,17 @@ def _read_and_observe_ec_attributes(
     raw: Any, sh: int, handle: int
 ) -> tuple[bytes | None, bytes | None]:
     from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
-    from pkcs11_check.testcases._probes._attribute_facts import read_required_attribute
+    from pkcs11_check.testcases._probes._attribute_facts import read_required_attributes
 
-    point = read_required_attribute(
+    # ONE paired call: an unexpected return code raises before either
+    # per-attribute fact is emitted, so read_error always stands alone
+    # with the true requested list (two sequential reads could emit a
+    # fact for the first attribute before the second read failed).
+    point, params = read_required_attributes(
         raw,
         sh,
         handle,
-        CKA_EC_POINT,
-        protocol="EC_SETUP",
-        context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
-    )
-    params = read_required_attribute(
-        raw,
-        sh,
-        handle,
-        CKA_EC_PARAMS,
+        [CKA_EC_POINT, CKA_EC_PARAMS],
         protocol="EC_SETUP",
         context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
     )

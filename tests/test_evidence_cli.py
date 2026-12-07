@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1544,8 +1545,10 @@ def test_export_staging_write_failure_blames_destination(
     ledger.write_bytes(sentinel)
     real_open = Path.open
 
+    # Staging lives in the system temp dir (not beside the destination),
+    # so the failing write is matched by its .tmp suffix alone.
     def _fake_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        if self.suffix == ".tmp" and self.parent == tmp_path:
+        if self.suffix == ".tmp":
             return _UnwritableTextStream()
         return real_open(self, mode, *args, **kwargs)
 
@@ -1605,12 +1608,87 @@ def test_export_destination_symlink_writes_through(tmp_path: Path) -> None:
     assert [row.node_id for row in rows] == [NODE_A]
 
 
+def test_export_missing_report_beats_missing_destination_parent(tmp_path: Path) -> None:
+    """Input-before-output ordering: a missing report is reported first."""
+    report = tmp_path / "absent.jsonl"
+    ledger = tmp_path / "absent-dir" / "ledger.jsonl"
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger)])
+    assert result.exit_code == 2, result.output
+    assert "not found or unreadable" in result.output
+    assert str(report) in result.output
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/fd ledger needs Linux")
+def test_export_to_uncreatable_parent_directory_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staging lives in the system temp dir, not beside the destination.
+
+    ``/proc/self/fd/N`` names a writable file through a directory nothing
+    can create in (the ``/dev/stdout`` shape, hermetically): staging beside
+    the destination fails, staging in the system temp dir plus byte-copy
+    publication succeeds. The recorded staging dirs pin the mechanism.
+    """
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    target = tmp_path / "target.jsonl"
+    staging_dirs: list[Any] = []
+    real_staging = tempfile.NamedTemporaryFile
+
+    def _spy(*args: Any, **kwargs: Any) -> Any:
+        staging_dirs.append(kwargs.get("dir"))
+        return real_staging(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _spy)
+    with target.open("wb") as handle:
+        ledger = Path(f"/proc/self/fd/{handle.fileno()}")
+        result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+    assert staging_dirs != []
+    assert all(directory is None for directory in staging_dirs)
+    _, rows = load_ledger(target)
+    assert [row.node_id for row in rows] == [NODE_A]
+
+
+def test_export_opens_report_exactly_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Single-pass proof: the eager input open is the only report open."""
+    report = _write_report(tmp_path / "report.jsonl", _framed(_report(NODE_A)))
+    ledger = tmp_path / "ledger.jsonl"
+    real_open = Path.open
+    report_opens: list[str] = []
+
+    def _counting_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if self == report:
+            report_opens.append(mode)
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _counting_open)
+    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+    assert result.exit_code == 0, result.output
+    assert report_opens == ["rb"]
+
+
 def test_compare_mixed_defect_ledger_stays_exit_2(tmp_path: Path) -> None:
     """Full-decode-wins at the CLI: malformed row + late non-UTF8 is exit 2."""
     base, _ = _compare_ledgers(tmp_path)
     header_line = base.read_text(encoding="utf-8").splitlines()[0]
     mixed = tmp_path / "mixed.jsonl"
     mixed.write_bytes((header_line + "\n{nope\n").encode("utf-8") + b"\xff tail\n")
+    result = runner.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
+    assert result.exit_code == 2, result.output
+    _assert_error_envelope(result)
+    assert "Traceback" not in result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+
+
+def test_compare_nesting_between_defects_stays_exit_2(tmp_path: Path) -> None:
+    """Full-decode-wins at the CLI: intervening nesting must not end the scan."""
+    base, _ = _compare_ledgers(tmp_path)
+    header_line = base.read_text(encoding="utf-8").splitlines()[0]
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_bytes(
+        (header_line + "\n{nope\n" + "[" * 20000 + "]" * 20000 + "\n").encode("utf-8")
+        + b"\xff tail\n"
+    )
     result = runner.invoke(app, ["evidence-compare", str(base), str(mixed), "--output", "json"])
     assert result.exit_code == 2, result.output
     _assert_error_envelope(result)

@@ -3,9 +3,10 @@
 The inventory lives under ``tests`` deliberately.  It is a source-review aid rather than
 runtime framework code: it follows classification emitters through the helpers in the
 testcase tree and reports the *relational* state reaching each emitter.  Consumers are
-``scan_tree`` (whole-tree emitter findings with resolved caller states, used by the
-X9.42 regression tests and the census digest) and ``labeled_call_shapes`` (call-site
-coupling for replay-style regression tests).
+``scan_tree``/``scan_source`` (whole-tree or synthetic emitter findings with resolved
+caller states, used by the X9.42 regression tests, the census digest, and the
+fail-closed synthetic pins) and ``labeled_call_shapes`` (call-site coupling for
+replay-style regression tests).
 
 The analysis is conservative.  Unknown expressions, unresolved local calls, and unknown
 defaults are retained as ``unresolved`` findings.  ``readback_only`` therefore means
@@ -123,6 +124,14 @@ class EmitterFinding:
     def is_readback(self) -> bool:
         """Whether this is a readback candidate or an uncertainty that must be gated."""
         return self.status != STATUS_NON_READBACK
+
+
+@dataclass(frozen=True, slots=True)
+class CoordinateCensus:
+    """Independent AST coordinates used to audit analyzer registration coverage."""
+
+    definition_coordinates: tuple[CallerCoordinate, ...]
+    emitter_coordinates: tuple[tuple[CallerCoordinate, str], ...]
 
 
 @dataclass
@@ -267,11 +276,80 @@ def _module_name(path: str) -> str:
     return ".".join(parts) or "<source>"
 
 
+def _source_coordinate_census(sources: Mapping[str, str]) -> CoordinateCensus:
+    """Collect definition/emitter coordinates without consulting ``_Analyzer``."""
+
+    definitions: list[CallerCoordinate] = []
+    emitters: list[tuple[CallerCoordinate, str]] = []
+
+    def visit(
+        path: str,
+        node: ast.AST,
+        prefix: str,
+        function: str,
+    ) -> None:
+        current_prefix = prefix
+        current_function = function
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = f"{prefix}.{node.name}" if prefix else node.name
+            coordinate = CallerCoordinate(path, node.lineno, node.col_offset, name)
+            definitions.append(coordinate)
+            current_prefix = name
+            current_function = name
+        elif isinstance(node, ast.ClassDef):
+            current_prefix = f"{prefix}.{node.name}" if prefix else node.name
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                emitter = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                emitter = node.func.attr
+            else:
+                emitter = None
+            if emitter in _EMITTERS:
+                emitters.append(
+                    (
+                        CallerCoordinate(path, node.lineno, node.col_offset, function),
+                        emitter,
+                    )
+                )
+        for child in ast.iter_child_nodes(node):
+            visit(path, child, current_prefix, current_function)
+
+    for path in sorted(sources):
+        visit(path, ast.parse(sources[path], filename=path), "", "<module>")
+    return CoordinateCensus(
+        definition_coordinates=tuple(sorted(definitions)),
+        emitter_coordinates=tuple(sorted(emitters)),
+    )
+
+
 def _tree_sources(root: Path) -> dict[str, str]:
     return {
         path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(root.rglob("*.py"))
     }
+
+
+def coordinate_census(root: Path) -> CoordinateCensus:
+    """Return independent source/AST coordinates for the live testcase tree."""
+    return _source_coordinate_census(_tree_sources(root))
+
+
+def registered_definition_coordinates(root: Path) -> tuple[CallerCoordinate, ...]:
+    """Return function coordinates currently registered by the analyzer."""
+    analyzer, _ = _cached_tree_analyzer(root)
+    return tuple(
+        sorted(
+            CallerCoordinate(
+                scope.unit.path,
+                scope.node.lineno,
+                scope.node.col_offset,
+                scope.display_name,
+            )
+            for scope in analyzer.scopes.values()
+            if isinstance(scope.node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        )
+    )
 
 
 def _relative_import(module: str, current: str, level: int) -> str:
@@ -1834,6 +1912,25 @@ def corpus_digest(sources: Mapping[str, str]) -> str:
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(encoded).hexdigest()
+
+
+def scan_sources(
+    sources: Mapping[str, str],
+    *,
+    readback_only: bool = False,
+) -> tuple[EmitterFinding, ...]:
+    """Analyze several source files as one repository, including cross-file helper edges."""
+    return _Analyzer(sources).findings(readback_only=readback_only)
+
+
+def scan_source(
+    source: str,
+    *,
+    path: str = "<source>.py",
+    readback_only: bool = False,
+) -> tuple[EmitterFinding, ...]:
+    """Analyze one Python source string."""
+    return scan_sources({path: source}, readback_only=readback_only)
 
 
 _TREE_ANALYZER_CACHE: dict[str, _Analyzer] = {}

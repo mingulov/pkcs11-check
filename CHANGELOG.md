@@ -6,26 +6,32 @@ Correctness and resource-use release. Checks that raise several
 findings at once now always report the most serious one first,
 evidence files are read incrementally so large rounds use far less
 memory, and two evidence-compare options that never changed results
-are removed (see below). Unexpected-return-code reports now name the
-operation and mechanism involved.
+are removed (see below). Unexpected-return-code reports from the
+updated checks now name the operation involved.
 
 ### Fixed
 
 - When one check produces several findings, the strongest is now
-  reported first everywhere: a real failure can no longer hide
-  behind a deferred one, and ties break by severity and finding
-  kind instead of list position. One key-encapsulation permission
-  test now reports a failure instead of a deferred result when the
-  provider both rejects the call and returns a garbage flag value
-  (the same bug, observed live).
+  reported first by the unified finding selection: a real failure
+  can no longer hide behind a deferred one, and ties break by
+  severity and finding kind instead of list position. A few checks
+  (sensitive-attribute and restricted-attribute checks, plus some
+  low-level return-code checks) still order deferred findings
+  their own way for now. One key-encapsulation permission test now
+  reports a failure instead of a deferred result when the provider
+  both rejects the call and returns a garbage flag value (the same
+  bug, observed live).
 - Failure reports for unexpected return codes now name the
-  operation and mechanism involved, so multi-operation failures are
-  easier to attribute; their reference line names the operation
-  instead of staying blank.
+  operation involved at the six checks this release updated, so
+  multi-operation failures are easier to attribute; their reference
+  line names the operation instead of staying blank. Mechanism
+  naming there is unchanged.
 - Evidence ledgers and reports are now read incrementally instead
   of loaded whole: comparing large rounds uses far less peak
-  memory. Error behavior is unchanged (same messages, same exit
-  statuses, destination files left intact on failure).
+  memory. Error behavior is otherwise unchanged (same exit
+  statuses, destination files left intact on failure): only
+  corrupt-file reports now locate undecodable bytes by line
+  instead of by file offset.
 - The evidence-admit summary now reports honest totals when the
   row list is capped (displayed plus capped plus producer-omitted)
   instead of understating how many rows are implicated.

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -20,6 +21,13 @@ from pkcs11_check import classification as classification_module
 from tests._readback_attribution_inventory import (
     _CLASSIFICATION_NON_EMITTERS,
     _EMITTERS,
+    STATUS_UNRESOLVED,
+    CallerCoordinate,
+    EmitterFinding,
+    coordinate_census,
+    registered_definition_coordinates,
+    scan_source,
+    scan_tree,
 )
 from tests._readback_census import CensusDigest, census_tree
 
@@ -46,8 +54,8 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="72be4cc59dd8555d1c9a73e3b3ced7f5a6e0840144b38c5db2e02f6f2a107730",
-    candidate_digest="5cc6e23d85ab62596402b9fcd3ebdcc8e73043e4786a3ce1f9d9d69c987f283e",
+    digest="9d6f0ac9de8bb525c6d512d8ef489371722debbd5129ccdb0973bba71ae5313d",
+    candidate_digest="3b8d5d55765494e297fd3ac0f9309a5200bcb5f22f5a4a94861b0e8dc216b8d4",
     direct_emitter_census=(
         ("assert_correct", 283),
         ("classify", 595),
@@ -189,3 +197,209 @@ def test_exempted_member_oracle_catches_factory_emission(tmp_path: Path) -> None
         "fail_as",
         "xfail_as",
     }
+
+
+def _scan(
+    source: str,
+    *,
+    readback_only: bool = False,
+) -> tuple[EmitterFinding, ...]:
+    return scan_source(dedent(source), path="synthetic.py", readback_only=readback_only)
+
+
+def _find(
+    findings: tuple[EmitterFinding, ...], *, emitter: str, function: str | None = None
+) -> EmitterFinding:
+    matches = [finding for finding in findings if finding.emitter == emitter]
+    if function is not None:
+        matches = [finding for finding in matches if finding.function == function]
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+def test_synthetic_unresolved_callable_alias_is_unresolved() -> None:
+    """A call through an unresolvable alias stays an unresolved finding."""
+    findings = _scan(
+        """
+        alias = missing_alias
+
+        def run():
+            alias()
+        """,
+        readback_only=True,
+    )
+
+    unresolved = _find(findings, emitter="<unknown-call>", function="run")
+    assert unresolved.status == STATUS_UNRESOLVED
+
+
+def test_synthetic_star_arguments_keep_helper_unresolved() -> None:
+    """Unexpanded star arguments keep a resolved helper transitively unresolved."""
+    findings = _scan(
+        """
+        from pkcs11_check import classification as C
+
+        def emit(operation="C_GetAttributeValue"):
+            C.record_as("wrong_result", operation=operation)
+
+        def forward(*args, **kwargs):
+            emit(*args, **kwargs)
+
+        def caller():
+            forward("C_GetAttributeValue")
+        """,
+        readback_only=True,
+    )
+
+    finding = _find(findings, emitter="record_as", function="emit")
+    assert finding.status == STATUS_UNRESOLVED
+    assert any(state.status == STATUS_UNRESOLVED for state in finding.states)
+
+
+def test_synthetic_unsupported_expression_and_unknown_call_stay_unresolved() -> None:
+    """Unsupported expressions and unresolved calls stay in the inventory."""
+    findings = _scan(
+        """
+        from pkcs11_check import classification as C
+
+        def operation_factory():
+            return "C_GetAttributeValue"
+
+        def check():
+            C.record_as("wrong_result", operation=operation_factory())
+            external(operation="C_GetAttributeValue")
+        """
+    )
+
+    assert any(finding.status == STATUS_UNRESOLVED for finding in findings)
+    assert any(finding.emitter == "<unknown-call>" for finding in findings)
+    object_operand = _scan(
+        """
+        from pkcs11_check import classification as C
+        def check():
+            C.record_as("wrong_result", operation=object())
+        """,
+        readback_only=True,
+    )
+    assert len(object_operand) == 1
+    assert object_operand[0].status == STATUS_UNRESOLVED
+
+
+# Whole-tree scan (shares the census cost above): keep the repo-default
+# timeout, not CI's 60s fail-fast cliff.
+@pytest.mark.timeout(300)
+def test_independent_coordinate_census_covers_all_live_definitions_and_emitters() -> None:
+    """Live-vs-live completeness: the analyzer misses no definition or emitter.
+
+    The independent oracle walks the tree without consulting the analyzer;
+    equality holds with zero absolute pins, so an engine narrowing fails
+    here even across a census re-pin. The compound-statement pins below are
+    the exact misses from before the registration walk became recursive.
+    """
+    root = _TESTCASES_ROOT
+    census = coordinate_census(root)
+    registered = set(registered_definition_coordinates(root))
+
+    # These 22 definitions were the exact compound-statement misses before the
+    # registration walk became recursive. The pins are (path, function) pairs --
+    # lines excluded -- so shifting code elsewhere cannot trip them.
+    compound_definition_misses = {
+        (
+            "_probes/ckr_raw_buffer.py",
+            "_aes_cbc_pad_encrypt_final_buffer_too_small.decrypt_ciphertext",
+        ),
+        ("acvp/test_acvp_rsa.py", "TestRsaPkcs15.test_rsa_pkcs15_sign_verify._local"),
+        ("acvp/test_acvp_rsa.py", "TestRsaPss.test_rsa_pss_sign_verify._local"),
+        ("test_gost.py", "TestGOST28147Encryption.test_cbc_roundtrip._do"),
+        (
+            "test_gost.py",
+            "TestGOST28147Encryption.test_ecb_different_keys_produce_different_ciphertext._do",
+        ),
+        ("test_gost.py", "TestGOST28147Encryption.test_ecb_rfc8891_magma_tc26_z_vector._do"),
+        (
+            "test_gost.py",
+            "TestGOST28147Encryption.test_ecb_rfc8891_magma_tc26_z_vector._setup",
+        ),
+        ("test_gost.py", "TestGOST28147Encryption.test_ecb_roundtrip._do"),
+        ("test_gost.py", "TestGOST28147KeyWrap.test_key_wrap_rfc7836_tc26_z_vector._do"),
+        (
+            "test_gost.py",
+            "TestGOST28147KeyWrap.test_key_wrap_rfc7836_tc26_z_vector._setup",
+        ),
+        ("test_gost.py", "TestGOST28147MAC.test_mac_rfc7836_tc26_z_vector._do"),
+        ("test_gost.py", "TestGOST28147MAC.test_mac_rfc7836_tc26_z_vector._setup"),
+        ("test_gost.py", "TestGOST28147MAC.test_mac_sign_verify._do"),
+        ("test_gost.py", "TestGOSTR3410Signature.test_sign_verify_raw._do"),
+        ("test_gost.py", "TestGOSTR3410Signature.test_sign_verify_with_hash._do"),
+        ("test_gost.py", "TestGOSTR3411Digest.test_hmac_sign_verify._do"),
+        (
+            "test_session_op_race.py",
+            "TestSameSessionInitRace.test_digest_init_then_sign_init_other_thread.sign_init_attempt",
+        ),
+        ("test_session_op_race.py", "TestSameSessionInitRace.test_encrypt_init_race.init_encrypt"),
+        (
+            "test_session_op_race.py",
+            "TestSameSessionInitRace.test_init_during_update_returns_operation_active.reinit_attempt",
+        ),
+        ("test_session_op_race.py", "_race_inits.racer"),
+        (
+            "test_x942_dh.py",
+            "TestX942DHDerive.test_x942_dh_derive_rfc5114_value_len_truncation.derive_requested_len",
+        ),
+        ("x509/conftest.py", "verify_attribute_parity.to_der_int"),
+    }
+    assert len(compound_definition_misses) == 22
+    census_definition_identities = {
+        (coordinate.path, coordinate.function) for coordinate in census.definition_coordinates
+    }
+    registered_identities = {(coordinate.path, coordinate.function) for coordinate in registered}
+    assert compound_definition_misses <= census_definition_identities
+    assert compound_definition_misses <= registered_identities
+    # Live-vs-live full-coordinate equality is the real cross-check (both sides
+    # shift together, so it never churns); no absolute count pin needed.
+    assert set(census.definition_coordinates) == registered
+
+    direct_findings = scan_tree(root)
+    actual_emitters = {
+        (
+            CallerCoordinate(finding.path, finding.line, finding.column, finding.function),
+            finding.emitter,
+        )
+        for finding in direct_findings
+        if finding.emitter in {"classify", "record_as", "fail_as", "xfail_as", "assert_correct"}
+    }
+    assert set(census.emitter_coordinates) == actual_emitters
+    compound_emitter_misses = {
+        (
+            ("test_gost.py", "TestGOST28147Encryption.test_ecb_roundtrip._do"),
+            "assert_correct",
+        ),
+        (
+            (
+                "test_gost.py",
+                "TestGOST28147Encryption.test_ecb_different_keys_produce_different_ciphertext._do",
+            ),
+            "classify",
+        ),
+        (
+            ("test_gost.py", "TestGOST28147Encryption.test_cbc_roundtrip._do"),
+            "assert_correct",
+        ),
+        (
+            ("acvp/test_acvp_rsa.py", "TestRsaPss.test_rsa_pss_sign_verify._local"),
+            "xfail_as",
+        ),
+    }
+    # Four triples: the two xfail_as sites in TestRsaPss._local share one
+    # (path, function, emitter) identity once lines are excluded. Exact site
+    # coverage still holds via the full live-vs-live equality above.
+    assert len(compound_emitter_misses) == 4
+    census_emitter_identities = {
+        ((coordinate.path, coordinate.function), emitter)
+        for coordinate, emitter in census.emitter_coordinates
+    }
+    actual_emitter_identities = {
+        ((coordinate.path, coordinate.function), emitter) for coordinate, emitter in actual_emitters
+    }
+    assert compound_emitter_misses <= census_emitter_identities
+    assert compound_emitter_misses <= actual_emitter_identities
