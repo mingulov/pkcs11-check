@@ -1944,7 +1944,9 @@ def test_export_failed_content_to_fifo_still_releases_reader(tmp_path: Path) -> 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX FIFO semantics")
-def test_export_to_fifo_with_vanished_reader_fails_not_writable(tmp_path: Path) -> None:
+def test_export_to_fifo_with_vanished_reader_fails_not_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A reader that vanishes before publication fails the export (B1).
 
     The reader pairs with the export's blocking open, then closes
@@ -1953,9 +1955,14 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(tmp_path: Path) 
     pre-fix the whole copy sits in the buffer, the success summary
     prints, and the finally close swallows the flush failure (exit 0
     false green). Closing inside the publication try surfaces it as
-    exit 2 instead. The ordering is strict -- the reader's close
-    follows the open pairing, and publication follows the full
-    export loop -- so no sleep keeps this deterministic.
+    exit 2 instead. A barrier, not sleep timing, makes this
+    deterministic: the export path's export_ledger call is gated on
+    the reader thread's death (bounded join + assert), so the
+    reader's close strictly precedes anything the export consumes
+    and, downstream of it, the publication flush. The gate sits
+    downstream of the blocking preflight open, preserving the
+    open-pairing overlap -- the reader pairs first (or the export
+    would block forever), then vanishes, then the export consumes.
     """
     rows_in = [_report(f"tests/vanish.py::test_{i}") for i in range(2)]
     probe = io.StringIO()
@@ -1972,6 +1979,20 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(tmp_path: Path) 
 
     reader = threading.Thread(target=_open_then_vanish, daemon=True)
     reader.start()
+    real_export_ledger = evidence_cmd.export_ledger
+
+    def _gated_export(*args: Any, **kwargs: Any) -> Any:
+        # Barrier: the preflight open already paired (it returned, so
+        # the open rendezvous is behind us) -- wait for the reader's
+        # vanish before the export consumes anything, so the flush
+        # cannot precede the close. Joining anywhere upstream of the
+        # preflight open would deadlock instead (reader waiting for a
+        # writer that never starts).
+        reader.join(timeout=30)
+        assert not reader.is_alive(), "vanished reader thread never returned"
+        return real_export_ledger(*args, **kwargs)
+
+    monkeypatch.setattr(evidence_cmd, "export_ledger", _gated_export)
     result_box: list[Any] = []
 
     def _export() -> None:
@@ -2005,9 +2026,13 @@ def test_export_piped_stdout_ledger_precedes_summary(tmp_path: Path) -> None:
     the summary printed first (1-row reorder), and a larger export
     flushed mid-copy around the summary (180-row mid-row splice,
     corrupting the ledger). Closing inside the publication try puts
-    data + EOF before the summary. A real subprocess is required:
-    in-process runners capture the summary separately, so the two
-    streams can never share a channel there.
+    all ledger bytes before the summary (order, proven here). EOF is
+    not claimed: /dev/stdout is a dup of fd 1, which stays open, so
+    no EOF lands; reader-visible EOF applies only to real-FIFO
+    destinations whose held writer is the last writer (F2 covers
+    that shape). A real subprocess is required: in-process runners
+    capture the summary separately, so the two streams can never
+    share a channel there.
     """
     rows_in = [_report(f"tests/piped.py::test_{i}") for i in range(180)]
     report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))
