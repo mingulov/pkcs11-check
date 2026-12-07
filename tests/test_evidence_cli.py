@@ -1153,6 +1153,19 @@ def _normalized_text(result: Any) -> str:
     return " ".join(result.output.split())
 
 
+def _compact_text(result: Any) -> str:
+    """Captured output with every whitespace character removed.
+
+    Rich folds spaceless long words (tmp paths) mid-word at the console
+    width, so collapsing runs to single spaces cannot restore path
+    contiguity -- removing every whitespace character does. Compare
+    against the likewise-compacted path so the assertion holds at any
+    width, any tmp-path length, and even paths containing spaces (fold
+    points and real spaces alike vanish on both sides).
+    """
+    return "".join(result.output.split())
+
+
 def test_compare_unreadable_candidate_json_envelope_exit_2(tmp_path: Path) -> None:
     """F6r: chmod-000 candidate + --output json -> R25 envelope, exit 2."""
     base, _ = _compare_ledgers(tmp_path)
@@ -1654,8 +1667,8 @@ def test_export_missing_report_beats_missing_destination_parent(tmp_path: Path) 
     ledger = tmp_path / "absent-dir" / "ledger.jsonl"
     result = runner.invoke(app, ["evidence-export", str(report), str(ledger)])
     assert result.exit_code == 2, result.output
-    assert "not found or unreadable" in result.output
-    assert str(report) in result.output
+    assert "not found or unreadable" in _normalized_text(result)
+    assert "".join(str(report).split()) in _compact_text(result)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/fd ledger needs Linux")
@@ -1723,7 +1736,7 @@ def test_export_bad_destination_beats_content_error(tmp_path: Path) -> None:
     ledger = tmp_path / "absent-dir" / "ledger.jsonl"
     result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
     assert result.exit_code == 2, result.output
-    assert "not writable" in result.output
+    assert "not writable" in _normalized_text(result)
     assert "duplicate" not in result.output
 
 
@@ -1733,7 +1746,7 @@ def test_export_missing_destination_parent_is_exit_2(tmp_path: Path) -> None:
     ledger = tmp_path / "absent-dir" / "ledger.jsonl"
     result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
     assert result.exit_code == 2, result.output
-    assert "not writable" in result.output
+    assert "not writable" in _normalized_text(result)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission semantics")
@@ -2008,7 +2021,7 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(
     assert not reader.is_alive(), "vanished reader thread never returned"
     result = result_box[0]
     assert result.exit_code == 2, result.output
-    assert "not writable" in result.output
+    assert "not writable" in _normalized_text(result)
     assert "exported clean ledger" not in result.output
 
 
@@ -2200,7 +2213,7 @@ def test_export_dangling_symlink_missing_target_parent_beats_content_error(
     ledger.symlink_to(tmp_path / "absent-dir" / "target.jsonl")
     result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
     assert result.exit_code == 2, result.output
-    assert "not writable" in result.output
+    assert "not writable" in _normalized_text(result)
     assert "duplicate" not in result.output
 
 
