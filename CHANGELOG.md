@@ -30,18 +30,24 @@ updated checks now name the operation involved.
   naming there is unchanged.
 - Evidence ledgers and reports are now read incrementally instead
   of loaded whole: comparing large rounds uses far less peak
-  memory. Error behavior is otherwise unchanged (same exit
-  statuses, destination files left intact on failure): only
-  corrupt-file reports changed, and only in that byte positions
-  are now relative to the line instead of the file offset (the
-  line number is not reported).
+  memory. Error behavior keeps the same exit statuses, with more
+  detailed messages: corrupt-file reports now give byte positions
+  relative to the line instead of the file offset (the line number
+  is not reported), and read failures distinguish a file that
+  cannot be opened from one that fails mid-read. Failed exports
+  also no longer truncate the destination while reading input
+  (previously it was truncated up front).
 - The evidence-admit summary now reports honest totals when the
   row list is capped (displayed plus capped plus producer-omitted)
   instead of understating how many rows are implicated.
 - A paired attribute read the provider refuses without saying
-  which attribute it refused now reports those values as refused
-  instead of as zero bytes, so the harness no longer mistakes
-  empty memory for provider data on such calls.
+  which attribute it refused now re-reads each attribute on its
+  own: values the single read proves genuine are reported
+  (including genuine zeros), and only values no read can prove
+  stay reported as refused instead of as zero bytes -- so the
+  harness neither mistakes empty memory for provider data nor
+  hides genuine values. Bytes the refused paired call provably
+  wrote anyway are reported as conflicting provider behavior.
 
 ### Removed
 
@@ -60,10 +66,14 @@ rejects the full call after a successful size query and the
 permission-flag readback is garbage. A few other multi-finding
 checks now select a stronger headline record with the same
 overall outcome. Separately, a paired attribute read the provider
-refuses without saying which attribute it refused now reports
-those values as refused instead of as zero bytes, so a probe that
-hits that provider defect ends without a measurement instead of
-measuring fabricated inputs.
+refuses without saying which attribute it refused now re-reads
+each attribute on its own: genuinely written values are reported
+as measured (as in 0.3.6, so genuine failures still fail), values
+no read can prove are reported as refused instead of as zero
+bytes (a probe that hits that provider defect ends without a
+measurement instead of measuring fabricated inputs), and bytes
+the refused paired call provably wrote anyway are reported as
+conflicting provider behavior.
 
 ### Known limitations
 

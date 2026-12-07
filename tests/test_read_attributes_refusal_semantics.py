@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKA_EXTRACTABLE,
     CKA_LABEL,
     CKA_PRIVATE_EXPONENT,
+    CKA_SENSITIVE,
     CKA_VALUE,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -546,32 +547,42 @@ def test_overrun_length_beats_cached_size_query_refusal() -> None:
 def test_overrun_multi_attribute_refusal_withholds_and_records() -> None:
     """R17-1: an oversized attr under an aggregate refusal is withheld.
 
-    The bounded sibling withholds too: with no sentinel anywhere in the
-    call the aggregate refusal is unattributed, so even its written bytes
-    are untrustworthy and withhold as aggregate malformed (fail-closed
-    arm -- the same hole as the Devin-R2-1 repro shape, closed here).
+    The overrun keeps its aggregate record with capacity evidence and is
+    never re-read: its own length vs its own buffer already proves it
+    per-attribute bad, so no single call can rehabilitate it. The
+    bounded sibling resolves through the R3-1 single re-read instead --
+    here the provider writes on the single call too, so the sibling is
+    a proven single-call leak, not an aggregate withhold.
     """
+    singles: list[int] = []
 
     def _get(_session: int, _handle: int, attrs: Any, count: int) -> int:
-        assert count == 2
+        types = [int(attrs[i].type) for i in range(count)]
+        if count == 1:
+            singles.append(types[0])
         if attrs[0].pValue is None:
-            attrs[0].ulValueLen = 4
-            attrs[1].ulValueLen = 2
+            for i in range(count):
+                attrs[i].ulValueLen = 4 if types[i] == int(CKA_LABEL) else 2
         else:
-            ctypes.memmove(attrs[0].pValue, b"copy", 4)
-            ctypes.memmove(attrs[1].pValue, b"\x01\x02", 2)
-            attrs[0].ulValueLen = 5
-            attrs[1].ulValueLen = 2
+            for i in range(count):
+                if types[i] == int(CKA_LABEL):
+                    ctypes.memmove(attrs[i].pValue, b"copy", 4)
+                    attrs[i].ulValueLen = 5
+                else:
+                    ctypes.memmove(attrs[i].pValue, b"\x01\x02", 2)
+                    attrs[i].ulValueLen = 2
         return int(CKR_ATTRIBUTE_TYPE_INVALID)
 
     result = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert int(CKA_LABEL) not in singles
+    assert sorted(singles) == [int(CKA_VALUE)] * 2
     assert CKA_VALUE not in result
     peer = result.refusals[CKA_VALUE]
     assert peer.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
-    assert peer.malformed is True
-    assert peer.leaked_len is None
+    assert peer.malformed is False
+    assert peer.leaked_len == 2
     assert peer.reported_len == 2
-    assert peer.capacity == 2
+    assert peer.capacity is None
     assert CKA_LABEL not in result
     refusal = result.refusals[CKA_LABEL]
     assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
@@ -1083,20 +1094,22 @@ def test_attr_refusal_equality_and_defaults() -> None:
 
 
 def test_paired_read_withholds_finite_values_under_unexplained_aggregate_refusal() -> None:
-    """Finite lengths on a refused paired call with no sentinel are withheld, never decoded.
+    """Unproven finite lengths on a refused paired call resolve singly, never decode raw.
 
     The call failed with CKR_ATTRIBUTE_TYPE_INVALID yet neither attribute
     shows the CK_UNAVAILABLE_INFORMATION sentinel, so the refusal cannot be
-    attributed without guessing -- including the written point (a failed
-    call's bytes are untrustworthy) and especially the untouched params
-    (harness zero-fill, not provider data). Both withhold as aggregate
-    malformed refusals carrying the call RV as unattributed context.
+    attributed without guessing -- and the paired bytes never decode
+    directly. Each attribute resolves through its single re-read: the
+    point is written on the single call too (a proven write under a
+    refusal -- a leak), while the untouched params (harness fill on both
+    calls, never provider data) withholds as an attributed malformed
+    refusal. Nothing decodes; the fabrication fix holds through the
+    re-read.
     """
 
     point = b"\x04" + bytes(range(1, 65))
 
     def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
-        assert count == 2
         attrs = [int(tmpl[i].type) for i in range(count)]
         if tmpl[0].pValue is None:
             for i in range(count):
@@ -1109,16 +1122,20 @@ def test_paired_read_withholds_finite_values_under_unexplained_aggregate_refusal
         return int(CKR_ATTRIBUTE_TYPE_INVALID)
 
     result = read_attributes(_raw(_get), 1, 1, [CKA_EC_POINT, CKA_EC_PARAMS])
-    assert CKA_EC_POINT not in result
-    assert CKA_EC_PARAMS not in result
+    assert dict(result) == {}
     assert result.refusals.keys() == {CKA_EC_POINT, CKA_EC_PARAMS}
-    for attr, size in ((CKA_EC_POINT, len(point)), (CKA_EC_PARAMS, 8)):
-        refusal = result.refusals[attr]
-        assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
-        assert refusal.malformed is True
-        assert refusal.leaked_len is None
-        assert refusal.reported_len == size
-        assert refusal.capacity == size
+    point_refusal = result.refusals[CKA_EC_POINT]
+    assert point_refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert point_refusal.malformed is False
+    assert point_refusal.leaked_len == len(point)
+    assert point_refusal.reported_len == len(point)
+    assert point_refusal.capacity is None
+    params_refusal = result.refusals[CKA_EC_PARAMS]
+    assert params_refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert params_refusal.malformed is True
+    assert params_refusal.leaked_len is None
+    assert params_refusal.reported_len == 8
+    assert params_refusal.capacity is None
 
 
 def test_paired_read_preserves_zero_valued_peer_of_sentinel_explained_refusal() -> None:
@@ -1148,3 +1165,268 @@ def test_paired_read_preserves_zero_valued_peer_of_sentinel_explained_refusal() 
     assert result.refusals[CKA_VALUE].malformed is False
     assert result[CKA_EXTRACTABLE] is False
     assert CKA_EXTRACTABLE not in result.refusals
+
+
+# ---------------------------------------------------------------------------
+# read_attributes: single re-read under unattributed aggregate refusal (R3-1)
+# ---------------------------------------------------------------------------
+
+
+def test_reread_decodes_genuine_values_under_unattributed_aggregate_refusal() -> None:
+    """Proven single re-reads decode, even genuine zeros, under an aggregate refusal.
+
+    The provider refuses the paired call without a sentinel yet writes
+    contradicting bytes, then answers both single re-reads cleanly. Each
+    single read pattern-fills, so the writes -- including the genuine
+    FALSE -- are proven and decode instead of withholding.
+    """
+    singles: list[int] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if count == 1:
+            singles.append(attrs[0])
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 1
+            return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else int(CKR_OK)
+        for i in range(count):
+            byte = b"\x01" if attrs[i] == int(CKA_EXTRACTABLE) else b"\x00"
+            ctypes.memmove(tmpl[i].pValue, byte, 1)
+            tmpl[i].ulValueLen = 1
+        return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_SENSITIVE])
+    # One single re-read (size query + data call) per withheld attribute.
+    assert sorted(singles) == sorted([int(CKA_EXTRACTABLE)] * 2 + [int(CKA_SENSITIVE)] * 2)
+    assert result[CKA_EXTRACTABLE] is True
+    assert result[CKA_SENSITIVE] is False
+    assert result.refusals == {}
+    assert result.unavailable_without_ckr == set()
+    assert result.unproved_delivery == set()
+
+
+def test_reread_withholds_unwritten_params_under_unattributed_refusal() -> None:
+    """Unwritten bytes stay withheld when the single re-read cannot prove them.
+
+    The Devin-R2-1 shape with coherent singles: the point is written on
+    both calls (a proven write under a refusal -- a leak), while params
+    stays untouched on both (harness fill, never provider data). Nothing
+    decodes; the fabrication fix holds through the re-read.
+    """
+    point = b"\x04" + bytes(range(1, 65))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(point) if attrs[i] == int(CKA_EC_POINT) else 8
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        for i in range(count):
+            if attrs[i] == int(CKA_EC_POINT):
+                ctypes.memmove(tmpl[i].pValue, point, len(point))
+                tmpl[i].ulValueLen = len(point)
+        return int(CKR_ATTRIBUTE_TYPE_INVALID)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EC_POINT, CKA_EC_PARAMS])
+    assert dict(result) == {}
+    point_refusal = result.refusals[CKA_EC_POINT]
+    assert point_refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert point_refusal.leaked_len == len(point)
+    assert point_refusal.reported_len == len(point)
+    params_refusal = result.refusals[CKA_EC_PARAMS]
+    assert params_refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert params_refusal.malformed is True
+    assert params_refusal.leaked_len is None
+    assert params_refusal.reported_len == 8
+
+
+def test_paired_only_leak_records_self_contradiction_when_reread_refuses() -> None:
+    """Paired-written bytes with refused re-reads are a loud leak, not a quiet xfail.
+
+    Zero-fill cannot produce non-zero bytes, so the value's paired bytes
+    prove a write even though both single re-reads refuse without
+    writing. The write is recorded as a self-contradiction (fail
+    outcome); the untouched label stays a proportionate malformed xfail.
+    """
+    secret = b"sek!"
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        if count == 2:
+            ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert CKA_LABEL not in attrs
+    assert CKA_VALUE not in attrs
+    assert attrs.refusals[CKA_VALUE].leaked_len == len(secret)
+    assert attrs.refusals[CKA_LABEL].leaked_len is None
+
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="paired-only leak",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    label_value = attr_or_record(
+        attrs,
+        CKA_LABEL,
+        label="paired-only untouched peer",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert label_value is MISSING_ATTRIBUTE
+    records = get_records()[-2:]
+    assert records[0].reason == "self_contradiction"
+    assert records[0].outcome == "fail"
+    assert records[0].detail is not None
+    assert records[0].detail.get("leaked_len") == len(secret)
+    assert records[1].reason == "honest_deviation"
+
+
+def test_reread_unproved_delivery_keeps_aggregate_refusal() -> None:
+    """An unproven re-read keeps the aggregate refusal; unproven bytes never surface.
+
+    The single re-read claims success over an untouched pattern fill, so
+    its decoded bytes are unproven and drop -- the aggregate refusal
+    sticks with its bounded evidence and the unproved mark rides. The
+    paired call did write non-zero bytes, so the withhold is still a
+    loud paired-only leak (aggregate-worded summary).
+    """
+    secret = b"sek!"
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+            return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+        if count == 2:
+            ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+            tmpl[1].ulValueLen = len(secret)
+        # Singles claim success without writing: untouched pattern fill.
+        return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert dict(attrs) == {}
+    assert CKA_VALUE in attrs.unproved_delivery
+    assert CKA_LABEL in attrs.unproved_delivery
+    value_refusal = attrs.refusals[CKA_VALUE]
+    assert value_refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert value_refusal.malformed is True
+    assert value_refusal.leaked_len == len(secret)
+    assert value_refusal.reported_len == len(secret)
+    assert value_refusal.capacity == len(secret)
+    label_refusal = attrs.refusals[CKA_LABEL]
+    assert label_refusal.leaked_len is None
+    assert label_refusal.capacity == len(secret)
+
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="unproved reread with paired bytes",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+    assert "on the paired call" in (record.summary or "")
+    assert "(aggregate RV, unattributed)" in (record.summary or "")
+
+
+def test_reread_passes_raw_bool_through() -> None:
+    """Single re-reads honor the caller's raw-bool decoding (R3-1).
+
+    With ``raw_bool=True`` the proven re-read values decode as raw
+    bytes, exactly as a direct single read would -- the re-read is a
+    transparent per-attribute resolution, not a re-interpretation.
+    """
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 1
+            return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else int(CKR_OK)
+        for i in range(count):
+            byte = b"\x01" if attrs[i] == int(CKA_EXTRACTABLE) else b"\x00"
+            ctypes.memmove(tmpl[i].pValue, byte, 1)
+            tmpl[i].ulValueLen = 1
+        return int(CKR_ATTRIBUTE_TYPE_INVALID) if count == 2 else int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_SENSITIVE], raw_bool=True)
+    assert result[CKA_EXTRACTABLE] == 0x01
+    assert result[CKA_SENSITIVE] == 0x00
+    assert result.refusals == {}
+
+
+def test_reread_passes_verify_delivery_through() -> None:
+    """Single re-reads honor the caller's delivery verification (R3-1).
+
+    The singles claim success over untouched fill, so each verified
+    re-read retries once with the alternate fill (four calls per
+    attribute, not two) -- the retry then also proves nothing, so the
+    aggregate refusal sticks with the unproved mark riding. The call
+    count pins that ``verify_delivery`` reached the re-read.
+    """
+    singles: list[int] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if count == 1:
+            singles.append(attrs[0])
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 4
+            return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+        # Singles claim success without writing: untouched fill.
+        return int(CKR_ATTRIBUTE_SENSITIVE) if count == 2 else int(CKR_OK)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE], verify_delivery=True)
+    assert sorted(singles) == sorted([int(CKA_LABEL)] * 4 + [int(CKA_VALUE)] * 4)
+    assert dict(attrs) == {}
+    assert CKA_LABEL in attrs.unproved_delivery
+    assert CKA_VALUE in attrs.unproved_delivery
+    assert attrs.refusals[CKA_LABEL].capacity == 4
+    assert attrs.refusals[CKA_VALUE].capacity == 4
+
+
+def test_reread_unavailable_without_ckr_keeps_aggregate_refusal() -> None:
+    """A sentinel-without-CKR re-read keeps the aggregate refusal as evidence.
+
+    The single re-read observes the sentinel with CKR_OK (no CKR to
+    attribute), so it cannot resolve the paired refusal -- the aggregate
+    refusal sticks with its bounded evidence and the unavailable mark
+    rides for evidence. Nothing decodes.
+    """
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if count == 1 and attrs[0] == int(CKA_LABEL):
+            tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+            return int(CKR_OK)
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 4
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    assert dict(attrs) == {}
+    assert CKA_LABEL in attrs.unavailable_without_ckr
+    label_refusal = attrs.refusals[CKA_LABEL]
+    assert label_refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert label_refusal.malformed is True
+    assert label_refusal.leaked_len is None
+    assert label_refusal.reported_len == 4
+    assert label_refusal.capacity == 4
+    value_refusal = attrs.refusals[CKA_VALUE]
+    assert value_refusal.malformed is True
+    assert value_refusal.leaked_len is None

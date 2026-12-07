@@ -191,6 +191,22 @@ def attr_or_record(
             detail["reported_len"] = refusal.reported_len
         if delivery_unproved(attrs, attr):
             detail["unproved_delivery"] = True
+        if refusal.capacity is not None:
+            # R3-1 paired-only leak: the bytes are proven in this
+            # attribute's own paired buffer, but the CKR is the aggregate
+            # call RV -- unattributed context, never this attribute's
+            # cause -- so the summary names the paired call, not the
+            # attribute. Same loud kind/reason as any leak proof.
+            leak_summary = (
+                f"{label}: module answered {ckr_name(refusal.ckr)} on the paired call "
+                f"but still wrote {refusal.leaked_len} bytes into this attribute's "
+                f"template (aggregate RV, unattributed)"
+            )
+        else:
+            leak_summary = (
+                f"{label}: module answered {ckr_name(refusal.ckr)} for this attribute "
+                f"but still wrote {refusal.leaked_len} bytes into the template"
+            )
         record_as(
             "self_contradiction",
             kind="policy",
@@ -199,10 +215,7 @@ def attr_or_record(
             mechanism=mechanism,
             inherit_mechanism=inherit_mechanism,
             actual=refusal.ckr,
-            summary=(
-                f"{label}: module answered {ckr_name(refusal.ckr)} for this attribute "
-                f"but still wrote {refusal.leaked_len} bytes into the template"
-            ),
+            summary=leak_summary,
             detail=detail,
         )
         return MISSING_ATTRIBUTE
