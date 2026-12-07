@@ -1958,7 +1958,7 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(
     exit 2 instead. A barrier, not sleep timing, makes this
     deterministic: the export path's export_ledger call is gated on
     the reader thread's death (bounded join + assert), so the
-    reader's close strictly precedes anything the export consumes
+    reader's close strictly precedes anything `export_ledger` consumes
     and, downstream of it, the publication flush. The gate sits
     downstream of the blocking preflight open, preserving the
     open-pairing overlap -- the reader pairs first (or the export
@@ -1984,7 +1984,7 @@ def test_export_to_fifo_with_vanished_reader_fails_not_writable(
     def _gated_export(*args: Any, **kwargs: Any) -> Any:
         # Barrier: the preflight open already paired (it returned, so
         # the open rendezvous is behind us) -- wait for the reader's
-        # vanish before the export consumes anything, so the flush
+        # vanish before `export_ledger` consumes anything, so the flush
         # cannot precede the close. Joining anywhere upstream of the
         # preflight open would deadlock instead (reader waiting for a
         # writer that never starts).
@@ -2027,12 +2027,12 @@ def test_export_piped_stdout_ledger_precedes_summary(tmp_path: Path) -> None:
     flushed mid-copy around the summary (180-row mid-row splice,
     corrupting the ledger). Closing inside the publication try puts
     all ledger bytes before the summary (order, proven here). EOF is
-    not claimed: /dev/stdout is a dup of fd 1, which stays open, so
-    no EOF lands; reader-visible EOF applies only to real-FIFO
-    destinations whose held writer is the last writer (F2 covers
-    that shape). A real subprocess is required: in-process runners
-    capture the summary separately, so the two streams can never
-    share a channel there.
+    not claimed: /dev/stdout opens a second write end on fd 1's pipe;
+    fd 1 stays open, so no EOF lands; reader-visible EOF applies only
+    to real-FIFO destinations whose held writer is the last writer (F2
+    covers that shape). A real subprocess is required: in-process
+    runners capture the summary separately, so the two streams can
+    never share a channel there.
     """
     rows_in = [_report(f"tests/piped.py::test_{i}") for i in range(180)]
     report = _write_report(tmp_path / "report.jsonl", _framed(*rows_in))

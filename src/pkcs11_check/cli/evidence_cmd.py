@@ -329,10 +329,13 @@ def evidence_export_command(
     # EOF-exiting reader its EOF before publication re-opens (the R3-2
     # stall), while never opening before publication leaves a reader
     # blocked in open() on every failed export. The held handle's
-    # close hands the reader its EOF on success and on failure alike
+    # close hands a real-FIFO reader its EOF on success and on failure
+    # alike (no EOF for /dev/stdout destinations while fd 1 stays open)
     # (0.3.6 parity: base opened the sink up front with _die inside
     # its with block): on success publication closes it inside the
-    # publication try (B1 -- data + EOF land before the summary, and
+    # publication try (B1 -- data lands before the summary (EOF too
+    # for real-FIFO destinations whose held writer is the last writer;
+    # /dev/stdout destinations see no EOF while fd 1 stays open), and
     # a flush failure is exit 2, not a swallowed finally error); on
     # every _die path the finally below closes it instead. One owner
     # (this handle), one fd release: the finally close after a
@@ -465,8 +468,9 @@ def evidence_export_command(
             if fifo_sink is not None:
                 # No second open: publish into the handle preflight held.
                 # The close sits INSIDE the try (B1): buffered bytes
-                # flush -- and the reader sees EOF -- before the
-                # success summary prints, and a flush failure
+                # flush -- and a real-FIFO reader sees EOF (no EOF for
+                # /dev/stdout destinations while fd 1 stays open) --
+                # before the success summary prints, and a flush failure
                 # (vanished reader) is exit 2, not a swallowed
                 # finally error. The finally below closes again as a
                 # silent no-op (see the F2 note above).
