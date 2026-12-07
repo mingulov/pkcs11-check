@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -3241,3 +3242,955 @@ def check(raw, session, handle):
 """
 
     assert _kinds(source) == ["unsafe_get"]
+
+
+def test_scalar_ec_child_evidence_is_rejected_even_in_else_branch() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_EC_PARAMS
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_EC_PARAMS])
+    if CKA_EC_PARAMS in attrs:
+        return attrs[CKA_EC_PARAMS]
+    else:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(
+            CKA_EC_PARAMS,
+            protocol="EC_SETUP",
+            context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+        )
+        available = False
+        return
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_top_level_child_import_is_not_a_local_canonical_pair() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'helper(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+        "emit_missing_attribute(CKA_EC_POINT, "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+        'emit_missing_attribute(CKA_MODULUS, protocol="dynamic", context="decrypt:pkcs:random")',
+        'emit_missing_attribute(CKA_MODULUS, protocol=protocol, context="decrypt:pkcs:random")',
+        "emit_missing_attribute(CKA_MODULUS, "
+        'context="decrypt:pkcs:random", protocol="RSA_ATTRIBUTE")',
+        'emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=make_context())',
+        "emit_missing_attribute(*[CKA_MODULUS], "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+    ],
+)
+def test_noncanonical_child_calls_retain_absence_and_emit_contract(call: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        {call}
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "emit_missing_attribute(CKA_MODULUS, "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+        "if condition:\n            emit_missing_attribute(CKA_MODULUS, "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+        "value = [item for item in values]\n        emit_missing_attribute(CKA_MODULUS, "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")',
+        "emit_missing_attribute(CKA_MODULUS, "
+        'protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")\n'
+        "        if condition:\n            return",
+    ],
+    ids=["fallthrough", "nested-if", "comprehension", "nested-after-call"],
+)
+def test_nonflat_child_branches_retain_absence_and_emit_contract(branch: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        {branch}
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unsafe_subscript" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "emit_missing_attribute = fake",
+        "del emit_missing_attribute",
+        "saved = emit_missing_attribute",
+        "def emit_missing_attribute(*args, **kwargs):\n            return None",
+    ],
+    ids=["rebind", "delete", "escape", "shadow"],
+)
+def test_child_helper_rebinding_and_escape_retain_absence(mutation: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+
+def fake(*args, **kwargs):
+    return None
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        {mutation}
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_child_wrapper_and_callback_are_not_evidence_pairs() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        callback = lambda: emit_missing_attribute(
+            CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+        )
+        callback()
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "generated = (item for item in values)",
+        "type Alias = int",
+        "def wrapper(value=emit_missing_attribute):\n            return value",
+        "items = [item for item in values]",
+    ],
+    ids=["generator", "type-alias", "callable-default", "comprehension"],
+)
+def test_child_adversarial_proof_region_shapes_retain_absence(statement: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        {statement}
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_dynamic_context_name_and_rebinding_retain_absence() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+
+def check(raw, session, handle):
+    context = make_context()
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=context)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    ("import_line", "reference"),
+    [
+        (
+            "from pkcs11_check.testcases import _probes as probes",
+            "probes._attribute_facts.emit_missing_attribute",
+        ),
+        (
+            "import pkcs11_check.testcases._probes as probes",
+            "probes._attribute_facts.emit_missing_attribute",
+        ),
+        (
+            "import pkcs11_check.testcases",
+            "pkcs11_check.testcases._probes._attribute_facts.emit_missing_attribute",
+        ),
+    ],
+    ids=["parent-from", "parent-module", "parent-qualified"],
+)
+def test_parent_probe_module_references_emit_contract_diagnostics(
+    import_line: str,
+    reference: str,
+) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+{import_line}
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        {reference}(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_module_key_walrus_in_class_definition_expression_retain_absence() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+class Marker:
+    pass
+
+@((CKA_MODULUS := Marker))
+class Eager:
+    pass
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_rsa_context_walrus_in_nested_definition_decorator_retain_absence() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def decorator(value):
+    return value
+
+def check(raw, session, handle, case):
+    @decorator(case := "decrypt:pkcs:random")
+    def nested():
+        return None
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "from pkcs11_check.raw.types_std import CKA_MODULUS, CKA_MODULUS",
+        "from pkcs11_check.raw.types_std import CKA_MODULUS, CKA_MODULUS as MODULUS",
+        "from pkcs11_check.raw.types_std import *\n"
+        "from pkcs11_check.raw.types_std import CKA_MODULUS",
+    ],
+    ids=["duplicate", "competing-alias", "wildcard"],
+)
+def test_key_import_aliases_are_owned_individually(preamble: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+{preamble}
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(
+            CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+        )
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_nested_candidate_function_is_not_certified() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+class Wrapper:
+    def check(raw, session, handle):
+        attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+        if CKA_MODULUS not in attrs:
+            from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+            emit_missing_attribute(
+                CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+            )
+            return
+        return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_generic_candidate_function_is_not_certified() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check[T](raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_guarded_map_try_reader_is_not_an_admitted_proof() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle):
+    try:
+        attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    except LookupError:
+        return None
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        "p.testcases._probes._attribute_facts.emit_missing_attribute",
+    ],
+    ids=["package-alias"],
+)
+def test_noncanonical_parent_helper_paths_emit_contract(access: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+import pkcs11_check as p
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        {access}(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "preamble",
+    [
+        "",
+        "from pkcs11_check.raw.types_std import CKA_MODULUS as MODULUS",
+        "from another_module import CKA_MODULUS",
+        "CKA_MODULUS = 1",
+        "def CKA_MODULUS():\n    return None",
+    ],
+    ids=["missing", "aliased", "competing-import", "assignment", "definition"],
+)
+def test_key_spelling_without_module_owned_identity_retain_absence(preamble: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+{preamble}
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "guard_control",
+    [
+        "def check(CKA_MODULUS, raw, session, handle):",
+        "for CKA_MODULUS in values:\n    pass",
+        "with manager() as CKA_MODULUS:\n    pass",
+        "try:\n    pass\nexcept Exception as CKA_MODULUS:\n    pass",
+        "match value:\n    case CKA_MODULUS:\n        pass",
+    ],
+)
+def test_key_scope_binders_retain_absence(guard_control: str) -> None:
+    if guard_control.startswith("def check(CKA_MODULUS"):
+        source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+{guard_control}
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+    else:
+        source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+{guard_control}
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize("declaration", ["global CKA_MODULUS", "nonlocal CKA_MODULUS"])
+def test_key_global_and_nonlocal_declarations_retain_absence(declaration: str) -> None:
+    nesting = (
+        "def check(raw, session, handle):"
+        if declaration.startswith("global")
+        else "def outer():\n    CKA_MODULUS = 1\n\n    def check(raw, session, handle):"
+    )
+    indent = "    " if declaration.startswith("global") else "        "
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+{nesting}
+{indent}{declaration}
+{indent}attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+{indent}if CKA_MODULUS not in attrs:
+{indent}    from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+{indent}    emit_missing_attribute(
+{indent}        CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+{indent}    )
+{indent}    return
+{indent}return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    ("protocol", "context"),
+    [
+        ("RSA_ATTRIBUTE", '"decrypt:pkcs:other"'),
+        ("RSA_ATTRIBUTE", '"verify:pkcs:random"'),
+        ("EC_SETUP", '"other"'),
+        ("UAF", '"other"'),
+    ],
+)
+def test_child_context_literals_are_finite(protocol: str, context: str) -> None:
+    key = "CKA_MODULUS" if protocol == "RSA_ATTRIBUTE" else "CKA_EC_POINT"
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import {key}
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [{key}])
+    if {key} not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute({key}, protocol="{protocol}", context={context})
+        return
+    return attrs[{key}]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "function_head",
+    [
+        "@decorator\ndef check(raw, session, handle, case):",
+        "def check(raw, session, handle, case='decrypt:pkcs:random'):",
+        "def check(raw, session, handle, *case):",
+        "def check(raw, session, handle, **case):",
+    ],
+)
+def test_dynamic_rsa_context_wrappers_defaults_and_decorators_retain_absence(
+    function_head: str,
+) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+{function_head}
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_dynamic_rsa_context_nested_wrapper_retain_absence() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def outer(raw, session, handle):
+    def check(raw, session, handle, case):
+        attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+        if CKA_MODULUS not in attrs:
+            from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+            emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+            return
+        return attrs[CKA_MODULUS]
+    return check
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+def test_module_wide_global_binder_invalidates_key_ownership() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def writer():
+    global CKA_MODULUS
+    CKA_MODULUS = 1
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    assert "unstructured_absence" in _kinds(source)
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        """if condition:
+    nonlocal case
+    case = 'mutated'""",
+        """try:
+    nonlocal case
+    case = 'mutated'
+except ValueError:
+    pass""",
+        """match condition:
+    case True:
+        nonlocal case
+        case = 'mutated'""",
+    ],
+    ids=["if", "try", "match"],
+)
+def test_nested_nonlocal_context_writer_in_compound_block_rejects_certificate(
+    branch: str,
+) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case, condition):
+    def writer():
+{textwrap.indent(textwrap.dedent(branch), "        ")}
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "binder",
+    [
+        "from another_module import CKA_MODULUS",
+        "def CKA_MODULUS():\n        return None",
+        "class CKA_MODULUS:\n        pass",
+        "try:\n        pass\n    except Exception as CKA_MODULUS:\n        pass",
+        "match object():\n        case CKA_MODULUS:\n            pass",
+        "CKA_MODULUS = object()",
+        "del CKA_MODULUS",
+        "global CKA_MODULUS\n    CKA_MODULUS = object()",
+    ],
+    ids=["import", "function", "class", "exception", "match", "assignment", "delete", "global"],
+)
+def test_rsa_candidate_key_binders_retain_diagnostics(binder: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle):
+    {binder}
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "binder",
+    [
+        "from another_module import case",
+        "def case():\n        return None",
+        "class case:\n        pass",
+        "try:\n        pass\n    except Exception as case:\n        pass",
+        "match object():\n        case case:\n            pass",
+        "case = 'bad'",
+        "del case",
+        "global case\n    case = 'bad'",
+    ],
+    ids=["import", "function", "class", "exception", "match", "assignment", "delete", "global"],
+)
+def test_rsa_candidate_context_binders_retain_diagnostics(binder: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case):
+    {binder}
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_module_wide_nonlocal_binder_invalidates_key_ownership() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def outer():
+    CKA_MODULUS = 1
+    def writer():
+        nonlocal CKA_MODULUS
+        CKA_MODULUS = 2
+    return writer
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random")
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_scalar_ec_missing_evidence_is_not_a_pair_substitute() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_EC_POINT
+
+def check(raw, sh, handle):
+    attrs = read_attributes(raw, sh, handle, [CKA_EC_POINT, CKA_EC_PARAMS])
+    if CKA_EC_POINT not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(
+            CKA_EC_POINT,
+            protocol="EC_SETUP",
+            context="ecdh_aes_wrap_compressed_public_key_buffer_too_small",
+        )
+        return
+    return attrs[CKA_EC_POINT]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_testcases_parent_alias_direct_helper_activates_contract() -> None:
+    source = """
+from pkcs11_check import testcases as tc
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        tc._probes._attribute_facts.emit_missing_attribute(
+            CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+        )
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_probe_alias_assignment_direct_helper_activates_contract() -> None:
+    source = """
+import pkcs11_check.testcases._probes as probes
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+facts = probes._attribute_facts
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        facts.emit_missing_attribute(
+            CKA_MODULUS, protocol="RSA_ATTRIBUTE", context="decrypt:pkcs:random"
+        )
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_rsa_context_nested_nonlocal_targeting_candidate_remains_rejected() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case):
+    def writer():
+        nonlocal case
+        case = "changed"
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "intervening",
+    [
+        "unused = (case for case in ())",
+        'unused = lambda: (case := "shadow")',
+    ],
+    ids=["generator", "lambda"],
+)
+def test_rsa_context_nested_nonlocal_ignores_inner_comprehension_and_lambda_binders(
+    intervening: str,
+) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case):
+    def outer():
+        {intervening}
+        def writer():
+            nonlocal case
+            case = "changed"
+        return writer
+    outer()()
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "intervening",
+    [
+        'unused = [lambda: (case := "shadow") for _ in ()]',
+        'unused = lambda arg=(lambda: (case := "shadow")): arg',
+    ],
+    ids=["lambda-body-in-comprehension", "lambda-body-in-default"],
+)
+def test_rsa_context_nested_nonlocal_rejects_nested_lambda_binders(
+    intervening: str,
+) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case):
+    def outer():
+        {intervening}
+        def writer():
+            nonlocal case
+            case = "changed"
+        return writer
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+@pytest.mark.parametrize(
+    "intervening",
+    [
+        "unused = [case for case in ()]",
+        "unused = {case for case in ()}",
+        "unused = {case: case for case in ()}",
+        "unused = (case for case in ())",
+    ],
+    ids=["list-target", "set-target", "dict-target", "generator-target"],
+)
+def test_rsa_context_nested_nonlocal_with_load_targets_candidate(intervening: str) -> None:
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def check(raw, session, handle, case):
+    def outer():
+        before = case
+        {intervening}
+        def writer():
+            nonlocal case
+            case = "changed"
+        return writer
+    outer()()
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
+
+
+def test_strict_compiler_syntax_error_preserves_baseline_findings() -> None:
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+def unrelated():
+    nonlocal unresolved
+
+def check(raw, session, handle, case):
+    unsafe = read_attributes(raw, session, handle, [CKA_MODULUS]).get(CKA_MODULUS)
+    attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+    if CKA_MODULUS not in attrs:
+        from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+        emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+        return
+    return attrs[CKA_MODULUS]
+"""
+
+    violations = analyze_source(source)
+    kinds = [violation.code for violation in violations]
+    assert "unsafe_get" in kinds
+    assert "unstructured_absence" in kinds
+    assert "syntax_error" not in kinds
+
+
+@pytest.mark.parametrize("declaration", ["global case", "nonlocal case"])
+def test_rsa_context_outward_declaration_in_candidate_retain_diagnostics(
+    declaration: str,
+) -> None:
+    prefix = "" if declaration.startswith("global") else "def outer():\n    case = 'outer'\n\n    "
+    indent = "    " if declaration.startswith("global") else "        "
+    source = f"""
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.raw.types_std import CKA_MODULUS
+
+{prefix}def check(raw, session, handle, case):
+{indent}{declaration}
+{indent}attrs = read_attributes(raw, session, handle, [CKA_MODULUS])
+{indent}if CKA_MODULUS not in attrs:
+{indent}    from pkcs11_check.testcases._probes._attribute_facts import emit_missing_attribute
+{indent}    emit_missing_attribute(CKA_MODULUS, protocol="RSA_ATTRIBUTE", context=case)
+{indent}    return
+{indent}return attrs[CKA_MODULUS]
+"""
+
+    kinds = _kinds(source)
+    assert "unstructured_absence" in kinds
