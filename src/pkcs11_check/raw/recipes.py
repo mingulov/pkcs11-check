@@ -1456,17 +1456,17 @@ def _merge_single_reread(
     Fail-closed merge, per attribute:
 
     - proven re-read value (present, with no refusal, unavailable, or
-      unproved mark): decodes -- unless the attribute is template-like
-      (R4-2): zero-filled nested storage proves nothing (no fill
-      baseline, no cheap validity check), so a template-like success
-      withholds with the aggregate record below, plus the unproved
-      mark when bytes were actually observed (written but
-      unprovable). Unwritten template re-reads withhold unmarked:
-      nothing was observed at all. Genuine nested-template recovery
-      needs a separate sound design. The single call is the
-      authoritative per-attribute observation and supersedes the
-      unattributed aggregate context -- retaining the aggregate RV
-      here would misattribute an unrelated call's CKR to a cleanly
+      unproved mark): decodes. For a template-like attribute (B2)
+      the zero-filled re-read buffer IS the proof baseline:
+      zero-fill is exact (value-initialized), so nonzero bytes prove
+      the module wrote -- the value decodes with the unproved mark
+      (weaker proof than a pattern fill: partial-write tails inside
+      nested storage decode unflagged beyond the mark, since no
+      nested-structure validation exists). All-zero proves nothing
+      either way: it withholds below with the mark. The single call
+      is the authoritative per-attribute observation and supersedes
+      the unattributed aggregate context -- retaining the aggregate
+      RV here would misattribute an unrelated call's CKR to a cleanly
       answered attribute and re-hide the proven value (the R3-1
       false green).
     - re-read refusal: withholds with the single call's own record --
@@ -1503,6 +1503,19 @@ def _merge_single_reread(
     if single_proved and not _is_template_like(at):
         result[at] = single[at]
         return
+    if single_proved:
+        # Template-like only (proven flat values decoded above). The
+        # re-read buffer is zero-filled and exact, so nonzero bytes
+        # prove the module wrote: decode with the unproved mark (the
+        # established flat-attr contract -- lenient callers get the
+        # value, strict callers fail closed). The paired proof never
+        # attaches on a decode. All-zero proves nothing either way
+        # and falls through to the withhold below, marked.
+        observed = single[at]
+        if isinstance(observed, bytes) and any(observed):
+            result[at] = single[at]
+            result.unproved_delivery.add(at)
+            return
     refusal = single.refusals.get(at)
     if refusal is None:
         refusal = AttrRefusal(
@@ -1530,12 +1543,10 @@ def _merge_single_reread(
     if at in single.unproved_delivery:
         result.unproved_delivery.add(at)
     if single_proved:
-        # R4-2: only template-like successes reach here (proven flat
-        # values decoded above). Bytes observed in unprovable storage
-        # mark the withhold; all-zero storage withholds unmarked.
-        observed = single[at]
-        if isinstance(observed, bytes) and any(observed):
-            result.unproved_delivery.add(at)
+        # B2: only all-zero template-like successes reach here --
+        # nonzero decoded above, proven flat decoded earlier. Nothing
+        # proven either way, so the aggregate withhold keeps the mark.
+        result.unproved_delivery.add(at)
 
 
 def read_attributes(
@@ -1603,8 +1614,9 @@ def read_attributes(
     Non-zero paired bytes anywhere in the allocation on a withheld
     attribute record a paired-only leak (zero-fill cannot produce
     them, at any reported length). Template-like re-read successes
-    withhold instead of decoding: zero-filled nested storage proves
-    nothing, and no sound template-aware proof exists yet. The
+    decode when the zero-filled buffer holds nonzero bytes (which
+    prove the module wrote), with the unproved mark riding for
+    strict callers; all-zero re-reads withhold with the mark. The
     re-read never re-triggers, releases the paired buffers before
     allocating its own, and runs only on failure paths, so
     conformant reads pay nothing.
