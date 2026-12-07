@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.3.7] - 2026-12-07
+
+Correctness and resource-use release. Checks that raise several
+findings at once now always report the most serious one first,
+evidence files are read incrementally so large rounds use far less
+memory, and two evidence-compare options that never changed results
+are removed (see below). Unexpected-return-code reports now name the
+operation and mechanism involved.
+
+### Fixed
+
+- When one check produces several findings, the strongest is now
+  reported first everywhere: a real failure can no longer hide
+  behind a deferred one, and ties break by severity and finding
+  kind instead of list position. One key-encapsulation permission
+  test now reports a failure instead of a deferred result when the
+  provider both rejects the call and returns a garbage flag value
+  (the same bug, observed live).
+- Failure reports for unexpected return codes now name the
+  operation and mechanism involved, so multi-operation failures are
+  easier to attribute; their reference line names the operation
+  instead of staying blank.
+- Evidence ledgers and reports are now read incrementally instead
+  of loaded whole: comparing large rounds uses far less peak
+  memory. Error behavior is unchanged (same messages, same exit
+  statuses, destination files left intact on failure).
+- The evidence-admit summary now reports honest totals when the
+  row list is capped (displayed plus capped plus producer-omitted)
+  instead of understating how many rows are implicated.
+
+### Removed
+
+- The evidence-compare command's `--quorum-min-repeats` and
+  `--quorum-frac` options are removed. They never changed any
+  result on the default path; passing them now fails with an
+  unknown-option error. Disagreements between runs still fail the
+  comparison (fail-closed), as before.
+
+### Verdict changes
+
+Compared to 0.3.6, one verdict changes by design (a fix, not a
+regression): the key-encapsulation missing-permission-flag test
+reports a failure instead of a deferred result when the provider
+rejects the full call after a successful size query and the
+permission-flag readback is garbage. A few other multi-finding
+checks now select a stronger headline record with the same
+overall outcome.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- Runs without process isolation still match disabled baselines
+  exactly only (the cross-layout matching needs the isolated path).
+- The first fetch after upgrade re-downloads vector sets once
+  (receipts gain a selection record).
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; 0.4.0 follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  0.4.0 follow-up recorded).
+
 ## [0.3.6] - 2026-12-05
 
 Correctness and usability release. Downloading test data is now
