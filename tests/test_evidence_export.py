@@ -1223,6 +1223,36 @@ def test_loader_earlier_malformed_row_beats_later_deep_nesting(tmp_path: Path) -
     assert str(excinfo.value) == f"ledger {ledger} line 2: row is not valid JSON"
 
 
+def test_loader_late_decode_error_beats_deferred_recursion_error(tmp_path: Path) -> None:
+    """Full-decode-wins across three defects: nesting must not end the scan.
+
+    A deeply-nested row joins the deferred first-error channel instead of
+    escaping the scan loop, so a LATER undecodable line still wins with
+    UnicodeDecodeError (CLI exit 2) ahead of both content errors.
+    """
+    from pkcs11_check.core.evidence import load_ledger
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_bytes(
+        (_header_line() + "\n{nope\n" + "[" * 20000 + "]" * 20000 + "\n").encode("utf-8")
+        + b"\xff tail\n"
+    )
+    with pytest.raises(UnicodeDecodeError):
+        load_ledger(ledger)
+
+
+def test_loader_earlier_deep_nesting_beats_later_malformed_row(tmp_path: Path) -> None:
+    """Nesting-first control: the first content error in line order still wins."""
+    from pkcs11_check.core.evidence import load_ledger
+
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        _header_line() + "\n" + "[" * 20000 + "]" * 20000 + "\n{nope\n", encoding="utf-8"
+    )
+    with pytest.raises(RecursionError):
+        load_ledger(ledger)
+
+
 def test_loader_streams_without_pinning_whole_file_text(tmp_path: Path) -> None:
     """Peak-memory bound: transient allocations stay far below the file size.
 

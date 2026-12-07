@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
@@ -160,6 +161,50 @@ def emit_missing_attribute(
     print(f"{marker}:{json.dumps(payload, separators=(',', ':'))}", flush=True)
 
 
+def read_required_attributes(
+    raw: Any,
+    sh: int,
+    handle: int,
+    attributes: Sequence[int],
+    *,
+    protocol: Literal["RSA_ATTRIBUTE", "EC_SETUP", "UAF"],
+    context: str,
+) -> tuple[Any, ...]:
+    """Read required attributes in ONE call, emitting one child setup fact each.
+
+    The single ``C_GetAttributeValue`` round trip keeps the parent-visible
+    transcript atomic: an unexpected return code raises before ANY
+    per-attribute fact is emitted, so an error record can never follow a
+    fact for an attribute the failing call never requested. Results align
+    with the requested order; each follows the singular contract below.
+    """
+    requested = list(attributes)
+    for attribute in requested:
+        if isinstance(attribute, bool) or not isinstance(attribute, int):
+            raise TypeError("attribute must be a non-boolean integer")
+    attrs = read_attributes(raw, sh, handle, requested)
+    # A child probe has no ambient mechanism to inherit (no set_mechanism in
+    # _probes), so the record stays explicitly mechanism-free like the other
+    # approved callers rather than inheriting whatever a parent left behind.
+    results: list[Any] = []
+    for attribute in requested:
+        result = attr_or_record(attrs, attribute, label=context, inherit_mechanism=False)
+        if result is MISSING_ATTRIBUTE:
+            emit_missing_attribute(attribute, protocol=protocol, context=context)
+            results.append(MISSING_ATTRIBUTE)
+            continue
+        if protocol == "EC_SETUP":
+            if isinstance(result, bytes) and result:
+                _emit_ec_attribute_fact(attribute, state="present", value=result)
+                results.append(result)
+                continue
+            _emit_ec_attribute_fact(attribute, state="unusable", value=result)
+            results.append(None)
+            continue
+        results.append(result)
+    return tuple(results)
+
+
 def read_required_attribute(
     raw: Any,
     sh: int,
@@ -179,20 +224,7 @@ def read_required_attribute(
     records through the shared helper; in a child probe that record dies
     with the process and the stdout fact is the parent-visible channel.
     """
-    if isinstance(attribute, bool) or not isinstance(attribute, int):
-        raise TypeError("attribute must be a non-boolean integer")
-    attrs = read_attributes(raw, sh, handle, [attribute])
-    # A child probe has no ambient mechanism to inherit (no set_mechanism in
-    # _probes), so the record stays explicitly mechanism-free like the other
-    # approved callers rather than inheriting whatever a parent left behind.
-    result = attr_or_record(attrs, attribute, label=context, inherit_mechanism=False)
-    if result is MISSING_ATTRIBUTE:
-        emit_missing_attribute(attribute, protocol=protocol, context=context)
-        return MISSING_ATTRIBUTE
-    if protocol == "EC_SETUP":
-        if isinstance(result, bytes) and result:
-            _emit_ec_attribute_fact(attribute, state="present", value=result)
-            return result
-        _emit_ec_attribute_fact(attribute, state="unusable", value=result)
-        return None
+    (result,) = read_required_attributes(
+        raw, sh, handle, [attribute], protocol=protocol, context=context
+    )
     return result

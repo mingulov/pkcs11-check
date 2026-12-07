@@ -726,9 +726,9 @@ def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
 
     Full-decode-wins is preserved: undecodable bytes anywhere fail the
     load with ``UnicodeDecodeError`` even past an earlier malformed row,
-    so content errors defer to end-of-input and the first content error
-    in non-blank line order is then raised (ahead of a later
-    ``RecursionError`` too). Deferred state is discarded on any raise.
+    so content errors (malformed rows and ``RecursionError`` alike) defer
+    to end-of-input and the first content error in non-blank line order
+    is then raised. Deferred state is discarded on any raise.
     One approved difference: decode-error positions are line-relative
     now (whole-file offsets were an artifact of the whole-file read);
     the exception type -- and hence the CLI exit mapping -- is unchanged.
@@ -742,7 +742,7 @@ def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
     seen: set[tuple[str, str, int]] = set()
     previous: tuple[str, str, int] | None = None
     decode_error: UnicodeDecodeError | None = None
-    first_error: ValueError | None = None
+    first_error: ValueError | RecursionError | None = None
     number = 0
     with handle:
         try:
@@ -776,10 +776,12 @@ def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
                     except ValueError as exc:
                         if first_error is None:
                             first_error = exc
-                    except RecursionError:
-                        if first_error is not None:
-                            raise first_error
-                        raise
+                    except RecursionError as exc:
+                        # Joins the deferred first-error channel like any
+                        # content error: the scan continues so a later
+                        # undecodable line still wins at end-of-input.
+                        if first_error is None:
+                            first_error = exc
         except OSError as exc:
             raise ValueError(f"ledger {path}: unreadable ({exc})") from None
     if decode_error is not None:

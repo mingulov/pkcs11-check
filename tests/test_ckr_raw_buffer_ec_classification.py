@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import sys
+from typing import Any
 
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -11,7 +13,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import get_records
-from pkcs11_check.raw.types_std import CKR_GENERAL_ERROR
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKA_EC_PARAMS, CKA_EC_POINT, CKR_GENERAL_ERROR
 from pkcs11_check.testcases._ec_export import (
     InvalidProviderECPointError,
     ProviderECPointEncodingError,
@@ -596,26 +599,26 @@ def test_ec_child_observes_missing_and_unusable_attributes_in_order(
         attributes[raw_probe.CKA_EC_POINT] = None
     if params_case == "unusable":
         attributes[raw_probe.CKA_EC_PARAMS] = False
-    reader_calls: list[tuple[int, str]] = []
-    original_reader = _attribute_facts.read_required_attribute
+    reader_calls: list[tuple[tuple[int, ...], str]] = []
+    original_reader = _attribute_facts.read_required_attributes
 
     def record_read(
         raw: object,
         sh: int,
         handle: int,
-        attribute: int,
+        requested: list[int],
         *,
         protocol: str,
         context: str,
     ) -> object:
-        reader_calls.append((attribute, context))
+        reader_calls.append((tuple(requested), context))
         return original_reader(
             raw,
             sh,
             handle,
-            attribute,
-            protocol=protocol,
-            context=context,  # type: ignore[arg-type]
+            requested,
+            protocol=protocol,  # type: ignore[arg-type]
+            context=context,
         )
 
     class FakeRaw:
@@ -627,7 +630,7 @@ def test_ec_child_observes_missing_and_unusable_attributes_in_order(
         def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
             return int(raw_probe.CKR_OK)
 
-    monkeypatch.setattr(_attribute_facts, "read_required_attribute", record_read)
+    monkeypatch.setattr(_attribute_facts, "read_required_attributes", record_read)
     monkeypatch.setattr(_attribute_facts, "read_attributes", lambda *_args: attributes)
 
     raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
@@ -636,8 +639,7 @@ def test_ec_child_observes_missing_and_unusable_attributes_in_order(
 
     context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
     assert reader_calls == [
-        (raw_probe.CKA_EC_POINT, context),
-        (raw_probe.CKA_EC_PARAMS, context),
+        ((raw_probe.CKA_EC_POINT, raw_probe.CKA_EC_PARAMS), context),
     ]
     events = [
         json.loads(line.removeprefix("EC_SETUP:"))
@@ -659,26 +661,26 @@ def test_ec_child_validates_present_point_before_unavailable_with_missing_params
     """A malformed point remains visible even when the sibling params are absent."""
     malformed_point = b"\x04\x01"
     attributes: dict[object, object] = {raw_probe.CKA_EC_POINT: malformed_point}
-    reader_calls: list[tuple[int, str]] = []
-    original_reader = _attribute_facts.read_required_attribute
+    reader_calls: list[tuple[tuple[int, ...], str]] = []
+    original_reader = _attribute_facts.read_required_attributes
 
     def record_read(
         raw: object,
         sh: int,
         handle: int,
-        attribute: int,
+        requested: list[int],
         *,
         protocol: str,
         context: str,
     ) -> object:
-        reader_calls.append((attribute, context))
+        reader_calls.append((tuple(requested), context))
         return original_reader(
             raw,
             sh,
             handle,
-            attribute,
-            protocol=protocol,
-            context=context,  # type: ignore[arg-type]
+            requested,
+            protocol=protocol,  # type: ignore[arg-type]
+            context=context,
         )
 
     class FakeRaw:
@@ -690,7 +692,7 @@ def test_ec_child_validates_present_point_before_unavailable_with_missing_params
         def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
             return int(raw_probe.CKR_OK)
 
-    monkeypatch.setattr(_attribute_facts, "read_required_attribute", record_read)
+    monkeypatch.setattr(_attribute_facts, "read_required_attributes", record_read)
     monkeypatch.setattr(_attribute_facts, "read_attributes", lambda *_args: attributes)
 
     raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
@@ -699,8 +701,7 @@ def test_ec_child_validates_present_point_before_unavailable_with_missing_params
 
     context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
     assert reader_calls == [
-        (raw_probe.CKA_EC_POINT, context),
-        (raw_probe.CKA_EC_PARAMS, context),
+        ((raw_probe.CKA_EC_POINT, raw_probe.CKA_EC_PARAMS), context),
     ]
     events = [
         json.loads(line.removeprefix("EC_SETUP:"))
@@ -1842,3 +1843,74 @@ def test_cleanup_provider_fault_stops_later_handles() -> None:
 
     with pytest.raises(OSError):
         raw_probe._destroy_ec_object(Raw(), 9, raw_probe.CK_OBJECT_HANDLE(1), "target_key")
+
+
+def test_ec_pair_read_unexpected_ckr_emits_read_error_alone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An unexpected CKR on the paired EC read yields read_error alone.
+
+    The child issues ONE two-attribute C_GetAttributeValue call, so an
+    unexpected return code raises before any attribute fact is emitted:
+    the parent sees read_error with the true requested list and records
+    no malformed-protocol defect. The exact-CKR record for the
+    unexpected code is retained.
+    """
+    point = b"\x04" + bytes(range(1, 65))
+    calls: list[tuple[int, bool]] = []
+
+    class PairErrorRaw:
+        def C_GenerateKeyPair(self, *_args: object) -> int:  # noqa: N802
+            _args[-2]._obj.value = 1  # type: ignore[attr-defined]
+            _args[-1]._obj.value = 2  # type: ignore[attr-defined]
+            return int(raw_probe.CKR_OK)
+
+        def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
+            return int(raw_probe.CKR_OK)
+
+        def C_GetAttributeValue(  # noqa: N802
+            self, _session: int, _handle: int, tmpl: Any, count: int
+        ) -> int:
+            if count == 2:
+                calls.append((count, True))
+                return int(CKR_GENERAL_ERROR)
+            assert count == 1
+            attribute = int(tmpl[0].type)
+            is_query = tmpl[0].pValue is None
+            calls.append((count, is_query))
+            if attribute == int(CKA_EC_PARAMS):
+                return int(CKR_GENERAL_ERROR)
+            assert attribute == int(CKA_EC_POINT)
+            if is_query:
+                tmpl[0].ulValueLen = len(point)
+                return int(raw_probe.CKR_OK)
+            ctypes.memmove(tmpl[0].pValue, point, len(point))
+            tmpl[0].ulValueLen = len(point)
+            return int(raw_probe.CKR_OK)
+
+    with pytest.raises(CkrAssertionError):
+        raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
+            raw_probe.ProbeContext(PairErrorRaw(), 9, 1, lambda: None, "module")
+        )
+
+    assert calls == [(2, True)]
+
+    output = capsys.readouterr().out
+    setups = [line for line in output.splitlines() if line.startswith("EC_SETUP:")]
+    assert len(setups) == 1
+    event = json.loads(setups[0].removeprefix("EC_SETUP:"))
+    assert event["event"] == "read_error"
+    assert event["requested_attributes"] == [
+        {"name": "CKA_EC_POINT", "id": 385},
+        {"name": "CKA_EC_PARAMS", "id": 384},
+    ]
+    assert event["rv"] == int(CKR_GENERAL_ERROR)
+
+    context = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
+    _semantic, protocol, exact, *_rest = raw_buffer._parse_ec_facts(
+        output, context=context, process_complete=True, expected_probe=context
+    )
+    assert protocol == []
+    assert len(exact) == 1
+    assert exact[0].reason == "harness_error"
+    assert "unexpected C_GetAttributeValue CKR" in exact[0].summary

@@ -24,36 +24,11 @@ from typing import Final
 
 _RECIPES_MODULE: Final = "pkcs11_check.raw.recipes"
 _ATTRIBUTE_HELPER_MODULE: Final = "pkcs11_check.testcases._attribute_values"
-_ATTRIBUTE_FACTS_MODULE: Final = "pkcs11_check.testcases._probes._attribute_facts"
-_ATTRIBUTE_PROBES_MODULE: Final = "pkcs11_check.testcases._probes"
-_STRICT_RELEVANT_MODULE_PATHS: Final = frozenset(
-    {
-        "pkcs11_check",
-        "pkcs11_check.testcases",
-        _ATTRIBUTE_PROBES_MODULE,
-        _ATTRIBUTE_FACTS_MODULE,
-        f"{_ATTRIBUTE_FACTS_MODULE}.emit_missing_attribute",
-        f"{_ATTRIBUTE_FACTS_MODULE}.emit_uaf_setup_fact",
-        f"{_ATTRIBUTE_FACTS_MODULE}.observe_ec_attribute",
-    }
-)
-_ATTRIBUTE_FACT_HELPER: Final = "emit_missing_attribute"
-_ATTRIBUTE_UAF_FACT_HELPER: Final = "emit_uaf_setup_fact"
-_ATTRIBUTE_OBSERVER_HELPER: Final = "observe_ec_attribute"
-_CKR_MODULE: Final = "pkcs11_check.raw.rv"
-_CKR_ASSERTION_ERROR: Final = "CkrAssertionError"
-_EC_EXPORT_MODULE: Final = "pkcs11_check.testcases._ec_export"
-_EC_ENCODING_ERROR: Final = "ProviderECPointEncodingError"
-_EC_INVALID_POINT_ERROR: Final = "InvalidProviderECPointError"
-_RAW_EC_MODULE: Final = "pkcs11_check.raw.ec"
-_CRYPTO_EC_MODULE: Final = "cryptography.hazmat.primitives.asymmetric"
-_TYPES_MODULE: Final = "pkcs11_check.raw.types_std"
 _CLASSIFICATION_MODULE: Final = "pkcs11_check.classification"
 _KNOWN_MODULES: Final = frozenset(
     {_RECIPES_MODULE, _ATTRIBUTE_HELPER_MODULE, _CLASSIFICATION_MODULE}
 )
 _PROVIDER_CALL: Final = "provider-call"
-_PARAM_TAINT: Final = "param"
 _UNKNOWN_CALLABLE: Final = "unknown-callable"
 _MAX_CALL_DEPTH: Final = 8
 _MAX_FLOW_ITERATIONS: Final = 8
@@ -356,16 +331,6 @@ def _expr_text(node: ast.AST) -> str:
 
 def _key_text(node: ast.AST) -> str:
     return _expr_text(node).strip()
-
-
-_CHILD_KEYS: Final = frozenset({"CKA_MODULUS", "CKA_EC_POINT", "CKA_EC_PARAMS"})
-_RSA_CONTEXTS: Final = frozenset(
-    f"decrypt:{mechanism}:{variant}"
-    for mechanism in ("pkcs", "oaep")
-    for variant in ("random", "truncated", "extended", "all_zeros", "all_ff")
-)
-_EC_CONTEXT: Final = "ecdh_aes_wrap_compressed_public_key_buffer_too_small"
-_UAF_CONTEXT: Final = "derive"
 
 
 class _Analyzer:
