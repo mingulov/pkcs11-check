@@ -92,6 +92,9 @@ from pkcs11_check.core._report_records import (
     _write_unit_report_record_cache_from_jsonl_paths as _write_unit_report_record_cache_from_jsonl_paths,  # noqa: E501
 )
 from pkcs11_check.core._report_records import (
+    ensure_occurrence_ids as ensure_occurrence_ids,
+)
+from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
@@ -1948,6 +1951,12 @@ def postprocess_jsonl_to_unified(
             marker_unit["completion_verified"] = False
         units.append(marker_unit)
         emitted_targets.add(target)
+
+    # D7 (Task 3): every nested row leaves with an occurrence_id. Rows the
+    # reducer already stamped keep their proven identity; rows that bypassed
+    # the ordered flatten read "unknown".
+    for unit in units:
+        ensure_occurrence_ids(unit.get("executions", []))
 
     summary["total"] = sum(summary[key] for key in RESULT_OUTCOME_KEYS)
     child_crash, child_timeout = compute_child_subprocess_counts(units)

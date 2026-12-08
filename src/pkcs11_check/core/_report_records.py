@@ -300,6 +300,34 @@ def _canonical_executions(
     return executions
 
 
+#: D7 association key (Task 3): per-occurrence execution identity. New writers
+#: stamp every nested row; readers tolerate its absence as legacy (pre-D7).
+OCCURRENCE_ID_KEY = "occurrence_id"
+
+#: Explicit unknown occurrence: the row bypassed the ordered flatten, so its
+#: occurrence among same-parent siblings is unproven. Reads metric-ineligible;
+#: absence of the key reads legacy instead (a distinct disposition).
+UNKNOWN_OCCURRENCE_ID = "unknown"
+
+
+def ensure_occurrence_ids(executions: Iterable[Mapping[str, Any]]) -> None:
+    """Stamp absent D7 keys on nested rows with the explicit unknown value.
+
+    Live builders call this post-order over their emitted rows: rows the
+    reducer already stamped keep their proven identity (first stamp wins);
+    rows that bypassed the ordered flatten (legacy caches, direct details)
+    have unproven occurrence. Outer rows never carry the key. Mutates the
+    given row dicts in place.
+    """
+    for execution in executions:
+        if not isinstance(execution, dict):
+            continue
+        if execution.get("parent_nodeid") is None:
+            continue
+        if OCCURRENCE_ID_KEY not in execution:
+            execution[OCCURRENCE_ID_KEY] = UNKNOWN_OCCURRENCE_ID
+
+
 def _process_observations_from_user_properties(user_properties: Any) -> list[dict[str, Any]]:
     if not isinstance(user_properties, list):
         return []
@@ -1643,6 +1671,7 @@ def _build_detail_from_report_records(
     finalize_events: list[Mapping[str, Any]] = []
     execution_records_seen: set[str] = set()
     execution_observations: list[dict[str, Any]] = []
+    occurrence_counters: dict[str, int] = {}
 
     for rec in records:
         if not isinstance(rec, Mapping):
@@ -1659,7 +1688,12 @@ def _build_detail_from_report_records(
                 source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
                 if source_key not in execution_records_seen:
                     execution_records_seen.add(source_key)
-                    execution_observations.append(dict(observation))
+                    row = dict(observation)
+                    # Report-less nested rows: no enclosing report proves the
+                    # occurrence, so they read the explicit unknown value.
+                    if row.get("parent_nodeid") is not None and OCCURRENCE_ID_KEY not in row:
+                        row[OCCURRENCE_ID_KEY] = UNKNOWN_OCCURRENCE_ID
+                    execution_observations.append(row)
             continue
 
         if report_type == "TeardownFinalize":
@@ -1695,7 +1729,19 @@ def _build_detail_from_report_records(
                 source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
                 if source_key not in execution_records_seen:
                     execution_records_seen.add(source_key)
-                    execution_observations.extend(observations)
+                    # The enclosing report proves each attached row's
+                    # occurrence: nth same-parent row in flatten order. First
+                    # stamp wins; every row consumes a counter slot.
+                    for observation in observations:
+                        parent = observation.get("parent_nodeid")
+                        if parent is None:
+                            execution_observations.append(observation)
+                            continue
+                        slot = occurrence_counters.get(str(parent), 0)
+                        occurrence_counters[str(parent)] = slot + 1
+                        if OCCURRENCE_ID_KEY not in observation:
+                            observation[OCCURRENCE_ID_KEY] = f"{parent}#{slot}"
+                        execution_observations.append(observation)
             for note in _compliance_notes_from_user_properties(
                 rec.get("user_properties"), nodeid=str(nodeid)
             ):

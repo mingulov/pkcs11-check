@@ -924,6 +924,11 @@ def test_nested_execution_uses_parent_file_and_discards_empty_parent(
     }
     assert executions_by_unit["a.py"] == ["probe-valid"]
     assert executions_by_unit["b.py"] == ["probe-foreign"]
+    assert set(executions_by_unit) == {"a.py", "b.py"}
+    assert sorted(target for targets in executions_by_unit.values() for target in targets) == [
+        "probe-foreign",
+        "probe-valid",
+    ]
 
     call = {
         "$report_type": "TestReport",
@@ -948,6 +953,11 @@ def test_nested_execution_uses_parent_file_and_discards_empty_parent(
     assert plain_executions["b.py"] == ["probe-foreign"]
     assert "probe-empty" not in plain_executions
     assert "probe-missing" not in plain_executions
+    assert set(plain_executions) == {"a.py", "b.py"}
+    assert sorted(target for targets in plain_executions.values() for target in targets) == [
+        "probe-foreign",
+        "probe-valid",
+    ]
 
 
 def test_complete_state_ignores_shuffled_cache_process_reports(tmp_path: Path) -> None:
@@ -1331,7 +1341,7 @@ def test_saved_process_observations_emit_once_and_feed_unified_executions(tmp_pa
         state,
         per_unit_details={"a.py": {"counts": {"passed": 1}, "tests": [], "executions": [probe]}},
     )
-    assert payload["units"][0]["executions"] == [outer, probe]
+    assert payload["units"][0]["executions"] == [outer, {**probe, "occurrence_id": "unknown"}]
     assert payload["units"][0]["returncode"] == 9
 
 
