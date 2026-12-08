@@ -11,7 +11,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
 
 if TYPE_CHECKING:
@@ -629,6 +629,130 @@ def _junit_case_identity(target: str) -> tuple[str, str]:
     return (class_name, node_part)
 
 
+class _PrimaryEmitItem(NamedTuple):
+    """One primary-writer testcase (+ its derived siblings) for allocation."""
+
+    raw_source: str
+    esc_class: str
+    esc_name: str
+    is_clean: bool
+    emits_collection_sibling: bool
+    emits_harness_sibling: bool
+
+
+def _junit_allocate_primary_identities(
+    items: list[_PrimaryEmitItem],
+) -> list[tuple[str, str]]:
+    """Allocate the final ``(classname, name)`` per primary emit item.
+
+    Only sanitizer-introduced collisions are disambiguated (primary-only
+    rule): clean items always retain their escaped identity — even on a
+    pre-existing clean collision, which is pinned, not repaired — while a
+    dirty item whose escaped identity (or any derived sibling) hits a
+    reserved identity takes a ``#<sha256-8>`` suffix on the NAME, reusing
+    :func:`_junit_unique_identity`'s digest construction with the raw
+    source string as the disambiguator. Repeats of one raw source share
+    one final name (no suffix); distinct raws never share one. Siblings
+    derive from the FINAL base name. Reservation is global and runs
+    before ANY suffix allocation: every identity that will retain its
+    escaped name (bases AND derived siblings) is reserved first, so an
+    earlier group cannot claim a suffix candidate a later unaffected
+    group keeps. A suffix candidate is accepted only when the base AND
+    all its emitted siblings are free together.
+    """
+    final: list[tuple[str, str] | None] = [None] * len(items)
+    reserved: set[tuple[str, str]] = set()
+
+    def _derived(
+        class_name: str,
+        case_name: str,
+        want_collection: bool,
+        want_harness: bool,
+    ) -> list[tuple[str, str]]:
+        out = [(class_name, case_name)]
+        if want_collection:
+            out.append((class_name, f"{case_name}::collection-error"))
+        if want_harness:
+            out.append((class_name, f"{case_name}::harness-error"))
+        return out
+
+    # Group by raw source + escaped pair: repeats of one raw share one
+    # final name. The escaped pair joins the key so a result target that
+    # is string-equal to a recovery raw name (different classname) can
+    # never inherit the wrong pair. Sibling flags union across the group
+    # for acceptance; each item still emits only its own siblings.
+    groups: dict[tuple[str, str, str], list[int]] = {}
+    for index, item in enumerate(items):
+        groups.setdefault((item.raw_source, item.esc_class, item.esc_name), []).append(index)
+
+    def _group_flags(indices: list[int]) -> tuple[bool, bool]:
+        return (
+            any(items[i].emits_collection_sibling for i in indices),
+            any(items[i].emits_harness_sibling for i in indices),
+        )
+
+    # Pass 1: clean groups always retain (even on mutual collision).
+    for _group_key, indices in groups.items():
+        item = items[indices[0]]
+        if not item.is_clean:
+            continue
+        pair = (item.esc_class, item.esc_name)
+        for index in indices:
+            final[index] = pair
+        reserved.update(_derived(*pair, *_group_flags(indices)))
+
+    # Pass 2: dirty retention simulation — no suffix allocated yet, so a
+    # later unaffected natural is reserved before any earlier suffix.
+    needs_suffix: list[tuple[str, str, str]] = []
+    for group_key, indices in groups.items():
+        item = items[indices[0]]
+        if final[indices[0]] is not None:
+            continue
+        pair = (item.esc_class, item.esc_name)
+        if all(ident not in reserved for ident in _derived(*pair, *_group_flags(indices))):
+            for index in indices:
+                final[index] = pair
+            reserved.update(_derived(*pair, *_group_flags(indices)))
+        else:
+            needs_suffix.append(group_key)
+
+    # Pass 3: suffix allocation with sibling-aware acceptance.
+    for group_key in needs_suffix:
+        indices = groups[group_key]
+        item = items[indices[0]]
+        want_collection, want_harness = _group_flags(indices)
+        seen = set(reserved)
+        seen.add((item.esc_class, item.esc_name))
+        while True:
+            candidate_class, candidate_name = _junit_unique_identity(
+                seen, item.esc_class, item.esc_name, item.raw_source
+            )
+            if all(
+                ident not in reserved
+                for ident in _derived(
+                    candidate_class,
+                    candidate_name,
+                    want_collection,
+                    want_harness,
+                )
+            ):
+                final_pair = (candidate_class, candidate_name)
+                for index in indices:
+                    final[index] = final_pair
+                reserved.update(
+                    _derived(
+                        candidate_class,
+                        candidate_name,
+                        want_collection,
+                        want_harness,
+                    )
+                )
+                break
+            seen.add((candidate_class, candidate_name))
+
+    return [pair for pair in final if pair is not None]
+
+
 def write_isolated_junit_report(
     path: Path,
     state: FileRunState,
@@ -918,7 +1042,7 @@ def write_isolated_junit_report(
     suite = ET.Element(
         "testsuite",
         {
-            "name": suite_name,
+            "name": _junit_sanitize_xml_text(suite_name),
             "tests": str(len(state.results) + len(recovery_events) + extra_cases),
             "failures": str(failures),
             "errors": str(errors),
@@ -927,14 +1051,61 @@ def write_isolated_junit_report(
         },
     )
 
+    # Identity plan in emission order (results, then recovery events):
+    # sanitize-first construction (a raw NUL would kill Path ops), with
+    # cleanness decided BEFORE construction; the allocator then reserves
+    # clean identities first and suffixes only sanitizer-introduced
+    # collisions. Clean input is byte-identical (sanitize is a no-op).
+    plan: list[_PrimaryEmitItem] = []
     for (
-        result,
-        status,
-        unit_detail,
-        has_provider,
-        has_collection,
-        has_harness,
+        plan_result,
+        _plan_status,
+        _plan_detail,
+        plan_has_provider,
+        plan_has_collection,
+        plan_has_harness,
     ) in effective_results:
+        plan_raw_target = report_target(plan_result.target)
+        plan_safe_target = _junit_sanitize_xml_text(plan_raw_target)
+        plan_class, plan_case = _junit_case_identity(plan_safe_target)
+        plan.append(
+            _PrimaryEmitItem(
+                raw_source=plan_raw_target,
+                esc_class=plan_class,
+                esc_name=plan_case,
+                is_clean=plan_safe_target == plan_raw_target,
+                emits_collection_sibling=bool(plan_has_collection and plan_has_provider),
+                emits_harness_sibling=bool(
+                    plan_has_harness and (plan_has_provider or plan_has_collection)
+                ),
+            )
+        )
+    for plan_event_index, plan_event in enumerate(recovery_events, start=1):
+        plan_raw_name = f"daemon-recovery-{plan_event.get('event_id', plan_event_index)}"
+        plan_safe_name = _junit_sanitize_xml_text(plan_raw_name)
+        plan.append(
+            _PrimaryEmitItem(
+                raw_source=plan_raw_name,
+                esc_class="pkcs11_check.recovery",
+                esc_name=plan_safe_name,
+                is_clean=plan_safe_name == plan_raw_name,
+                emits_collection_sibling=False,
+                emits_harness_sibling=False,
+            )
+        )
+    final_identities = _junit_allocate_primary_identities(plan)
+
+    for (
+        emit_index,
+        (
+            result,
+            status,
+            unit_detail,
+            has_provider,
+            has_collection,
+            has_harness,
+        ),
+    ) in enumerate(effective_results):
         detail_longrepr = ""
         harness_longrepr = ""
         if isinstance(unit_detail, Mapping):
@@ -942,28 +1113,38 @@ def write_isolated_junit_report(
             if isinstance(records, list):
                 collection_ids = {id(record) for record in collection_entries(result)}
                 harness_ids = {id(record) for record in harness_entries(result)}
-                detail_longrepr = "\n\n".join(
-                    str(record["longrepr"])
-                    for record in records
-                    if isinstance(record, Mapping)
-                    and record.get("longrepr")
-                    and id(record) not in collection_ids
-                    and id(record) not in harness_ids
+                detail_longrepr = _junit_sanitize_xml_text(
+                    "\n\n".join(
+                        str(record["longrepr"])
+                        for record in records
+                        if isinstance(record, Mapping)
+                        and record.get("longrepr")
+                        and id(record) not in collection_ids
+                        and id(record) not in harness_ids
+                    )
                 )
-                harness_longrepr = "\n\n".join(
-                    str(record["longrepr"])
-                    for record in records
-                    if isinstance(record, Mapping)
-                    and record.get("longrepr")
-                    and id(record) in harness_ids
+                harness_longrepr = _junit_sanitize_xml_text(
+                    "\n\n".join(
+                        str(record["longrepr"])
+                        for record in records
+                        if isinstance(record, Mapping)
+                        and record.get("longrepr")
+                        and id(record) in harness_ids
+                    )
                 )
-        collection_detail = "\n\n".join(
-            str(record["longrepr"])
-            for record in collection_entries(result)
-            if record.get("longrepr")
+        collection_detail = _junit_sanitize_xml_text(
+            "\n\n".join(
+                str(record["longrepr"])
+                for record in collection_entries(result)
+                if record.get("longrepr")
+            )
         )
-        captured_diagnostic = result.stderr.strip() or result.stdout.strip()
-        class_name, case_name = _junit_case_identity(report_target(result.target))
+        captured_diagnostic = (
+            _junit_sanitize_xml_text(result.stderr).strip()
+            or _junit_sanitize_xml_text(result.stdout).strip()
+        )
+        safe_target = _junit_sanitize_xml_text(report_target(result.target))
+        class_name, case_name = final_identities[emit_index]
         case = ET.SubElement(
             suite,
             "testcase",
@@ -983,7 +1164,7 @@ def write_isolated_junit_report(
             error.text = (
                 harness_longrepr
                 or captured_diagnostic
-                or f"Unit {result.target} exited with code {result.returncode} without a "
+                or f"Unit {safe_target} exited with code {result.returncode} without a "
                 "matching SessionFinish record."
             )
         elif has_collection and not has_provider:
@@ -995,7 +1176,7 @@ def write_isolated_junit_report(
             error.text = (
                 collection_detail
                 or captured_diagnostic
-                or f"Unit {result.target} failed during pytest collection."
+                or f"Unit {safe_target} failed during pytest collection."
             )
         elif status == "failed":
             failure = ET.SubElement(
@@ -1009,7 +1190,7 @@ def write_isolated_junit_report(
             failure.text = (
                 detail_longrepr
                 or captured_diagnostic
-                or f"Unit {result.target} failed in isolated mode."
+                or f"Unit {safe_target} failed in isolated mode."
             )
         elif status == "crashed":
             error = ET.SubElement(
@@ -1023,7 +1204,7 @@ def write_isolated_junit_report(
             error.text = (
                 detail_longrepr
                 or captured_diagnostic
-                or f"Unit {result.target} crashed in isolated mode."
+                or f"Unit {safe_target} crashed in isolated mode."
             )
         elif status == "timeout":
             error = ET.SubElement(
@@ -1037,18 +1218,18 @@ def write_isolated_junit_report(
             error.text = (
                 detail_longrepr
                 or captured_diagnostic
-                or f"Unit {result.target} timed out in isolated mode."
+                or f"Unit {safe_target} timed out in isolated mode."
             )
         elif status == "empty":
             skipped_node = ET.SubElement(case, "skipped", {"message": "no tests collected"})
-            skipped_node.text = f"Unit {result.target} collected no tests."
+            skipped_node.text = f"Unit {safe_target} collected no tests."
         elif genuine_skip_only(unit_detail, status):
             skipped_node = ET.SubElement(
                 case,
                 "skipped",
                 {"message": "tests were skipped", "type": "skip"},
             )
-            skipped_node.text = skip_reason_text(unit_detail)
+            skipped_node.text = _junit_sanitize_xml_text(skip_reason_text(unit_detail))
         elif status == "escalated":
             error = ET.SubElement(
                 case,
@@ -1056,7 +1237,7 @@ def write_isolated_junit_report(
                 {"message": "unit escalated to per-test isolation", "type": "escalated"},
             )
             error.text = detail_longrepr or (
-                f"Unit {result.target} crashed at file granularity and was expanded to per-test "
+                f"Unit {safe_target} crashed at file granularity and was expanded to per-test "
                 "isolation."
             )
         elif status == "crash_limited":
@@ -1069,11 +1250,14 @@ def write_isolated_junit_report(
                 },
             )
             error.text = detail_longrepr or (
-                f"Unit {result.target} was skipped because this file exceeded the configured "
+                f"Unit {safe_target} was skipped because this file exceeded the configured "
                 "per-file crash limit in isolated mode."
             )
 
-        serialized_detail = public_detail_output(result, unit_detail)
+        # Sanitize AFTER json.dumps: the finding lines are JSON text (their
+        # controls are already JSON-escaped, so this is a no-op there) and
+        # pre-escaping fields would corrupt the decoded finding.
+        serialized_detail = _junit_sanitize_xml_text(public_detail_output(result, unit_detail))
         if serialized_detail:
             output = ET.SubElement(case, "system-out")
             output.text = serialized_detail
@@ -1096,7 +1280,7 @@ def write_isolated_junit_report(
             error.text = (
                 collection_detail
                 or captured_diagnostic
-                or f"Unit {result.target} failed during pytest collection."
+                or f"Unit {safe_target} failed during pytest collection."
             )
 
         if has_harness and (has_provider or has_collection):
@@ -1120,18 +1304,18 @@ def write_isolated_junit_report(
             error.text = (
                 harness_longrepr
                 or captured_diagnostic
-                or f"Unit {result.target} has additional harness error evidence."
+                or f"Unit {safe_target} has additional harness error evidence."
             )
 
-    for event_index, event in enumerate(recovery_events, start=1):
-        event_id = event.get("event_id", event_index)
-        trigger = str(event.get("trigger_unit") or "provider")
+    for event_offset, event in enumerate(recovery_events):
+        trigger = _junit_sanitize_xml_text(str(event.get("trigger_unit") or "provider"))
+        recovery_class, recovery_name = final_identities[len(effective_results) + event_offset]
         case = ET.SubElement(
             suite,
             "testcase",
             {
-                "classname": "pkcs11_check.recovery",
-                "name": f"daemon-recovery-{event_id}",
+                "classname": recovery_class,
+                "name": recovery_name,
                 "time": "0.000000",
             },
         )
@@ -1143,7 +1327,9 @@ def write_isolated_junit_report(
                 "type": "daemon-recovery",
             },
         )
-        error.text = str(event.get("label") or "provider became unreachable")
+        error.text = _junit_sanitize_xml_text(
+            str(event.get("label") or "provider became unreachable")
+        )
 
     tree = ET.ElementTree(suite)
     ET.indent(tree, space="  ")
@@ -1193,7 +1379,7 @@ def _junit_escape_bad_char(match: re.Match[str]) -> str:
 
 
 def _junit_sanitize_xml_text(text: str) -> str:
-    """Escape characters that would make the sidecar not well-formed (CX6a).
+    """Escape characters that would make JUnit output not well-formed (CX6a).
 
     Escapes (``\\x1b``) rather than stripping: stripping collapses
     distinct test ids (``[AB]`` vs ``[A\\x1bB]``) into one identity and a
@@ -1226,7 +1412,7 @@ def _junit_unique_identity(
     base = f"{class_name}\0{case_name}\0{disambiguator}"
     nonce = 0
     while True:
-        digest = hashlib.sha256(f"{base}\0{nonce}".encode()).hexdigest()[:8]
+        digest = hashlib.sha256(f"{base}\0{nonce}".encode(errors="surrogatepass")).hexdigest()[:8]
         candidate = (class_name, f"{case_name}#{digest}")
         if candidate not in seen:
             seen.add(candidate)

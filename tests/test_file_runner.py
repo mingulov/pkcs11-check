@@ -11478,3 +11478,560 @@ def test_isolated_json_report_emits_selection_and_batch_id(tmp_path: Path) -> No
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert loaded["selection"] == selection.to_dict()
     assert loaded["units"][0]["selection_batch_id"] == selection.batch_id
+
+
+# --- 0.3.8 Task 1: primary JUnit sanitizer wave (A#1) ---
+
+
+def _dirty_primary_state() -> FileRunState:
+    return FileRunState(
+        units=["a.py"],
+        fingerprint="dirty",
+        results=[
+            FileRunResult(
+                "a.py",
+                "failed",
+                1,
+                0.5,
+                stdout="plain-out",
+                stderr="\x1b[31mred\x00",
+            )
+        ],
+    )
+
+
+def test_junit_primary_dirty_bytes_parse_with_escaped_evidence(
+    tmp_path: Path,
+) -> None:
+    """ESC/NUL in stderr, longrepr, and target render escaped and parse."""
+    state = FileRunState(
+        units=["a\x1bb.py"],
+        fingerprint="dirty",
+        results=[
+            FileRunResult(
+                "a\x1bb.py",
+                "failed",
+                1,
+                0.5,
+                stdout="plain-out",
+                stderr="\x1b[31mred\x00",
+            )
+        ],
+    )
+    details = {
+        "a\x1bb.py": {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": "a\x1bb.py::test_x",
+                    "outcome": "failed",
+                    "longrepr": "bad\x00news",
+                }
+            ],
+        }
+    }
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    root = ET.parse(out).getroot()
+    assert int(root.get("tests", "-1")) == 1
+    assert int(root.get("failures", "-1")) == 1
+    case = root.find("testcase")
+    assert case is not None
+    assert "\\x1b" in (case.get("classname") or "") + (case.get("name") or "")
+    failure = case.find("failure")
+    assert failure is not None
+    assert "\\x00" in (failure.text or "")
+    assert "\x00" not in out.read_text(encoding="utf-8")
+
+
+def test_junit_primary_system_out_json_round_trip_intact(
+    tmp_path: Path,
+) -> None:
+    """finding: lines stay valid JSON; XML escapes live on direct nodes."""
+    state = _dirty_primary_state()
+    details = {
+        "a.py": {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": "a.py::test_x",
+                    "outcome": "failed",
+                    "longrepr": "esc-\x1b-here",
+                }
+            ],
+        }
+    }
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    root = ET.parse(out).getroot()
+    system_out = root.find("testcase/system-out")
+    assert system_out is not None and system_out.text
+    findings = [
+        json.loads(line.removeprefix("finding: "))
+        for line in system_out.text.splitlines()
+        if line.startswith("finding: ")
+    ]
+    assert findings and findings[0]["outcome"] == "failed"
+    # No-pre-escape requirement: the decoded finding keeps the REAL ESC —
+    # pre-escaping fields before json.dumps would decode differently.
+    assert findings[0]["detail"] == "esc-\x1b-here"
+    failure = root.find("testcase/failure")
+    assert failure is not None
+    assert "\\x1b" in (failure.text or "")
+
+
+def test_junit_primary_vtab_only_stderr_escapes_in_error_node(
+    tmp_path: Path,
+) -> None:
+    """A \\x0b-only stderr (no longrepr) must survive strip-and-select."""
+    state = FileRunState(
+        units=["a.py"],
+        fingerprint="dirty",
+        results=[FileRunResult("a.py", "crashed", 11, 0.5, stderr="\x0b")],
+    )
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details={})
+    root = ET.parse(out).getroot()
+    error = root.find("testcase/error")
+    assert error is not None
+    assert "\\x0b" in (error.text or "")
+
+
+def test_junit_primary_legal_longrepr_precedence_over_stderr(
+    tmp_path: Path,
+) -> None:
+    """Control: a legal longrepr still wins over captured stderr."""
+    state = FileRunState(
+        units=["a.py"],
+        fingerprint="clean",
+        results=[FileRunResult("a.py", "crashed", 11, 0.5, stderr="cap")],
+    )
+    details = {
+        "a.py": {
+            "counts": {"error": 1},
+            "tests": [
+                {
+                    "nodeid": "a.py::test_x",
+                    "outcome": "error",
+                    "longrepr": "legal-traceback",
+                }
+            ],
+        }
+    }
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    root = ET.parse(out).getroot()
+    error = root.find("testcase/error")
+    assert error is not None
+    assert "legal-traceback" in (error.text or "")
+
+
+def test_junit_primary_dirty_suite_skip_recovery_emit_escaped(
+    tmp_path: Path,
+) -> None:
+    """Dirty suite name + skip reason + recovery fields pin through emit."""
+    state = FileRunState(
+        units=["s.py"],
+        fingerprint="dirty",
+        results=[FileRunResult("s.py", "passed", 0, 0.1)],
+        recovery_events=[{"event_id": "r\x001", "trigger_unit": "t\x1bx", "label": "lab\x00el"}],
+    )
+    details = {
+        "s.py": {
+            "counts": {"skipped": 1},
+            "tests": [],
+            "skip_reasons": {"no-\x00-cap": 1},
+        }
+    }
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details, suite_name="suite-\x1b")
+    root = ET.parse(out).getroot()
+    assert "\\x1b" in (root.get("name") or "")
+    skipped = root.find("testcase/skipped")
+    assert skipped is not None
+    assert "\\x00" in (skipped.text or "")
+    recovery = [
+        case
+        for case in root.findall("testcase")
+        if (case.get("classname") or "") == "pkcs11_check.recovery"
+    ]
+    assert len(recovery) == 1
+    assert "\\x00" in (recovery[0].get("name") or "")
+    error = recovery[0].find("error")
+    assert error is not None
+    assert "\\x1b" in (error.get("message") or "")
+    assert "\\x00" in (error.text or "")
+    cases = root.findall("testcase")
+    assert [c.get("name") for c in cases] == ["s.py", recovery[0].get("name")]
+    assert int(root.get("tests", "-1")) == 2
+
+
+def _capture_primary_tree(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Capture the primary writer's ElementTree before serialization."""
+    from xml.etree.ElementTree import ElementTree
+
+    captured: dict[str, Any] = {}
+
+    def _spy(self: Any, *args: Any, **kwargs: Any) -> None:
+        captured["tree"] = self
+        return None
+
+    monkeypatch.setattr(ElementTree, "write", _spy)
+    return captured
+
+
+def _projected_primary_identities(tree: Any) -> list[tuple[str, str]]:
+    """Escape-only projection of captured (classname, name) attributes."""
+    from pkcs11_check.core._report_writers import _junit_sanitize_xml_text
+
+    return [
+        (
+            _junit_sanitize_xml_text(case.get("classname") or ""),
+            _junit_sanitize_xml_text(case.get("name") or ""),
+        )
+        for case in tree.getroot().findall("testcase")
+    ]
+
+
+def _collision_pair_states(first: str, second: str) -> FileRunState:
+    return FileRunState(
+        units=[first, second],
+        fingerprint="collision",
+        results=[
+            FileRunResult(first, "failed", 1, 0.1),
+            FileRunResult(second, "failed", 1, 0.1),
+        ],
+    )
+
+
+# Baseline witness (recorded, not committed as a test): on the pre-fix
+# tree the raw pair ("c.py::test<ESC>c" vs the literal-backslash twin)
+# projects to two EQUAL identities, proving the oracle collides for the
+# right reason. The committed acceptance assertion is pairwise
+# DISTINCTNESS (next test).
+@pytest.mark.parametrize("dirty_first", [True, False])
+def test_junit_primary_sanitizer_collision_disambiguated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dirty_first: bool
+) -> None:
+    """Sanitizer-introduced collisions render distinctly; dirty suffixes."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    dirty, clean = "c.py::test\x1bc", "c.py::test\\x1bc"
+    first, second = (dirty, clean) if dirty_first else (clean, dirty)
+    write_isolated_junit_report(out, _collision_pair_states(first, second))
+    projected = _projected_primary_identities(captured["tree"])
+    assert len(set(projected)) == 2
+    raw_names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    clean_name = "test\\x1bc"
+    assert clean_name in raw_names
+    dirty_rendered = [name for name in raw_names if name != clean_name][0] or ""
+    assert dirty_rendered != clean_name and "#" in dirty_rendered
+    cases = captured["tree"].getroot().findall("testcase")
+    assert [c.get("classname") for c in cases] == ["c", "c"]
+    assert all(c.find("failure") is not None for c in cases)
+
+
+def test_junit_primary_dirty_vs_dirty_escape_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real-NUL+literal vs literal+real-ESC: first retains, second suffixes."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    first = "c.py::A\x00B\\x1b"
+    second = "c.py::A\\x00B\x1b"
+    write_isolated_junit_report(out, _collision_pair_states(first, second))
+    projected = _projected_primary_identities(captured["tree"])
+    assert len(set(projected)) == 2
+    names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    assert names[0] == "A\\x00B\\x1b"
+    assert (names[1] or "").startswith("A\\x00B\\x1b#")
+
+
+def test_junit_primary_same_dirty_identity_outcomes_unsuffixed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same raw dirty identity twice: same escape, NO suffix, order kept."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    state = FileRunState(
+        units=["c.py::t\x00"],
+        fingerprint="repeat",
+        results=[
+            FileRunResult("c.py::t\x00", "failed", 1, 0.1),
+            FileRunResult("c.py::t\x00", "timeout", 124, 0.2),
+        ],
+    )
+    write_isolated_junit_report(out, state)
+    names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    assert names == ["t\\x00", "t\\x00"]
+    cases = captured["tree"].getroot().findall("testcase")
+    assert cases[0].find("failure") is not None
+    assert cases[1].find("error") is not None
+
+
+def test_junit_primary_clean_collision_pinned_as_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pre-existing clean collision (dotted classnames) is NOT suffixed."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(
+        out, _collision_pair_states("a/b.py::test_case", "a.b.py::test_case")
+    )
+    names = [
+        (case.get("classname"), case.get("name"))
+        for case in captured["tree"].getroot().findall("testcase")
+    ]
+    assert names == [("a.b", "test_case"), ("a.b", "test_case")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX path/classname semantics")
+def test_junit_primary_classname_only_collision_suffixes_dirty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Escaping-equalized dirty classnames: suffix lands on the dirty name."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(
+        out,
+        _collision_pair_states("a\x1bb/c.py::test_t", "a\\x1bb/c.py::test_t"),
+    )
+    projected = _projected_primary_identities(captured["tree"])
+    assert len(set(projected)) == 2
+    names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    assert "test_t" in names
+    suffixed = [name for name in names if name != "test_t"][0] or ""
+    assert "#" in suffixed
+
+
+def test_junit_primary_sibling_collision_keeps_clean_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dirty sibling vs clean testcase: clean keeps identity, dirty moves."""
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    dirty_base = "c.py::test\x00c"
+    clean_literal = "c.py::test\\x00c::collection-error"
+    state = FileRunState(
+        units=[dirty_base, clean_literal],
+        fingerprint="sibling",
+        results=[
+            FileRunResult(dirty_base, "failed", 1, 0.1),
+            FileRunResult(clean_literal, "failed", 1, 0.1),
+        ],
+    )
+    details = {
+        dirty_base: {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": dirty_base,
+                    "outcome": "failed",
+                    "longrepr": "boom",
+                    "evidence_type": "collection",
+                }
+            ],
+        },
+        clean_literal: {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": clean_literal,
+                    "outcome": "failed",
+                    "longrepr": "clean-boom",
+                }
+            ],
+        },
+    }
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    cases = captured["tree"].getroot().findall("testcase")
+    names = [case.get("name") for case in cases]
+    # The clean literal keeps its identity; the dirty UNIT (base + derived
+    # sibling) moves — the sibling derives from the FINAL base name.
+    assert "test\\x00c::collection-error" in names
+    dirty_names = [name for name in names if name != "test\\x00c::collection-error"]
+    assert len(dirty_names) == 2
+    base = [name for name in dirty_names if not (name or "").endswith("::collection-error")]
+    sibling = [name for name in dirty_names if (name or "").endswith("::collection-error")]
+    assert len(base) == 1 and len(sibling) == 1
+    assert "#" in (base[0] or "")
+    assert sibling[0] == f"{base[0]}::collection-error"
+    assert len(cases) == 3
+    assert names == [base[0], sibling[0], "test\\x00c::collection-error"]
+    projected = _projected_primary_identities(captured["tree"])
+    assert len(set(projected)) == len(projected)
+
+
+def test_junit_primary_suffix_acceptance_checks_derived_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A free base candidate with an occupied sibling still advances."""
+    from pkcs11_check.core._report_writers import _junit_unique_identity
+
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    dirty = "c.py::test\x1bc"
+    clean_base = "c.py::test\\x1bc"
+    # First AND second suffix candidates under the shared digest
+    # construction with the allocator's contracted disambiguator (the
+    # raw target string) — the occupier blocks candidate one.
+    _, candidate_one = _junit_unique_identity({("c", "test\\x1bc")}, "c", "test\\x1bc", dirty)
+    _, candidate_two = _junit_unique_identity(
+        {("c", "test\\x1bc"), ("c", candidate_one)},
+        "c",
+        "test\\x1bc",
+        dirty,
+    )
+    assert "#" in candidate_one and "#" in candidate_two
+    assert candidate_one != candidate_two
+    occupier = f"c.py::{candidate_one}::collection-error"
+    state = FileRunState(
+        units=[dirty, clean_base, occupier],
+        fingerprint="acceptance",
+        results=[
+            FileRunResult(dirty, "failed", 1, 0.1),
+            FileRunResult(clean_base, "failed", 1, 0.1),
+            FileRunResult(occupier, "failed", 1, 0.1),
+        ],
+    )
+    details = {
+        dirty: {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": dirty,
+                    "outcome": "failed",
+                    "longrepr": "boom",
+                    "evidence_type": "collection",
+                }
+            ],
+        },
+    }
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    # Base `test\x1bc` is taken by the clean case; candidate one's base is
+    # free but its derived sibling is occupied by the clean occupier — the
+    # dirty base must advance past candidate one.
+    assert "test\\x1bc" in names
+    assert f"{candidate_one}::collection-error" in names
+    dirty_names = [
+        name for name in names if name not in ("test\\x1bc", f"{candidate_one}::collection-error")
+    ]
+    assert len(dirty_names) == 2
+    dirty_base = [name for name in dirty_names if not (name or "").endswith("::collection-error")][
+        0
+    ]
+    assert dirty_base == candidate_two
+    projected = _projected_primary_identities(captured["tree"])
+    assert len(set(projected)) == len(projected)
+
+
+def test_junit_primary_global_reservation_orders_dirty_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reservation precedes allocation: later unaffected natural wins."""
+    from pkcs11_check.core._report_writers import _junit_unique_identity
+
+    captured = _capture_primary_tree(monkeypatch)
+    out = tmp_path / "primary.xml"
+    dirty_a = "c.py::test\x1bA"
+    clean = "c.py::test\\x1bA"
+    _, candidate_one = _junit_unique_identity({("c", "test\\x1bA")}, "c", "test\\x1bA", dirty_a)
+    _, candidate_two = _junit_unique_identity(
+        {("c", "test\\x1bA"), ("c", candidate_one)},
+        "c",
+        "test\\x1bA",
+        dirty_a,
+    )
+    # B is dirty (real ESC) with natural escaped form == A's candidate one.
+    digest_one = candidate_one.rsplit("#", 1)[1]
+    dirty_b = f"c.py::test\x1bA#{digest_one}"
+    assert dirty_b != f"c.py::{candidate_one}"
+    state = FileRunState(
+        units=[dirty_a, clean, dirty_b],
+        fingerprint="reservation",
+        results=[
+            FileRunResult(dirty_a, "failed", 1, 0.1),
+            FileRunResult(clean, "failed", 1, 0.1),
+            FileRunResult(dirty_b, "failed", 1, 0.1),
+        ],
+    )
+    write_isolated_junit_report(out, state)
+    names = [case.get("name") for case in captured["tree"].getroot().findall("testcase")]
+    # A (earlier, needs suffix) must NOT claim candidate one: B (later,
+    # unaffected) retains it as its natural name; A advances to candidate
+    # two. Sequential allocation would invert this. Emission order kept.
+    assert names == [candidate_two, "test\\x1bA", candidate_one]
+
+
+def test_junit_primary_emission_order_results_then_siblings(
+    tmp_path: Path,
+) -> None:
+    """Emission stays in state.results order; siblings follow owning case."""
+    state = FileRunState(
+        units=["b.py", "a.py"],
+        fingerprint="order",
+        results=[
+            FileRunResult("b.py", "failed", 1, 0.1),
+            FileRunResult("a.py", "passed", 0, 0.1),
+        ],
+    )
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details={})
+    names = [case.get("name") for case in ET.parse(out).getroot().findall("testcase")]
+    assert names == ["b.py", "a.py"]
+
+
+_PRIMARY_CLEAN_CORPUS_GOLDEN = (
+    "<?xml version='1.0' encoding='utf-8'?>\n"
+    '<testsuite name="pkcs11-check-isolated" tests="3" failures="1" '
+    'errors="0" skipped="1" time="1.850000">\n'
+    '  <testcase classname="pkcs11-check" name="a.py" time="0.500000" />\n'
+    '  <testcase classname="pkcs11-check" name="b.py" time="1.250000">\n'
+    '    <failure message="pytest exited with code 1" '
+    'type="failure">assert 1 == 2</failure>\n'
+    '    <system-out>counts: {"failed": 1}\n'
+    'finding: {"detail": "assert 1 == 2", '
+    '"nodeid": "b.py::test_x", '
+    '"outcome": "failed"}</system-out>\n'
+    "  </testcase>\n"
+    '  <testcase classname="pkcs11-check" name="c.py" time="0.100000">\n'
+    '    <skipped message="tests were skipped" type="skip">'
+    "no-capability (1)</skipped>\n"
+    "  </testcase>\n"
+    "</testsuite>"
+)
+
+
+def test_junit_primary_clean_corpus_byte_identical(tmp_path: Path) -> None:
+    """Clean input renders byte-identical before/after the sanitizer wave."""
+    state = FileRunState(
+        units=["a.py", "b.py", "c.py"],
+        fingerprint="golden",
+        results=[
+            FileRunResult("a.py", "passed", 0, 0.5),
+            FileRunResult("b.py", "failed", 1, 1.25, stdout="out", stderr="err"),
+            FileRunResult("c.py", "passed", 0, 0.1),
+        ],
+    )
+    details = {
+        "a.py": {"counts": {"passed": 2}, "tests": []},
+        "b.py": {
+            "counts": {"failed": 1},
+            "tests": [
+                {
+                    "nodeid": "b.py::test_x",
+                    "outcome": "failed",
+                    "longrepr": "assert 1 == 2",
+                }
+            ],
+        },
+        "c.py": {
+            "counts": {"skipped": 1},
+            "tests": [],
+            "skip_reasons": {"no-capability": 1},
+        },
+    }
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    assert out.read_text(encoding="utf-8") == _PRIMARY_CLEAN_CORPUS_GOLDEN
