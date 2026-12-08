@@ -111,6 +111,9 @@ from pkcs11_check.core._report_records import (
     _write_unit_report_record_cache_from_jsonl_paths as _write_unit_report_record_cache_from_jsonl_paths,  # noqa: E501
 )
 from pkcs11_check.core._report_records import (
+    ensure_occurrence_ids as ensure_occurrence_ids,
+)
+from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
@@ -407,13 +410,13 @@ def _build_isolated_json_payload(
         parent = execution.get("parent_nodeid")
         if owner == "<collection>" or parent_is_collection_bound(parent):
             ownerless_executions.append(execution)
-        # Else: blank/None/non-string parent — stays discarded.
+        # Else: blank/None/non-string parent stays discarded.
 
     def _group_outer(observation: Mapping[str, Any]) -> None:
         owner = execution_owner(observation)
         if owner is not None:
             executions_by_unit.setdefault(owner, []).append([observation])
-        # Else: probe-role or malformed outer — stays discarded.
+        # Else: probe-role or malformed outer stays discarded.
 
     if state.process_observations_complete:
         for observation in state_outer:
@@ -602,6 +605,12 @@ def _build_isolated_json_payload(
         )
         for key, value in counts.items():
             summary[key] += value
+
+    # D7 (Task 3): every nested row leaves with an occurrence_id. Rows the
+    # reducer already stamped keep their proven identity; rows that bypassed
+    # the ordered flatten (legacy caches, direct details) read "unknown".
+    for unit in units_out:
+        ensure_occurrence_ids(unit.get("executions", []))
 
     summary["total"] = sum(summary[key] for key in RESULT_OUTCOME_KEYS)
     child_crash, child_timeout = compute_child_subprocess_counts(units_out)

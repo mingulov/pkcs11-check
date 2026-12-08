@@ -359,7 +359,7 @@ def test_isolated_payload_matches_mixed_separator_execution_owner() -> None:
     )
 
     assert payload["units"][0]["target"] == unit
-    assert payload["units"][0]["executions"] == [observation]
+    assert payload["units"][0]["executions"] == [{**observation, "occurrence_id": "unknown"}]
     assert payload["summary"]["child_crash"] == 1
 
 

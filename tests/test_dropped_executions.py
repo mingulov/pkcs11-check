@@ -104,7 +104,7 @@ def test_fallback_lands_quietly_with_counted_carrier() -> None:
 
 
 def test_owner_without_result_gets_zero_count_unit() -> None:
-    """`::test_x` under details["x.py"] with NO result → D1 zero-count unit."""
+    """`::test_x` under details["x.py"] with NO result: D1 zero-count unit."""
     detail = {
         "counts": _counts(),
         "tests": [],
@@ -335,3 +335,163 @@ def test_none_probe_without_parent_stays_discarded(tmp_path: Path) -> None:
     assert [unit["target"] for unit in units] == ["a.py"]
     assert units[0].get("executions", []) == []
     assert "incomplete" not in units[0]
+
+
+# --- slice 3b: D7 occurrence_id stamping ---
+
+
+def assert_nested_rows_keyed(rows: list[dict[str, Any]]) -> None:
+    """Meta-assertion, applied to EVERY producer output: nested rows carry a
+    string occurrence_id; outer rows never do."""
+    for row in rows:
+        assert isinstance(row, dict)
+        if row.get("parent_nodeid") is None:
+            assert "occurrence_id" not in row
+        else:
+            assert isinstance(row.get("occurrence_id"), str)
+
+
+def _attached_call(
+    nodeid: str, outcome: str, observations: list[dict[str, Any]]
+) -> dict[str, object]:
+    return {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "call",
+        "outcome": outcome,
+        "user_properties": [["pkcs11_process_observations", observations]],
+    }
+
+
+def test_reducer_stamps_report_attached_occurrences_in_order() -> None:
+    """Reducer: per-parent #{n} in flatten order; parents count independently."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(
+        [
+            _attached_call("a.py::test_x", "failed", [_crash_row("a.py::test_x")]),
+            _attached_call(
+                "a.py::test_x",
+                "passed",
+                [_crash_row("a.py::test_x"), _crash_row("a.py::test_x")],
+            ),
+            _attached_call("b.py::test_y", "failed", [_crash_row("b.py::test_y")]),
+        ]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row["occurrence_id"] for row in rows] == [
+        "a.py::test_x#0",
+        "a.py::test_x#1",
+        "a.py::test_x#2",
+        "b.py::test_y#0",
+    ]
+    assert_nested_rows_keyed(rows)
+
+
+def test_reducer_stamps_process_report_nested_unknown_and_skips_outer() -> None:
+    """Reducer: report-less nested rows read "unknown"; outers stay unkeyed."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(
+        [
+            _process_report("probe", "a.py::test_x", -11),
+            _process_report("unit-probe", None, -11),
+            _attached_call("a.py::test_ok", "passed", [_crash_row(None)]),
+        ]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row.get("occurrence_id") for row in rows] == ["unknown", None, None]
+    assert_nested_rows_keyed(rows)
+
+
+def test_reducer_stamping_is_idempotent() -> None:
+    """Reducer: first stamp wins; every same-parent row consumes a slot."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    keyed = _crash_row("a.py::test_x")
+    keyed["occurrence_id"] = "a.py::test_x#7"
+    detail = _build_detail_from_report_records(
+        [_attached_call("a.py::test_x", "failed", [keyed, _crash_row("a.py::test_x")])]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row["occurrence_id"] for row in rows] == ["a.py::test_x#7", "a.py::test_x#1"]
+    assert_nested_rows_keyed(rows)
+
+
+def test_isolated_builder_stamps_absent_nested_unknown() -> None:
+    """Isolated builder: rows that bypassed the ordered flatten read "unknown"."""
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [_passed_test("x.py::test_ok")],
+        "executions": [_crash_row("x.py::test_a"), _ok_row("::test_b")],
+    }
+    payload = _payload_for([FileRunResult("x.py", "passed", 0, 0.1)], {"x.py": detail})
+    rows = _unit(payload, "x.py")["executions"]
+    assert [row["occurrence_id"] for row in rows] == ["unknown", "unknown"]
+    assert_nested_rows_keyed(rows)
+
+
+def test_isolated_builder_output_is_additive_only() -> None:
+    """Isolated builder: emitted rows equal input rows plus the D7 key."""
+    row = _crash_row("x.py::test_a")
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [_passed_test("x.py::test_ok")],
+        "executions": [row],
+    }
+    payload = _payload_for([FileRunResult("x.py", "passed", 0, 0.1)], {"x.py": detail})
+    (emitted,) = _unit(payload, "x.py")["executions"]
+    assert emitted == {**row, "occurrence_id": "unknown"}
+
+
+def test_isolated_builder_preserves_reducer_stamps() -> None:
+    """Isolated builder: proven stamps ride through regrouping verbatim."""
+    row = _crash_row("x.py::test_a")
+    row["occurrence_id"] = "x.py::test_a#3"
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [_passed_test("x.py::test_ok")],
+        "executions": [row],
+    }
+    payload = _payload_for([FileRunResult("x.py", "passed", 0, 0.1)], {"x.py": detail})
+    (emitted,) = _unit(payload, "x.py")["executions"]
+    assert emitted["occurrence_id"] == "x.py::test_a#3"
+
+
+def test_none_builder_emits_keyed_rows(tmp_path: Path) -> None:
+    """None builder end to end: attached rows numbered, report-less unknown."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call(
+                "a.py::test_x",
+                "failed",
+                [_crash_row("a.py::test_x"), _crash_row("a.py::test_x")],
+            ),
+            _process_report("probe", "::test_y", -11),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    by_target = {unit["target"]: unit for unit in units}
+    assert [row["occurrence_id"] for row in by_target["a.py"]["executions"]] == [
+        "a.py::test_x#0",
+        "a.py::test_x#1",
+    ]
+    assert [row["occurrence_id"] for row in by_target["<collection>"]["executions"]] == ["unknown"]
+    for unit in units:
+        assert_nested_rows_keyed(unit.get("executions", []))
+
+
+def test_canonical_executions_never_stamps_but_copies_through() -> None:
+    """Canonicalization numbers attempts only; keys ride through untouched."""
+    from pkcs11_check.core._report_records import _canonical_executions
+
+    keyed = _crash_row("a.py::test_x")
+    keyed["occurrence_id"] = "a.py::test_x#7"
+    rows = _canonical_executions([_crash_row("a.py::test_x"), keyed])
+    assert [row.get("occurrence_id") for row in rows] == [None, "a.py::test_x#7"]
+    assert [row["attempt"] for row in rows] == [0, 1]
