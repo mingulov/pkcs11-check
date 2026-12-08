@@ -1221,3 +1221,42 @@ def test_all_matched_items_disabled_empty_inputs(tmp_path: Path) -> None:
     assert all_matched_items_disabled(None, {item.nodeid}) is False
     assert all_matched_items_disabled([], {item.nodeid}) is False
     assert all_matched_items_disabled([item], set()) is False
+
+
+def test_build_disabled_selection_plan_matches_by_file_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Degraded absolute ids match relative baseline entries by (file, tail).
+
+    Cross-drive collection spells the same test absolutely while the
+    baseline holds the planner-relative spelling; exact and tail
+    matching both miss, so the file-identity fallback must catch it --
+    else the disabled test silently runs.
+    """
+    target = tmp_path / "pkg" / "test_demo.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    items = [
+        CollectedPytestItem(
+            nodeid=f"{target}::test_case",
+            file_path=str(target),
+            markers=[],
+        ),
+        CollectedPytestItem(
+            nodeid=f"{target}::test_keep",
+            file_path=str(target),
+            markers=[],
+        ),
+    ]
+
+    plan = build_disabled_selection_plan(
+        units=[str(target)],
+        disabled_nodeids={"pkg/test_demo.py::test_case"},
+        baseline_fingerprint="fp-identity",
+        collected_items=items,
+    )
+
+    assert plan.units == [str(target)]
+    assert plan.deselect_by_file == {str(target): {f"{target}::test_case"}}
+    assert plan.matched_items == 1

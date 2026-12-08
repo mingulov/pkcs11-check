@@ -482,6 +482,10 @@ def _collect_file_skipped_units(results: Mapping[str, Any]) -> list[dict[str, st
             continue
         if not unit.get("file_skip"):
             continue
+        if unit.get("harness_error") is True:
+            # A refused static skip (unprovable count) is an error, not
+            # a skip: it surfaces via the error channels, never here.
+            continue
         entry: dict[str, str] = {"target": str(unit.get("target", ""))}
         sr = unit.get("skip_reasons")
         if isinstance(sr, Mapping):

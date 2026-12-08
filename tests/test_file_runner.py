@@ -57,6 +57,7 @@ from pkcs11_check.core.file_runner import (
     write_report_jsonl,
 )
 from pkcs11_check.core.merge import merge_results_payloads
+from pkcs11_check.core.nodeids import AmbiguousCollectionError
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.report_log import iter_classification_occurrences
 from pkcs11_check.report.extract import extract_groups
@@ -385,41 +386,6 @@ def test_discover_pytest_units_keeps_nodeid_target(tmp_path: Path) -> None:
     assert units == [target]
 
 
-def test_collect_pytest_nodeids(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    target = tmp_path / "test_demo.py"
-    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del check, capture_output, text, env, encoding, errors
-        assert cmd[-2:] == ["--collect-only", "-q"]
-        return SimpleNamespace(
-            returncode=0,
-            stdout=(
-                f"{target}::test_case\n{target}::test_other[param]\n\n2 tests collected in 0.03s\n"
-            ),
-            stderr="",
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
-
-    units = collect_pytest_nodeids([str(target)], ["--p11-module", "/tmp/module.so"])
-
-    # collect_pytest_nodeids normalizes the path portion to forward slashes on purpose, so
-    # node-ids compare equal against a disabled-tests file regardless of which platform
-    # wrote it. Expect that canonical form rather than the local separator.
-    expected_path = target.as_posix()
-    assert units == [f"{expected_path}::test_case", f"{expected_path}::test_other[param]"]
-
-
 def test_discover_pytest_units_test_granularity_collects_nodeids(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -456,8 +422,9 @@ def test_collect_pytest_nodeids_reports_collection_failure(
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
+        cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
+        del cmd, check, capture_output, text, env, encoding, errors, cwd
         return SimpleNamespace(returncode=4, stdout="", stderr="usage error")
 
     monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
@@ -466,70 +433,6 @@ def test_collect_pytest_nodeids_reports_collection_failure(
     # a bare "<stderr>" told a Windows user nothing about why the run could not start (GH #3).
     with pytest.raises(ValueError, match=r"(?s)exit code 4.*usage error"):
         collect_pytest_nodeids([str(target)], ["--p11-module", "/tmp/module.so"])
-
-
-def test_collect_pytest_nodeids_uses_single_quiet_flag(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Collection must use single -q: pytest 9 -qq emits per-file summaries (GH #143)."""
-    target = tmp_path / "test_demo.py"
-    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del check, capture_output, text, env, encoding, errors
-        assert cmd[-4:] == ["-o", "addopts=", "--collect-only", "-q"]
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"{target}::test_case\n\n1 test collected in 0.03s\n",
-            stderr="",
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
-
-    assert collect_pytest_nodeids([str(target)], []) == [f"{target.as_posix()}::test_case"]
-
-
-def test_collect_pytest_nodeids_rejects_pytest9_file_summaries(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A summary-shaped collection (pytest 9 -qq: 'path: count') must fail loud (GH #143).
-
-    Returning [] there silently emptied every list-tests selection; a loud error names
-    the shape mismatch instead.
-    """
-    target = tmp_path / "test_demo.py"
-    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"{target.name}: 2\n",
-            stderr="",
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
-
-    with pytest.raises(ValueError, match=r"(?s)no node-id lines.*file summary"):
-        collect_pytest_nodeids([str(target)], [])
 
 
 def test_collection_args_strips_double_quiet_flag() -> None:
@@ -593,146 +496,276 @@ def test_collect_pytest_nodeids_scrubs_pytest_addopts(
         env: dict[str, str],
         encoding: str | None = None,
         errors: str | None = None,
+        cwd: Path | str | None = None,
     ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, encoding, errors
+        del check, capture_output, text, encoding, errors, cwd
         seen.update(env)
-        return SimpleNamespace(returncode=0, stdout=f"{target}::test_case\n", stderr="")
+        # Simulate a child that wrote nothing: drop the pre-created
+        # (empty) output file so the core takes the missing-manifest path.
+        output = cmd[cmd.index("--output") + 1]
+        Path(output).unlink(missing_ok=True)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
 
-    collect_pytest_nodeids([str(target)], [], env={**os.environ, "PYTEST_ADDOPTS": "-v"})
+    # The fake child writes no manifest: the call refuses (unprovable),
+    # which still proves the scrub -- the env was captured before that.
+    with pytest.raises(AmbiguousCollectionError, match="no completion evidence"):
+        collect_pytest_nodeids([str(target)], [], env={**os.environ, "PYTEST_ADDOPTS": "-v"})
 
     assert "PYTEST_ADDOPTS" not in seen
 
 
-def test_collect_pytest_nodeids_repairs_empty_head_single_file_target(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def _write_demo_test(path: Path) -> None:
+    """Write the one-case demo module every live collection test collects."""
+    path.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+
+
+def _outside_root_args(elsewhere: Path) -> list[str]:
+    """Force rootdir outside the target tree (degraded collection)."""
+    return ["--rootdir", str(elsewhere)]
+
+
+def _fresh_env() -> dict[str, str]:
+    """Ambient env with the collection cache disabled (fresh collection)."""
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    return env
+
+
+def test_collect_live_single_directory_fans_out_degraded_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An empty-head line from a single file target anchors to that file (GH #143 R2).
+    """Live: one dir target under a forced-outside root fans out per file.
 
-    Cross-drive collection on Windows (target and cwd on different drives) makes
-    pytest emit node-ids with an EMPTY path portion (``::test_case``: rootdir
-    lands on the cwd's drive, ``relative_to`` fails, and the initialpaths
-    fallback returns "" for the collected file itself). A bare ``::test``
-    carries no file identity, so same-named tests across files would collapse
-    onto one id. With exactly one file target every line belongs to it, so the
-    parser repairs the head to the target's basename -- the spelling pytest
-    prints when rootdir resolution works.
+    Each degraded id repairs relative to the owning dir target (the
+    healthy spelling); distinct files stay distinct, so the listing
+    emits instead of refusing.
     """
-    target = tmp_path / "test_demo.py"
-    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    left = tmp_path / "left_pkg"
+    nested = left / "sub"
+    nested.mkdir(parents=True)
+    (left / "__init__.py").write_text("", encoding="utf-8")
+    _write_demo_test(left / "test_demo.py")
+    (nested / "test_extra.py").write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    got = collect_pytest_nodeids(
+        ["left_pkg"],
+        _outside_root_args(elsewhere),
+        env=_fresh_env(),
+    )
+    # Collection order is pytest's (subdir first); the repair preserves it.
+    assert got == ["sub/test_extra.py::test_other", "test_demo.py::test_case"]
 
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
-        return SimpleNamespace(
-            returncode=0,
-            stdout="::test_case\n::test_other\n",
-            stderr="",
+
+def test_collect_live_single_file_repairs_empty_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: single-file target under a forced-outside root repairs."""
+    left = tmp_path / "left_pkg"
+    left.mkdir()
+    (left / "__init__.py").write_text("", encoding="utf-8")
+    _write_demo_test(left / "test_demo.py")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    got = collect_pytest_nodeids(
+        ["left_pkg/test_demo.py"],
+        _outside_root_args(elsewhere),
+        env=_fresh_env(),
+    )
+    assert got == ["test_demo.py::test_case"]
+
+
+def test_collect_live_multi_file_refuses_empty_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: two same-tail files under a forced-outside root refuse loud."""
+    for pkg in ("left_pkg", "right_pkg"):
+        directory = tmp_path / pkg
+        directory.mkdir()
+        (directory / "__init__.py").write_text("", encoding="utf-8")
+        _write_demo_test(directory / "test_demo.py")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AmbiguousCollectionError, match="::test_case"):
+        collect_pytest_nodeids(
+            ["left_pkg/test_demo.py", "right_pkg/test_demo.py"],
+            _outside_root_args(elsewhere),
+            env=_fresh_env(),
         )
 
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
 
-    assert collect_pytest_nodeids([str(target)], []) == [
-        f"{target.name}::test_case",
-        f"{target.name}::test_other",
+def test_collect_live_directory_pair_refuses_same_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: directory pair emitting one shared head refuses loud."""
+    for pkg in ("left_pkg", "right_pkg"):
+        directory = tmp_path / pkg
+        directory.mkdir()
+        (directory / "__init__.py").write_text("", encoding="utf-8")
+        _write_demo_test(directory / "test_demo.py")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AmbiguousCollectionError, match="test_demo.py::test_case"):
+        collect_pytest_nodeids(
+            ["left_pkg", "right_pkg"],
+            _outside_root_args(elsewhere),
+            env=_fresh_env(),
+        )
+
+
+def test_collect_live_duplicate_targets_dedup_silently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the same file twice still dedups without refusal."""
+    _write_demo_test(tmp_path / "test_demo.py")
+    monkeypatch.chdir(tmp_path)
+    assert collect_pytest_nodeids(["test_demo.py", "test_demo.py"], [], env=_fresh_env()) == [
+        "test_demo.py::test_case"
     ]
 
 
-def test_collect_pytest_nodeids_keeps_empty_head_for_directory_target(
+def test_collect_live_same_file_spelling_variants_dedup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: one file under two spellings dedups without refusal."""
+    _write_demo_test(tmp_path / "test_demo.py")
+    monkeypatch.chdir(tmp_path)
+    assert collect_pytest_nodeids(["test_demo.py", "./test_demo.py"], [], env=_fresh_env()) == [
+        "test_demo.py::test_case"
+    ]
+
+
+def test_collect_live_healthy_directory_lists_relative_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: a directory under its own root lists relative heads."""
+    pkg = tmp_path / "left_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    _write_demo_test(pkg / "test_demo.py")
+    monkeypatch.chdir(tmp_path)
+    assert collect_pytest_nodeids(["left_pkg"], [], env=_fresh_env()) == [
+        "left_pkg/test_demo.py::test_case"
+    ]
+
+
+def test_repaired_listing_round_trips_through_selector(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repaired ID selects exactly its file through the real parser."""
+    left = tmp_path / "left_pkg"
+    left.mkdir()
+    (left / "__init__.py").write_text("", encoding="utf-8")
+    _write_demo_test(left / "test_demo.py")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    repaired = collect_pytest_nodeids(
+        ["left_pkg/test_demo.py"],
+        _outside_root_args(elsewhere),
+        env=_fresh_env(),
+    )
+    assert repaired == ["test_demo.py::test_case"]
+    reselected = collect_pytest_nodeids(["left_pkg/test_demo.py::test_case"], [], env=_fresh_env())
+    assert reselected == ["left_pkg/test_demo.py::test_case"]
+
+
+def test_collect_pytest_nodeids_folds_and_repairs_drive_spellings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Empty heads from a directory target pass through (ambiguous which file)."""
-    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    """Backslash drive spellings fold, then repair to basename (GH #143 R2).
 
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
-        return SimpleNamespace(returncode=0, stdout="::test_case\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
-
-    assert collect_pytest_nodeids([str(tmp_path)], []) == ["::test_case"]
-
-
-def test_collect_pytest_nodeids_keeps_empty_head_for_multiple_targets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Empty heads from several targets pass through (no single owner)."""
-    first = tmp_path / "test_a.py"
-    first.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-    second = tmp_path / "test_b.py"
-    second.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
-        return SimpleNamespace(returncode=0, stdout="::test_case\n", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
-
-    assert collect_pytest_nodeids([str(first), str(second)], []) == ["::test_case"]
-
-
-def test_collect_pytest_nodeids_normalizes_windows_drive_spellings(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Backslash and forward-slash drive spellings both normalize (GH #143 R2).
-
-    Same-drive Windows collection prints OS-native ``C:\\...`` node-ids; the
-    parser folds the path portion to forward slashes (backslash within a
-    parametrization id stays byte-identical per normalize_nodeid).
+    Absolute heads no longer pass through (Task-0 absolute rejection):
+    the fold still applies first (backslash within a parametrization
+    id stays byte-identical per normalize_nodeid), then the
+    single-file repair anchors the id to the target.
     """
+    from pkcs11_check.core.collection import (
+        CollectedPytestItem,
+        CollectionCompletion,
+    )
+
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-
-    def fake_run(
-        cmd: list[str],
-        *,
-        check: bool,
-        capture_output: bool,
-        text: bool,
-        env: dict[str, str],
-        encoding: str | None = None,
-        errors: str | None = None,
-    ) -> SimpleNamespace:
-        del cmd, check, capture_output, text, env, encoding, errors
-        return SimpleNamespace(
-            returncode=0,
-            stdout=("C:\\shard\\test_demo.py::test_case\nC:/shard/test_demo.py::test_other\n"),
-            stderr="",
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+    signal = CollectionCompletion(
+        completed=True,
+        count=2,
+        exit_code=0,
+        raw=2,
+        pre=2,
+        final=2,
+        deselected=0,
+        collect_failed=False,
+    )
+    monkeypatch.setattr(
+        "pkcs11_check.core._unit_discovery.collect_pytest_items_authoritative",
+        lambda targets, pytest_args, *, env=None, cwd=None: (
+            [
+                CollectedPytestItem(
+                    nodeid="C:\\shard\\test_demo.py::test_case",
+                    file_path=str(target),
+                    markers=[],
+                ),
+                CollectedPytestItem(
+                    nodeid="C:/shard/test_demo.py::test_other",
+                    file_path=str(target),
+                    markers=[],
+                ),
+            ],
+            [],
+            signal,
+        ),
+    )
 
     assert collect_pytest_nodeids([str(target)], []) == [
-        "C:/shard/test_demo.py::test_case",
-        "C:/shard/test_demo.py::test_other",
+        "test_demo.py::test_case",
+        "test_demo.py::test_other",
     ]
+
+
+def test_collect_pytest_nodeids_normalizes_healthy_backslash_heads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Healthy backslash-relative heads pass through forward-slashed."""
+    from pkcs11_check.core.collection import (
+        CollectedPytestItem,
+        CollectionCompletion,
+    )
+
+    target = tmp_path / "t.py"
+    target.write_text("def test_x():\n    assert True\n", encoding="utf-8")
+    signal = CollectionCompletion(
+        completed=True,
+        count=1,
+        exit_code=0,
+        raw=1,
+        pre=1,
+        final=1,
+        deselected=0,
+        collect_failed=False,
+    )
+    monkeypatch.setattr(
+        "pkcs11_check.core._unit_discovery.collect_pytest_items_authoritative",
+        lambda targets, pytest_args, *, env=None, cwd=None: (
+            [
+                CollectedPytestItem(
+                    nodeid="sub\\t.py::test_x",
+                    file_path=str(target),
+                    markers=[],
+                )
+            ],
+            [],
+            signal,
+        ),
+    )
+
+    assert collect_pytest_nodeids([str(target)], []) == ["sub/t.py::test_x"]
 
 
 def test_file_isolation_mode_defaults_to_file(tmp_path: Path) -> None:
@@ -10284,6 +10317,495 @@ def test_collection_args_strips_report_log(tmp_path: Path) -> None:
     assert result[-2:] == ["--collect-only", "-q"]
 
 
+# --- 0.3.8 Task 2 slice 1: tokenizing collection scrub ---
+
+
+def test_collection_args_drops_bare_report_log_value() -> None:
+    """Bare `--report-log <file>` must not leak its value as a target."""
+    result = _collection_args(["--report-log", "x.log"])
+    assert "--report-log" not in result
+    assert "x.log" not in result
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        ["--verbose"],
+        ["-vv"],
+        ["-vvv"],
+        ["--quiet"],
+        ["-qv"],
+        ["--verbosity", "2"],
+        ["--verbosity=2"],
+    ],
+)
+def test_collection_args_drops_verbosity_spellings(spelling: list[str]) -> None:
+    """Every verbosity spelling leaves zero residue (Task-0 list)."""
+    result = _collection_args(spelling)
+    for token in spelling:
+        assert token not in result
+
+
+def test_collection_args_drops_bundled_xvs() -> None:
+    """A bundled `-xvs` is neutralized whole (contains -v and -s)."""
+    assert "-xvs" not in _collection_args(["-xvs"])
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [["--junitxml=x.xml"], ["--junitxml", "x.xml"]],
+)
+def test_collection_args_drops_junitxml_forms(spelling: list[str]) -> None:
+    """The unhyphenated junit alias is scrubbed like the dashed one."""
+    result = _collection_args(spelling)
+    for token in spelling:
+        assert token not in result
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [["--tb", "short"], ["--tb=short"], ["--junit-xml", "x"], ["--junit-xml=x"]],
+)
+def test_collection_args_keeps_scrubbed_spellings_scrubbed(
+    spelling: list[str],
+) -> None:
+    """Controls: already-scrubbed spellings stay scrubbed."""
+    result = _collection_args(spelling)
+    for token in spelling:
+        assert token not in result
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [["-s"], ["--capture=no"], ["--capture", "no"], ["--capture=tee-sys"]],
+)
+def test_collection_args_drops_capture_forms(spelling: list[str]) -> None:
+    """Capture spellings never reach the collection child."""
+    result = _collection_args(spelling)
+    for token in spelling:
+        assert token not in result
+
+
+def test_collection_args_skips_known_option_values_verbatim() -> None:
+    """Control: option-looking values of known options are preserved."""
+    args = [
+        "--p11-pin",
+        "-1234",
+        "-k",
+        "-expr",
+        "-m",
+        "mark",
+        "--p11-wrap-key-label",
+        "-L",
+        "--p11-external-provision-cmd",
+        "-C",
+        "--p11-module",
+        "-m.so",
+    ]
+    result = _collection_args(args)
+    for token in args:
+        assert token in result
+
+
+def test_collection_args_drops_interfering_o_keys_keeps_others() -> None:
+    """`-o addopts/verbosity_test_cases` pairs die; other keys pass."""
+    result = _collection_args(["-o", "addopts=-v", "-o", "verbosity_test_cases=5"])
+    assert "addopts=-v" not in result
+    assert "verbosity_test_cases=5" not in result
+    # Only our own two -o insertions remain.
+    assert result.count("-o") == 2
+    kept = _collection_args(["-o", "console_output_style=classic"])
+    assert kept[:2] == ["-o", "console_output_style=classic"]
+
+
+def test_collection_args_orders_verbosity_reset_overrides_quiet() -> None:
+    """Spanning order: caller args, reset, overrides, final -q."""
+    result = _collection_args(["-k", "expr"])
+    assert result == [
+        "-k",
+        "expr",
+        "--verbosity=0",
+        "-o",
+        "verbosity_test_cases=-1",
+        "-o",
+        "addopts=",
+        "--collect-only",
+        "-q",
+    ]
+
+
+def test_collection_neutralized_spellings_yield_exact_ids(
+    tmp_path: Path,
+) -> None:
+    """Neutralized `-xvs` / `--verbosity=2` still collect exact IDs."""
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    expected = [f"{target.name}::test_case"]
+    assert collect_pytest_nodeids([str(target)], ["-xvs"]) == expected
+    assert collect_pytest_nodeids([str(target)], ["--verbosity=2"]) == expected
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [["--capture", "no"], ["--capture=no"], ["--capture=tee-sys"]],
+)
+def test_collection_capture_forms_yield_exact_ids(tmp_path: Path, spelling: list[str]) -> None:
+    """Capture spellings never admit phantom IDs (noisy import)."""
+    pkg = tmp_path / "noisepkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "test_noise.py").write_text(
+        'print("diagnostic::message")\ndef test_n():\n    assert True\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    import os
+
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        assert collect_pytest_nodeids(["noisepkg/test_noise.py"], spelling) == [
+            "noisepkg/test_noise.py::test_n"
+        ]
+    finally:
+        os.chdir(cwd)
+
+
+def test_collection_noisy_bundled_spelling_yields_exact_ids(
+    tmp_path: Path,
+) -> None:
+    """Bundled `-xvs` with a noisy import still collects exact IDs."""
+    pkg = tmp_path / "noisepkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "test_noise.py").write_text(
+        'print("diagnostic::message")\ndef test_n():\n    assert True\n',
+        encoding="utf-8",
+    )
+    import os
+
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        assert collect_pytest_nodeids(["noisepkg/test_noise.py"], ["-xvs"]) == [
+            "noisepkg/test_noise.py::test_n"
+        ]
+    finally:
+        os.chdir(cwd)
+
+
+def test_collection_junitxml_spelling_leaves_no_output_file(
+    tmp_path: Path,
+) -> None:
+    """A `--junitxml=` bypass must not write stray files."""
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    out = tmp_path / "stray.xml"
+    collect_pytest_nodeids([str(target)], [f"--junitxml={out}"])
+    assert not out.exists()
+    assert list(tmp_path.glob("*.xml")) == []
+
+
+def test_collection_o_verbosity_spellings_neutralized(
+    tmp_path: Path,
+) -> None:
+    """CLI `-o verbosity_test_cases=` cannot override the renderer."""
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    assert collect_pytest_nodeids([str(target)], ["-o", "verbosity_test_cases=5"]) == [
+        f"{target.name}::test_case"
+    ]
+
+
+def test_collection_config_verbosity_spellings_neutralized(
+    tmp_path: Path,
+) -> None:
+    """Config-file `verbosity_test_cases` cannot override the renderer."""
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nverbosity_test_cases = 5\n", encoding="utf-8")
+    import os
+
+    cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        assert collect_pytest_nodeids([str(target)], []) == [f"{target.name}::test_case"]
+    finally:
+        os.chdir(cwd)
+
+
+def test_collect_pytest_nodeids_rejects_option_looking_target_as_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: `-s` with no such file fails as a PATH, not a flag.
+
+    If `-s` were parsed as the pytest flag, collection would succeed
+    over the cwd; as a literal path it is file-not-found (rc 4).
+    """
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="(?s)exit code 4.*-s"):
+        collect_pytest_nodeids(["-s"], [], env=_fresh_env())
+
+
+def test_collect_pytest_nodeids_collects_dash_named_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: a directory literally named `-s` collects (literal transport).
+
+    No `-`-leading probe can be a FILE (collectible names start with
+    `test_`), so a dash-named dir is the positive smuggling control:
+    parsed as a flag it would collect the cwd instead.
+    """
+    dash = tmp_path / "-s"
+    dash.mkdir()
+    _write_demo_test(dash / "test_demo.py")
+    monkeypatch.chdir(tmp_path)
+    got = collect_pytest_nodeids(["-s"], [], env=_fresh_env())
+    assert got == ["-s/test_demo.py::test_case"]
+
+
+def test_collect_pytest_nodeids_helper_input_carries_raw_targets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Helper input carries targets raw; literal spelling applies in-helper."""
+    import json
+    import subprocess
+
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        payload = json.loads(Path(cmd[cmd.index("--input") + 1]).read_text(encoding="utf-8"))
+        seen.append(list(payload["targets"]))
+        output = Path(cmd[cmd.index("--output") + 1])
+        output.write_text(
+            json.dumps(
+                {
+                    "items": [],
+                    "collection_skips": [],
+                    "completion": {
+                        "completed": True,
+                        "count": 0,
+                        "exit_code": 5,
+                        "raw": 0,
+                        "pre": 0,
+                        "final": 0,
+                        "deselected": 0,
+                        "collect_failed": False,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        return SimpleNamespace(returncode=5, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+    assert collect_pytest_nodeids(["-s", "@evil.txt", "a.py::t"], []) == []
+    assert seen == [["-s", "@evil.txt", "a.py::t"]]
+
+
+def test_run_isolated_unit_transports_unit_literally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The isolated child command carries the unit as a literal path."""
+    seen_cmds: list[list[str]] = []
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        seen_cmds.append(list(cmd))
+        return (0, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    state_file = tmp_path / "state.json"
+    run_isolated_pytest_units(
+        ["@evil"],
+        ["--p11-module", "/tmp/module.so"],
+        timeout=12,
+        state_file=state_file,
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json",
+            tmp_path / "results.json",
+            jsonl_path=tmp_path / "report.jsonl",
+        ),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+    assert seen_cmds
+    assert seen_cmds[0][3] == "./@evil"
+
+
+_BUILDER_DEFAULTS: dict[str, object] = {
+    "module": Path("/tmp/test.so"),
+    "interface": "auto",
+    "timeout": 180,
+    "category": None,
+    "match": None,
+    "marker": None,
+    "include_pin_arg": False,
+    "pin": None,
+    "so_pin": None,
+    "slot": 0,
+    "destructive": False,
+    "ckr_strict": False,
+    "rv_trace": False,
+    "rv_trace_compact": None,
+    "output": "rich",
+    "output_file": None,
+    "include_machine_report_args": False,
+    "verbose": False,
+    "key_inject": "off",
+    "wrap_key_source": "bootstrap",
+    "wrap_key_label": None,
+    "wrap_key_handle": None,
+    "wrap_mech": None,
+    "wrap_rsa_bits": 2048,
+    "wrap_oaep_hash": "auto",
+    "allow_external_provision": False,
+    "external_provision_cmd": None,
+    "vendor_mechanism": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("kwarg", "value", "attached"),
+    [
+        ("module", Path("-m.so"), "--p11-module=-m.so"),
+        ("pin", "-1234", "--p11-pin=-1234"),
+        ("wrap_key_label", "-L", "--p11-wrap-key-label=-L"),
+        (
+            "external_provision_cmd",
+            "-C provision",
+            "--p11-external-provision-cmd=-C provision",
+        ),
+    ],
+)
+def test_build_pytest_args_attaches_option_looking_values(
+    kwarg: str, value: object, attached: str
+) -> None:
+    """Option-looking values ride attached (`--opt=value`), never separate."""
+    from pkcs11_check.cli.test_cmd import _build_pytest_args
+
+    kwargs = dict(_BUILDER_DEFAULTS)
+    kwargs[kwarg] = value
+    if kwarg == "pin":
+        kwargs["include_pin_arg"] = True
+    if kwarg == "external_provision_cmd":
+        kwargs["allow_external_provision"] = True
+    args = _build_pytest_args(**kwargs)  # type: ignore[arg-type]
+    assert attached in args
+    assert value not in args
+
+
+def test_prefixed_module_filename_parses_through_real_pytest(
+    tmp_path: Path,
+) -> None:
+    """Built args with a `-`-prefixed module collect through real pytest."""
+    import subprocess
+    import sys
+
+    from pkcs11_check.cli.test_cmd import _build_pytest_args
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    kwargs = dict(_BUILDER_DEFAULTS)
+    kwargs["module"] = Path("-m.so")
+    args = _build_pytest_args(**kwargs)  # type: ignore[arg-type]
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(target),
+            "-p",
+            "pkcs11-check",
+            *args,
+            "--collect-only",
+            "-o",
+            "addopts=",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert f"{target.name}::test_case" in completed.stdout
+
+
+def test_builder_emissions_are_all_classified() -> None:
+    """Meta-test: every built long option is scrub-classified.
+
+    Builds twice: defaults (always-on options) plus enable-all
+    (optional emissions like pin/wrap/provision/vendor/junit would
+    otherwise escape the guard entirely — tier-1 N2).
+    """
+    from pkcs11_check.cli.test_cmd import _build_pytest_args
+    from pkcs11_check.core._unit_discovery import (
+        _COLLECTION_DROP_FLAGS,
+        _COLLECTION_DROP_VALUE_OPTIONS,
+        _COLLECTION_KEEP_VALUE_OPTIONS,
+    )
+    from tests.test_list_tests_cmd import _args as _list_args
+
+    known_flags = {
+        "--p11-destructive",
+        "--p11-rv-trace",
+        "--ckr-strict",
+        "--p11-allow-external-provision",
+    }
+    enabled = dict(_BUILDER_DEFAULTS)
+    enabled.update(
+        {
+            "category": "c",
+            "match": "m",
+            "marker": "x",
+            "include_pin_arg": True,
+            "pin": "1",
+            "so_pin": "2",
+            "destructive": True,
+            "ckr_strict": True,
+            "rv_trace": True,
+            "rv_trace_compact": 3,
+            "output": "junit",
+            "output_file": "o.xml",
+            "include_machine_report_args": True,
+            "verbose": True,
+            "key_inject": "on",
+            "wrap_key_source": "existing",
+            "wrap_key_label": "L",
+            "wrap_key_handle": 7,
+            "wrap_mech": "AES",
+            "wrap_rsa_bits": 4096,
+            "wrap_oaep_hash": "SHA256",
+            "allow_external_provision": True,
+            "external_provision_cmd": "C",
+            "vendor_mechanism": "V",
+        }
+    )
+    emitted: set[str] = set()
+    for built in (
+        _build_pytest_args(**_BUILDER_DEFAULTS),  # type: ignore[arg-type]
+        _build_pytest_args(**enabled),  # type: ignore[arg-type]
+        _list_args(match="-m", marker="-x", category="-c"),
+    ):
+        emitted.update(token.split("=", 1)[0] for token in built if token.startswith("--"))
+    unclassified = emitted - (
+        _COLLECTION_DROP_FLAGS
+        | _COLLECTION_DROP_VALUE_OPTIONS
+        | _COLLECTION_KEEP_VALUE_OPTIONS
+        | known_flags
+    )
+    assert not unclassified, unclassified
+
+
 def test_unit_timeout_seconds_with_num_tests() -> None:
     from pkcs11_check.core.file_runner import _unit_timeout_seconds
 
@@ -10867,6 +11389,185 @@ def test_file_skip_counts_collected_tests_as_skipped(
     assert observability["expected_sources"] == 1
     assert observability["readable_sources"] == 1
     assert observability["missing_sources"] == 0
+
+
+def test_file_skip_refusal_is_counted_harness_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A typed collection refusal during static skip is a LOUD harness error.
+
+    Zero invented skips, one counted error, failing status, nonzero
+    exit, and an unprovable marker carrying the evidence (not a skip).
+    """
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text(
+        'REQUIRED_MECHANISMS = ["AES_CCM"]\ndef test_a(): pass\n',
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _refusing_collect(targets, pytest_args, *, env=None):
+        raise AmbiguousCollectionError(
+            "collection count unprovable for targets=['x']: raw=1 pre=1 final=0"
+        )
+
+    monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _refusing_collect)
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _refusing_collect)
+    monkeypatch.setattr(unit_discovery_mod, "collect_pytest_nodeids", _refusing_collect)
+
+    def _unexpected_run(*_args: Any, **_kwargs: Any) -> tuple[int, str, str]:
+        pytest.fail("refused unit must not invoke pytest")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", _unexpected_run)
+
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path, jsonl_path=report_jsonl_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+
+    assert exit_code == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["summary"]["error"] == 1
+    assert report["summary"]["skipped"] == 0
+    (unit,) = report["units"]
+    assert unit["status"] == "failed"
+    assert unit["counts"]["error"] == 1
+    assert unit["counts"]["skipped"] == 0
+    assert unit["file_skip"] is True
+    assert unit["incomplete"] is True
+    assert unit["harness_error"] is True
+    assert "skip_reasons" not in unit
+    (row,) = unit["tests"]
+    assert row["outcome"] == "error"
+    assert row["evidence_type"] == "harness"
+    assert "AES_CCM not supported by module" in row["longrepr"]
+    quality = json.loads((tmp_path / "quality.json").read_text(encoding="utf-8"))
+    assert quality["file_skipped_units"] == []
+    report_records = [
+        json.loads(line) for line in report_jsonl_path.read_text(encoding="utf-8").splitlines()
+    ]
+    marker = report_records[0]
+    assert marker["$report_type"] == "IsolatedUnitReport"
+    assert marker["target"] == str(test_file)
+    assert marker["skipped"] == 0
+    assert marker["reason"].startswith("unprovable-AES_CCM not supported by module")
+
+
+def test_file_skip_collection_failure_is_counted_harness_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A plain collection failure takes the same unknown-count disposition."""
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text(
+        'REQUIRED_MECHANISMS = ["AES_CCM"]\ndef test_a(): pass\n',
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "results.json"
+
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _failing_collect(targets, pytest_args, *, env=None):
+        raise ValueError("pytest collection failed with exit code 4.")
+
+    monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _failing_collect)
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _failing_collect)
+    monkeypatch.setattr(unit_discovery_mod, "collect_pytest_nodeids", _failing_collect)
+
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+
+    assert exit_code == 1
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["summary"]["error"] == 1
+    assert report["summary"]["skipped"] == 0
+    (unit,) = report["units"]
+    assert unit["status"] == "failed"
+    assert unit["harness_error"] is True
+
+
+def test_file_skip_proved_zero_skips_nothing_loudly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Proved-zero static skip: exit 0, zero skips, (reason, 0) marker."""
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text('REQUIRED_MECHANISMS = ["AES_CCM"]\n', encoding="utf-8")
+    report_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _empty_collect(targets, pytest_args, *, env=None):
+        return []
+
+    monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
+    monkeypatch.setattr(unit_discovery_mod, "collect_pytest_nodeids", _empty_collect)
+
+    def _unexpected_run(*_args: Any, **_kwargs: Any) -> tuple[int, str, str]:
+        pytest.fail("skipped unit must not invoke pytest")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", _unexpected_run)
+
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path, jsonl_path=report_jsonl_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+
+    assert exit_code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["summary"]["skipped"] == 0
+    assert report["summary"]["error"] == 0
+    (unit,) = report["units"]
+    assert unit["status"] == "passed"
+    # All-zero counts are dropped by writer convention; the zero-count
+    # reason entry stays, proving the zero (not an absent unit).
+    assert "counts" not in unit
+    assert unit["skip_reasons"] == {"AES_CCM not supported by module": 0}
+    assert unit["file_skip"] is True
+    assert "incomplete" not in unit
+    quality = json.loads((tmp_path / "quality.json").read_text(encoding="utf-8"))
+    assert quality["file_skipped_units"] == [
+        {"target": str(test_file), "reason": "AES_CCM not supported by module"}
+    ]
+    report_records = [
+        json.loads(line) for line in report_jsonl_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert report_records[0]["skipped"] == 0
+    assert report_records[0]["reason"] == "AES_CCM not supported by module"
 
 
 def test_mechanism_coverage_buckets_required_mechanisms_for_unit_outcomes(
@@ -12035,3 +12736,766 @@ def test_junit_primary_clean_corpus_byte_identical(tmp_path: Path) -> None:
     out = tmp_path / "primary.xml"
     write_isolated_junit_report(out, state, per_unit_details=details)
     assert out.read_text(encoding="utf-8") == _PRIMARY_CLEAN_CORPUS_GOLDEN
+
+
+def test_collect_pytest_nodeids_refuses_unprovable_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: a hook clearing the item set refuses with signal evidence."""
+    _write_demo_test(tmp_path / "test_demo.py")
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_collection_modifyitems(items):\n    del items[:]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AmbiguousCollectionError, match="(?s)unprovable.*raw=1"):
+        collect_pytest_nodeids(["test_demo.py"], [], env=_fresh_env())
+
+
+def test_collect_pytest_nodeids_empty_dir_proves_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: an empty dir lists [] (proved zero, no refusal)."""
+    (tmp_path / "empty").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert collect_pytest_nodeids(["empty"], [], env=_fresh_env()) == []
+
+
+def test_synthetic_file_skip_propagates_typed_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed collection refusal propagates (never substituted)."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    def _refusing_collect(targets, pytest_args, *, env=None):
+        raise AmbiguousCollectionError("count unprovable for targets=['x.py']")
+
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _refusing_collect)
+    with pytest.raises(AmbiguousCollectionError, match="unprovable"):
+        unit_details_mod._synthetic_file_skip_detail("x.py", "some reason", [], {})
+
+
+def test_synthetic_file_skip_propagates_collection_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plain collection failure propagates too (count equally unknown)."""
+
+    def _failing_collect(targets, pytest_args, *, env=None):
+        raise ValueError("pytest collection failed with exit code 4.")
+
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _failing_collect)
+    with pytest.raises(ValueError, match="exit code 4"):
+        unit_details_mod._synthetic_file_skip_detail("x.py", "some reason", [], {})
+
+
+def test_synthetic_file_skip_empty_is_proved_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty (proved-zero) collection skips 0 -- no invented skip."""
+
+    def _empty_collect(targets, pytest_args, *, env=None):
+        return []
+
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
+    detail = unit_details_mod._synthetic_file_skip_detail("x.py", "some reason", [], {})
+    assert detail["counts"]["skipped"] == 0
+    assert detail["skip_reasons"] == {"some reason": 0}
+    assert detail["file_skip"] is True
+    assert detail["tests"] == []
+
+
+def test_synthetic_file_skip_counts_known_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A known collection counts its ids (success control)."""
+
+    def _known_collect(targets, pytest_args, *, env=None):
+        return ["x.py::test_a", "x.py::test_b"]
+
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _known_collect)
+    detail = unit_details_mod._synthetic_file_skip_detail("x.py", "some reason", [], {})
+    assert detail["counts"]["skipped"] == 2
+    assert detail["skip_reasons"] == {"some reason": 2}
+
+
+def _refusal_detail_fresh() -> dict[str, Any]:
+    from pkcs11_check.core._report_records import unprovable_count_detail
+
+    return unprovable_count_detail(
+        "test_example.py",
+        "unprovable-AES_CCM not supported by module: collection count unprovable",
+    )
+
+
+def _refusal_detail_rebuilt() -> dict[str, Any]:
+    detail = report_records_mod._build_detail_from_report_records(
+        [
+            {
+                "$report_type": "IsolatedUnitReport",
+                "target": "test_example.py",
+                "attempt": 0,
+                "reason": (
+                    "unprovable-AES_CCM not supported by module: collection count unprovable"
+                ),
+                "skipped": 0,
+            }
+        ]
+    )
+    assert detail is not None
+    return detail
+
+
+def _proved_zero_detail_fresh() -> dict[str, Any]:
+    return {
+        "counts": {
+            "passed": 0,
+            "failed": 0,
+            "skipped": 0,
+            "xfailed": 0,
+            "xpassed": 0,
+            "error": 0,
+            "crashed": 0,
+            "timeout": 0,
+        },
+        "tests": [],
+        "skip_reasons": {"AES_CCM not supported by module": 0},
+        "file_skip": True,
+    }
+
+
+def _proved_zero_detail_rebuilt() -> dict[str, Any]:
+    detail = report_records_mod._build_detail_from_report_records(
+        [
+            {
+                "$report_type": "IsolatedUnitReport",
+                "target": "test_example.py",
+                "attempt": 0,
+                "reason": "AES_CCM not supported by module",
+                "skipped": 0,
+            }
+        ]
+    )
+    assert detail is not None
+    return detail
+
+
+def test_junit_unknown_count_renders_harness_error(tmp_path: Path) -> None:
+    """Unknown-count (fresh): <error>, suite errors=1, diagnostic text."""
+    target = "test_example.py"
+    state = FileRunState(
+        units=[target],
+        fingerprint="abc123",
+        results=[FileRunResult(target, "failed", 1, 0.0, completion_verified=True)],
+    )
+    junit_path = tmp_path / "results.xml"
+    write_isolated_junit_report(
+        junit_path, state, per_unit_details={target: _refusal_detail_fresh()}
+    )
+    root = ET.parse(junit_path).getroot()
+    assert root.attrib["errors"] == "1"
+    assert root.attrib["failures"] == "0"
+    (case,) = list(root.findall("testcase"))
+    error = case.find("error")
+    assert error is not None
+    assert "static-skip count unprovable" in (error.text or "")
+
+
+def test_junit_unknown_count_rebuilt_matches_fresh(tmp_path: Path) -> None:
+    """Unknown-count (rebuilt): identical error rendering to fresh."""
+    target = "test_example.py"
+    state = FileRunState(
+        units=[target],
+        fingerprint="abc123",
+        results=[FileRunResult(target, "failed", 1, 0.0, completion_verified=True)],
+    )
+    fresh_path = tmp_path / "fresh.xml"
+    write_isolated_junit_report(
+        fresh_path, state, per_unit_details={target: _refusal_detail_fresh()}
+    )
+    rebuilt_path = tmp_path / "rebuilt.xml"
+    write_isolated_junit_report(
+        rebuilt_path, state, per_unit_details={target: _refusal_detail_rebuilt()}
+    )
+    fresh_case = ET.parse(fresh_path).getroot().find("testcase")
+    rebuilt_case = ET.parse(rebuilt_path).getroot().find("testcase")
+    assert fresh_case is not None and rebuilt_case is not None
+    assert ET.tostring(fresh_case) == ET.tostring(rebuilt_case)
+    assert ET.parse(fresh_path).getroot().attrib["errors"] == "1"
+    assert ET.parse(rebuilt_path).getroot().attrib["errors"] == "1"
+
+
+def test_junit_proved_zero_renders_childless_pass(tmp_path: Path) -> None:
+    """Proved-zero (fresh): childless passing testcase, zero totals."""
+    target = "test_example.py"
+    state = FileRunState(
+        units=[target],
+        fingerprint="abc123",
+        results=[FileRunResult(target, "passed", 0, 0.0, completion_verified=True)],
+    )
+    junit_path = tmp_path / "results.xml"
+    write_isolated_junit_report(
+        junit_path, state, per_unit_details={target: _proved_zero_detail_fresh()}
+    )
+    root = ET.parse(junit_path).getroot()
+    assert root.attrib["tests"] == "1"
+    assert root.attrib["errors"] == "0"
+    assert root.attrib["failures"] == "0"
+    assert root.attrib["skipped"] == "0"
+    (case,) = list(root.findall("testcase"))
+    assert list(case) == []
+
+
+def test_junit_proved_zero_rebuilt_matches_fresh(tmp_path: Path) -> None:
+    """Proved-zero (rebuilt): identical childless rendering to fresh."""
+    target = "test_example.py"
+    state = FileRunState(
+        units=[target],
+        fingerprint="abc123",
+        results=[FileRunResult(target, "passed", 0, 0.0, completion_verified=True)],
+    )
+    fresh_path = tmp_path / "fresh.xml"
+    write_isolated_junit_report(
+        fresh_path, state, per_unit_details={target: _proved_zero_detail_fresh()}
+    )
+    rebuilt_path = tmp_path / "rebuilt.xml"
+    write_isolated_junit_report(
+        rebuilt_path, state, per_unit_details={target: _proved_zero_detail_rebuilt()}
+    )
+    fresh_case = ET.parse(fresh_path).getroot().find("testcase")
+    rebuilt_case = ET.parse(rebuilt_path).getroot().find("testcase")
+    assert fresh_case is not None and rebuilt_case is not None
+    assert ET.tostring(fresh_case) == ET.tostring(rebuilt_case)
+
+
+def _fresh_refusal_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run a fresh refusal (mocked collect) and return its state file."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text(
+        'REQUIRED_MECHANISMS = ["AES_CCM"]\ndef test_a(): pass\n',
+        encoding="utf-8",
+    )
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _refusing_collect(targets, pytest_args, *, env=None):
+        raise AmbiguousCollectionError("collection count unprovable: raw=1 pre=1")
+
+    monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _refusing_collect)
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _refusing_collect)
+    monkeypatch.setattr(unit_discovery_mod, "collect_pytest_nodeids", _refusing_collect)
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=12,
+        state_file=state_file,
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", tmp_path / "results.json"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+    assert exit_code == 1
+    return state_file
+
+
+def test_reconstruction_exit_is_nonzero_for_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilt-from-cache refusal exits nonzero without re-execution."""
+    state_file = _fresh_refusal_state(tmp_path, monkeypatch)
+    assert unit_details_mod._resume_exit_code(state_file, 0) == 1
+
+
+def test_reconstruction_detail_reproduces_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Record sources rebuild the refusal (error, incomplete, harness)."""
+    from pkcs11_check.core._report_records import (
+        _build_per_unit_details_from_record_sources,
+    )
+    from pkcs11_check.core._run_state import load_run_state
+
+    state_file = _fresh_refusal_state(tmp_path, monkeypatch)
+    state = load_run_state(state_file)
+    assert state is not None
+    details = _build_per_unit_details_from_record_sources(
+        state_file,
+        units=list(state.units),
+        inline_records_by_unit=dict(state.report_records_by_unit),
+    )
+    (detail,) = details.values()
+    assert detail["counts"]["error"] == 1
+    assert detail["counts"]["skipped"] == 0
+    assert detail["incomplete"] is True
+    assert detail["harness_error"] is True
+    assert detail["file_skip"] is True
+    (row,) = detail["tests"]
+    assert row["outcome"] == "error"
+    assert row["evidence_type"] == "harness"
+
+
+def test_reconstruction_proved_zero_stays_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilt proved-zero exits 0 with the zero-skip detail (control)."""
+    from pkcs11_check.core._report_records import (
+        _build_per_unit_details_from_record_sources,
+    )
+    from pkcs11_check.core._run_state import load_run_state
+
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text('REQUIRED_MECHANISMS = ["AES_CCM"]\n', encoding="utf-8")
+    state_file = tmp_path / "state.json"
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _empty_collect(targets, pytest_args, *, env=None):
+        return []
+
+    monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
+    monkeypatch.setattr(unit_discovery_mod, "collect_pytest_nodeids", _empty_collect)
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=12,
+        state_file=state_file,
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", tmp_path / "results.json"),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+    assert exit_code == 0
+    assert unit_details_mod._resume_exit_code(state_file, 0) == 0
+    state = load_run_state(state_file)
+    assert state is not None
+    details = _build_per_unit_details_from_record_sources(
+        state_file,
+        units=list(state.units),
+        inline_records_by_unit=dict(state.report_records_by_unit),
+    )
+    (detail,) = details.values()
+    assert detail["counts"]["skipped"] == 0
+    assert detail["file_skip"] is True
+    assert "incomplete" not in detail
+
+
+def test_crash_escalation_keeps_disabled_out_under_degraded_spellings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Full run: escalation re-schedules by identity, disabled never runs.
+
+    The planner saved relative ids; the escalation recollection under a
+    degraded root spells them absolutely. The disabled case must stay
+    out of the new schedule while the crash culprit and the survivor
+    execute.
+    """
+    target = tmp_path / "test_a.py"
+    target.write_text(
+        "def test_disabled():\n    assert True\n"
+        "def test_crash():\n    assert True\n"
+        "def test_survivor():\n    assert True\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    culprit = f"{target.resolve()}::test_crash"
+    survivor = f"{target.resolve()}::test_survivor"
+    report_path = tmp_path / "results.json"
+    calls: list[str] = []
+    file_runs = 0
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        nonlocal file_runs
+        unit = cmd[3]
+        calls.append(unit)
+        report_log_path = Path(cmd[cmd.index("--report-log") + 1])
+        if unit == str(target):
+            file_runs += 1
+            if file_runs == 1:
+                report_log_path.write_text(
+                    "\n".join(
+                        [
+                            json.dumps({"$report_type": "SessionStart"}),
+                            _jsonl_line(nodeid=culprit, when="setup"),
+                        ]
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            else:
+                report_log_path.write_text("", encoding="utf-8")
+            return -11, "", "segmentation fault"
+        if unit == culprit:
+            report_log_path.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"$report_type": "SessionStart"}),
+                        _jsonl_line(nodeid=culprit, when="setup"),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return -11, "", "segmentation fault"
+        report_log_path.write_text(
+            "\n".join(
+                [
+                    json.dumps({"$report_type": "SessionStart"}),
+                    _jsonl_line(nodeid=survivor, when="setup", outcome="passed"),
+                    _jsonl_line(nodeid=survivor, when="call", outcome="passed"),
+                    _jsonl_line(nodeid=survivor, when="teardown", outcome="passed"),
+                    json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return 0, "", ""
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    monkeypatch.setattr(
+        escalation_mod,
+        "collect_pytest_item_metadata",
+        lambda *_args, **_kwargs: [
+            CollectedPytestItem(f"{target.resolve()}::test_disabled", str(target), []),
+            CollectedPytestItem(culprit, str(target), []),
+            CollectedPytestItem(survivor, str(target), []),
+        ],
+    )
+
+    exit_code = run_isolated_pytest_units(
+        [str(target)],
+        ["--p11-module", "/tmp/module.so"],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="mixed",
+        deselect_by_file={str(target): {"test_a.py::test_disabled"}},
+    )
+
+    assert exit_code == 1
+    # File crashes, culprit isolated, file retried once, survivor runs;
+    # the disabled case is scheduled nowhere and never executes.
+    assert calls == [str(target), culprit, str(target), survivor]
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    (parent,) = report["units"]
+    # The survivor executed and passed (passes count, rows carry failures);
+    # the disabled case appears nowhere.
+    assert parent["counts"]["passed"] == 1
+    rows = {test["nodeid"] for test in parent.get("tests", [])}
+    assert not any("test_disabled" in nodeid for nodeid in rows)
+    assert any("test_crash" in nodeid for nodeid in rows)
+
+
+def test_collect_healthy_corpus_matches_pytest_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Healthy layouts keep byte-identical nodeids (compat contract).
+
+    The switched listing must spell every id exactly as pytest's own
+    --collect-only prints it: nested files, classes, parametrization.
+    """
+    import subprocess
+    import sys
+
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "test_demo.py").write_text(
+        "import pytest\n"
+        "def test_plain(): pass\n"
+        "class TestGroup:\n"
+        "    def test_method(self): pass\n"
+        "    @pytest.mark.parametrize('n', [1, 2])\n"
+        "    def test_param(self, n): pass\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_top.py").write_text("def test_top(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    env = _fresh_env()
+
+    raw = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "pkg",
+            "test_top.py",
+            "--collect-only",
+            "-q",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={k: v for k, v in env.items() if k != "PKCS11_CHECK_NO_COLLECTION_CACHE"},
+    )
+    assert raw.returncode == 0
+    expected = [line.strip() for line in raw.stdout.splitlines() if line.strip() and "::" in line]
+    assert collect_pytest_nodeids(["pkg", "test_top.py"], [], env=env) == expected
+    assert expected == [
+        "pkg/test_demo.py::test_plain",
+        "pkg/test_demo.py::TestGroup::test_method",
+        "pkg/test_demo.py::TestGroup::test_param[1]",
+        "pkg/test_demo.py::TestGroup::test_param[2]",
+        "test_top.py::test_top",
+    ]
+
+
+def test_collect_skipped_module_lists_proved_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: a module-skipped file lists [] (proved zero, no refusal)."""
+    (tmp_path / "test_skipped_mod.py").write_text(
+        'import pytest\npytest.skip("vectors not cloned", allow_module_level=True)\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    assert collect_pytest_nodeids(["test_skipped_mod.py"], [], env=_fresh_env()) == []
+
+
+def test_file_skip_with_skipped_collector_is_proved_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Live collect: mechanism skip over a skipped module proves zero."""
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text(
+        'REQUIRED_MECHANISMS = ["AES_CCM"]\n'
+        "import pytest\n"
+        'pytest.skip("vectors not cloned", allow_module_level=True)\n',
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _unexpected_run(*_args: Any, **_kwargs: Any) -> tuple[int, str, str]:
+        pytest.fail("skipped unit must not invoke pytest")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", _unexpected_run)
+
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=60,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path, jsonl_path=report_jsonl_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+    )
+
+    assert exit_code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["summary"]["skipped"] == 0
+    (unit,) = report["units"]
+    assert unit["status"] == "passed"
+    assert unit["skip_reasons"] == {"AES_CCM not supported by module": 0}
+    report_records = [
+        json.loads(line) for line in report_jsonl_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert report_records[0]["skipped"] == 0
+    assert report_records[0]["reason"] == "AES_CCM not supported by module"
+
+
+def test_collect_live_directory_pair_refusal_carries_row_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: a multi-test dir-pair refusal states rows and shared ids."""
+    for pkg in ("left_pkg", "right_pkg"):
+        directory = tmp_path / pkg
+        directory.mkdir()
+        (directory / "__init__.py").write_text("", encoding="utf-8")
+        (directory / "test_demo.py").write_text(
+            "def test_one():\n    assert True\ndef test_two():\n    assert True\n",
+            encoding="utf-8",
+        )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AmbiguousCollectionError, match=r"4 row\(s\) sharing 2 node-id\(s\)"):
+        collect_pytest_nodeids(
+            ["left_pkg", "right_pkg"],
+            _outside_root_args(elsewhere),
+            env=_fresh_env(),
+        )
+
+
+def test_collect_live_directory_pair_different_selectors_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: dir-pair with disjoint tests refuses on the shared head."""
+    left = tmp_path / "left_pkg"
+    right = tmp_path / "right_pkg"
+    for pkg in (left, right):
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (left / "test_demo.py").write_text("def test_alpha():\n    assert True\n", encoding="utf-8")
+    (right / "test_demo.py").write_text("def test_beta():\n    assert True\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(AmbiguousCollectionError, match="test_demo.py"):
+        collect_pytest_nodeids(
+            ["left_pkg", "right_pkg"],
+            _outside_root_args(elsewhere),
+            env=_fresh_env(),
+        )
+
+
+def test_proved_zero_fresh_matches_rebuilt_constructor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fresh and rebuilt proved-zero share one constructor (tier-1 F7)."""
+
+    def _empty_collect(targets, pytest_args, *, env=None):
+        return []
+
+    monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
+    fresh = unit_details_mod._synthetic_file_skip_detail("x.py", "r", [], {})
+    rebuilt = report_records_mod._build_detail_from_report_records(
+        [
+            {
+                "$report_type": "IsolatedUnitReport",
+                "target": "x.py",
+                "attempt": 0,
+                "reason": "r",
+                "skipped": 0,
+            }
+        ]
+    )
+    assert fresh == report_records_mod.proved_zero_detail("r")
+    assert rebuilt == report_records_mod.proved_zero_detail("r")
+
+
+def test_group_results_preserves_proved_zero_skip_reasons() -> None:
+    """Empty-logical details keep direct skip_reasons through grouping.
+
+    The logical-derivation branch would otherwise drop the zero-count
+    reason of proved-zero marker details (tier-1 F7).
+    """
+    aliases = report_records_mod._build_report_owner_aliases(["x.py"], [])
+    results = [FileRunResult("x.py", "passed", 0, 0.0)]
+    details = {"x.py": report_records_mod.proved_zero_detail("r")}
+    (grouped_target, _, merged), *_ = unit_details_mod._group_results_by_file(
+        results, details, owner_aliases=aliases
+    )
+    assert grouped_target == "x.py"
+    assert merged["skip_reasons"] == {"r": 0}
+    assert merged["file_skip"] is True
+
+
+def test_synthetic_file_skip_counts_worker_effective_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: the static-skip count excludes baseline-disabled tests.
+
+    Same file, same reason: without the unit's disabled set the count
+    is 2; with one id disabled the count is EXACTLY 1 (tier-1 F5).
+    The helper child applies the SAME deselect file the worker would.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text(
+        "def test_keep():\n    assert True\ndef test_drop():\n    assert True\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    full = unit_details_mod._synthetic_file_skip_detail(
+        "test_demo.py", "r", [], env, disabled_nodeids=None
+    )
+    assert full["counts"]["skipped"] == 2
+    partial = unit_details_mod._synthetic_file_skip_detail(
+        "test_demo.py",
+        "r",
+        [],
+        env,
+        disabled_nodeids={"test_demo.py::test_drop"},
+    )
+    assert partial["counts"]["skipped"] == 1
+    assert partial["skip_reasons"] == {"r": 1}
+
+
+def test_file_skip_partial_disable_counts_exact_remaining(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Live scheduler: partially-disabled static skip counts survivors."""
+    test_file = tmp_path / "test_example.py"
+    test_file.write_text(
+        'REQUIRED_MECHANISMS = ["AES_CCM"]\n'
+        "def test_keep():\n    assert True\n"
+        "def test_drop():\n    assert True\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    report_path = tmp_path / "results.json"
+    monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
+
+    def _unexpected_run(*_args: Any, **_kwargs: Any) -> tuple[int, str, str]:
+        pytest.fail("skipped unit must not invoke pytest")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", _unexpected_run)
+
+    exit_code = run_isolated_pytest_units(
+        [str(test_file)],
+        ["--p11-manifest", str(tmp_path / "manifest.json")],
+        timeout=60,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", report_path),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="file",
+        deselect_by_file={str(test_file): {"test_example.py::test_drop"}},
+    )
+
+    assert exit_code == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["summary"]["skipped"] == 1
+    (unit,) = report["units"]
+    assert unit["counts"]["skipped"] == 1
+
+
+def test_retry_pytest_cmd_transports_unit_literally() -> None:
+    """Retry commands carry the unit literal (tier-1 R2 F1).
+
+    Both crash/timeout retry sites share one constructor, so the
+    `./`-transport cannot drift between them again.
+    """
+    import sys
+
+    from pkcs11_check.core.file_runner import _retry_pytest_cmd
+
+    assert _retry_pytest_cmd("@evil", ["--p11-module", "m"], Path("/tmp/r.jsonl")) == [
+        sys.executable,
+        "-m",
+        "pytest",
+        "./@evil",
+        "--p11-module",
+        "m",
+        "--report-log",
+        "/tmp/r.jsonl",
+    ]
+    assert _retry_pytest_cmd("a.py::t", [], Path("/tmp/r.jsonl"))[3] == "a.py::t"

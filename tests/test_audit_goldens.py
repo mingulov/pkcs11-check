@@ -150,16 +150,6 @@ def test_probe_runner_survives_bad_bytes_on_stdout(
     assert "marker-line � garbage" in result.stdout
 
 
-def test_unit_discovery_keeps_good_nodeids_despite_bad_line(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from pkcs11_check.core._unit_discovery import collect_pytest_nodeids
-
-    payload = b"test_a.py::test_1\nbad\xffline\n"
-    monkeypatch.setattr(subprocess, "run", _decoding_run(payload))
-    assert collect_pytest_nodeids(["test_a.py"], []) == ["test_a.py::test_1"]
-
-
 class _DecodingPopen:
     """Fake ``subprocess.Popen`` with byte pipes (R24-2).
 

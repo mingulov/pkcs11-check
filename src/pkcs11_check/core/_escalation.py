@@ -334,6 +334,7 @@ from pkcs11_check.core._unit_discovery import (
 )
 from pkcs11_check.core.collection import collect_pytest_item_metadata
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.test_selection import _disabled_set_matches_file
 
 
 def _effective_granularity(unit: str, granularity: RunnerGranularity) -> IsolationGranularity:
@@ -560,6 +561,16 @@ def _escalate_current_file(
         raw_nodeid = item.nodeid
         normalized_nodeid = normalize_nodeid(raw_nodeid)
         if normalized_nodeid in disabled_nodeids or normalized_nodeid in exclude_nodeids:
+            continue
+        tail = normalized_nodeid.partition("::")[2]
+        if tail and (
+            _disabled_set_matches_file(disabled_nodeids, item.file_path, tail)
+            or _disabled_set_matches_file(exclude_nodeids, item.file_path, tail)
+        ):
+            # Proven-identity fallback: the file re-collected as sole
+            # target under a degraded root spells ids differently than
+            # the planner did, so the literal miss would re-schedule a
+            # disabled case.
             continue
         filtered_nodeids.append(
             _absolute_nodeid(normalize_policy_file_key(item.file_path), raw_nodeid)

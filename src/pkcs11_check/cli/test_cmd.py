@@ -110,7 +110,7 @@ from pkcs11_check.core.file_runner import (
     write_junit_from_results_payload,
     write_quality_json_report,
 )
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.preflight import (
     PREFLIGHT_EVIDENCE_ENV,
     PREFLIGHT_UNIT,
@@ -1883,6 +1883,21 @@ def _stamp_completed_run(
         return None
 
 
+def _opt_arg(option: str, value: object) -> list[str]:
+    """Render one option+value pair for a pytest child argv.
+
+    Values starting with ``-`` or ``@`` ride ATTACHED (``--opt=value``,
+    valid for short options too: argparse strips the ``=``) because a
+    separate option-looking value either errors (``--opt`` expects one
+    argument) or, for ``@``, expands as a response file. All other
+    values ride separate, byte-identical to before.
+    """
+    text = str(value)
+    if text.startswith(("-", "@")):
+        return [f"{option}={text}"]
+    return [option, text]
+
+
 def _build_pytest_args(
     *,
     module: Path,
@@ -1917,16 +1932,16 @@ def _build_pytest_args(
     vendor_mechanism: list[str] | None,
 ) -> list[str]:
     args: list[str] = []
-    args.extend(["--p11-module", str(module)])
-    args.extend(["--p11-interface", interface])
-    args.extend(["--p11-slot", str(slot)])
-    args.extend(["--timeout", str(timeout)])
+    args.extend(_opt_arg("--p11-module", str(module)))
+    args.extend(_opt_arg("--p11-interface", interface))
+    args.extend(_opt_arg("--p11-slot", str(slot)))
+    args.extend(_opt_arg("--timeout", str(timeout)))
 
     if include_pin_arg and pin:
-        args.extend(["--p11-pin", pin])
+        args.extend(_opt_arg("--p11-pin", pin))
 
     if include_pin_arg and so_pin:
-        args.extend(["--p11-so-pin", so_pin])
+        args.extend(_opt_arg("--p11-so-pin", so_pin))
 
     if destructive:
         args.append("--p11-destructive")
@@ -1943,34 +1958,34 @@ def _build_pytest_args(
         args.append("--p11-rv-trace")
 
     if key_inject != "off":
-        args.extend(["--p11-key-inject", key_inject])
+        args.extend(_opt_arg("--p11-key-inject", key_inject))
     for spec in vendor_mechanism or []:
-        args.extend(["--p11-vendor-mechanism", spec])
+        args.extend(_opt_arg("--p11-vendor-mechanism", spec))
     if wrap_key_source != "bootstrap":
-        args.extend(["--p11-wrap-key-source", wrap_key_source])
+        args.extend(_opt_arg("--p11-wrap-key-source", wrap_key_source))
     if wrap_key_label is not None:
-        args.extend(["--p11-wrap-key-label", wrap_key_label])
+        args.extend(_opt_arg("--p11-wrap-key-label", wrap_key_label))
     if wrap_key_handle is not None:
-        args.extend(["--p11-wrap-key-handle", str(wrap_key_handle)])
+        args.extend(_opt_arg("--p11-wrap-key-handle", str(wrap_key_handle)))
     # F-002: --p11-wrap-key-value is never emitted; children read P11TEST_WRAP_KEY_VALUE.
     if wrap_mech is not None:
-        args.extend(["--p11-wrap-mech", wrap_mech])
+        args.extend(_opt_arg("--p11-wrap-mech", wrap_mech))
     if wrap_rsa_bits != 2048:
-        args.extend(["--p11-wrap-rsa-bits", str(wrap_rsa_bits)])
+        args.extend(_opt_arg("--p11-wrap-rsa-bits", str(wrap_rsa_bits)))
     if wrap_oaep_hash != "auto":
-        args.extend(["--p11-wrap-oaep-hash", wrap_oaep_hash])
+        args.extend(_opt_arg("--p11-wrap-oaep-hash", wrap_oaep_hash))
     if allow_external_provision:
         args.append("--p11-allow-external-provision")
     if external_provision_cmd is not None:
-        args.extend(["--p11-external-provision-cmd", external_provision_cmd])
+        args.extend(_opt_arg("--p11-external-provision-cmd", external_provision_cmd))
 
     if marker:
-        args.extend(["-m", marker])
+        args.extend(_opt_arg("-m", marker))
 
     if match:
-        args.extend(["-k", match])
+        args.extend(_opt_arg("-k", match))
     elif category:
-        args.extend(["-k", category])
+        args.extend(_opt_arg("-k", category))
 
     if verbose:
         args.append("-v")
@@ -1978,7 +1993,7 @@ def _build_pytest_args(
         args.append("-q")
 
     if include_machine_report_args and output == "junit":
-        args.extend(["--junit-xml", output_file or "pkcs11-check-results.xml"])
+        args.extend(_opt_arg("--junit-xml", output_file or "pkcs11-check-results.xml"))
 
     args.append("--tb=short")
     args.append("--no-header")
@@ -4086,7 +4101,7 @@ def test_command(
             external_provision_cmd=external_provision_cmd,
             vendor_mechanism=vendor_mechanism,
         )
-        pytest_args.extend(["--p11-manifest", str(manifest_path)])
+        pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
         # C2: report_config, the artifact guard, the counters dir, the
         # barrier, and the fresh reset all ran before preflight above; the
@@ -4560,7 +4575,11 @@ def test_command(
             _warn_baseline_zero_match()
             raise typer.Exit(code=exit_code)
 
-        args = [*target_args, *pytest_args]
+        # Literal targets at the pytest boundary (tier-1 F1): a raw
+        # `@file` would expand as a response file and a `--`-smuggled
+        # `-k` would re-parse as a flag. Byte-identical for legitimate
+        # spellings (same wrap as every other pytest boundary).
+        args = [*(literal_pytest_target(target) for target in target_args), *pytest_args]
         # Keep report-log evidence for every output mode. JSON moves this temp
         # file to the documented report.jsonl artifact; other modes clean it.
         results_path = Path(output_file or "pkcs11-check-results.json")

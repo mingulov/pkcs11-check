@@ -7,9 +7,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -223,10 +220,14 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
     CollectedSkip,
+    CollectionCompletion,
+    collect_pytest_items_authoritative,
     collect_pytest_items_with_skips,
 )
-from pkcs11_check.core.collection_errors import collection_failure_message
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import (
+    AmbiguousCollectionError,
+    repair_or_refuse_nodeids,
+)
 
 
 def _validate_pytest_target_exists(target: str) -> None:
@@ -244,47 +245,209 @@ def _validate_pytest_target_exists(target: str) -> None:
     raise FileNotFoundError(msg)
 
 
+#: Options dropped with a separate value: EXACTLY the Task-0 bypass
+#: enumeration (plus pre-existing drops). Attached `--opt=value` forms
+#: drop as one token. Actions verified against installed pytest 9.2.0.
+#: Deliberately NOT scrubbed: `--rootdir` (degraded roots are a REALITY
+#: the repair-or-refusal machinery handles, and live fixtures reproduce
+#: them by forcing the root outside the tree) and every other unlisted
+#: spelling (builders never emit them, targets ride literal, so they
+#: cannot arrive; extending the tables is a future hardening tranche).
+_COLLECTION_DROP_VALUE_OPTIONS = frozenset(
+    {
+        "--verbosity",
+        "--capture",
+        "--report-log",
+        "--junitxml",
+        "--junit-xml",
+        "--tb",
+    }
+)
+
+#: Flags dropped without a value (Task-0 enumeration + pre-existing).
+_COLLECTION_DROP_FLAGS = frozenset(
+    {
+        "-q",
+        "-v",
+        "-s",
+        "--verbose",
+        "--quiet",
+        "--no-header",
+    }
+)
+
+#: Short flags dropped without a value, alone or inside clusters.
+_COLLECTION_DROP_SHORTS = frozenset("qvs")
+
+#: Options whose separate value is preserved verbatim (legitimate
+#: selection and our own plumbed options; values may start with `-`).
+_COLLECTION_KEEP_VALUE_OPTIONS = frozenset(
+    {
+        "-k",
+        "-m",
+        "-r",
+        "--report-chars",
+        "--p11-module",
+        "--p11-interface",
+        "--p11-slot",
+        "--timeout",
+        "--p11-pin",
+        "--p11-so-pin",
+        "--p11-key-inject",
+        "--p11-vendor-mechanism",
+        "--p11-wrap-key-source",
+        "--p11-wrap-key-label",
+        "--p11-wrap-key-handle",
+        "--p11-wrap-mech",
+        "--p11-wrap-rsa-bits",
+        "--p11-wrap-oaep-hash",
+        "--p11-external-provision-cmd",
+        "--p11-rv-trace-compact",
+        "--p11-manifest",
+    }
+)
+
+#: `-o` keys dropped with their pair (caller addopts would restack
+#: verbosity; the renderer ini overrides every global level).
+_COLLECTION_DROP_O_KEYS = frozenset({"addopts", "verbosity_test_cases"})
+
+#: Short options taking a value (cluster-aware, argparse semantics).
+#: `-o` carries the interfering-key rule; the rest keep option+value.
+_COLLECTION_VALUE_SHORTS = frozenset("kmor")
+
+
 def _collection_args(pytest_args: list[str]) -> list[str]:
     args: list[str] = []
-    skip_next = False
-    for arg in pytest_args:
-        if skip_next:
-            skip_next = False
+    tokens = list(pytest_args)
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        # Attached long form: `--opt=value` decides by the option name.
+        if token.startswith("--") and "=" in token:
+            name = token.split("=", 1)[0]
+            if name in _COLLECTION_DROP_FLAGS or name in _COLLECTION_DROP_VALUE_OPTIONS:
+                index += 1
+                continue
+            args.append(token)
+            index += 1
             continue
+        # Separate long form.
+        if token.startswith("--"):
+            if token in _COLLECTION_DROP_FLAGS:
+                index += 1
+                continue
+            if token in _COLLECTION_DROP_VALUE_OPTIONS:
+                index += 2
+                continue
+            if token in _COLLECTION_KEEP_VALUE_OPTIONS:
+                args.append(token)
+                if index + 1 < len(tokens):
+                    args.append(tokens[index + 1])
+                    index += 1
+                index += 1
+                continue
+            # Unknown long: keep (today's behavior; pytest fails loud if
+            # truly unknown). Unknown `--p11-*` likewise: builders emit
+            # attached form for option-looking values, so no skip is safe.
+            args.append(token)
+            index += 1
+            continue
+        # Exact `-o key=value`: drop interfering keys, keep the rest.
+        if token == "-o":
+            if index + 1 < len(tokens):
+                key = tokens[index + 1].split("=", 1)[0]
+                if key in _COLLECTION_DROP_O_KEYS:
+                    index += 2
+                    continue
+                args.append(token)
+                args.append(tokens[index + 1])
+                index += 2
+                continue
+            args.append(token)
+            index += 1
+            continue
+        # Short cluster or single short: argparse left-to-right semantics.
+        if token.startswith("-") and len(token) > 2 and token[1] != "-":
+            kept, consumed = _scrub_short_cluster(token, tokens, index)
+            args.extend(kept)
+            index = consumed
+            continue
+        # Single shorts: drops first, then value-takers with values.
+        if token in _COLLECTION_DROP_FLAGS:
+            index += 1
+            continue
+        if token in _COLLECTION_DROP_VALUE_OPTIONS:
+            index += 2
+            continue
+        if token in _COLLECTION_KEEP_VALUE_OPTIONS:
+            args.append(token)
+            if index + 1 < len(tokens):
+                args.append(tokens[index + 1])
+                index += 1
+            index += 1
+            continue
+        # Anything else (positionals, unknown shorts): today's behavior.
+        args.append(token)
+        index += 1
 
-        if arg in {"-q", "-qq", "-v", "--no-header", "--report-log"}:
-            continue
-        if arg.startswith("--tb="):
-            continue
-        if arg.startswith("--report-log="):
-            continue
-        if arg.startswith("--junit-xml="):
-            continue
-        if arg in {"--tb", "--junit-xml", "--report-log"}:
-            skip_next = True
-            continue
-
-        args.append(arg)
-
-    # Single -q: it lists node-ids on pytest 8 and 9, while -qq on pytest 9
-    # switched to per-file "path: count" summaries with no node-ids (GH #143).
-    # -o addopts=: pytest verbosity flags stack, so a repo addopts -v would net
-    # the -q back to default verbosity and --collect-only would print a tree
-    # with no node-ids. Same precedent as nodeids._guard_collection_args.
-    args.extend(["-o", "addopts=", "--collect-only", "-q"])
+    # --verbosity=0 after user args pins the absolute level before our -o
+    # overrides; -o verbosity_test_cases=-1 neutralizes the ini renderer
+    # override no global flag touches; -o addopts= clears ambient addopts
+    # (a repo -v would net -q back to default verbosity and print a tree).
+    # Trailing -q lands exactly quiet. Single -q lists node-ids on
+    # pytest 8 and 9 (GH #143); -qq prints per-file summaries instead.
+    args.extend(
+        [
+            "--verbosity=0",
+            "-o",
+            "verbosity_test_cases=-1",
+            "-o",
+            "addopts=",
+            "--collect-only",
+            "-q",
+        ]
+    )
     return args
 
 
-_PYTEST_FILE_SUMMARY_RE = re.compile(r".+: \d+")
+def _scrub_short_cluster(token: str, tokens: list[str], index: int) -> tuple[list[str], int]:
+    """Scrub one short-option cluster with argparse value semantics.
 
-
-def _is_pytest_file_summary(line: str) -> bool:
-    """Return True for pytest ``--collect-only`` per-file summary lines.
-
-    pytest 9 ``-qq`` emits ``path: count`` lines instead of node-ids; such a line
-    never contains ``::``, so it parses to nothing and must fail loud (GH #143).
+    Returns the kept tokens and the next unconsumed index. A value-taker
+    consumes the cluster rest (stripping a `=`) or the next token; a
+    cluster holding any drop short and no kept value-taker dies whole.
     """
-    return "::" not in line and _PYTEST_FILE_SUMMARY_RE.fullmatch(line) is not None
+    shorts = token[1:]
+    # Find the first value-taking short, if any.
+    value_at: int | None = None
+    for position, char in enumerate(shorts):
+        if char in _COLLECTION_VALUE_SHORTS or char == "o":
+            value_at = position
+            break
+    if value_at is not None:
+        option = f"-{shorts[value_at]}"
+        rest = shorts[value_at + 1 :]
+        if rest.startswith("="):
+            rest = rest[1:]
+        if rest:
+            value: str | None = rest
+            next_index = index + 1
+        elif index + 1 < len(tokens):
+            value = tokens[index + 1]
+            next_index = index + 2
+        else:
+            value = None
+            next_index = index + 1
+        if option == "-o":
+            key = (value or "").split("=", 1)[0]
+            if key in _COLLECTION_DROP_O_KEYS:
+                return [], next_index
+        # Kept value-taker (-k/-m/-r/allowed -o): option + value verbatim.
+        kept = [token] if rest else [token, value] if value is not None else [token]
+        return kept, next_index
+    if any(char in _COLLECTION_DROP_SHORTS for char in shorts):
+        return [], index + 1
+    return [token], index + 1
 
 
 def collect_pytest_nodeids(
@@ -293,75 +456,41 @@ def collect_pytest_nodeids(
     *,
     env: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """Collect pytest nodeids for the requested targets using a subprocess."""
-    cmd = [sys.executable, "-m", "pytest", *targets, *_collection_args(pytest_args)]
-    child_env = dict(env or os.environ)
-    # Ambient PYTEST_ADDOPTS stacks like repo addopts (a -v there would net the
-    # -q back to default verbosity and hide the node-ids); scrub it so the
-    # collection shape is deterministic (GH #143).
+    """Collect pytest nodeids for the requested targets (structured).
+
+    Runs the authoritative structured collection (cache bypassed: no
+    cached entry can serve a count) and repairs degraded heads against
+    proven file owners, refusing loud when no single file can own an
+    id. Text parsing is gone: node-id LINES cannot carry file
+    identity, which is what collapsed owners silently (A#3).
+    """
+    child_env = dict(env if env is not None else os.environ)
+    # Ambient PYTEST_ADDOPTS stacks like repo addopts; scrub it so the
+    # helper child's collection shape is deterministic (GH #143).
     child_env.pop("PYTEST_ADDOPTS", None)
-    completed = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        # F18: a stray provider byte must not lose the collected nodeids.
-        errors="replace",
-        env=child_env,
+    shaped = _collection_args(pytest_args)
+    items, _skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
+    if not completion.completed:
+        raise AmbiguousCollectionError(_unknown_count_message(completion, targets))
+    pairs = [(item.nodeid, item.file_path) for item in items]
+    return repair_or_refuse_nodeids(pairs, targets)
+
+
+def _unknown_count_message(completion: CollectionCompletion, targets: list[str]) -> str:
+    """Refusal evidence for an unprovable collection (listing path)."""
+    if completion.pre is None and completion.final is None and completion.raw == 0:
+        return (
+            f"collection for targets={targets} produced no completion "
+            f"evidence (rc={completion.exit_code}); refusing to list an "
+            "unprovable set"
+        )
+    return (
+        f"collection count unprovable for targets={targets}: "
+        f"raw={completion.raw} pre={completion.pre} "
+        f"final={completion.final} deselected={completion.deselected} "
+        f"rc={completion.exit_code} (a collection hook altered the item "
+        "set or collection did not finish; refusing to list a partial set)"
     )
-
-    if completed.returncode not in {0, 5}:
-        raise ValueError(
-            collection_failure_message(
-                returncode=completed.returncode,
-                stdout=completed.stdout,
-                stderr=completed.stderr,
-                targets=targets,
-                pytest_args=_collection_args(pytest_args),
-            )
-        )
-
-    # Empty-head repair (GH #143 R2): cross-drive collection on Windows
-    # (target and cwd on different drives) makes pytest emit node-ids with
-    # an EMPTY path portion ("::test_case"). With exactly one file target
-    # every line belongs to it, so the head repairs to the target's
-    # basename -- the spelling pytest prints when rootdir resolution
-    # works. Directory/multiple/missing targets stay unrepaired: no
-    # single owner exists there (same ambiguous shape as before).
-    repair_head: str | None = None
-    if len(targets) == 1:
-        sole_file = targets[0].split("::", 1)[0]
-        if sole_file and Path(sole_file).is_file():
-            repair_head = Path(sole_file).name
-    nodeids: list[str] = []
-    saw_file_summary = False
-    for raw_line in completed.stdout.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if "::" not in line:
-            if _is_pytest_file_summary(line):
-                saw_file_summary = True
-            continue
-        # Canonicalize to forward slashes: on Windows pytest emits OS-native (\)
-        # path separators in node-ids, but disabled/deselect sets are normalized
-        # (core/nodeids.py), so a raw comparison in the escalation path would never
-        # match and a disabled crashing test would be re-included. No-op on POSIX.
-        normalized = normalize_nodeid(line)
-        head, sep, tail = normalized.partition("::")
-        if not head and sep and repair_head is not None:
-            normalized = f"{repair_head}{sep}{tail}"
-        nodeids.append(normalized)
-
-    if not nodeids and completed.returncode == 0 and saw_file_summary:
-        raise ValueError(
-            "pytest --collect-only produced no node-id lines, only pytest file summary "
-            f"lines ('path: count'): targets={targets}; single -q collection no longer "
-            "lists node-ids on this pytest version"
-        )
-
-    return nodeids
 
 
 def discover_pytest_units(

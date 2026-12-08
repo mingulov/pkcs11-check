@@ -217,6 +217,10 @@ def build_disabled_selection_plan(
                 (canonical_nodeid, *raw_nodeids_by_unit.get(canonical_nodeid, set())),
                 disabled_nodeids,
                 tail_index,
+            ) or _disabled_set_matches_file(
+                disabled_nodeids,
+                _unit_file_key(unit),
+                canonical_nodeid.partition("::")[2],
             ):
                 matched_items += 1
                 continue
@@ -233,6 +237,7 @@ def build_disabled_selection_plan(
             raw_nodeid
             for raw_nodeid, canonical_nodeid in unit_nodeids
             if _forms_match((raw_nodeid, canonical_nodeid), disabled_nodeids, tail_index)
+            or _disabled_set_matches_file(disabled_nodeids, file_key, raw_nodeid.partition("::")[2])
         }
         matched_items += len(disabled_for_unit)
         if len(disabled_for_unit) == len(unit_nodeids):
@@ -271,6 +276,7 @@ def all_matched_items_disabled(
         return False
     normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     form_sets: list[set[str]] = []
+    identity_keys: list[tuple[str, str]] = []
     raw_by_canonical: dict[str, set[str]] = {}
     for item in collected_items:
         file_key = str(Path(item.file_path).resolve())
@@ -278,6 +284,7 @@ def all_matched_items_disabled(
         canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
         raw_by_canonical.setdefault(canonical_nodeid, set()).add(raw_nodeid)
         form_sets.append({raw_nodeid, canonical_nodeid})
+        identity_keys.append((file_key, raw_nodeid.partition("::")[2]))
     index_sets = list(form_sets)
     if units is not None:
         for unit in units:
@@ -287,7 +294,11 @@ def all_matched_items_disabled(
                     {canonical_nodeid} | raw_by_canonical.get(canonical_nodeid, set())
                 )
     tail_index = _tail_fallback_index(index_sets, normalized)
-    return all(_forms_match(forms, normalized, tail_index) for forms in form_sets)
+    return all(
+        _forms_match(forms, normalized, tail_index)
+        or _disabled_set_matches_file(normalized, file_key, tail)
+        for forms, (file_key, tail) in zip(form_sets, identity_keys)
+    )
 
 
 def _load_report_log_records(path: Path) -> list[dict[str, object]]:
@@ -716,6 +727,35 @@ def _resolve_candidate_file(head: str, expected_file: Path, root: Path) -> Path 
     except OSError:
         pass
     return None
+
+
+def _disabled_entry_matches_file(entry: str, item_file: str, item_tail: str) -> bool:
+    """Whether a disabled-baseline entry names the item's proven identity.
+
+    Same test tail plus an entry head resolving to the item's file, in
+    ANY head spelling (relative, bare, absolute, backslashed): the
+    spelling-insensitive fallback behind literal matching. Collection
+    under a degraded root spells the same test differently at
+    planning time (directory target) and in the child (file target),
+    so literal comparison alone would silently run a disabled test.
+    """
+    head, sep, tail = normalize_nodeid(entry).partition("::")
+    if not sep or not head or tail != item_tail:
+        return False
+    try:
+        expected = Path(item_file).resolve()
+    except OSError:
+        return False
+    try:
+        root = get_testcases_root().resolve()
+    except (OSError, ValueError):
+        root = Path.cwd()
+    return _resolve_candidate_file(head, expected, root) == expected
+
+
+def _disabled_set_matches_file(entries: set[str], item_file: str, item_tail: str) -> bool:
+    """Whether any baseline entry names the item's proven identity."""
+    return any(_disabled_entry_matches_file(entry, item_file, item_tail) for entry in entries)
 
 
 def load_case_selection(

@@ -218,3 +218,300 @@ class TestGuardCollector:
         assert len(default.test_level_ids) == 2423
         assert default.skips == ()
         assert len(default.files_collected) == 21
+
+
+# --- 0.3.8 Task 2 slice 1: literal target transport ---
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("-s", "./-s"),
+        ("@evil.txt", "./@evil.txt"),
+        ("@/tmp/evil.txt", "/tmp/evil.txt"),
+        ("--report-log=x", "./--report-log=x"),
+        ("-s::test_x", "./-s::test_x"),
+        ("::test_x", "::test_x"),
+        ("a.py::test_t", "a.py::test_t"),
+        ("a/b.py", "a/b.py"),
+        ("/abs/path.py::t", "/abs/path.py::t"),
+    ],
+)
+def test_literal_pytest_target_prefixes_option_looking(raw: str, expected: str) -> None:
+    """Targets starting with `-`/`@` ride as literal `./`-paths."""
+    from pkcs11_check.core.nodeids import literal_pytest_target
+
+    assert literal_pytest_target(raw) == expected
+
+
+def _pair(nodeid: str, file: Path) -> tuple[str, str]:
+    return (nodeid, str(file))
+
+
+def test_repair_healthy_unique_pass_through(tmp_path: Path) -> None:
+    """Healthy distinct ids pass byte-identical (compat)."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    left = tmp_path / "left_pkg" / "test_demo.py"
+    right = tmp_path / "right_pkg" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    pairs = [
+        _pair("left_pkg/test_demo.py::test_case", left),
+        _pair("right_pkg/test_demo.py::test_case", right),
+    ]
+    assert repair_or_refuse_nodeids(pairs, [str(tmp_path)]) == [
+        "left_pkg/test_demo.py::test_case",
+        "right_pkg/test_demo.py::test_case",
+    ]
+
+
+def test_repair_single_file_empty_head_basename(tmp_path: Path) -> None:
+    """Single file target: empty head repairs to the target basename."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)]) == [
+        "test_demo.py::test_case"
+    ]
+
+
+def test_repair_single_file_absolute_head_basename(tmp_path: Path) -> None:
+    """Single file target: absolute heads (any platform) repair to basename."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    pairs = [
+        _pair(f"{target}::test_case", target),
+        _pair("C:/work/test_demo.py::test_case", target),
+        _pair("//server/share/test_demo.py::test_case", target),
+    ]
+    assert repair_or_refuse_nodeids(pairs, [str(target)]) == ["test_demo.py::test_case"] * 3
+
+
+def test_repair_multi_file_empty_head_refuses(tmp_path: Path) -> None:
+    """Multi-FILE targets: empty heads refuse, no fan-out (admission)."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError, repair_or_refuse_nodeids
+
+    left = tmp_path / "left_pkg" / "test_demo.py"
+    right = tmp_path / "right_pkg" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError, match="::test_case"):
+        repair_or_refuse_nodeids(
+            [_pair("::test_case", left), _pair("::test_case", right)],
+            [str(left), str(right)],
+        )
+
+
+def test_repair_same_id_distinct_files_refuses_with_owners(tmp_path: Path) -> None:
+    """Same healthy id from two proven files refuses naming both owners."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError, repair_or_refuse_nodeids
+
+    left = tmp_path / "left_pkg" / "test_demo.py"
+    right = tmp_path / "right_pkg" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError) as excinfo:
+        repair_or_refuse_nodeids(
+            [
+                _pair("test_demo.py::test_case", left),
+                _pair("test_demo.py::test_case", right),
+            ],
+            [str(left), str(right)],
+        )
+    assert str(left) in str(excinfo.value)
+    assert str(right) in str(excinfo.value)
+
+
+def test_repair_dir_pair_same_tail_refuses_with_owners(tmp_path: Path) -> None:
+    """A#3 dir-pair: relative repair still collides, refuse with owners."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError, repair_or_refuse_nodeids
+
+    left = tmp_path / "left_pkg" / "test_demo.py"
+    right = tmp_path / "right_pkg" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError) as excinfo:
+        repair_or_refuse_nodeids(
+            [_pair("::test_case", left), _pair("::test_case", right)],
+            [str(tmp_path / "left_pkg"), str(tmp_path / "right_pkg")],
+        )
+    assert str(left) in str(excinfo.value)
+    assert str(right) in str(excinfo.value)
+
+
+def test_repair_single_dir_fan_out_emits_relative(tmp_path: Path) -> None:
+    """Single dir target: degraded ids repair relative to the dir (unique)."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    top = tmp_path / "test_search.py"
+    nested = tmp_path / "x509" / "test_search.py"
+    nested.parent.mkdir()
+    for target in (top, nested):
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids(
+        [_pair("::test_case", top), _pair("::test_case", nested)],
+        [str(tmp_path)],
+    ) == ["test_search.py::test_case", "x509/test_search.py::test_case"]
+
+
+def test_repair_same_file_dupes_pass_through(tmp_path: Path) -> None:
+    """Repeats from one file (healthy or repaired) pass untouched."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    pairs = [_pair("::test_case", target), _pair("::test_case", target)]
+    assert repair_or_refuse_nodeids(pairs, [str(target)]) == [
+        "test_demo.py::test_case",
+        "test_demo.py::test_case",
+    ]
+
+
+def test_repair_empty_pairs_yield_empty() -> None:
+    """Proved-zero flows through as an empty list (no refusal)."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    assert repair_or_refuse_nodeids([], ["whatever"]) == []
+
+
+def test_repair_dotdot_head_passes_through(tmp_path: Path) -> None:
+    """`../` heads carry identity and pass (not in the Task-0 enumeration)."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids(
+        [_pair("../other/test_demo.py::test_case", target)], [str(tmp_path)]
+    ) == ["../other/test_demo.py::test_case"]
+
+
+def test_repair_unowned_file_falls_back_to_basename(tmp_path: Path) -> None:
+    """A proven file outside every target repairs to its own basename."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(elsewhere)]) == [
+        "test_demo.py::test_case"
+    ]
+
+
+def test_repair_overlap_prefers_shallowest_root(tmp_path: Path) -> None:
+    """Overlapping dir targets: the shallowest owning root spells the id."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    nested = tmp_path / "pkg" / "sub" / "t.py"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids(
+        [_pair("::test_case", nested)],
+        [str(tmp_path / "pkg"), str(tmp_path / "pkg" / "sub")],
+    ) == ["sub/t.py::test_case"]
+
+
+def test_repair_file_selection_repairs_basename(tmp_path: Path) -> None:
+    """A `file.py::test` target repairs like its bare file."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids([_pair("::test_case", target)], [f"{target}::test_case"]) == [
+        "test_demo.py::test_case"
+    ]
+
+
+def test_literal_pytest_target_defeats_at_expansion_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live: real pytest treats the `./@`-spelling as a path, not a file.
+
+    A response file carrying an invalid option would fail as
+    "unrecognized option" if expanded; as a literal path it fails as
+    file-not-found (tier-1 F1 transport proof).
+    """
+    import subprocess
+    import sys
+
+    from pkcs11_check.core.nodeids import literal_pytest_target
+
+    rsp = tmp_path / "evil.rsp"
+    rsp.write_text("--evil-opt-xyz\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    target = literal_pytest_target("@evil.rsp")
+    assert target == "./@evil.rsp"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            target,
+            "--collect-only",
+            "-q",
+            "-o",
+            "addopts=",
+            "-p",
+            "no:cacheprovider",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert completed.returncode == 4
+    assert "not found" in completed.stderr
+    assert "unrecognized" not in completed.stderr
+
+
+def test_repair_different_selectors_same_head_refuses(tmp_path: Path) -> None:
+    """Same head from two files refuses even with distinct full ids.
+
+    Full-id keying would pass `t.py::a` (left) + `t.py::b` (right);
+    the owner index keys BY HEAD and would raise post-execution, so
+    the trigger binds head ownership (tier-1 F4).
+    """
+    from pkcs11_check.core.nodeids import (
+        AmbiguousCollectionError,
+        repair_or_refuse_nodeids,
+    )
+
+    left = tmp_path / "left_pkg" / "test_demo.py"
+    right = tmp_path / "right_pkg" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError) as excinfo:
+        repair_or_refuse_nodeids(
+            [
+                ("test_demo.py::test_a", str(left)),
+                ("test_demo.py::test_b", str(right)),
+            ],
+            [str(left), str(right)],
+        )
+    assert str(left) in str(excinfo.value)
+    assert str(right) in str(excinfo.value)
+
+
+def test_repair_same_head_same_file_passes(tmp_path: Path) -> None:
+    """Same head + same file (distinct tests) is healthy, passes through."""
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    pairs = [
+        ("test_demo.py::test_a", str(target)),
+        ("test_demo.py::test_b", str(target)),
+    ]
+    assert repair_or_refuse_nodeids(pairs, [str(target)]) == [
+        "test_demo.py::test_a",
+        "test_demo.py::test_b",
+    ]

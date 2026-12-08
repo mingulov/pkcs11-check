@@ -6,24 +6,8 @@ from __future__ import annotations
 
 import builtins
 import json
-import subprocess
 
-from pkcs11_check.core import file_runner
 from pkcs11_check.testcases._probes.params import ProbeParams
-
-
-def test_collect_pytest_nodeids_normalizes_backslashes(monkeypatch) -> None:
-    """collect_pytest_nodeids must return forward-slash node-ids so the escalation-path
-    membership test against the (normalized) disabled set matches on Windows."""
-    fake = subprocess.CompletedProcess(
-        args=["x"],
-        returncode=0,
-        stdout="src\\pkcs11_check\\testcases\\test_x.py::TestC::test_m[rsa-2048]\n",
-        stderr="",
-    )
-    monkeypatch.setattr(file_runner.subprocess, "run", lambda *a, **k: fake)
-    got = file_runner.collect_pytest_nodeids(["target"], [])
-    assert got == ["src/pkcs11_check/testcases/test_x.py::TestC::test_m[rsa-2048]"]
 
 
 def test_probe_params_roundtrip_non_ascii_path(tmp_path) -> None:

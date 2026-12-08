@@ -2932,3 +2932,57 @@ def test_sidecar_five_identical_clean_records_render_distinctly(
     names = [case.get("name") for case in ET.parse(out).getroot().findall("testcase")]
     assert names[0] == "test_z"
     assert len(set(names)) == 5
+
+
+def _sidecar_payload_for(unit: dict[str, Any], summary: dict[str, int]) -> dict[str, Any]:
+    return {
+        "summary": summary,
+        "units": [unit],
+    }
+
+
+def test_sidecar_unknown_count_matches_json_error_total(tmp_path: Path) -> None:
+    """Sidecar: the refusal row renders one <error>, errors=JSON total."""
+    from pkcs11_check.core._report_records import unprovable_count_detail
+
+    detail = unprovable_count_detail(
+        "test_example.py",
+        "unprovable-AES_CCM not supported by module: collection count unprovable",
+    )
+    payload = _sidecar_payload_for(
+        {
+            "target": "test_example.py",
+            "status": "failed",
+            "counts": dict(detail["counts"]),
+            "tests": detail["tests"],
+            "file_skip": True,
+            "incomplete": True,
+            "harness_error": True,
+        },
+        {"total": 1, "error": 1},
+    )
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, payload)
+    root = ET.parse(out).getroot()
+    assert root.attrib["errors"] == "1"
+    assert root.attrib["tests"] == "1"
+    (case,) = list(root.findall("testcase"))
+    assert case.find("error") is not None
+
+
+def test_sidecar_proved_zero_is_empty_suite(tmp_path: Path) -> None:
+    """Sidecar: proved-zero renders zero cases, totals match JSON zeros."""
+    payload = _sidecar_payload_for(
+        {
+            "target": "test_example.py",
+            "status": "passed",
+            "skip_reasons": {"AES_CCM not supported by module": 0},
+            "file_skip": True,
+        },
+        {"total": 0, "skipped": 0},
+    )
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, payload)
+    root = ET.parse(out).getroot()
+    assert root.attrib["tests"] == "0"
+    assert root.findall("testcase") == []
