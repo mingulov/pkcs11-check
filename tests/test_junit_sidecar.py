@@ -2812,3 +2812,123 @@ class TestJunitSidecarPlumbing:
             ),
         )
         assert junit_path in paths
+
+
+# --- 0.3.8 Task 1: sidecar hash-input hardening (A#5) + byte-identity ---
+
+
+def test_sidecar_surrogate_in_duplicate_longrepr_renders_with_suffix(
+    tmp_path: Path,
+) -> None:
+    """A#5: a lone surrogate in the 2nd record's longrepr must not raise.
+
+    The first of two identical clean node IDs returns before hashing; the
+    second hashes a disambiguator spanning nodeid- AND longrepr-derived
+    material (a literal record ``detail`` field never enters it). Strict
+    UTF-8 encoding of that input raises UnicodeEncodeError from the hash
+    site on base; post-fix the record renders with a deterministic suffix
+    while the first occurrence keeps the clean name.
+    """
+    render = _renderer()
+    payload: dict[str, Any] = {
+        "units": [
+            {
+                "target": "a.py",
+                "counts": {"failed": 2},
+                "tests": [
+                    {
+                        "nodeid": "a.py::test_x",
+                        "outcome": "failed",
+                        "longrepr": "boom",
+                    },
+                    {
+                        "nodeid": "a.py::test_x",
+                        "outcome": "failed",
+                        "longrepr": "bo\ud800m",
+                    },
+                ],
+            }
+        ]
+    }
+    out = tmp_path / "sidecar.xml"
+    render(out, payload)
+    root = ET.parse(out).getroot()
+    cases = root.findall("testcase")
+    assert [case.get("name") for case in cases][0] == "test_x"
+    second = cases[1].get("name") or ""
+    assert second != "test_x" and "#" in second
+    out2 = tmp_path / "sidecar2.xml"
+    render(out2, payload)
+    assert out.read_bytes() == out2.read_bytes()
+
+
+_SIDECAR_CLEAN_DUPLICATE_GOLDEN = (
+    "<?xml version='1.0' encoding='utf-8'?>\n"
+    '<testsuite name="pkcs11-check" tests="2" failures="2" errors="0" '
+    'skipped="0" time="0.000000">\n'
+    '  <testcase classname="d" name="test_y" time="0.000000">\n'
+    '    <failure message="boom1" type="failed">boom1</failure>\n'
+    "  </testcase>\n"
+    '  <testcase classname="d" name="test_y#35938b4e" time="0.000000">\n'
+    '    <failure message="boom2" type="failed">boom2</failure>\n'
+    "  </testcase>\n"
+    "</testsuite>"
+)
+
+
+def test_sidecar_clean_duplicate_identities_keep_hash_suffixes(
+    tmp_path: Path,
+) -> None:
+    """Clean input stays byte-identical: NUL-separator hash inputs unchanged."""
+    render = _renderer()
+    payload: dict[str, Any] = {
+        "units": [
+            {
+                "target": "d.py",
+                "counts": {"failed": 2},
+                "tests": [
+                    {
+                        "nodeid": "d.py::test_y",
+                        "outcome": "failed",
+                        "longrepr": "boom1",
+                    },
+                    {
+                        "nodeid": "d.py::test_y",
+                        "outcome": "failed",
+                        "longrepr": "boom2",
+                    },
+                ],
+            }
+        ]
+    }
+    out = tmp_path / "sidecar.xml"
+    render(out, payload)
+    assert out.read_text(encoding="utf-8") == _SIDECAR_CLEAN_DUPLICATE_GOLDEN
+
+
+def test_sidecar_five_identical_clean_records_render_distinctly(
+    tmp_path: Path,
+) -> None:
+    """First occurrence keeps the clean name; later ones suffix distinctly."""
+    render = _renderer()
+    payload: dict[str, Any] = {
+        "units": [
+            {
+                "target": "e.py",
+                "counts": {"failed": 5},
+                "tests": [
+                    {
+                        "nodeid": "e.py::test_z",
+                        "outcome": "failed",
+                        "longrepr": f"boom{i}",
+                    }
+                    for i in range(5)
+                ],
+            }
+        ]
+    }
+    out = tmp_path / "sidecar.xml"
+    render(out, payload)
+    names = [case.get("name") for case in ET.parse(out).getroot().findall("testcase")]
+    assert names[0] == "test_z"
+    assert len(set(names)) == 5
