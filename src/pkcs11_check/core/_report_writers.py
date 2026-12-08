@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
@@ -121,6 +121,9 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._report_records import (
     parent_is_collection_bound as parent_is_collection_bound,
+)
+from pkcs11_check.core._report_records import (
+    rebase_occurrence_ids_for_merge as rebase_occurrence_ids_for_merge,
 )
 from pkcs11_check.core._report_records import (
     unit_has_unexplained_execution as unit_has_unexplained_execution,
@@ -356,6 +359,24 @@ def write_isolated_json_report(
     return payload
 
 
+def _canonical_unit_executions(
+    *groups: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Fold per-source row groups with continued occurrence order, then canonicalize.
+
+    Units regroup rows from independently reduced details (separate reducer
+    calls restart per-parent counters), so equal well-formed stamps across
+    groups are distinct occurrences: rebasing continues the order instead of
+    minting duplicates. Groups arrive in details order (~temporal); within
+    one detail continuations rebase to identity. Complements (not replaces)
+    the file grouping's rebase, which covers a different grouping.
+    """
+    merged: list[dict[str, Any]] = []
+    for group in groups:
+        merged = rebase_occurrence_ids_for_merge(merged, list(group))
+    return _canonical_executions(merged)
+
+
 def _build_isolated_json_payload(
     state: FileRunState,
     *,
@@ -394,12 +415,6 @@ def _build_isolated_json_payload(
         raw_target = parent if isinstance(parent, str) else execution.get("target", "")
         return owner_aliases.file_identity(str(raw_target)) or owner
 
-    # D1 ownerless collection (Task 3): empty-head nested rows no owner
-    # claims land here and emit ONE `<collection>` unit below (never
-    # dropped, never two). Probe-role and blank outers stay discarded
-    # (existing pin); owned outers keep their units.
-    ownerless_executions: list[Mapping[str, Any]] = []
-
     def _group_nested(details_key: str, execution: Mapping[str, Any]) -> None:
         owner = execution_owner(execution)
         if owner is None:
@@ -409,7 +424,10 @@ def _build_isolated_json_payload(
             return
         parent = execution.get("parent_nodeid")
         if owner == "<collection>" or parent_is_collection_bound(parent):
-            ownerless_executions.append(execution)
+            # D1 ownerless collection (Task 3): seeded under the literal
+            # key so a result-driven `<collection>` unit absorbs these rows
+            # and the D1 loop emits ONE unit only when uncovered (never two).
+            executions_by_unit.setdefault("<collection>", []).append([execution])
         # Else: blank/None/non-string parent stays discarded.
 
     def _group_outer(observation: Mapping[str, Any]) -> None:
@@ -455,6 +473,7 @@ def _build_isolated_json_payload(
             _group_outer(observation)
 
     covered_execution_keys: set[str] = set()
+    result_files = {normalize_nodeid(result.target).partition("::")[0] for result in state.results}
     for file_target, file_results, merged_detail in grouped:
         special_entries = [
             entry
@@ -520,16 +539,20 @@ def _build_isolated_json_payload(
             if owner_aliases is not None
             else normalize_nodeid(file_target)
         ) or normalize_nodeid(file_target)
-        executions = _canonical_executions(*executions_by_unit.get(execution_key, []))
+        executions = _canonical_unit_executions(*executions_by_unit.get(execution_key, []))
         if executions:
             unit["executions"] = executions
         covered_execution_keys.add(execution_key)
-        failed_here = {
+        tested_here = {
             str(test.get("nodeid", ""))
             for test in detail.get("tests", [])
-            if isinstance(test, Mapping) and test.get("outcome") == "failed"
+            if isinstance(test, Mapping)
         }
-        if unit_has_unexplained_execution(executions, failed_here, file_target):
+        if unit_has_unexplained_execution(
+            executions,
+            tested_here,
+            owner_has_result=lambda owner: normalize_nodeid(owner) in result_files,
+        ):
             unit["incomplete"] = True
 
         if selection is not None:
@@ -557,9 +580,11 @@ def _build_isolated_json_payload(
         units_out.append(unit)
 
     # D1 zero-count + `<collection>` units (Task 3): execution groups no
-    # result covered. Zero added testcase outcomes; incomplete per D1a.
+    # result covered, including ownerless rows seeded under `<collection>`
+    # (a result-driven `<collection>` unit absorbs them above instead, so
+    # there is never a second one). Zero added testcase outcomes.
     for owner_key in sorted(set(executions_by_unit) - covered_execution_keys):
-        d1_executions = _canonical_executions(*executions_by_unit[owner_key])
+        d1_executions = _canonical_unit_executions(*executions_by_unit[owner_key])
         d1_unit: dict[str, Any] = {
             "target": owner_key,
             "status": "passed",
@@ -568,24 +593,13 @@ def _build_isolated_json_payload(
         }
         if d1_executions:
             d1_unit["executions"] = d1_executions
-        if unit_has_unexplained_execution(d1_executions, set(), owner_key, d1_unit=True):
+        if unit_has_unexplained_execution(
+            d1_executions,
+            set(),
+            owner_has_result=lambda owner: normalize_nodeid(owner) in result_files,
+        ):
             d1_unit["incomplete"] = True
         units_out.append(d1_unit)
-    if ownerless_executions:
-        collection_executions = _canonical_executions(ownerless_executions)
-        collection_unit: dict[str, Any] = {
-            "target": "<collection>",
-            "status": "passed",
-            "returncode": 0,
-            "duration_s": 0.0,
-        }
-        if collection_executions:
-            collection_unit["executions"] = collection_executions
-        if unit_has_unexplained_execution(
-            collection_executions, set(), "<collection>", d1_unit=True
-        ):
-            collection_unit["incomplete"] = True
-        units_out.append(collection_unit)
 
     recovery_events = _recovery_events_from_state(state)
     for event_index, event in enumerate(recovery_events, start=1):

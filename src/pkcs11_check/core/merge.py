@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -265,13 +265,39 @@ def _split_coverage_selector(selector: str) -> tuple[str, str | None]:
     return file_part, (node_part if sep else None)
 
 
+def _unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:
+    """Whether a unit carries only dropped-execution evidence (Task 3).
+
+    Evidence-only shape in existing fields: a nonempty executions list with
+    no tests records and absent-or-all-zero counts. No healthy unit matches
+    it (crashed units carry counts); malformed shapes fail closed and keep
+    claiming coverage.
+    """
+    executions = unit.get("executions")
+    if not isinstance(executions, list) or not executions:
+        return False
+    tests = unit.get("tests")
+    if isinstance(tests, list):
+        if tests:
+            return False
+    elif tests is not None:
+        return False
+    counts = unit.get("counts")
+    if counts is None:
+        return True
+    if not isinstance(counts, Mapping):
+        return False
+    return all(type(value) is int and value == 0 for value in counts.values())
+
+
 def _unit_coverage_selectors(payload: dict[str, Any]) -> set[str]:
     """Unit-target coverage of an ordinary (selection-free) payload.
 
     Session-global pseudo-units (``<collection>``, ``<lifecycle>``) legitimately
     repeat in every shard, as do ``::daemon-recovery-`` synthetics (one per
     confirmed daemon death, never part of a case batch), so all are excluded;
-    every other duplicate target is a double-count.
+    evidence-only units (dropped-execution evidence without counted results)
+    claim no coverage either; every other duplicate target is a double-count.
     """
     selectors: set[str] = set()
     for unit in payload.get("units", []) or []:
@@ -283,6 +309,8 @@ def _unit_coverage_selectors(payload: dict[str, Any]) -> set[str]:
             or target in {"<collection>", "<lifecycle>"}
             or "::daemon-recovery-" in target
         ):
+            continue
+        if _unit_is_evidence_only(unit):
             continue
         selectors.add(target)
     return selectors

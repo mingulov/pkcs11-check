@@ -118,6 +118,9 @@ from pkcs11_check.core._report_records import (
     proved_zero_detail as proved_zero_detail,
 )
 from pkcs11_check.core._report_records import (
+    rebase_occurrence_ids_for_merge as rebase_occurrence_ids_for_merge,
+)
+from pkcs11_check.core._report_records import (
     write_quality_json_report as write_quality_json_report,
 )
 from pkcs11_check.core._report_records import (
@@ -384,7 +387,13 @@ def _group_results_by_file(
             merged_compliance_notes.extend(detail.get("compliance_notes", []))
             raw_executions = detail.get("executions")
             if isinstance(raw_executions, list):
-                merged_executions = _reconcile_process_observations(
+                # Details joined here are disjoint attempts by construction, so
+                # equal rows across sides are distinct occurrences that must
+                # both survive with continued occurrence order (never deduped
+                # as overlap). Consistency-only: production builders regroup
+                # executions from raw details (see _canonical_unit_executions),
+                # never from this merged copy.
+                merged_executions = rebase_occurrence_ids_for_merge(
                     merged_executions,
                     [item for item in raw_executions if isinstance(item, Mapping)],
                 )
@@ -600,9 +609,12 @@ def _merge_attempt_details(
     source_executions = source.get("executions")
     if isinstance(source_executions, list):
         prior_executions = merged.get("executions")
-        merged["executions"] = _reconcile_process_observations(
+        # Fresh retry details are disjoint attempts by construction: equal
+        # rows across sides are distinct occurrences that must both survive
+        # with continued occurrence order (never deduped as overlap).
+        merged["executions"] = rebase_occurrence_ids_for_merge(
             prior_executions if isinstance(prior_executions, list) else [],
-            source_executions,
+            [item for item in source_executions if isinstance(item, Mapping)],
         )
     for flag in ("file_skip", "incomplete", "harness_error"):
         if source.get(flag) is True:
@@ -852,8 +864,15 @@ def _final_state_exit_code(
     state: FileRunState,
     existing_exit_code: int,
     per_unit_details: Mapping[str, Mapping[str, Any]] | None = None,
+    units_incomplete: bool = False,
 ) -> int:
-    """Keep infrastructure codes and reject any non-green durable result state."""
+    """Keep infrastructure codes and reject any non-green durable result state.
+
+    ``units_incomplete`` carries the built report's incomplete flag (a run
+    must not exit 0 while reporting incomplete). Unlike recorded provider
+    findings it never downgrades harness codes: incompleteness usually
+    accompanies the harness failure itself, so it only ever flips 0 to 1.
+    """
     results = getattr(state, "results", [])
 
     def has_provider_finding(result: FileRunResult) -> bool:
@@ -885,7 +904,7 @@ def _final_state_exit_code(
                 break
         if not detail_has_tests:
             return 2
-    if any(
+    if units_incomplete or any(
         not result.completion_verified or result.status not in {"passed", "empty"}
         for result in results
     ):
@@ -894,7 +913,12 @@ def _final_state_exit_code(
 
 
 def _resume_exit_code(state_file: Path, existing_exit_code: int) -> int:
-    """Apply durable resume findings, including cached and inline report details."""
+    """Apply durable resume findings, including cached and inline report details.
+
+    D1-blind by design: every public caller passes a nonzero code (early
+    failures) or flows through to a D1-aware final exit, so no caller may
+    pass 0 on a path where dropped executions are possible.
+    """
     state = load_run_state(state_file)
     if state is None:
         return existing_exit_code

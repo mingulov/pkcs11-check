@@ -45,8 +45,11 @@ from pkcs11_check.core._counters_durability import (
     sweep_orphans,
     unseal,
 )
+from pkcs11_check.core._jsonl_extract import (
+    _assemble_none_units,
+    _scan_none_report_records,
+)
 from pkcs11_check.core._report_records import (
-    _build_detail_from_report_records,
     _build_per_unit_details_from_record_sources,
     _seed_missing_report_record_caches_from_jsonl,
     _write_report_jsonl_from_record_sources,
@@ -4649,6 +4652,18 @@ def test_command(
             stderr="",
         )
         assembled_payload: dict[str, Any] | None = None
+        # Bound with none_scan in the non-json arm below; the use sites guard
+        # on none_scan/assembled_payload, and the assert pins the correlation
+        # so a future branch edit fails loud instead of NameError.
+        detail: dict[str, Any] | None = None
+        none_scan: (
+            tuple[
+                dict[str, dict[str, int]],
+                dict[str, list[dict[str, Any]]],
+                SessionCompletionTracker,
+            ]
+            | None
+        ) = None
         if output == "json" and jsonl_path is not None:
             assembled_payload = _assemble_json_artifacts_from_jsonl(
                 jsonl_path,
@@ -4684,7 +4699,10 @@ def test_command(
                 console=console,
             )
         elif jsonl_path is not None:
-            detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))
+            detail, file_counts, markers_by_target, completion = _scan_none_report_records(
+                jsonl_path
+            )
+            none_scan = (file_counts, markers_by_target, completion)
             jsonl_path.unlink(missing_ok=True)
             if not completion_verified and output == "rich":
                 console.print(
@@ -4727,6 +4745,31 @@ def test_command(
             public_exit_code = 2
         if raw_exit_code in {0, 1, 5} and not completion_verified:
             public_exit_code = 1
+        # Task 3: a run must not exit 0 while reporting incomplete. The JSON
+        # branch reads its assembled summary; rich/junit assemble the same
+        # units in memory (identical grouping, no write).
+        none_incomplete = False
+        if assembled_payload is not None:
+            summary = assembled_payload.get("summary")
+            none_incomplete = bool(
+                isinstance(summary, Mapping) and summary.get("incomplete", False)
+            )
+        elif none_scan is not None and raw_exit_code in {0, 1, 2, 3, 4}:
+            file_counts, markers_by_target, completion = none_scan
+            assert detail is not None
+            _, none_summary = _assemble_none_units(
+                detail,
+                file_counts=file_counts,
+                markers_by_target=markers_by_target,
+                completion=completion,
+            )
+            none_incomplete = bool(none_summary.get("incomplete", False))
+        if public_exit_code == 0 and none_incomplete:
+            public_exit_code = 1
+            if output == "rich":
+                console.print(
+                    "[red]INCOMPLETE[/red] non-isolated pytest run: reported units are incomplete"
+                )
         if raw_exit_code in {2, 3, 4}:
             summary = assembled_payload.get("summary") if assembled_payload is not None else None
             provider_finding = isinstance(summary, Mapping) and any(

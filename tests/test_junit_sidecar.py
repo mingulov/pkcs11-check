@@ -2986,3 +2986,81 @@ def test_sidecar_proved_zero_is_empty_suite(tmp_path: Path) -> None:
     root = ET.parse(out).getroot()
     assert root.attrib["tests"] == "0"
     assert root.findall("testcase") == []
+
+
+def test_sidecar_d1_evidence_renders_green_suite(tmp_path: Path) -> None:
+    """Sidecar: a D1-only payload renders green (documented XML exception).
+
+    JUnit carries test outcomes; run incompleteness rides the exit status
+    plus JSON. The D1 unit (no tests, no counts) contributes no cases and
+    the suite totals match the JSON totals exactly.
+    """
+    payload = {
+        "summary": {"total": 1, "passed": 1, "incomplete": True},
+        "units": [
+            {
+                "target": "x.py",
+                "status": "passed",
+                "returncode": 0,
+                "duration_s": 0.1,
+                "counts": {"passed": 1},
+                "tests": [{"nodeid": "x.py::test_ok", "outcome": "passed"}],
+            },
+            {
+                "target": "<collection>",
+                "status": "passed",
+                "returncode": 0,
+                "duration_s": 0.0,
+                "executions": [
+                    {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "signal", "raw_code": -11},
+                        "parent_nodeid": "::test_y",
+                        "occurrence_id": "unknown",
+                    }
+                ],
+                "incomplete": True,
+            },
+        ],
+    }
+    out = tmp_path / "sidecar.xml"
+    _renderer()(out, payload)
+    root = ET.parse(out).getroot()
+    assert root.attrib["tests"] == "1"
+    assert root.attrib["failures"] == "0"
+    assert root.attrib["errors"] == "0"
+    assert len(root.findall("testcase")) == 1
+
+
+def test_primary_junit_ignores_d1_evidence_rows(tmp_path: Path) -> None:
+    """Primary JUnit renders test outcomes; D1 rows add no cases (exception)."""
+    from pkcs11_check.core._report_writers import write_isolated_junit_report
+
+    state = FileRunState(
+        units=["x.py"],
+        fingerprint="",
+        results=[FileRunResult("x.py", "passed", 0, 0.1)],
+    )
+    details = {
+        "x.py": {
+            "counts": {"passed": 1},
+            "tests": [{"nodeid": "x.py::test_ok", "outcome": "passed"}],
+            "executions": [
+                {
+                    "target": "probe",
+                    "role": "probe",
+                    "attempt": 0,
+                    "termination": {"kind": "signal", "raw_code": -11},
+                    "parent_nodeid": "::test_x",
+                }
+            ],
+        }
+    }
+    out = tmp_path / "junit.xml"
+    write_isolated_junit_report(out, state, per_unit_details=details)
+    root = ET.parse(out).getroot()
+    assert root.attrib["failures"] == "0"
+    assert root.attrib["errors"] == "0"
+    assert "::test_x" not in ET.tostring(root, encoding="unicode")
