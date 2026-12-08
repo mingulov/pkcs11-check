@@ -145,11 +145,14 @@ the evidence through resume and merge, which exit `1` the same way.
   before execution. Existing higher infrastructure codes are preserved only when no durable
   provider finding exists; on `--resume`, cached or inline provider evidence takes precedence
   and returns public code `1`.
-- A resumed run returns `0` only when every durable result is verified and has status `passed` or
+- `--isolation none --resume` is a usage error: the combination exits `2` naming
+  both flags before any run side effect (no counters allocation, no preflight,
+  no state consult, no `mode="resume"` stamp). Resume is isolated-only.
+- A resumed (isolated) run returns `0` only when every durable result is verified and has status `passed` or
   `empty`; preserved provider findings or incomplete results return `1`, while raw pytest harness
   exits `2`/`3`/`4` without a provider finding return public code `2`. A provider finding retained
   alongside one of those harness exits still returns `1`.
-- Resumed runs that fail their startup checks merge the failure into the prior results instead
+- Resumed (isolated) runs that fail their startup checks merge the failure into the prior results instead
   of overwriting them. Residual risk: resuming without a state file still overwrites
   same-path outputs, so keep a copy of any report you need before resuming. A resume refused
   as cross-provider (state file belongs to a different module run) never touches the prior
