@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -242,13 +242,21 @@ def test_test_none_non_json_detail_building_streams_report_log(
         )
         return 0
 
-    def assert_stream(records: object) -> dict[str, object]:
+    def assert_stream(records: object, **kwargs: object) -> dict[str, object]:
         assert not isinstance(records, list), "detail builder must receive the report stream"
+        assert isinstance(records, Iterator), "detail builder must stream, not reify"
+        for _record in records:  # drive completion tracking like the real reducer
+            pass
         return {"counts": {}, "tests": []}
 
     monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
-    monkeypatch.setattr(test_cmd, "_build_detail_from_report_records", assert_stream)
+    # The reducer call lives in the shared scan helper since Task 3 (the exit
+    # path assembles the same units); the streaming invariant is unchanged.
+    monkeypatch.setattr(
+        "pkcs11_check.core._jsonl_extract._build_detail_from_report_records",
+        assert_stream,
+    )
 
     result = runner.invoke(
         app,
@@ -332,6 +340,387 @@ def test_test_none_passes_report_log_cli_arg_and_sets_no_env(
     assert captured_report["path"].name.startswith("pkcs11-check-jsonl-")
     assert captured_env["report_log_set"] is False
     assert "PKCS11_CHECK_REPORT_LOG" not in os.environ
+
+
+@pytest.mark.parametrize("output", ["json", "junit", "rich"])
+def test_test_none_dropped_execution_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """Task 3: a D1 landing flips an otherwise-green none run to exit 1."""
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    results_path = tmp_path / "nested" / "results.json"
+
+    def fake_main(args: list[str]) -> int:
+        Path(args[args.index("--report-log") + 1]).write_text(
+            "\n".join(
+                [
+                    json.dumps({"$report_type": "SessionStart"}),
+                    json.dumps(
+                        {
+                            "$report_type": "TestReport",
+                            "nodeid": "test_demo.py::test_ok",
+                            "when": "call",
+                            "outcome": "passed",
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "$report_type": "ProcessReport",
+                            "target": "probe",
+                            "observation": {
+                                "target": "probe",
+                                "role": "probe",
+                                "attempt": 0,
+                                "termination": {"kind": "signal", "raw_code": -11},
+                                "parent_nodeid": "::test_y",
+                            },
+                        }
+                    ),
+                    json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    cli_args = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        output,
+        "--isolation",
+        "none",
+    ]
+    if output in {"json", "junit"}:
+        cli_args.extend(["--output-file", str(results_path)])
+    result = runner.invoke(app, cli_args)
+
+    assert result.exit_code == 1
+    if output == "json":
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["incomplete"] is True
+    if output == "rich":
+        # Rich carries no D1 content (exit-only signal, like JUnit); it must
+        # still render without choking on the incomplete payload, and it names
+        # the flip so exit 1 is not unexplained (whitespace-normalized: the
+        # console may wrap the line).
+        assert "provenance:" in (result.output or "")
+        flat = " ".join((result.output or "").split())
+        assert "INCOMPLETE" in flat
+        assert "reported units are incomplete" in flat
+    # Note: none+junit XML comes from pytest itself (pkcs11-check only renders
+    # the unverified-completion fallback); the green-XML exception is pinned at
+    # the payload writer (test_junit_sidecar.py).
+
+
+@pytest.mark.parametrize("output", ["json", "junit", "rich"])
+def test_test_none_healthy_run_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """Task 3 D1a control: matching carrier + success probe stays green."""
+
+    def fake_main(args: list[str]) -> int:
+        observation = {
+            "target": "probe",
+            "role": "probe",
+            "attempt": 0,
+            "termination": {"kind": "exit", "raw_code": 0},
+            "parent_nodeid": "test_demo.py::test_ok",
+        }
+        Path(args[args.index("--report-log") + 1]).write_text(
+            "\n".join(
+                [
+                    json.dumps({"$report_type": "SessionStart"}),
+                    json.dumps(
+                        {
+                            "$report_type": "TestReport",
+                            "nodeid": "test_demo.py::test_ok",
+                            "when": "call",
+                            "outcome": "passed",
+                            "user_properties": [["pkcs11_process_observations", [observation]]],
+                        }
+                    ),
+                    json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return 0
+
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    results_path = tmp_path / "nested" / "results.json"
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    cli_args = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        output,
+        "--isolation",
+        "none",
+    ]
+    if output in {"json", "junit"}:
+        cli_args.extend(["--output-file", str(results_path)])
+    result = runner.invoke(app, cli_args)
+
+    assert result.exit_code == 0
+    if output == "json":
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["incomplete"] is False
+        (unit,) = payload["units"]
+        assert "incomplete" not in unit
+        assert [row["parent_nodeid"] for row in unit["executions"]] == ["test_demo.py::test_ok"]
+
+
+def _d1_jsonl(path: Path, records: list[dict[str, object]]) -> None:
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+
+
+def _d1_cli_args(module: Path, output: str, results_path: Path | None) -> list[str]:
+    cli_args = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        output,
+        "--isolation",
+        "none",
+    ]
+    if results_path is not None:
+        cli_args.extend(["--output-file", str(results_path)])
+    return cli_args
+
+
+@pytest.mark.parametrize("output", ["json", "junit", "rich"])
+def test_test_isolated_dropped_execution_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """Task 3: an otherwise-green isolated CLI run flips on a D1 landing."""
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str, dict[str, object]]:
+        jsonl_path = Path(cmd[cmd.index("--report-log") + 1])
+        _d1_jsonl(
+            jsonl_path,
+            [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "test_demo.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "ProcessReport",
+                    "target": "probe",
+                    "observation": {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "signal", "raw_code": -11},
+                        "parent_nodeid": "::test_y",
+                    },
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+        )
+        return 0, "", "", {}
+
+    def fake_preflight(
+        module: Path,
+        *,
+        interface: str,
+        slot: int,
+        timeout: int,
+        output_path: Path,
+        counters: object = None,
+    ) -> CapabilityManifest:
+        manifest = _ok_preflight(
+            module,
+            interface=interface,
+            slot=slot,
+            timeout=timeout,
+            output_path=output_path,
+            counters=counters,
+        )
+        output_path.write_text(
+            json.dumps(
+                {
+                    "status": manifest.status,
+                    "module_path": manifest.module_path,
+                    "requested_interface": manifest.requested_interface,
+                    "interface_version": manifest.interface_version,
+                    "slot_index": manifest.slot_index,
+                    "slot_count": manifest.slot_count,
+                    "mechanisms": manifest.mechanisms,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return manifest
+
+    stub = tmp_path / "test_demo.py"
+    stub.write_text("def test_ok() -> None:\n    assert True\n", encoding="utf-8")
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    suffix = {"json": "results.json", "junit": "results.xml", "rich": "unused.json"}[output]
+    results_path = tmp_path / suffix
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", lambda *args, **kwargs: ["test_demo.py"])
+    monkeypatch.setattr("pkcs11_check.core.file_runner._run_subprocess_tee", fake_run)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", fake_preflight)
+
+    args = [
+        "test",
+        str(stub),
+        "--module",
+        str(module),
+        "--isolation",
+        "file",
+        "--output",
+        output,
+        "--state-file",
+        str(tmp_path / "state.json"),
+        "--policy-file",
+        str(tmp_path / "policy.json"),
+    ]
+    if output != "rich":
+        args += ["--output-file", str(results_path)]
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 1
+    if output == "json":
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["incomplete"] is True
+        rows = [row for unit in payload["units"] for row in unit.get("executions", [])]
+        assert "::test_y" in [row.get("parent_nodeid") for row in rows]
+    elif output == "junit":
+        root = ET.parse(results_path).getroot()
+        assert root.attrib["failures"] == "0"
+        assert root.attrib["errors"] == "0"
+    elif output == "rich":
+        flat = " ".join((result.output or "").split())
+        assert "INCOMPLETE" in flat
+        assert "reported units are incomplete" in flat
+
+
+def test_test_none_cross_drive_owner_with_result_stays_green(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 3 D1a control: headed rows whose owner has a result stay green."""
+
+    def fake_main(args: list[str]) -> int:
+        _d1_jsonl(
+            Path(args[args.index("--report-log") + 1]),
+            [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "C:/work/test_demo.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "D:/work/test_demo.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "ProcessReport",
+                    "target": "probe",
+                    "observation": {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "exit", "raw_code": 0},
+                        "parent_nodeid": "C:/work/test_demo.py::test_ok",
+                    },
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+        )
+        return 0
+
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    results_path = tmp_path / "nested" / "results.json"
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    result = runner.invoke(app, _d1_cli_args(module, "json", results_path))
+
+    assert result.exit_code == 0
+    payload = json.loads(results_path.read_text(encoding="utf-8"))
+    assert payload["summary"]["incomplete"] is False
+    assert all("incomplete" not in unit for unit in payload["units"])
+    rows = [row for unit in payload["units"] for row in unit.get("executions", [])]
+    assert [row["parent_nodeid"] for row in rows] == ["C:/work/test_demo.py::test_ok"]
+
+
+def test_test_none_file_less_invisible_carrier_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Task 3: a file-less row whose passed carrier never lands still flags.
+
+    Passed reports never reach `tests[]`, so no carrier record can explain
+    the row; flagging is the honest conservative read (cf. the headed
+    cross-drive control, which stays green via owner scope).
+    """
+
+    def fake_main(args: list[str]) -> int:
+        _d1_jsonl(
+            Path(args[args.index("--report-log") + 1]),
+            [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "test_demo.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "::test_x",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "ProcessReport",
+                    "target": "probe",
+                    "observation": {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "exit", "raw_code": 0},
+                        "parent_nodeid": "::test_x",
+                    },
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+        )
+        return 0
+
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    results_path = tmp_path / "nested" / "results.json"
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    result = runner.invoke(app, _d1_cli_args(module, "json", results_path))
+
+    assert result.exit_code == 1
+    payload = json.loads(results_path.read_text(encoding="utf-8"))
+    assert payload["summary"]["incomplete"] is True
 
 
 def test_test_none_json_real_pytest_main_produces_report_log(
@@ -4767,12 +5156,16 @@ class TestTestCommand:
             )
             return 0
 
-        def fail_detail(_records: object) -> None:
+        def fail_detail(_records: object, **kwargs: object) -> None:
             raise RuntimeError("post-run parse failed")
 
         monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
         monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
-        monkeypatch.setattr(test_cmd, "_build_detail_from_report_records", fail_detail)
+        # The reducer call lives in the shared scan helper since Task 3.
+        monkeypatch.setattr(
+            "pkcs11_check.core._jsonl_extract._build_detail_from_report_records",
+            fail_detail,
+        )
 
         result = runner.invoke(
             app,

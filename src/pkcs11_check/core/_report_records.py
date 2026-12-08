@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -253,6 +253,21 @@ def _build_report_owner_aliases(
     )
 
 
+def _marker_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
+    """Framing scope of an ``IsolatedUnitReport`` marker record.
+
+    Callers check the report type first. Malformed fields degrade to the
+    shared degenerate scope: post-marker rows dedup together but split from
+    the pre-marker scope (never framed on output).
+    """
+    target = record.get("target")
+    attempt = record.get("attempt")
+    return (
+        target if isinstance(target, str) else "",
+        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
+    )
+
+
 def _isolated_unit_report(
     unit: str, attempt: int, *, reason: str | None = None, skipped: int | None = None
 ) -> dict[str, Any]:
@@ -326,6 +341,148 @@ def ensure_occurrence_ids(executions: Iterable[Mapping[str, Any]]) -> None:
             continue
         if OCCURRENCE_ID_KEY not in execution:
             execution[OCCURRENCE_ID_KEY] = UNKNOWN_OCCURRENCE_ID
+
+
+def _occurrence_index(execution: Mapping[str, Any]) -> int | None:
+    """Well-formed D7 index of a nested row, or None when unproven.
+
+    Well-formed means the key is present, is not the explicit unknown
+    value, and reads "{row-parent}#{n}" with a canonical non-negative
+    integer n (no leading zeros, so "P#01" never collides with "P#1").
+    Absent, unknown, malformed, and parent-mismatched keys all read None;
+    absence additionally feeds the legacy metric rule.
+    """
+    parent = execution.get("parent_nodeid")
+    if parent is None:
+        return None
+    value = execution.get(OCCURRENCE_ID_KEY)
+    if not isinstance(value, str) or value == UNKNOWN_OCCURRENCE_ID:
+        return None
+    head, sep, tail = value.rpartition("#")
+    if not sep or head != str(parent):
+        return None
+    if not tail or not tail.isascii() or not tail.isdecimal():
+        return None
+    index = int(tail)
+    if tail != str(index):
+        return None
+    return index
+
+
+def counted_execution_for_parent(
+    rows: Sequence[Mapping[str, Any]], failed_entry_count: int
+) -> Mapping[str, Any] | None:
+    """Select the contributing row for one parent's nested executions.
+
+    Keyed parents (any row carrying the key): the counted occurrence
+    decides. When every well-formed row's report failed (row count equals
+    failed-entry count) the earliest index wins the tie; otherwise the
+    earliest non-success row binds (a failed entry's occurrence failed),
+    else the earliest success row (suppresses without contributing).
+    Duplicate indices with differing terminations abstain (the slot's
+    kind is ambiguous, so the legacy diagnostic decides instead); same
+    terminations keep earliest. A success winner abstains when a
+    keyless, unknown, or malformed sibling carries a non-success
+    termination (proven silence must not override unproven evidence).
+    Keyless, unknown, and malformed rows never contribute beside keyed
+    siblings; a parent with keys but no well-formed row contributes
+    nothing (explicitly unproven). Legacy parents (no keys at all): the
+    latest row, the unchanged historical rule. Zero failed entries: no
+    contribution. Residual: without per-row report outcomes, a failed
+    occurrence with a clean termination ahead of a non-success row can
+    misbind, and failed reports without observations are invisible here;
+    both need outcome linkage (a schema change) to close fully.
+    """
+    if failed_entry_count <= 0 or not rows:
+        return None
+    indexed: list[tuple[int, Mapping[str, Any]]] = []
+    for row in rows:
+        index = _occurrence_index(row)
+        if index is not None:
+            indexed.append((index, row))
+    if not indexed:
+        if any(OCCURRENCE_ID_KEY in row for row in rows):
+            return None
+        return rows[-1]
+    if len(indexed) == failed_entry_count:
+        pool = indexed
+    else:
+        non_success = [(index, row) for index, row in indexed if not execution_termination_ok(row)]
+        pool = non_success or indexed
+    terminations_by_index: dict[int, set[str]] = {}
+    for index, row in pool:
+        terminations_by_index.setdefault(index, set()).add(
+            json.dumps(row.get("termination"), sort_keys=True, default=str)
+        )
+    if any(len(shapes) > 1 for shapes in terminations_by_index.values()):
+        return None
+    winner = min(pool, key=lambda pair: pair[0])[1]
+    if execution_termination_ok(winner) and any(
+        _occurrence_index(row) is None and not execution_termination_ok(row) for row in rows
+    ):
+        return None
+    return winner
+
+
+def associable_executions_for_parent(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Rows of one parent that can associate for metric suppression.
+
+    Well-formed rows always; keyless rows only beside no keyed sibling
+    (legacy rule); unknown and malformed rows never. Blank parents
+    never, matching the historical truthy-parent filter.
+    """
+    if not rows:
+        return []
+    keyed = any(OCCURRENCE_ID_KEY in row for row in rows)
+    associable: list[Mapping[str, Any]] = []
+    for row in rows:
+        if not row.get("parent_nodeid"):
+            continue
+        if _occurrence_index(row) is not None:
+            associable.append(row)
+        elif not keyed and OCCURRENCE_ID_KEY not in row:
+            associable.append(row)
+    return associable
+
+
+def rebase_occurrence_ids_for_merge(
+    prior_rows: Sequence[Mapping[str, Any]], current_rows: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Concatenate current rows after prior rows, continuing occurrence order.
+
+    Attempt/file-group mergers join disjoint attempts by construction (fresh
+    retry details), so equal rows across sides are distinct occurrences that
+    must both survive. Prior rows ride verbatim; current well-formed indices
+    shift by (prior per-parent max + 1 - current per-parent min), preserving
+    gaps; unknown, keyless, and malformed rows ride verbatim. Copies; inputs
+    are never mutated. An empty prior side leaves current rows untouched.
+    """
+    result = [dict(row) for row in prior_rows]
+    prior_max: dict[str, int] = {}
+    for row in prior_rows:
+        index = _occurrence_index(row)
+        if index is None:
+            continue
+        parent = str(row.get("parent_nodeid"))
+        prior_max[parent] = max(index, prior_max.get(parent, index))
+    current_min: dict[str, int] = {}
+    for row in current_rows:
+        index = _occurrence_index(row)
+        if index is None:
+            continue
+        parent = str(row.get("parent_nodeid"))
+        current_min[parent] = min(index, current_min.get(parent, index))
+    for row in current_rows:
+        index = _occurrence_index(row)
+        parent = str(row.get("parent_nodeid"))
+        rebased = dict(row)
+        if index is not None and parent in prior_max:
+            continued = prior_max[parent] + 1 + index - current_min[parent]
+            rebased[OCCURRENCE_ID_KEY] = f"{row.get('parent_nodeid')}#{continued}"
+        result.append(rebased)
+    return result
 
 
 def _process_observations_from_user_properties(user_properties: Any) -> list[dict[str, Any]]:
@@ -540,7 +697,15 @@ def _saved_process_observations_complete(state_file: Path) -> bool:
 
 
 def _process_observation_key(observation: Mapping[str, Any]) -> str:
-    return json.dumps(observation, sort_keys=True, separators=(",", ":"))
+    """Content identity of an observation, excluding its volatile attempt number.
+
+    Canonical renumbering reassigns attempts every pass, so same-content rows
+    with different attempts are one occurrence renumbered (overlap), not two
+    occurrences. Keying on content keeps republish/hydrate a fixed point
+    instead of growing a phantom row per pass.
+    """
+    content = {key: value for key, value in observation.items() if key != "attempt"}
+    return json.dumps(content, sort_keys=True, separators=(",", ":"))
 
 
 def _execution_owner_file(execution: Mapping[str, Any]) -> str | None:
@@ -607,42 +772,43 @@ def execution_termination_ok(execution: Mapping[str, Any]) -> bool:
 
 def unit_has_unexplained_execution(
     executions: Iterable[Mapping[str, Any]],
-    failed_nodeids: set[str],
-    key: str,
+    tested_nodeids: Iterable[str],
     *,
-    d1_unit: bool = False,
+    owner_has_result: Callable[[str], bool],
 ) -> bool:
-    """D1a flag evaluation: any non-OK row without a counted carrier?
+    """D1a flag evaluation: any row whose execution is unaccounted for?
 
-    A row is EXPLAINED when its fallback-resolved parent names a
-    failed test of the same scope (resolved == failed entry, like the
-    metric matcher); success rows never participate. Outer (parentless)
-    rows evaluate ONLY under D1 (an executed unit's own result covers
-    them). Unresolvable parents never match. Both sides normalize
-    here, so callers pass raw spellings.
+    Scope is per row: ownerless rows (empty-head parents) are always
+    evaluated; headed rows only when their owner file has no result.
+    There is no termination qualifier and no key-type distinction: even
+    a success row flags when its test never produced a record (flags
+    track coverage, while occurrence proof lives in the metric
+    channel). A scoped row is EXPLAINED by carrier identity alone: its
+    parent names a tested node ID of any outcome (grouping co-locates
+    same-ID evidence, so unit-local matching suffices). Blank parents
+    fail closed. Outer rows flag when their target owner lacks a
+    result; probe-role outers never flag (builders discard them
+    upstream). Both sides normalize here, so callers pass raw
+    spellings.
     """
-    failed = {normalize_nodeid(str(nodeid)) for nodeid in failed_nodeids}
+    tested = {normalize_nodeid(str(nodeid)) for nodeid in tested_nodeids}
     for execution in executions:
         if not isinstance(execution, Mapping):
             continue
-        if execution_termination_ok(execution):
-            continue
         parent = execution.get("parent_nodeid")
         if parent is None:
-            if d1_unit:
+            if execution.get("role") == "probe":
+                continue
+            owner = _execution_owner_file(execution)
+            if owner is None or not owner_has_result(owner):
                 return True
             continue
-        resolved: str | None = None
-        if isinstance(parent, str):
-            normalized = normalize_nodeid(parent.strip())
-            head, sep, tail = normalized.partition("::")
-            if sep and head:
-                resolved = normalized
-            elif sep and tail:
-                key_head = fallback_execution_owner(key, parent)
-                if key_head is not None:
-                    resolved = f"{key_head}::{tail}"
-        if resolved not in failed:
+        owner = _execution_owner_file(execution)
+        if owner is not None and owner_has_result(owner):
+            continue
+        text = parent if isinstance(parent, str) else str(parent)
+        normalized = normalize_nodeid(text.strip())
+        if not normalized or normalized not in tested:
             return True
     return False
 
@@ -669,15 +835,20 @@ def _hydrate_process_observations(
 ) -> list[dict[str, Any]]:
     """Recover outer observations from a legacy state and its global JSONL log."""
     recovered: list[dict[str, Any]] = []
-    seen_records: set[str] = set()
+    seen_records: set[tuple[tuple[str, int | None] | None, str]] = set()
+    attempt_scope: tuple[str, int | None] | None = None
     if jsonl_path is not None:
         for record in _iter_report_log_records(jsonl_path):
+            if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
+                attempt_scope = _marker_attempt_scope(record)
+                continue
             if record.get("$report_type") != "ProcessReport":
                 continue
             source_key = json.dumps(record, sort_keys=True, separators=(",", ":"))
-            if source_key in seen_records:
+            dedup_key = (attempt_scope, source_key)
+            if dedup_key in seen_records:
                 continue
-            seen_records.add(source_key)
+            seen_records.add(dedup_key)
             observation = record.get("observation")
             if isinstance(observation, Mapping) and observation.get("parent_nodeid") is None:
                 recovered.append(dict(observation))
@@ -749,29 +920,77 @@ def _write_report_jsonl_from_record_sources(
                     wrote = True
             else:
                 cached_observations: list[dict[str, Any]] = []
-                seen_process_records: set[str] = set()
+                cached_scopes: list[tuple[str, int | None] | None] = []
+                seen_process_records: set[tuple[tuple[str, int | None] | None, str]] = set()
+                attempt_scope: tuple[str, int | None] | None = None
 
                 # Legacy state has no global sequence; recover source process history first.
                 for unit in _ordered_report_record_units(units, inline_records_by_unit):
                     for record in _iter_unit_report_record_source(
                         state_file, unit, inline_records_by_unit
                     ):
+                        if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
+                            attempt_scope = _marker_attempt_scope(record)
+                            continue
                         if record.get("$report_type") != "ProcessReport":
                             continue
                         source_key = json.dumps(record, sort_keys=True, separators=(",", ":"))
-                        if source_key in seen_process_records:
+                        dedup_key = (attempt_scope, source_key)
+                        if dedup_key in seen_process_records:
                             continue
-                        seen_process_records.add(source_key)
+                        seen_process_records.add(dedup_key)
                         source_observation = record.get("observation")
                         if isinstance(source_observation, Mapping) and (
                             source_observation.get("parent_nodeid") is None
                         ):
                             cached_observations.append(dict(source_observation))
+                            cached_scopes.append(attempt_scope)
 
-                # Reconcile source history and saved occurrences, then canonicalize once.
-                for observation in _canonical_executions(
-                    _reconcile_process_observations(cached_observations, saved_observations)
-                ):
+                # Reconcile source history and saved occurrences; survivors keep
+                # their cached scope by content multiset (saved uniques read None).
+                reconciled = _reconcile_process_observations(
+                    cached_observations, saved_observations
+                )
+                scope_pool: dict[str, deque[tuple[str, int | None] | None]] = {}
+                for observation, scope in zip(cached_observations, cached_scopes):
+                    scope_pool.setdefault(_process_observation_key(observation), deque()).append(
+                        scope
+                    )
+                scoped: list[tuple[tuple[str, int | None] | None, dict[str, Any]]] = []
+                for observation in reconciled:
+                    pool = scope_pool.get(_process_observation_key(observation))
+                    scoped.append((pool.popleft() if pool else None, observation))
+                # Written in reconcile order (cache before saved), canonicalized
+                # over that same order. Framing markers separate distinct
+                # scopes so republished rows re-read in their proven scopes;
+                # a single scope needs no markers (one scope dedups exactly
+                # like none), keeping legacy single-scope bytes unchanged.
+                # Degenerate scopes never frame output (conservative: they
+                # dedup together but claim no proven attempt). Residual,
+                # narrowed: canonical trailing rows self-distinguish by
+                # attempt on re-read, so only a pre-canonical trailing
+                # multiset (identical bytes incl. attempt) can collapse
+                # into the last framed scope; nested rows are immune
+                # either way (their keys distinguish them in any scope).
+                canonicalized = _canonical_executions([observation for _, observation in scoped])
+                live_scopes = {
+                    scope
+                    for scope, _ in scoped
+                    if scope is not None and scope[0] and scope[1] is not None
+                }
+                need_markers = len(live_scopes) > 1
+                written_scope: tuple[str, int | None] | None = None
+                for (scope, _), observation in zip(scoped, canonicalized):
+                    if (
+                        need_markers
+                        and scope is not None
+                        and scope[0]
+                        and scope[1] is not None
+                        and scope != written_scope
+                    ):
+                        out_fh.write(json.dumps(_isolated_unit_report(scope[0], scope[1])) + "\n")
+                        wrote = True
+                        written_scope = scope
                     out_fh.write(
                         json.dumps(
                             {
@@ -815,6 +1034,7 @@ def _write_report_jsonl_from_record_sources(
                 )
                 wrote = True
             provenance_seen = False
+            framing_seen: set[tuple[str, int | None]] = set()
             for unit in _ordered_report_record_units(units, inline_records_by_unit):
                 source_started = False
                 for record in _iter_unit_report_record_source(
@@ -822,6 +1042,15 @@ def _write_report_jsonl_from_record_sources(
                 ):
                     if record.get("$report_type") in {"ProcessReport", "RecoveryEvent"}:
                         continue
+                    if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
+                        # Plain framing markers dedup by scope (republished
+                        # output re-seeds cleanly instead of growing a marker
+                        # per pass); evidence markers always pass through.
+                        if record.get("reason") is None and record.get("skipped") is None:
+                            scope = _marker_attempt_scope(record)
+                            if scope in framing_seen:
+                                continue
+                            framing_seen.add(scope)
                     if record.get("$report_type") == "ProvenanceReport":
                         if provenance_seen:
                             continue
@@ -1669,9 +1898,14 @@ def _build_detail_from_report_records(
     saw_evidence = False
     collect_error_files: set[str] = set()
     finalize_events: list[Mapping[str, Any]] = []
-    execution_records_seen: set[str] = set()
+    # Execution dedup is scoped by attempt framing: equal records in distinct
+    # proven attempts are distinct occurrences and all survive, while replays
+    # within one scope (or unmarked streams) collapse. Occurrence counters
+    # stay global: scopes order attempts, counters order rows.
+    execution_records_seen: set[tuple[tuple[str, int | None] | None, str]] = set()
     execution_observations: list[dict[str, Any]] = []
     occurrence_counters: dict[str, int] = {}
+    attempt_scope: tuple[str, int | None] | None = None
 
     for rec in records:
         if not isinstance(rec, Mapping):
@@ -1686,8 +1920,9 @@ def _build_detail_from_report_records(
             observation = rec.get("observation")
             if isinstance(observation, Mapping):
                 source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
-                if source_key not in execution_records_seen:
-                    execution_records_seen.add(source_key)
+                dedup_key = (attempt_scope, source_key)
+                if dedup_key not in execution_records_seen:
+                    execution_records_seen.add(dedup_key)
                     row = dict(observation)
                     # Report-less nested rows: no enclosing report proves the
                     # occurrence, so they read the explicit unknown value.
@@ -1713,6 +1948,7 @@ def _build_detail_from_report_records(
             continue
 
         if report_type == _ISOLATED_UNIT_REPORT_TYPE:
+            attempt_scope = _marker_attempt_scope(rec)
             static_markers.append(rec)
             continue
 
@@ -1727,8 +1963,9 @@ def _build_detail_from_report_records(
             observations = _process_observations_from_user_properties(rec.get("user_properties"))
             if observations:
                 source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
-                if source_key not in execution_records_seen:
-                    execution_records_seen.add(source_key)
+                dedup_key = (attempt_scope, source_key)
+                if dedup_key not in execution_records_seen:
+                    execution_records_seen.add(dedup_key)
                     # The enclosing report proves each attached row's
                     # occurrence: nth same-parent row in flatten order. First
                     # stamp wins; every row consumes a counter slot.

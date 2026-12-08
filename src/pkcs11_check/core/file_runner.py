@@ -170,6 +170,9 @@ from pkcs11_check.core._report_records import (
     _report_record_cache_path as _report_record_cache_path,
 )
 from pkcs11_check.core._report_records import (
+    _ReportOwnerAliases as _ReportOwnerAliases,
+)
+from pkcs11_check.core._report_records import (
     _seed_missing_report_record_caches_from_jsonl as _seed_missing_report_record_caches_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
@@ -2368,13 +2371,15 @@ def _exit_code_for_no_pending_units(
 
     F-026 extraction from :func:`run_isolated_pytest_units`: byte-identical
     behavior -- writes the same reports from durable state and returns the
-    same exit code. Separated for reviewability; no oracle changes.
+    same exit code. Separated for reviewability; no oracle changes besides
+    the Task 3 incomplete probe (0->1 only, plus the rich INCOMPLETE line).
     """
     resume_exit_code = max(
         _NO_TESTS_COLLECTED_EXIT if not units else 0,
         1 if _state_recovery_events(state) or _state_attempt_history(state) else 0,
         1 if collection_failure_present else 0,
     )
+    reports_incomplete = False
     if report_config is not None:
         coverage_data: dict[str, Any] | None = None
         call_counters_data: dict[str, Any] | None = None
@@ -2491,12 +2496,16 @@ def _exit_code_for_no_pending_units(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+            reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
                 report_config,
                 output_state,
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
+            )
+            reports_incomplete = _payload_incomplete_for_details(
+                output_state, merged_details, owner_aliases
             )
     else:
         inline_report_records_by_unit = {
@@ -2517,6 +2526,22 @@ def _exit_code_for_no_pending_units(
             counts = resume_detail.setdefault("counts", _empty_counts())
             counts[result.status] = max(counts.get(result.status, 0), 1)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
+        owner_aliases = _build_report_owner_aliases(
+            list(
+                dict.fromkeys(
+                    [
+                        *state.units,
+                        *(result.target for result in state.results),
+                    ]
+                )
+            ),
+            collected_items or (),
+        )
+        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+    if reports_incomplete and resume_exit_code == 0 and report_config is None:
+        console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
+    if reports_incomplete:
+        resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details, True)
     if units:
         if resume_exit_code:
             console.print(
@@ -2526,6 +2551,24 @@ def _exit_code_for_no_pending_units(
         else:
             console.print("[green]Nothing to do[/green] - all isolated units already completed.")
     return resume_exit_code
+
+
+def _payload_incomplete_for_details(
+    state: FileRunState,
+    details: dict[str, dict[str, Any]],
+    owner_aliases: _ReportOwnerAliases | None = None,
+) -> bool:
+    """Whether units built from details would report incomplete (Task 3).
+
+    Builds the JSON payload in memory without writing anything, so non-JSON
+    report paths can apply the same exit rule as JSON ones. Selection,
+    coverage, counters, provenance, and run blocks never affect the flag.
+    """
+    payload = _build_isolated_json_payload(
+        state, per_unit_details=details, owner_aliases=owner_aliases
+    )
+    summary = payload.get("summary")
+    return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
 
 
 def _write_final_reports(
@@ -2539,19 +2582,22 @@ def _write_final_reports(
     executed_units: set[str],
     provenance: dict[str, Any] | None,
     parent_provenance_record: dict[str, Any],
-) -> dict[str, dict[str, Any]]:
+) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
     F-026 extraction from :func:`run_isolated_pytest_units` (its ``finally``
     suite): byte-identical behavior -- same artifacts from the same state,
-    returning the merged per-unit details. Separated for reviewability; no
-    oracle changes.
+    returning the merged per-unit details plus whether the reported summary
+    carries incomplete (Task 3 exit rule, probed in memory on every path
+    including rich, which configures no report files).
+    Separated for reviewability; no oracle changes besides that flag.
     """
     coverage_data = None
     call_counters_data: dict[str, Any] | None = None
     quality_records = []
     quality_report_evidence = None
     merged_details = dict(per_unit_details)
+    reports_incomplete = False
     if report_config is not None:
         inline_report_records_by_unit: dict[str, Sequence[Mapping[str, Any]]] = {}
         for unit, records in state.report_records_by_unit.items():
@@ -2670,6 +2716,7 @@ def _write_final_reports(
             )
             if report_config.junit_path is not None:
                 write_junit_from_results_payload(report_config.junit_path, results_payload)
+            reports_incomplete = bool(results_payload.get("summary", {}).get("incomplete", False))
         else:
             write_isolated_report(
                 report_config,
@@ -2677,7 +2724,41 @@ def _write_final_reports(
                 per_unit_details=merged_details,
                 owner_aliases=owner_aliases,
             )
-    return merged_details
+            reports_incomplete = _payload_incomplete_for_details(
+                output_state, merged_details, owner_aliases
+            )
+    else:
+        # No report configured (rich): no files to read the flag from, so
+        # rebuild + probe in memory the way the junit arm does. The rebuild
+        # covers resume-skipped units, whose details never enter the live
+        # map; live details merge over it as supplemental. Built from live
+        # state, not the collection-failure reporting copy (that copy has
+        # cache-shard side effects and exists only to shape artifacts).
+        inline_report_records_by_unit = {
+            unit: records for unit, records in state.report_records_by_unit.items()
+        }
+        merged_details = _build_per_unit_details_from_record_sources(
+            state_file,
+            units=state.units,
+            inline_records_by_unit=inline_report_records_by_unit,
+        )
+        merged_details = _merge_supplemental_special_details(
+            merged_details,
+            per_unit_details,
+        )
+        owner_aliases = _build_report_owner_aliases(
+            list(
+                dict.fromkeys(
+                    [
+                        *state.units,
+                        *(result.target for result in state.results),
+                    ]
+                )
+            ),
+            collected_items or (),
+        )
+        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+    return merged_details, reports_incomplete
 
 
 def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | None) -> bool:
@@ -4339,7 +4420,7 @@ def run_isolated_pytest_units(
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
     finally:
-        merged_details = _write_final_reports(
+        merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
             report_config=report_config,
             state=state,
@@ -4351,7 +4432,9 @@ def run_isolated_pytest_units(
             parent_provenance_record=parent_provenance_record,
         )
 
-    return _final_state_exit_code(state, exit_code, merged_details)
+    if exit_code == 0 and reports_incomplete and report_config is None:
+        console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
+    return _final_state_exit_code(state, exit_code, merged_details, reports_incomplete)
 
 
 def state_results_by_status(path: Path) -> dict[str, int]:

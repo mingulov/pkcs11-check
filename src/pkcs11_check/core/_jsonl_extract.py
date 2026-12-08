@@ -6,7 +6,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1773,18 +1773,20 @@ def _none_file_group_key(nodeid: str) -> str:
     return nodeid.split("::", 1)[0] or "<collection>"
 
 
-def postprocess_jsonl_to_unified(
+def _scan_none_report_records(
     jsonl_path: Path,
-    output_path: Path,
-    provenance: dict[str, Any] | None = None,
-    run: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Convert a pytest-reportlog JSONL file to pkcs11-check unified format.
+) -> tuple[
+    dict[str, Any],
+    dict[str, dict[str, int]],
+    dict[str, list[dict[str, Any]]],
+    _SessionCompletionTracker,
+]:
+    """Stream one none-mode report log into its aggregate structures.
 
-    Groups tests by file and writes the unified JSON report.
-    Used for ``--isolation none`` to produce consistent output.
-    If ``provenance`` is provided, it is included in the output payload.
-    If ``run`` is provided, it is included as the top-level run block.
+    Single pass shared by the report builder and the exit path: the
+    aggregate detail plus per-file counts, static markers by target, and
+    the session completion tracker. An empty log yields a zero-count
+    detail so callers still produce a payload.
     """
     file_counts: dict[str, dict[str, int]] = {}
     completion = _SessionCompletionTracker()
@@ -1822,10 +1824,24 @@ def postprocess_jsonl_to_unified(
         result_record_hook=_accumulate_file_count,
     )
     # An empty / vacuous JSONL (no records at all) returns None from the builder;
-    # treat it as a zero-count run so we still produce a results.json payload.
+    # treat it as a zero-count run so callers still produce a payload.
     if detail is None:
         detail = {"counts": _empty_counts(), "tests": []}
+    return detail, file_counts, markers_by_target, completion
 
+
+def _assemble_none_units(
+    detail: dict[str, Any],
+    *,
+    file_counts: dict[str, dict[str, int]],
+    markers_by_target: Mapping[str, Sequence[Mapping[str, Any]]],
+    completion: _SessionCompletionTracker,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Group one none-mode detail into file units plus the summary.
+
+    Pure shared core: the report builder writes its result, the exit path
+    reads the summary's incomplete flag. Both see identical grouping.
+    """
     # Group tests by file; session-teardown lifecycle records group under the
     # <lifecycle> pseudo-unit (same tradition as <collection>), never a phantom file.
     by_file: dict[str, list[dict[str, Any]]] = {}
@@ -1904,13 +1920,13 @@ def postprocess_jsonl_to_unified(
         executions = executions_by_file.get(target, [])
         if executions:
             unit["executions"] = executions
-        failed_here = {
-            str(test.get("nodeid", ""))
-            for test in tests
-            if isinstance(test, Mapping) and test.get("outcome") == "failed"
-        }
+        tested_here = {str(test.get("nodeid", "")) for test in tests if isinstance(test, Mapping)}
         if unit_has_unexplained_execution(
-            executions, failed_here, target, d1_unit=(target == "<collection>")
+            executions,
+            tested_here,
+            owner_has_result=lambda owner: (
+                bool(by_file.get(owner)) or any(file_counts.get(owner, {}).values())
+            ),
         ):
             unit["incomplete"] = True
         units.append(unit)
@@ -1967,6 +1983,29 @@ def postprocess_jsonl_to_unified(
     if not completion.complete:
         for unit in units:
             unit["incomplete"] = True
+    return units, summary
+
+
+def postprocess_jsonl_to_unified(
+    jsonl_path: Path,
+    output_path: Path,
+    provenance: dict[str, Any] | None = None,
+    run: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert a pytest-reportlog JSONL file to pkcs11-check unified format.
+
+    Groups tests by file and writes the unified JSON report.
+    Used for ``--isolation none`` to produce consistent output.
+    If ``provenance`` is provided, it is included in the output payload.
+    If ``run`` is provided, it is included as the top-level run block.
+    """
+    detail, file_counts, markers_by_target, completion = _scan_none_report_records(jsonl_path)
+    units, summary = _assemble_none_units(
+        detail,
+        file_counts=file_counts,
+        markers_by_target=markers_by_target,
+        completion=completion,
+    )
     payload: dict[str, Any] = {
         "tool": "pkcs11-check",
         "kind": "test-run",

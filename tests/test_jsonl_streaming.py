@@ -824,6 +824,13 @@ def test_resume_same_unit_state_and_cache_keep_attempt_multiplicity(tmp_path: Pa
 def test_incomplete_cache_attempt_is_reconciled_with_saved_state_attempt(
     tmp_path: Path,
 ) -> None:
+    """Same content under renumbered attempts is ONE occurrence (Task 3).
+
+    Contract change (same class as test_reconcile_collapses_renumbered_overlap):
+    reconciliation keys exclude the volatile attempt number, so the cached
+    attempt-1 row and the saved attempt-0 row collapse instead of publishing
+    a phantom second occurrence. Republish/hydrate is a fixed point.
+    """
     state_observation = build_process_observation("a.py", "unit", 0, -11)
     cached_observation = dict(state_observation, attempt=1)
     state_path = tmp_path / "state.json"
@@ -857,7 +864,7 @@ def test_incomplete_cache_attempt_is_reconciled_with_saved_state_attempt(
     )
     records = [json.loads(line) for line in report_path.read_text(encoding="utf-8").splitlines()]
     process_records = [record for record in records if record["$report_type"] == "ProcessReport"]
-    assert [record["observation"]["attempt"] for record in process_records] == [0, 1]
+    assert [record["observation"]["attempt"] for record in process_records] == [0]
     assert [record for record in records if record["$report_type"] == "IsolatedUnitReport"] == [
         {"$report_type": "IsolatedUnitReport", "target": "a.py", "attempt": 0}
     ]
@@ -877,16 +884,30 @@ def test_incomplete_cache_attempt_is_reconciled_with_saved_state_attempt(
         ),
         per_unit_details=details,
     )
-    assert [execution["attempt"] for execution in payload["units"][0]["executions"]] == [0, 1]
+    assert [execution["attempt"] for execution in payload["units"][0]["executions"]] == [0]
 
 
-def test_reconcile_preserves_raw_ordered_attempts() -> None:
+def test_reconcile_collapses_renumbered_overlap() -> None:
+    """Same content under different attempts is one occurrence: overlap, not two."""
     cached = build_process_observation("a.py", "unit", 1, -11)
     saved = build_process_observation("a.py", "unit", 0, -11)
 
     reconciled = report_records_mod._reconcile_process_observations([cached], [saved])
 
-    assert [observation["attempt"] for observation in reconciled] == [1, 0]
+    assert [observation["attempt"] for observation in reconciled] == [1]
+
+
+def test_reconcile_preserves_distinct_content_in_order() -> None:
+    """Multiset union keeps content-distinct rows in cached-then-saved order."""
+    cached = build_process_observation("a.py", "unit", 1, -11)
+    saved = build_process_observation("a.py", "unit", 0, -9)
+
+    reconciled = report_records_mod._reconcile_process_observations([cached], [saved])
+
+    assert [(o["attempt"], o["termination"]["raw_code"]) for o in reconciled] == [
+        (1, -11),
+        (0, -9),
+    ]
 
 
 @pytest.mark.parametrize("complete", [False, True])

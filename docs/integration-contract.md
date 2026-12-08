@@ -18,6 +18,12 @@ series; anything not listed is internal and may change without notice.
 Drive a gate on `0` vs non-zero; distinguish "findings" (`1`) from "couldn't run"
 (`2`/`3`) when you need to.
 
+Dropped-execution evidence never exits `0`: when any reported unit carries
+`"incomplete": true` for restored execution evidence, the public exit is `1`
+in both isolated and non-isolated modes and for every output format. Like other
+incompleteness it is max-preserving -- it flips `0` to `1` but never downgrades
+harness codes (`2`/`3`/`4`).
+
 Static mechanism skips keep exit `0` with truthful counts: a known collection
 counts its ids, and a proved-zero collection (deselect-all or an empty file)
 skips nothing. When the skip count itself is unprovable -- collection refused
@@ -159,6 +165,27 @@ the evidence through resume and merge, which exit `1` the same way.
 - The summary classification model (`pass`/`xfail`/`fail`/`skip`) is documented
   in `docs/classification-model-design.md`: a crash or a wrong-accept is `fail`;
   an honest single deviation is `xfail`.
+- Units may carry an `executions` array of process-execution evidence rows
+  (`target`, `role`, `attempt`, `termination`, `parent_nodeid`, ...). Every
+  nested row (non-null `parent_nodeid`) from a current writer also carries
+  `occurrence_id`: `{parent_nodeid}#{n}`, the nth occurrence of that parent in
+  report order, or the explicit string `"unknown"` when the row bypassed the
+  ordered report stream and its occurrence is unproven. Readers must treat
+  `"unknown"` as metric-ineligible (visible but never associated); rows without
+  the key are legacy (pre-D7) and read under the historical latest-wins rule.
+  Outer rows (null parent) never carry the key and reconcile by full content.
+- Executions whose owner has no test result are restored explicitly instead of
+  dropped: a qualified owner without a result gains a zero-count unit under its
+  key (same unit schema, no testcase outcome), while ownerless rows land in the
+  `<collection>` unit. Such units carry `"incomplete": true` exactly when an
+  execution is unexplained, evaluated per row: ownerless rows are always
+  evaluated, headed rows only when their owner file has no result, and a row is
+  explained when its parent names any recorded test of that unit (there is no
+  termination qualifier -- even a clean row flags when its test left no record).
+  Outer rows (null parent) flag when their target owner has no result.
+  Merges exclude these evidence-only units (nonempty `executions`, no `tests`,
+  absent or all-zero `counts`) from coverage claims, so they never double-count
+  against a real unit for the same file.
 
 ### `coverage.json`
 Merged function- and mechanism-coverage:
@@ -290,6 +317,14 @@ crashed error testcase.
 Differential validation accepts complete isolated logs containing multiple balanced
 `SessionStart`/`SessionFinish` pairs and global custom records. A failed `CollectReport`, an
 unbalanced session, or a `TestReport` outside an active session is rejected as incomplete.
+
+Evidence-only (dropped-execution) units hold no test outcomes, so they contribute
+no `<testcase>` elements: a run whose only incompleteness is restored execution
+evidence renders a green suite (`failures="0"`, `errors="0"`) while exiting `1`.
+Gate on the exit status and `results.json`, not on XML alone, when that evidence
+matters. Rich console output likewise carries no execution detail; it prints a
+one-line `INCOMPLETE` diagnostic when the reported units are incomplete (the
+line does not attribute the cause; re-run with `--output json` for detail).
 
 ### Sharded runs
 `pkcs11-check shard-units` plans N balanced file batches; run each batch

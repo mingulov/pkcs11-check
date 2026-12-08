@@ -341,6 +341,7 @@ def test_isolated_payload_matches_mixed_separator_execution_owner() -> None:
     observation = build_process_observation(
         "probe", "probe", 0, -11, platform="linux", parent_nodeid=parent
     )
+    observation["occurrence_id"] = f"{parent}#0"
     state = FileRunState(
         units=[unit],
         fingerprint="",
@@ -359,7 +360,7 @@ def test_isolated_payload_matches_mixed_separator_execution_owner() -> None:
     )
 
     assert payload["units"][0]["target"] == unit
-    assert payload["units"][0]["executions"] == [{**observation, "occurrence_id": "unknown"}]
+    assert payload["units"][0]["executions"] == [observation]
     assert payload["summary"]["child_crash"] == 1
 
 
@@ -1324,7 +1325,8 @@ def test_process_observations_survive_replacement_and_resume(
     target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
     pytest_args = ["--p11-module", "/tmp/module.so"]
     state_file = tmp_path / "state.json"
-    console = Console(file=StringIO(), force_terminal=False)
+    console_out = StringIO()
+    console = Console(file=console_out, force_terminal=False)
 
     def fake_run(
         cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = 0
@@ -1374,6 +1376,9 @@ def test_process_observations_survive_replacement_and_resume(
 
     resumed.results[0] = FileRunResult(str(target), "passed", 0, 0.1)
     save_run_state(state_file, resumed)
+    # Task 3 exit rule: the resumed unit carries harness-error incompleteness
+    # (the fake analyzer yields no SessionFinish), so the rich path now
+    # surfaces the same exit 1 the JSON path reports for this fixture.
     assert (
         run_isolated_pytest_units(
             [str(target)],
@@ -1387,8 +1392,13 @@ def test_process_observations_survive_replacement_and_resume(
             console=console,
             granularity="mixed",
         )
-        == 0
+        == 1
     )
+    # The cause-neutral line also covers the harness channel (the first,
+    # crashing run prints nothing: the line is gated on exit 0).
+    flat = " ".join(console_out.getvalue().split())
+    assert "INCOMPLETE" in flat
+    assert "reported units are incomplete" in flat
     assert load_run_state(state_file).process_observations == resumed.process_observations  # type: ignore[union-attr]
     assert calls == [str(target), confirmation_target, str(target)]
 
@@ -2688,6 +2698,286 @@ def test_final_state_provider_finding_wins_existing_harness_exit() -> None:
     )
 
     assert file_runner_mod._final_state_exit_code(state, 2) == 1
+
+
+# --- Task 3 slice 3d1: D1 exit rule ---
+
+
+def _passed_state() -> FileRunState:
+    return FileRunState(
+        units=["x.py"],
+        fingerprint="abc123",
+        results=[FileRunResult("x.py", "passed", 0, 0.1)],
+    )
+
+
+def test_final_state_incomplete_units_exit_1() -> None:
+    """Reported incompleteness flips a green reducer verdict to 1."""
+    assert file_runner_mod._final_state_exit_code(_passed_state(), 0, None, True) == 1
+
+
+def test_final_state_incomplete_preserves_harness_exit() -> None:
+    """Incompleteness never downgrades harness codes (max-preserving)."""
+    assert file_runner_mod._final_state_exit_code(_passed_state(), 2, None, True) == 2
+
+
+def test_final_state_clean_report_stays_green() -> None:
+    """No incompleteness, no findings: the reducer stays 0 (control)."""
+    assert file_runner_mod._final_state_exit_code(_passed_state(), 0, None, False) == 0
+
+
+def test_write_final_reports_reports_incomplete(tmp_path: Path) -> None:
+    """Final-reports tuple carries the built summary's incomplete flag."""
+    results_path = tmp_path / "results.json"
+    details = {
+        "x.py": {
+            "counts": {"passed": 1},
+            "tests": [{"nodeid": "x.py::test_ok", "outcome": "passed"}],
+            "executions": [
+                {
+                    "target": "probe",
+                    "role": "probe",
+                    "attempt": 0,
+                    "termination": {"kind": "signal", "raw_code": -11},
+                    "parent_nodeid": "::test_x",
+                }
+            ],
+        }
+    }
+    merged, reports_incomplete = file_runner_mod._write_final_reports(
+        per_unit_details=details,
+        report_config=IsolatedReportConfig(
+            "json",
+            results_path,
+            jsonl_path=None,
+            junit_path=None,
+        ),
+        state=_passed_state(),
+        state_file=tmp_path / "state.json",
+        collected_items=None,
+        resume=False,
+        executed_units=set(),
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert reports_incomplete is True
+    assert merged["x.py"]["executions"][0]["parent_nodeid"] == "::test_x"
+    payload = json.loads(results_path.read_text(encoding="utf-8"))
+    assert payload["summary"]["incomplete"] is True
+
+
+def test_write_final_reports_none_config_probes_d1(tmp_path: Path) -> None:
+    """Rich path (no report configured): the flag is probed, not defaulted."""
+    details = {
+        "x.py": {
+            "counts": {"passed": 1},
+            "tests": [{"nodeid": "x.py::test_ok", "outcome": "passed"}],
+            "executions": [
+                {
+                    "target": "probe",
+                    "role": "probe",
+                    "attempt": 0,
+                    "termination": {"kind": "signal", "raw_code": -11},
+                    "parent_nodeid": "::test_x",
+                }
+            ],
+        }
+    }
+    merged, reports_incomplete = file_runner_mod._write_final_reports(
+        per_unit_details=details,
+        report_config=None,
+        state=_passed_state(),
+        state_file=tmp_path / "state.json",
+        collected_items=None,
+        resume=False,
+        executed_units=set(),
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert reports_incomplete is True
+    assert merged["x.py"]["executions"][0]["parent_nodeid"] == "::test_x"
+
+
+def test_write_final_reports_none_config_sees_skipped_unit_d1(tmp_path: Path) -> None:
+    """Rich resume-with-pending: prior units rebuild from record sources."""
+    live = {
+        "b.py": {
+            "counts": {"passed": 1},
+            "tests": [{"nodeid": "b.py::test_ok", "outcome": "passed"}],
+        }
+    }
+    state = FileRunState(
+        units=["a.py", "b.py"],
+        fingerprint="abc123",
+        results=[FileRunResult("a.py", "passed", 0, 0.1)],
+        report_records_by_unit={
+            "a.py": [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "a.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "ProcessReport",
+                    "target": "probe",
+                    "observation": {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "signal", "raw_code": -11},
+                        "parent_nodeid": "::test_y",
+                    },
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+            "b.py": [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "b.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ],
+        },
+    )
+    merged, reports_incomplete = file_runner_mod._write_final_reports(
+        per_unit_details=live,
+        report_config=None,
+        state=state,
+        state_file=tmp_path / "state.json",
+        collected_items=None,
+        resume=True,
+        executed_units={"b.py"},
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert reports_incomplete is True
+    assert merged["a.py"]["executions"][0]["parent_nodeid"] == "::test_y"
+    assert merged["b.py"]["counts"]["passed"] == 1
+
+
+def test_write_final_reports_junit_reports_incomplete(tmp_path: Path) -> None:
+    """JUnit arm: the in-memory probe flips the flag like the JSON arm."""
+    report_path = tmp_path / "results.xml"
+    details = {
+        "x.py": {
+            "counts": {"passed": 1},
+            "tests": [{"nodeid": "x.py::test_ok", "outcome": "passed"}],
+            "executions": [
+                {
+                    "target": "probe",
+                    "role": "probe",
+                    "attempt": 0,
+                    "termination": {"kind": "signal", "raw_code": -11},
+                    "parent_nodeid": "::test_x",
+                }
+            ],
+        }
+    }
+    _, reports_incomplete = file_runner_mod._write_final_reports(
+        per_unit_details=details,
+        report_config=IsolatedReportConfig("junit", report_path),
+        state=_passed_state(),
+        state_file=tmp_path / "state.json",
+        collected_items=None,
+        resume=False,
+        executed_units=set(),
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert reports_incomplete is True
+    assert report_path.exists()
+
+
+def test_write_final_reports_clean_when_unreported(tmp_path: Path) -> None:
+    """No report configured + clean details: the probe reads False (control)."""
+    merged, reports_incomplete = file_runner_mod._write_final_reports(
+        per_unit_details={},
+        report_config=None,
+        state=_passed_state(),
+        state_file=tmp_path / "state.json",
+        collected_items=None,
+        resume=False,
+        executed_units=set(),
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert reports_incomplete is False
+    assert merged == {}
+
+
+@pytest.mark.parametrize("config_kind", ["json", "junit", "none"])
+def test_no_pending_units_resume_with_incomplete_record_exits_1(
+    tmp_path: Path, config_kind: str
+) -> None:
+    """Resume barrier: a recorded incomplete report refuses green."""
+    console_out = StringIO()
+    console = Console(file=console_out, force_terminal=False)
+    results_path = (
+        tmp_path / {"json": "results.json", "junit": "results.xml", "none": "unused"}[config_kind]
+    )
+    state = FileRunState(
+        units=["a.py"],
+        fingerprint="abc123",
+        results=[FileRunResult("a.py", "passed", 0, 0.1)],
+        report_records_by_unit={
+            "a.py": [
+                {"$report_type": "SessionStart"},
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "a.py::test_ok",
+                    "when": "call",
+                    "outcome": "passed",
+                },
+                {
+                    "$report_type": "ProcessReport",
+                    "target": "probe",
+                    "observation": {
+                        "target": "probe",
+                        "role": "probe",
+                        "attempt": 0,
+                        "termination": {"kind": "signal", "raw_code": -11},
+                        "parent_nodeid": "::test_y",
+                    },
+                },
+                {"$report_type": "SessionFinish", "exitstatus": 0},
+            ]
+        },
+    )
+    if config_kind == "json":
+        report_config: IsolatedReportConfig | None = IsolatedReportConfig(
+            "json", results_path, jsonl_path=None
+        )
+    elif config_kind == "junit":
+        report_config = IsolatedReportConfig("junit", results_path)
+    else:
+        report_config = None
+    code = file_runner_mod._exit_code_for_no_pending_units(
+        state=state,
+        state_file=tmp_path / "state.json",
+        report_config=report_config,
+        collected_items=None,
+        units=["a.py"],
+        resume=True,
+        collection_failure_present=False,
+        console=console,
+        provenance=None,
+        parent_provenance_record={},
+    )
+    assert code == 1
+    if config_kind == "json":
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["incomplete"] is True
+    elif config_kind == "junit":
+        assert results_path.exists()
+    else:
+        flat = " ".join(console_out.getvalue().split())
+        assert "INCOMPLETE" in flat
+        assert "reported units are incomplete" in flat
 
 
 def test_final_state_all_empty_results_are_not_green() -> None:

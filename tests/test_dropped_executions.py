@@ -46,11 +46,13 @@ def _payload_for(
     results: list[FileRunResult],
     details: dict[str, dict[str, Any]],
     units: list[str] | None = None,
+    state_outers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     state = FileRunState(
         units=units if units is not None else [r.target for r in results],
         fingerprint="t",
         results=results,
+        process_observations=[dict(row) for row in (state_outers or [])],
     )
     return _build_isolated_json_payload(state, per_unit_details=details)
 
@@ -91,7 +93,98 @@ def test_fallback_lands_and_flags_without_carrier() -> None:
 
 
 def test_fallback_lands_quietly_with_counted_carrier() -> None:
-    """Same landing, but a failed `x.py::test_x` explains the row: no flag."""
+    """Same landing, but a same-ID `::test_x` carrier explains it: no flag."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("::test_x")],
+        "executions": [_keyed(_crash_row("::test_x"), "::test_x#0")],
+    }
+    payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
+    unit = _unit(payload, "x.py")
+    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
+    assert "incomplete" not in unit
+    # Joint cell: fallback placement composes with metric contribution --
+    # the keyed row still counts through the builder/metric interaction.
+    assert compute_child_subprocess_counts(payload["units"]) == (1, 0)
+
+
+def test_shared_unit_orphan_flags_while_staying_ineligible() -> None:
+    """Retention, completeness, and eligibility asserted independently."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [_passed_test("x.py::test_ok")],
+        "executions": [_keyed(_crash_row("::test_x"), "unknown")],
+    }
+    payload = _payload_for([FileRunResult("x.py", "passed", 0, 0.1)], {"x.py": detail})
+    unit = _unit(payload, "x.py")
+    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
+    assert unit["incomplete"] is True
+    assert compute_child_subprocess_counts(payload["units"]) == (0, 0)
+
+
+def test_orphan_does_not_suppress_shared_parent_fallback() -> None:
+    """An unresolved row leaves its failed parent's markers countable."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", marker)],
+            "executions": [_keyed(_ok_row("x.py::test_t"), "unknown")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_matching_carrier_with_result_context_stays_quiet() -> None:
+    """D8 with result: same-ID carrier quiets; eligibility+exit independent."""
+    from pkcs11_check.core import file_runner as file_runner_mod
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    row = _keyed(_crash_row("::test_x"), "unknown")
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("::test_x")],
+        "executions": [row],
+    }
+    state = FileRunState(
+        units=["x.py"],
+        fingerprint="",
+        results=[FileRunResult("x.py", "failed", 1, 0.1)],
+    )
+    payload = _payload_for(state.results, {"x.py": detail})
+    unit = _unit(payload, "x.py")
+    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
+    assert "incomplete" not in unit
+    assert compute_child_subprocess_counts(payload["units"]) == (0, 0)
+    assert payload["summary"]["incomplete"] is False
+    assert file_runner_mod._final_state_exit_code(state, 0, {"x.py": detail}, False) == 1
+
+
+def test_matching_carrier_without_result_flags_on_placement() -> None:
+    """D8 without result: D1 drops the carrier record, so the row flags."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    row = _keyed(_crash_row("::test_x"), "unknown")
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("::test_x")],
+        "executions": [row],
+    }
+    payload = _payload_for([], {"x.py": detail}, units=[])
+    unit = _unit(payload, "x.py")
+    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
+    assert unit["incomplete"] is True
+    assert compute_child_subprocess_counts(payload["units"]) == (0, 0)
+    assert payload["summary"]["incomplete"] is True
+
+
+def test_fallback_other_id_carrier_does_not_explain() -> None:
+    """A different-ID failed entry is not the row's carrier: still flags."""
     detail = {
         "counts": {**_counts(), "failed": 1},
         "tests": [_failed_test("x.py::test_x")],
@@ -99,8 +192,7 @@ def test_fallback_lands_quietly_with_counted_carrier() -> None:
     }
     payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
     unit = _unit(payload, "x.py")
-    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
-    assert "incomplete" not in unit
+    assert unit["incomplete"] is True
 
 
 def test_owner_without_result_gets_zero_count_unit() -> None:
@@ -145,14 +237,27 @@ def test_blank_parent_rows_stay_discarded() -> None:
     assert "incomplete" not in unit
 
 
-def test_success_row_alone_never_flags() -> None:
-    """A lone success row is complete evidence: retained, never flags."""
+def test_success_row_without_carrier_flags() -> None:
+    """No termination qualifier: an unaccounted success row still flags."""
     detail = {
         "counts": {**_counts(), "passed": 1},
         "tests": [_passed_test("x.py::test_ok")],
         "executions": [_ok_row("::test_x")],
     }
     payload = _payload_for([FileRunResult("x.py", "passed", 0, 0.1)], {"x.py": detail})
+    unit = _unit(payload, "x.py")
+    assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
+    assert unit["incomplete"] is True
+
+
+def test_success_row_with_carrier_stays_quiet() -> None:
+    """Same success row, but a same-ID carrier explains it: no flag."""
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("::test_x")],
+        "executions": [_ok_row("::test_x")],
+    }
+    payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
     unit = _unit(payload, "x.py")
     assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
     assert "incomplete" not in unit
@@ -196,22 +301,81 @@ def test_termination_ok_names_only_clean_exit() -> None:
     assert execution_termination_ok({"termination": None}) is False
 
 
-def test_unexplained_execution_flags_orphans_only() -> None:
-    """D1a: non-OK rows without a failed match flag; successes never do."""
+def _results(*files: str) -> Any:
+    """An owner_has_result predicate with results for the given files."""
+    return lambda owner: owner in set(files)
+
+
+def test_unexplained_execution_carrier_table() -> None:
+    """D1a: scoped rows flag unless a same-ID carrier record exists."""
     from pkcs11_check.core._report_records import unit_has_unexplained_execution
 
     crash = _crash_row("::test_x")
-    assert unit_has_unexplained_execution([crash], set(), "x.py") is True
-    assert unit_has_unexplained_execution([crash], {"x.py::test_x"}, "x.py") is False
-    assert unit_has_unexplained_execution([_ok_row("::test_x")], set(), "x.py") is False
+    assert unit_has_unexplained_execution([crash], set(), owner_has_result=_results()) is True
     assert (
-        unit_has_unexplained_execution([_crash_row(None)], {"x.py::test_x"}, "x.py", d1_unit=False)
+        unit_has_unexplained_execution([crash], {"::test_x"}, owner_has_result=_results()) is False
+    )
+    # A different-ID carrier does not explain the row.
+    assert (
+        unit_has_unexplained_execution([crash], {"x.py::test_x"}, owner_has_result=_results())
+        is True
+    )
+
+
+def test_unexplained_execution_success_without_carrier_flags() -> None:
+    """D1a: no termination qualifier; unaccounted success still flags."""
+    from pkcs11_check.core._report_records import unit_has_unexplained_execution
+
+    assert (
+        unit_has_unexplained_execution([_ok_row("::test_x")], set(), owner_has_result=_results())
+        is True
+    )
+    assert (
+        unit_has_unexplained_execution(
+            [_ok_row("::test_x")], {"::test_x"}, owner_has_result=_results()
+        )
+        is False
+    )
+
+
+def test_unexplained_execution_owner_result_scopes_headed_rows() -> None:
+    """D1a: headed rows skip evaluation when their owner has a result."""
+    from pkcs11_check.core._report_records import unit_has_unexplained_execution
+
+    crash = _crash_row("x.py::test_a")
+    assert (
+        unit_has_unexplained_execution([crash], set(), owner_has_result=_results("x.py")) is False
+    )
+    assert unit_has_unexplained_execution([crash], set(), owner_has_result=_results()) is True
+    assert (
+        unit_has_unexplained_execution([crash], {"x.py::test_a"}, owner_has_result=_results())
+        is False
+    )
+
+
+def test_unexplained_execution_outer_rows() -> None:
+    """D1a: unit outers flag without owner result; probe outers never do."""
+    from pkcs11_check.core._report_records import unit_has_unexplained_execution
+
+    unit_outer = {
+        "target": "x.py",
+        "role": "unit",
+        "attempt": 0,
+        "termination": {"kind": "signal", "raw_code": -11},
+        "parent_nodeid": None,
+    }
+    assert (
+        unit_has_unexplained_execution(
+            [unit_outer], {"x.py::test_x"}, owner_has_result=_results("x.py")
+        )
         is False
     )
     assert (
-        unit_has_unexplained_execution([_crash_row(None)], {"x.py::test_x"}, "x.py", d1_unit=True)
+        unit_has_unexplained_execution([unit_outer], {"x.py::test_x"}, owner_has_result=_results())
         is True
     )
+    probe = {"target": "probe", "role": "probe", "attempt": 0, "parent_nodeid": None}
+    assert unit_has_unexplained_execution([probe], set(), owner_has_result=_results()) is False
 
 
 def _write_jsonl(path: Path, records: list[dict[str, object]]) -> None:
@@ -273,6 +437,8 @@ def test_none_empty_head_observation_lands_in_collection(tmp_path: Path) -> None
     collection = by_target["<collection>"]
     assert collection["incomplete"] is True
     assert any(ex.get("parent_nodeid") == "::test_x" for ex in collection.get("executions", []))
+    assert collection.get("tests", []) == []
+    assert all(v == 0 for v in collection["counts"].values())
 
 
 def test_none_empty_head_with_failed_carrier_still_flags(tmp_path: Path) -> None:
@@ -299,6 +465,135 @@ def test_none_empty_head_with_failed_carrier_still_flags(tmp_path: Path) -> None
     by_target = {unit["target"]: unit for unit in units}
     assert "incomplete" not in by_target["a.py"]
     assert by_target["<collection>"]["incomplete"] is True
+    assert by_target["<collection>"].get("tests", []) == []
+
+
+def test_none_headed_row_without_surviving_unit_flags(tmp_path: Path) -> None:
+    """None builder: headed execution-only row lands flagged, zero-count."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _process_report("probe", "b.py::test_b", -11),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    by_target = {unit["target"]: unit for unit in units}
+    unit = by_target["b.py"]
+    assert unit["incomplete"] is True
+    assert unit.get("tests", []) == []
+    assert [row["occurrence_id"] for row in unit["executions"]] == ["unknown"]
+
+
+def test_none_mismatched_foreign_row_flags_its_unit(tmp_path: Path) -> None:
+    """None: a mismatched carrier in a result-less unit flags; carrier unit clean."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call(
+                "a.py::test_a",
+                "passed",
+                [
+                    _ok_row("a.py::test_a"),
+                    _crash_row("b.py::test_b"),
+                    {"target": "probe", "role": "probe", "attempt": 0},
+                ],
+            ),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+        tmp_path,
+    )
+    by_target = {unit["target"]: unit for unit in units}
+    assert "incomplete" not in by_target["a.py"]
+    assert by_target["b.py"]["incomplete"] is True
+    assert [row["target"] for row in by_target["b.py"]["executions"]] == ["probe"]
+    assert all("parent_nodeid" in row for unit in units for row in unit.get("executions", []))
+
+
+def test_metric_association_ignores_carriers_on_replay(tmp_path: Path) -> None:
+    """Replay: a foreign row never suppresses its carrier's own fallback."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    call = _attached_call("a.py::test_a", "failed", [_ok_row("b.py::test_x")])
+    call["longrepr"] = marker
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            call,
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    assert compute_child_subprocess_counts(units) == (0, 1)
+    by_target = {unit["target"]: unit for unit in units}
+    assert by_target["b.py"]["incomplete"] is True
+
+
+def test_none_empty_head_without_surviving_unit_is_lone_collection(
+    tmp_path: Path,
+) -> None:
+    """None builder: an empty-head-only stream lands as one flagged unit."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _process_report("probe", "::test_x", -11),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    assert [unit["target"] for unit in units] == ["<collection>"]
+    (unit,) = units
+    assert unit["incomplete"] is True
+    assert unit.get("tests", []) == []
+    assert [row["parent_nodeid"] for row in unit["executions"]] == ["::test_x"]
+
+
+def _outer_report(target: str, returncode: int) -> dict[str, object]:
+    observation: dict[str, object] = {
+        "target": target,
+        "role": "unit",
+        "attempt": 0,
+        "termination": (
+            {"kind": "exit", "raw_code": 0}
+            if returncode == 0
+            else {"kind": "signal", "raw_code": returncode}
+        ),
+        "parent_nodeid": None,
+    }
+    return {"$report_type": "ProcessReport", "target": target, "observation": observation}
+
+
+def test_none_owned_outer_row_lands_quietly_when_healthy(tmp_path: Path) -> None:
+    """None builder: an owned outer success row lands in its unit, no flag."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _passed_call("a.py::test_ok"),
+            _outer_report("a.py", 0),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+        tmp_path,
+    )
+    by_target = {unit["target"]: unit for unit in units}
+    assert [row["target"] for row in by_target["a.py"]["executions"]] == ["a.py"]
+    assert "incomplete" not in by_target["a.py"]
+    assert "occurrence_id" not in by_target["a.py"]["executions"][0]
+
+
+def test_none_owned_outer_row_flags_without_result(tmp_path: Path) -> None:
+    """None builder: an owned outer crash without a result flags its unit."""
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _outer_report("b.py", -11),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    by_target = {unit["target"]: unit for unit in units}
+    assert by_target["b.py"]["incomplete"] is True
+    assert [row["target"] for row in by_target["b.py"]["executions"]] == ["b.py"]
 
 
 def test_none_headed_row_with_failed_carrier_lands_quietly(tmp_path: Path) -> None:
@@ -461,6 +756,42 @@ def test_isolated_builder_preserves_reducer_stamps() -> None:
     assert emitted["occurrence_id"] == "x.py::test_a#3"
 
 
+def test_none_raw_replay_preserves_bytes_and_fields(tmp_path: Path) -> None:
+    """Raw replay: input bytes untouched; only the D7 key is additive."""
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    records = [
+        {"$report_type": "SessionStart"},
+        _attached_call("a.py::test_x", "failed", [_crash_row("a.py::test_x")]),
+        {"$report_type": "SessionFinish", "exitstatus": 1},
+    ]
+    path = tmp_path / "report.jsonl"
+    _write_jsonl(path, records)
+    before = path.read_bytes()
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+    assert path.read_bytes() == before
+    (row,) = [u for u in payload["units"] if u["target"] == "a.py"][0]["executions"]
+    assert row["occurrence_id"] == "a.py::test_x#0"
+    assert {k: v for k, v in row.items() if k != "occurrence_id"} == {
+        **_crash_row("a.py::test_x"),
+        "attempt": 0,
+    }
+
+
+def test_noid_failed_test_with_keyless_row_stays_suppressed() -> None:
+    """Legacy associability: a keyless row still suppresses noid fallback."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "module crashed with signal 11"
+    units = [
+        {
+            "tests": [{"outcome": "failed", "longrepr": marker}],
+            "executions": [_crash_row("x.py::test_t")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
 def test_none_builder_emits_keyed_rows(tmp_path: Path) -> None:
     """None builder end to end: attached rows numbered, report-less unknown."""
     units = _salvage_units(
@@ -486,6 +817,203 @@ def test_none_builder_emits_keyed_rows(tmp_path: Path) -> None:
         assert_nested_rows_keyed(unit.get("executions", []))
 
 
+def _d7_matrix_rows() -> dict[str, dict[str, Any]]:
+    """Every row shape the D7 contract distinguishes."""
+    keyed = _crash_row("m.py::test_m")
+    keyed["occurrence_id"] = "m.py::test_m#7"
+    unknown = _crash_row("m.py::test_m")
+    unknown["occurrence_id"] = "unknown"
+    malformed = _crash_row("m.py::test_m")
+    malformed["occurrence_id"] = "m.py::test_m#x"
+    unit_outer: dict[str, Any] = {
+        "target": "m.py",
+        "role": "unit",
+        "attempt": 0,
+        "termination": {"kind": "exit", "raw_code": 0},
+        "parent_nodeid": None,
+    }
+    probe_outer = _crash_row(None)
+    probe_outer["parent_nodeid"] = None
+    return {
+        "keyed": keyed,
+        "unknown": unknown,
+        "keyless": _crash_row("m.py::test_m"),
+        "malformed": malformed,
+        "unit_outer": unit_outer,
+        "probe_outer": probe_outer,
+        "blank": _crash_row(""),
+    }
+
+
+def test_d7_matrix_reducer_keys_every_shape() -> None:
+    """Meta-test, reducer leg: attached rows numbered, report-less unknown."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    shapes = _d7_matrix_rows()
+    order = ["keyed", "unknown", "keyless", "malformed", "unit_outer", "probe_outer", "blank"]
+    detail = _build_detail_from_report_records(
+        [_attached_call("m.py::test_m", "failed", [dict(shapes[name]) for name in order])]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row.get("occurrence_id") for row in rows] == [
+        "m.py::test_m#7",
+        "unknown",
+        "m.py::test_m#2",
+        "m.py::test_m#x",
+        None,
+        None,
+        "#0",
+    ]
+    assert_nested_rows_keyed(rows)
+    lonely = _build_detail_from_report_records(
+        [
+            {
+                "$report_type": "ProcessReport",
+                "target": "probe",
+                "observation": dict(shapes["keyless"]),
+            }
+        ]
+    )
+    assert lonely is not None
+    assert [row.get("occurrence_id") for row in lonely["executions"]] == ["unknown"]
+
+
+def test_d7_matrix_isolated_builder_keys_every_shape() -> None:
+    """Meta-test, isolated leg: stamps preserved, absent filled, outers clean."""
+    shapes = _d7_matrix_rows()
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("m.py::test_m")],
+        "executions": [
+            dict(shapes[name]) for name in ("keyed", "unknown", "keyless", "malformed", "blank")
+        ],
+    }
+    payload = _payload_for(
+        [FileRunResult("m.py", "failed", 1, 0.1)],
+        {"m.py": detail},
+        state_outers=[shapes["unit_outer"], shapes["probe_outer"]],
+    )
+    rows = _unit(payload, "m.py")["executions"]
+    assert_nested_rows_keyed(rows)
+    assert {row.get("occurrence_id") for row in rows} == {
+        "m.py::test_m#7",
+        "unknown",
+        "m.py::test_m#x",
+        None,
+    }
+    assert [row for row in rows if row.get("parent_nodeid") is None] != []
+    parents = [row.get("parent_nodeid") for row in rows]
+    assert not any(isinstance(p, str) and not p.strip() for p in parents)
+
+
+def test_d7_matrix_none_builder_keys_every_shape(tmp_path: Path) -> None:
+    """Meta-test, none leg: end-to-end keying over a mixed-shape stream."""
+    shapes = _d7_matrix_rows()
+    order = ["keyed", "unknown", "keyless", "malformed", "unit_outer", "probe_outer", "blank"]
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call("m.py::test_m", "failed", [dict(shapes[name]) for name in order]),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    rows = [row for unit in units for row in unit.get("executions", [])]
+    assert_nested_rows_keyed(rows)
+    assert {row.get("occurrence_id") for row in rows} == {
+        "m.py::test_m#7",
+        "unknown",
+        "m.py::test_m#2",
+        "m.py::test_m#x",
+        None,
+    }
+
+
+def test_executions_producers_are_exactly_the_known_set() -> None:
+    """Meta-test: every report-level executions writer is allowlisted.
+
+    The plan's D7 MUST ("new writers MUST emit the key on nested rows; a
+    meta-test fails any producer that omits it") needs structural teeth: the
+    per-producer matrix legs only cover writers the author remembered. This
+    scan fails loudly on any new `executions` write site, forcing the author
+    to route it through the keying rules and extend the matrix. Each known
+    site's behavioral pin: reducer/isolated/none legs above; rebase +
+    reconcile + supplemental-merge unit tests; `_copy_detail` preserves keys
+    by copy; `_group_results_by_file` is consistency-only (the JSON builder
+    regroups from raw details). Known limit: computed-key subscripts
+    (`d[KEY]`) are statically invisible; the established spelling is a
+    literal subscript (7/7 today).
+    """
+    import ast
+
+    import pkcs11_check
+
+    root = Path(pkcs11_check.__file__).resolve().parent
+    found: dict[tuple[str, str], int] = {}
+    for path in sorted(root.rglob("*.py")):
+        module = "pkcs11_check." + ".".join(path.relative_to(root).with_suffix("").parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        # Parent-tracked scopes (ast.walk alone cannot nest them).
+        scopes: dict[ast.AST, tuple[str, ...]] = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scopes[child] = (*scopes.get(node, ()), node.name)
+                else:
+                    scopes.setdefault(child, scopes.get(node, ()))
+
+        def _record(node: ast.AST) -> None:
+            scope = ".".join(scopes.get(node, ())) or "<module>"
+            key = (module, scope)
+            found[key] = found.get(key, 0) + 1
+
+        def _is_executions_store(target: ast.AST) -> bool:
+            return (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "executions"
+            )
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if _is_executions_store(target):
+                        _record(node)
+            elif (
+                isinstance(node, (ast.AnnAssign, ast.AugAssign))
+                and node.value is not None
+                and _is_executions_store(node.target)
+            ):
+                _record(node)
+            elif isinstance(node, ast.Call):
+                for keyword in node.keywords:
+                    if keyword.arg == "executions":
+                        _record(node)
+                callee = node.func
+                if (
+                    isinstance(callee, ast.Attribute)
+                    and callee.attr in {"setdefault", "update"}
+                    and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "executions"
+                ):
+                    _record(node)
+            elif isinstance(node, ast.Dict):
+                for key in node.keys:
+                    if isinstance(key, ast.Constant) and key.value == "executions":
+                        _record(node)
+    assert found == {
+        ("pkcs11_check.core._jsonl_extract", "_assemble_none_units"): 1,
+        ("pkcs11_check.core._report_records", "_build_detail_from_report_records"): 1,
+        ("pkcs11_check.core._report_writers", "_build_isolated_json_payload"): 2,
+        ("pkcs11_check.core._unit_details", "_group_results_by_file"): 1,
+        ("pkcs11_check.core._unit_details", "_copy_detail"): 1,
+        ("pkcs11_check.core._unit_details", "_merge_attempt_details"): 1,
+        ("pkcs11_check.core._unit_details", "_merge_supplemental_special_details"): 1,
+    }
+
+
 def test_canonical_executions_never_stamps_but_copies_through() -> None:
     """Canonicalization numbers attempts only; keys ride through untouched."""
     from pkcs11_check.core._report_records import _canonical_executions
@@ -495,3 +1023,1373 @@ def test_canonical_executions_never_stamps_but_copies_through() -> None:
     rows = _canonical_executions([_crash_row("a.py::test_x"), keyed])
     assert [row.get("occurrence_id") for row in rows] == [None, "a.py::test_x#7"]
     assert [row["attempt"] for row in rows] == [0, 1]
+
+
+# --- slice 3c1: metric eligibility + tie rule ---
+
+
+def _timeout_row(parent: str) -> dict[str, Any]:
+    """A nested timeout observation for the given parent."""
+    return {
+        "target": "probe",
+        "role": "probe",
+        "attempt": 0,
+        "termination": {"kind": "timeout"},
+        "parent_nodeid": parent,
+    }
+
+
+def _exit1_row(parent: str) -> dict[str, Any]:
+    """A nested exit-1 observation (AV verdict needs the entry text)."""
+    return {
+        "target": "probe",
+        "role": "probe",
+        "attempt": 0,
+        "termination": {"kind": "exit", "raw_code": 1},
+        "parent_nodeid": parent,
+    }
+
+
+def _keyed(row: dict[str, Any], occurrence_id: str) -> dict[str, Any]:
+    row["occurrence_id"] = occurrence_id
+    return row
+
+
+def _failed_entry(nodeid: str, longrepr: str = "assertion failed") -> dict[str, Any]:
+    entry: dict[str, Any] = {"nodeid": nodeid, "outcome": "failed"}
+    if longrepr:
+        entry["longrepr"] = longrepr
+    return entry
+
+
+_AV_LONGREPR = (
+    "Failed: child subprocess failed\nstderr:\nOSError: exception: access violation reading 0"
+)
+
+
+def _tie_payload(tmp_path: Path) -> dict[str, Any]:
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    path = tmp_path / "tie.jsonl"
+    first = _attached_call("a.py::test_t", "failed", [_timeout_row("a.py::test_t")])
+    first["longrepr"] = "first attempt timed out"
+    second = _attached_call("a.py::test_t", "failed", [_crash_row("a.py::test_t")])
+    second["longrepr"] = "second attempt crashed"
+    _write_jsonl(
+        path,
+        [
+            {"$report_type": "SessionStart"},
+            first,
+            second,
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+    )
+    return postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+
+def test_keyed_retry_tie_counts_rows_and_diagnostics_through_publication(
+    tmp_path: Path,
+) -> None:
+    """Tie through publication: counts follow earliest, rows+diagnostics kept."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    payload = _tie_payload(tmp_path)
+    (unit,) = [u for u in payload["units"] if u["target"] == "a.py"]
+    assert [row["occurrence_id"] for row in unit["executions"]] == [
+        "a.py::test_t#0",
+        "a.py::test_t#1",
+    ]
+    assert [t.get("longrepr") for t in unit["tests"]] == [
+        "first attempt timed out",
+        "second attempt crashed",
+    ]
+    assert compute_child_subprocess_counts(payload["units"]) == (0, 1)
+
+
+def test_keyed_retry_tie_recomputes_after_merge(tmp_path: Path) -> None:
+    """Tie through merge: recomputation agrees with the direct read."""
+    from pkcs11_check.core.merge import merge_results_payloads
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    payload = _tie_payload(tmp_path)
+    merged = merge_results_payloads(
+        [
+            payload,
+            {
+                "contract_version": payload["contract_version"],
+                "summary": {"passed": 1},
+                "units": [
+                    {
+                        "target": "c.py",
+                        "status": "passed",
+                        "counts": {**_counts(), "passed": 1},
+                        "tests": [{"nodeid": "c.py::test_ok", "outcome": "passed"}],
+                    }
+                ],
+            },
+        ],
+        coverage=None,
+    )
+    assert (
+        merged["summary"]["child_crash"],
+        merged["summary"]["child_timeout"],
+    ) == (0, 1)
+    assert compute_child_subprocess_counts(payload["units"]) == (0, 1)
+    merged_unit = [u for u in merged["units"] if u["target"] == "a.py"][0]
+    assert [row["occurrence_id"] for row in merged_unit["executions"]] == [
+        "a.py::test_t#0",
+        "a.py::test_t#1",
+    ]
+
+
+def test_keyed_retry_tie_binds_earliest_by_index_both_orders() -> None:
+    """Tie (2 failed entries): the counted (earliest) occurrence decides.
+
+    Two-real-carriers control for test_carrier_and_orphan_share_parent_both_orders:
+    two proven rows tie-break by index, while an orphan never contends.
+    """
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    entries = [_failed_entry("x.py::test_t"), _failed_entry("x.py::test_t")]
+    timeout_first = [
+        _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#1"),
+    ]
+    timeout_last = list(reversed(timeout_first))
+    units = [
+        {"tests": entries, "executions": timeout_first},
+        {"tests": entries, "executions": timeout_last},
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 2)
+
+
+def test_keyed_tie_with_passed_occurrence_binds_failed() -> None:
+    """Tie skips the passed occurrence: earliest failed occurrence decides."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    entries = [_failed_entry("x.py::test_t"), _failed_entry("x.py::test_t")]
+    units = [
+        {
+            "tests": entries,
+            "executions": [
+                _keyed(_ok_row("x.py::test_t"), "x.py::test_t#0"),
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#1"),
+                _keyed(_crash_row("x.py::test_t"), "x.py::test_t#2"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_keyed_pure_tie_binds_earliest_even_if_clean() -> None:
+    """Pure tie (rows == entries): earliest decides, even a clean exit."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t"), _failed_entry("x.py::test_t")],
+            "executions": [
+                _keyed(_ok_row("x.py::test_t"), "x.py::test_t#0"),
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#1"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def test_keyed_success_with_legacy_sibling_abstains_to_markers() -> None:
+    """Proven silence never overrides unproven legacy evidence: markers decide."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", marker)],
+            "executions": [
+                _crash_row("x.py::test_t"),
+                _keyed(_ok_row("x.py::test_t"), "x.py::test_t#0"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_keyed_finding_stands_beside_legacy_sibling() -> None:
+    """Abstention is one-sided: proven findings still contribute and suppress."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "module crashed with signal 11"
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", marker)],
+            "executions": [
+                _ok_row("x.py::test_t"),
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_duplicate_indices_with_mixed_kinds_abstain() -> None:
+    """A slot claimed by two kinds is ambiguous: the diagnostic decides."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "module crashed with signal 11"
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", marker)],
+            "executions": [
+                _keyed(_crash_row("x.py::test_t"), "x.py::test_t#0"),
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (1, 0)
+
+
+def test_duplicate_indices_with_same_kind_keep_earliest() -> None:
+    """Same-kind duplicates agree on the kind: earliest still decides."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t")],
+            "executions": [
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+                _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_malformed_occurrence_id_reads_unproven() -> None:
+    """Non-canonical numerals never parse: the row stays out of ordering."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", marker)],
+            "executions": [_keyed(_crash_row("x.py::test_t"), "x.py::test_t#01")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_legacy_keyless_histories_read_latest_wins() -> None:
+    """Keyless rows keep today's positional read (contrast for derivation)."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t")],
+            "executions": [_timeout_row("x.py::test_t"), _ok_row("x.py::test_t")],
+        },
+        {
+            "tests": [_failed_entry("x.py::test_t")],
+            "executions": [_ok_row("x.py::test_t"), _timeout_row("x.py::test_t")],
+        },
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_indistinguishable_histories_read_identically() -> None:
+    """Summary-only readers never derive: identical legacy bytes read alike.
+
+    Two failure histories reaching the same keyless summary bytes get the
+    same legacy read (contrast test_raw_log_recovery_derives_occurrence_order,
+    where surviving reports let new writers derive the order).
+    """
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    def history() -> dict[str, Any]:
+        return {
+            "tests": [_failed_entry("x.py::test_t")],
+            "executions": [_ok_row("x.py::test_t"), _timeout_row("x.py::test_t")],
+        }
+
+    first, second = history(), history()
+    assert json.dumps(first, sort_keys=True) == json.dumps(second, sort_keys=True)
+    assert compute_child_subprocess_counts([first]) == (0, 1)
+    assert compute_child_subprocess_counts([second]) == (0, 1)
+
+
+def test_unknown_rows_neither_contribute_nor_suppress() -> None:
+    """An unresolved row leaves both fallback evidences countable."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    units = [
+        {
+            "tests": [
+                _failed_entry("x.py::test_t", marker),
+                {"outcome": "failed", "longrepr": marker},
+            ],
+            "executions": [_keyed(_ok_row("x.py::test_t"), "unknown")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 2)
+
+
+def test_keyless_row_in_keyed_parent_is_excluded() -> None:
+    """A keyless row cannot join a proven occurrence order: ineligible."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t")],
+            "executions": [
+                _keyed(_ok_row("x.py::test_t"), "x.py::test_t#0"),
+                _timeout_row("x.py::test_t"),
+            ],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def _av_payload(tmp_path: Path, marker_first: bool) -> dict[str, Any]:
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    plain = _attached_call("a.py::test_t", "failed", [_exit1_row("a.py::test_t")])
+    marked = _attached_call("a.py::test_t", "failed", [_exit1_row("a.py::test_t")])
+    marked["longrepr"] = _AV_LONGREPR
+    first, second = (marked, plain) if marker_first else (plain, marked)
+    path = tmp_path / "av.jsonl"
+    _write_jsonl(
+        path,
+        [
+            {"$report_type": "SessionStart"},
+            first,
+            second,
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+    )
+    return postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+
+def test_av_diagnostic_binds_counted_occurrence_through_merge(tmp_path: Path) -> None:
+    """AV placement verdicts survive publication and merge recomputation."""
+    from pkcs11_check.core.merge import merge_results_payloads
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    for marker_first, expected in ((True, (1, 0)), (False, (0, 0))):
+        payload = _av_payload(tmp_path, marker_first)
+        assert compute_child_subprocess_counts(payload["units"]) == expected
+        merged = merge_results_payloads(
+            [
+                payload,
+                {
+                    "contract_version": payload["contract_version"],
+                    "summary": {"passed": 1},
+                    "units": [
+                        {
+                            "target": "c.py",
+                            "status": "passed",
+                            "counts": {**_counts(), "passed": 1},
+                            "tests": [{"nodeid": "c.py::test_ok", "outcome": "passed"}],
+                        }
+                    ],
+                },
+            ],
+            coverage=None,
+        )
+        assert (
+            merged["summary"]["child_crash"],
+            merged["summary"]["child_timeout"],
+        ) == expected
+
+
+def test_av_diagnostic_binds_first_placement() -> None:
+    """AV verdict reads the counted (first) diagnostic: crash."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", _AV_LONGREPR), _failed_entry("x.py::test_t")],
+            "executions": [_keyed(_exit1_row("x.py::test_t"), "x.py::test_t#0")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (1, 0)
+
+
+def test_av_diagnostic_ignores_second_placement() -> None:
+    """AV verdict ignores the non-counted diagnostic: silent."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t"), _failed_entry("x.py::test_t", _AV_LONGREPR)],
+            "executions": [_keyed(_exit1_row("x.py::test_t"), "x.py::test_t#0")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def test_legacy_counts_first_diagnostic_once() -> None:
+    """Duplicate failed diagnostics contribute at most one legacy count."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    crash = "module crashed with signal 11"
+    units = [
+        {"tests": [_failed_entry("x.py::test_a", crash), _failed_entry("x.py::test_a", crash)]},
+        {
+            "tests": [
+                _failed_entry("x.py::test_b"),
+                _failed_entry("x.py::test_b", "timed out after 5s"),
+            ]
+        },
+    ]
+    assert compute_child_subprocess_counts(units) == (1, 0)
+
+
+def test_teardown_control_count_follows_counted_outcome() -> None:
+    """Failed call + teardown error: the failed entry still drives metrics."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    teardown_error = _failed_entry("x.py::test_t", "teardown exploded")
+    teardown_error["outcome"] = "error"
+    teardown_error["when"] = "teardown"
+    units = [
+        {
+            "tests": [
+                _failed_entry("x.py::test_t", "timed out after 5s"),
+                teardown_error,
+            ],
+            "executions": [_keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_teardown_control_legacy_half_and_diagnostics(tmp_path: Path) -> None:
+    """Counted-outcome rule covers the legacy path; diagnostics are retained."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    teardown_error = _failed_entry("x.py::test_t", "teardown exploded")
+    teardown_error["outcome"] = "error"
+    teardown_error["when"] = "teardown"
+    # Unproven structured row: the counted entry's markers recount via fallback.
+    fallback_unit = {
+        "tests": [
+            _failed_entry("x.py::test_t", "timed out after 5s"),
+            dict(teardown_error),
+        ],
+        "executions": [_keyed(_ok_row("x.py::test_t"), "unknown")],
+    }
+    assert compute_child_subprocess_counts([fallback_unit]) == (0, 1)
+    # Publication retains both originals: the failed call's markers plus the
+    # teardown error entry, with the structured row bound to the call.
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call("a.py::test_x", "failed", [_timeout_row("a.py::test_x")]),
+            {
+                # Real pytest spelling (outcome "error" never appears on the
+                # wire and would trip the completion tracker instead).
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_x",
+                "when": "teardown",
+                "outcome": "failed",
+                "longrepr": "teardown exploded",
+            },
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    (unit,) = [u for u in units if u["target"] == "a.py"]
+    assert [t.get("longrepr") for t in unit["tests"]] != []
+    assert "teardown exploded" in [t.get("longrepr") for t in unit["tests"]]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_teardown_only_failure_explains_row_without_metric(tmp_path: Path) -> None:
+    """Passed call + teardown error: carrier explains the row, metrics stay quiet.
+
+    Failed-only eligibility: the error entry is not a failed entry, so the
+    crash row is preserved evidence without contributing a child count.
+    """
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call("a.py::test_x", "passed", [_crash_row("a.py::test_x")]),
+            {
+                # Real pytest spelling: teardown failures arrive as failed;
+                # the reducer maps non-call failures to the error outcome.
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_x",
+                "when": "teardown",
+                "outcome": "failed",
+                "longrepr": "teardown exploded",
+            },
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    (unit,) = [u for u in units if u["target"] == "a.py"]
+    assert [t.get("outcome") for t in unit["tests"]] == ["error"]
+    assert "teardown exploded" in [t.get("longrepr") for t in unit["tests"]]
+    assert [row.get("occurrence_id") for row in unit["executions"]] == ["a.py::test_x#0"]
+    assert unit.get("incomplete") is not True
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def test_empty_head_rows_never_match_headed_failures(tmp_path: Path) -> None:
+    """Placement is not association: empty-head rows never metric-match."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = _salvage_units(
+        [
+            {"$report_type": "SessionStart"},
+            _passed_call("a.py::test_ok"),
+            _attached_call("a.py::test_x", "failed", []),
+            _process_report("probe", "::test_x", 0),
+            _process_report("probe", "::test_x", -11),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+        tmp_path,
+    )
+    assert compute_child_subprocess_counts(units) == (0, 0)
+    retained = [row for unit in units for row in unit.get("executions", [])]
+    assert len(retained) == 2
+
+
+def _same_tail_units(marker: str) -> list[dict[str, Any]]:
+    """Two headed same-tail parents: `a.py` failed, `b.py` without result."""
+    rows_a = [
+        _keyed(_timeout_row("a.py::test_x"), "a.py::test_x#0"),
+        _keyed(_ok_row("b.py::test_x"), "b.py::test_x#0"),
+    ]
+    rows_b = list(reversed(rows_a))
+    return [
+        {"tests": [_failed_entry("a.py::test_x", marker)], "executions": rows_a},
+        {"tests": [_failed_entry("a.py::test_x", marker)], "executions": rows_b},
+    ]
+
+
+def test_same_tail_pair_binds_declared_parent_both_orders() -> None:
+    """Same-tail rows associate by exact parent only, in either row order."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    assert compute_child_subprocess_counts(_same_tail_units("")) == (0, 2)
+    marked = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    assert compute_child_subprocess_counts(_same_tail_units(marked)) == (0, 2)
+
+
+def test_same_tail_pair_recomputes_after_merge(tmp_path: Path) -> None:
+    """Merge recomputation agrees with the direct same-tail read."""
+    from pkcs11_check.core.merge import merge_results_payloads
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    direct = compute_child_subprocess_counts(_same_tail_units(""))
+    merged = merge_results_payloads(
+        [
+            {"summary": {"failed": 1}, "units": [_same_tail_units("")[0]]},
+            {
+                "summary": {"passed": 1},
+                "units": [
+                    {
+                        "target": "c.py",
+                        "status": "passed",
+                        "counts": {**_counts(), "passed": 1},
+                        "tests": [{"nodeid": "c.py::test_ok", "outcome": "passed"}],
+                    }
+                ],
+            },
+        ],
+        coverage=None,
+    )
+    assert (
+        merged["summary"]["child_crash"],
+        merged["summary"]["child_timeout"],
+    ) == (0, 1)
+    assert direct == (0, 2)
+
+
+def test_carrier_and_orphan_share_parent_both_orders() -> None:
+    """The orphan must not masquerade as the carrier's row, either order.
+
+    Companion to test_keyed_retry_tie_binds_earliest_by_index_both_orders:
+    there two real rows tie-break; here the unproven row sits out.
+    """
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    tests = [_failed_entry("x.py::test_t")]
+    carrier_first = [
+        _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
+        _keyed(_crash_row("x.py::test_t"), "unknown"),
+    ]
+    units = [
+        {"tests": tests, "executions": carrier_first},
+        {"tests": tests, "executions": list(reversed(carrier_first))},
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 2)
+
+
+def test_raw_log_recovery_derives_occurrence_order(tmp_path: Path) -> None:
+    """Raw histories derive order by evidence, not list position (contrast E2)."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    def history(first: dict[str, Any], second: dict[str, Any]) -> list[dict[str, Any]]:
+        return _salvage_units(
+            [
+                {"$report_type": "SessionStart"},
+                _attached_call("a.py::test_x", first["outcome"], [first["row"]]),
+                _attached_call("a.py::test_x", second["outcome"], [second["row"]]),
+                {"$report_type": "SessionFinish", "exitstatus": 1},
+            ],
+            tmp_path,
+        )
+
+    timeout = {"outcome": "failed", "row": _timeout_row("a.py::test_x")}
+    success = {"outcome": "passed", "row": _ok_row("a.py::test_x")}
+    assert compute_child_subprocess_counts(history(timeout, success)) == (0, 1)
+    assert compute_child_subprocess_counts(history(success, timeout)) == (0, 1)
+
+
+# --- slice 3c2: merge evidence-only carve-out ---
+
+
+def _real_unit() -> dict[str, Any]:
+    return {
+        "target": "x.py",
+        "status": "failed",
+        "returncode": 1,
+        "duration_s": 0.1,
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_entry("x.py::test_t")],
+    }
+
+
+def _evidence_unit() -> dict[str, Any]:
+    return {
+        "target": "x.py",
+        "status": "passed",
+        "returncode": 0,
+        "duration_s": 0.0,
+        "executions": [_keyed(_timeout_row("::test_t"), "unknown")],
+        "incomplete": True,
+    }
+
+
+def test_evidence_only_unit_merges_beside_real_unit() -> None:
+    """Pure merger: evidence-only x.py is not a coverage claim on x.py."""
+    from pkcs11_check.core.merge import merge_results_payloads
+
+    real = {"summary": {"failed": 1}, "units": [_real_unit()]}
+    evidence = {"summary": {"incomplete": True}, "units": [_evidence_unit()]}
+    merged = merge_results_payloads([real, evidence], coverage=None)
+    assert merged["summary"]["failed"] == 1
+    assert merged["summary"]["incomplete"] is True
+    assert (merged["summary"]["child_crash"], merged["summary"]["child_timeout"]) == (0, 0)
+    rows = [row for unit in merged["units"] for row in unit.get("executions", [])]
+    assert [row.get("parent_nodeid") for row in rows] == ["::test_t"]
+
+
+def test_two_evidence_only_same_target_merge() -> None:
+    """Pure merger: two evidence-only x.py units are not a coverage claim."""
+    from pkcs11_check.core.merge import merge_results_payloads
+
+    merged = merge_results_payloads(
+        [
+            {"summary": {"incomplete": True}, "units": [_evidence_unit()]},
+            {"summary": {"incomplete": True}, "units": [_evidence_unit()]},
+        ],
+        coverage=None,
+    )
+    assert merged["summary"]["incomplete"] is True
+    rows = [row for unit in merged["units"] for row in unit.get("executions", [])]
+    assert [row.get("parent_nodeid") for row in rows] == ["::test_t", "::test_t"]
+
+
+def test_rebase_continues_indices_preserving_gaps() -> None:
+    """Merge rebase: current indices continue after prior max, gaps kept."""
+    from pkcs11_check.core._report_records import rebase_occurrence_ids_for_merge
+
+    prior = [
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#0"),
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#2"),
+    ]
+    current = [
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#0"),
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#1"),
+    ]
+    rebased = rebase_occurrence_ids_for_merge(prior, current)
+    assert [row["occurrence_id"] for row in rebased] == [
+        "x.py::test_t#0",
+        "x.py::test_t#2",
+        "x.py::test_t#3",
+        "x.py::test_t#4",
+    ]
+    # Inputs never mutated.
+    assert [row["occurrence_id"] for row in prior] == [
+        "x.py::test_t#0",
+        "x.py::test_t#2",
+    ]
+    assert [row["occurrence_id"] for row in current] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+
+
+def test_builder_continues_colliding_stamps_across_details() -> None:
+    """Live join: two details, one owner, colliding #0 -> #0,#1 in the unit."""
+    first = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("a.py::test_x")],
+        "executions": [_keyed(_crash_row("a.py::test_x"), "a.py::test_x#0")],
+    }
+    second = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("a.py::test_x")],
+        "executions": [_keyed(_crash_row("a.py::test_x"), "a.py::test_x#0")],
+    }
+    payload = _payload_for(
+        [FileRunResult("a.py", "failed", 1, 0.1)],
+        {"a.py": first, "a.py::test_x": second},
+    )
+    unit = _unit(payload, "a.py")
+    assert [row["occurrence_id"] for row in unit["executions"]] == [
+        "a.py::test_x#0",
+        "a.py::test_x#1",
+    ]
+    assert unit.get("incomplete") is not True
+
+
+def test_malformed_key_d1a_flag_and_quiet_pair() -> None:
+    """D1a is key-blind: malformed rows flag by carrier absence alone."""
+    row = _keyed(_crash_row("::test_m"), "::test_m#x")
+    lonely = _payload_for(
+        [FileRunResult("x.py", "failed", 1, 0.1)],
+        {
+            "x.py": {
+                "counts": {**_counts(), "failed": 1},
+                "tests": [_failed_test("x.py::test_other")],
+                "executions": [dict(row)],
+            }
+        },
+    )
+    assert _unit(lonely, "x.py").get("incomplete") is True
+    carried = _payload_for(
+        [FileRunResult("x.py", "failed", 1, 0.1)],
+        {
+            "x.py": {
+                "counts": {**_counts(), "failed": 1},
+                "tests": [_failed_test("::test_m")],
+                "executions": [dict(row)],
+            }
+        },
+    )
+    assert _unit(carried, "x.py").get("incomplete") is not True
+
+
+def test_parent_mismatched_key_reads_fallback() -> None:
+    """A Q#0 stamp on a P row never associates; fallback markers still read."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    units = [
+        {
+            "tests": [_failed_entry("x.py::test_t", "timed out after 5s")],
+            "executions": [_keyed(_timeout_row("x.py::test_t"), "other.py::test_o#0")],
+        }
+    ]
+    assert compute_child_subprocess_counts(units) == (0, 1)
+
+
+def test_carrier_and_orphan_split_flag_and_count() -> None:
+    """One unit: the counted carrier stays quiet while the orphan flags."""
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    detail = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_test("x.py::test_c")],
+        "executions": [
+            _keyed(_crash_row("x.py::test_c"), "x.py::test_c#0"),
+            _keyed(_crash_row("::test_o"), "::test_o#0"),
+        ],
+    }
+    payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
+    unit = _unit(payload, "x.py")
+    assert unit["incomplete"] is True
+    assert compute_child_subprocess_counts(payload["units"]) == (1, 0)
+
+
+def test_rebase_leaves_unproven_rows_verbatim() -> None:
+    """Merge rebase: unknown/keyless/malformed rows ride through untouched."""
+    from pkcs11_check.core._report_records import rebase_occurrence_ids_for_merge
+
+    prior = [_keyed(_crash_row("x.py::test_t"), "x.py::test_t#0")]
+    current = [
+        _keyed(_timeout_row("::test_t"), "unknown"),
+        _crash_row("x.py::test_t"),
+        _keyed(_crash_row("x.py::test_t"), "x.py::test_t#x"),
+    ]
+    rebased = rebase_occurrence_ids_for_merge(prior, current)
+    assert [row.get("occurrence_id") for row in rebased] == [
+        "x.py::test_t#0",
+        "unknown",
+        None,
+        "x.py::test_t#x",
+    ]
+    assert rebase_occurrence_ids_for_merge([], current) == current
+    assert rebase_occurrence_ids_for_merge([], current) is not current
+
+
+def test_genuine_coverage_overlap_still_rejected() -> None:
+    """Pure merger: two real x.py units still refuse to merge."""
+    import pytest
+
+    from pkcs11_check.core.merge import merge_results_payloads
+
+    with pytest.raises(ValueError, match="overlapping execution coverage"):
+        merge_results_payloads(
+            [
+                {"summary": {"failed": 1}, "units": [_real_unit()]},
+                {"summary": {"passed": 1}, "units": [_real_unit()]},
+            ],
+            coverage=None,
+        )
+
+
+def test_coverage_selectors_exclude_evidence_only_shape() -> None:
+    """Carve-out predicate in existing fields, with fail-closed edges."""
+    from pkcs11_check.core.merge import _unit_coverage_selectors
+
+    row = _keyed(_timeout_row("::test_t"), "unknown")
+    assert _unit_coverage_selectors({"units": [_evidence_unit()]}) == set()
+    assert (
+        _unit_coverage_selectors(
+            {"units": [{"target": "x.py", "counts": _counts(), "executions": [row]}]}
+        )
+        == set()
+    )
+    assert _unit_coverage_selectors({"units": [_real_unit()]}) == {"x.py"}
+    assert _unit_coverage_selectors(
+        {"units": [{"target": "x.py", "tests": [_failed_entry("x.py::test_t")]}]}
+    ) == {"x.py"}
+    # Fail closed: malformed shapes keep claiming coverage.
+    assert _unit_coverage_selectors({"units": [{"target": "x.py", "executions": "bogus"}]}) == {
+        "x.py"
+    }
+    assert _unit_coverage_selectors(
+        {"units": [{"target": "x.py", "counts": {"passed": False}, "executions": [row]}]}
+    ) == {"x.py"}
+    assert _unit_coverage_selectors(
+        {"units": [{"target": "x.py", "counts": {"passed": 0.0}, "executions": [row]}]}
+    ) == {"x.py"}
+    assert _unit_coverage_selectors({"units": [{"target": "x.py", "counts": 5}]}) == {"x.py"}
+    assert _unit_coverage_selectors({"units": [{"target": "x.py", "status": "passed"}]}) == {"x.py"}
+
+
+def _write_shard(path: Path, payload: dict[str, Any], records: list[dict[str, Any]]) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "results.json").write_text(json.dumps(payload), encoding="utf-8")
+    (path / "report.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
+
+
+def test_shard_merger_publishes_evidence_unit(tmp_path: Path) -> None:
+    """Real merger: evidence shard merges; row + flag published, totals real."""
+    from pkcs11_check.core.merge import merge_shard_dirs
+
+    real_dir = tmp_path / "shard-real"
+    _write_shard(
+        real_dir,
+        {"summary": {"failed": 1}, "units": [_real_unit()]},
+        [
+            {"$report_type": "SessionStart"},
+            _attached_call("x.py::test_t", "failed", []),
+            {"$report_type": "SessionFinish", "exitstatus": 1},
+        ],
+    )
+    evidence_dir = tmp_path / "shard-evidence"
+    _write_shard(
+        evidence_dir,
+        {"summary": {"incomplete": True}, "units": [_evidence_unit()]},
+        [
+            {"$report_type": "SessionStart"},
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+    )
+    merged = merge_shard_dirs([real_dir, evidence_dir], tmp_path / "merged")
+    assert merged["summary"]["failed"] == 1
+    assert merged["summary"]["incomplete"] is True
+    rows = [row for unit in merged["units"] for row in unit.get("executions", [])]
+    assert [row.get("parent_nodeid") for row in rows] == ["::test_t"]
+
+
+def test_shard_merger_rejects_genuine_overlap(tmp_path: Path) -> None:
+    """Real merger: shared executed nodeids keep the refusal loud."""
+    import pytest
+
+    from pkcs11_check.core.merge import merge_shard_dirs
+
+    for name in ("shard-a", "shard-b"):
+        _write_shard(
+            tmp_path / name,
+            {"summary": {"failed": 1}, "units": [_real_unit()]},
+            [
+                {"$report_type": "SessionStart"},
+                _attached_call("x.py::test_t", "failed", []),
+                {"$report_type": "SessionFinish", "exitstatus": 1},
+            ],
+        )
+    with pytest.raises(ValueError, match="overlapping execution coverage"):
+        merge_shard_dirs([tmp_path / "shard-a", tmp_path / "shard-b"], tmp_path / "merged")
+
+
+# --- slice 3c3: multiplicity survival ---
+
+
+def _unit_marker(unit: str, attempt: int) -> dict[str, object]:
+    return {"$report_type": "IsolatedUnitReport", "target": unit, "attempt": attempt}
+
+
+def test_hydrator_keeps_framed_equal_outer_rows(tmp_path: Path) -> None:
+    """Hydrator: equal outer rows in distinct proven attempts both recover."""
+    from pkcs11_check.core._report_records import _hydrate_process_observations
+
+    path = tmp_path / "report.jsonl"
+    _write_jsonl(
+        path,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -11),
+            _unit_marker("a.py", 1),
+            _process_report("a.py", None, -11),
+        ],
+    )
+    rows = _hydrate_process_observations([], path)
+    assert len(rows) == 2
+    assert [row["attempt"] for row in rows] == [0, 1]
+
+
+def test_publisher_reframes_equal_outer_rows(tmp_path: Path) -> None:
+    """Publisher: framed equal rows republish as a framed pair, outer-clean."""
+    from pkcs11_check.core._report_records import (
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"units": ["a.py"]}), encoding="utf-8")
+    source = tmp_path / "source.jsonl"
+    _write_jsonl(
+        source,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -11),
+            _unit_marker("a.py", 1),
+            _process_report("a.py", None, -11),
+        ],
+    )
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [source])
+    out = tmp_path / "report.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=out
+    )
+    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    process = [record for record in records if record["$report_type"] == "ProcessReport"]
+    assert len(process) == 2
+    assert all("occurrence_id" not in record["observation"] for record in process)
+    # Framing coexistence (designed): the PR section re-emits scope markers
+    # inline so republished rows stay scoped, while the ordinary loop passes
+    # the cached markers through for the TestReport content. Duplicate
+    # markers are inert under scope tracking (same scope, same dedup).
+    kinds = [record["$report_type"] for record in records]
+    assert kinds == [
+        "IsolatedUnitReport",
+        "ProcessReport",
+        "IsolatedUnitReport",
+        "ProcessReport",
+        "IsolatedUnitReport",
+        "IsolatedUnitReport",
+    ]
+    markers = [record for record in records if record["$report_type"] == "IsolatedUnitReport"]
+    assert [(record["target"], record["attempt"]) for record in markers] == [
+        ("a.py", 0),
+        ("a.py", 1),
+        ("a.py", 0),
+        ("a.py", 1),
+    ]
+
+
+def test_second_pass_keeps_framed_pair(tmp_path: Path) -> None:
+    """Second resume/salvage pass over republished output keeps both rows."""
+    from pkcs11_check.core._report_records import (
+        _hydrate_process_observations,
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"units": ["a.py"]}), encoding="utf-8")
+    source = tmp_path / "source.jsonl"
+    _write_jsonl(
+        source,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -11),
+            _unit_marker("a.py", 1),
+            _process_report("a.py", None, -11),
+        ],
+    )
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [source])
+    first = tmp_path / "first.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=first
+    )
+    assert len(_hydrate_process_observations([], first)) == 2
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [first])
+    second = tmp_path / "second.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=second
+    )
+    records = [json.loads(line) for line in second.read_text(encoding="utf-8").splitlines()]
+    assert len([record for record in records if record["$report_type"] == "ProcessReport"]) == 2
+    markers = [record for record in records if record["$report_type"] == "IsolatedUnitReport"]
+    assert [(record["target"], record["attempt"]) for record in markers] == [
+        ("a.py", 0),
+        ("a.py", 1),
+        ("a.py", 0),
+        ("a.py", 1),
+    ]
+
+
+def _saved_outer(target: str, returncode: int, attempt: int) -> dict[str, Any]:
+    return {
+        "target": target,
+        "role": "unit",
+        "attempt": attempt,
+        "termination": {"kind": "signal", "raw_code": returncode},
+        "parent_nodeid": None,
+    }
+
+
+def test_republish_with_saved_multiset_is_a_fixed_point(tmp_path: Path) -> None:
+    """Republish is stable: a saved multiset neither grows nor shrinks."""
+    from pkcs11_check.core._report_records import (
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    saved = [_saved_outer("a.py", -11, 0), _saved_outer("a.py", -11, 1)]
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps({"units": ["a.py"], "process_observations": saved}),
+        encoding="utf-8",
+    )
+    source = tmp_path / "source.jsonl"
+    _write_jsonl(
+        source,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -9),
+        ],
+    )
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [source])
+
+    def _publish(name: str) -> list[dict[str, Any]]:
+        out = tmp_path / name
+        assert _write_report_jsonl_from_record_sources(
+            state_path, units=["a.py"], inline_records_by_unit={}, output_path=out
+        )
+        return [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+
+    def _codes(records: list[dict[str, Any]]) -> list[int]:
+        return [
+            record["observation"]["termination"]["raw_code"]
+            for record in records
+            if record["$report_type"] == "ProcessReport"
+        ]
+
+    first = _publish("first.jsonl")
+    assert _codes(first) == [-9, -11, -11]
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [tmp_path / "first.jsonl"])
+    second = _publish("second.jsonl")
+    assert _codes(second) == [-9, -11, -11]
+
+
+def test_resume_chain_persists_and_republishes_both_attempts(tmp_path: Path) -> None:
+    """Resume file path: hydrate, save state, republish keeps the pair."""
+    from pkcs11_check.core._report_records import (
+        _hydrate_process_observations,
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    saved: dict[str, Any] = {
+        "target": "a.py",
+        "role": "probe",
+        "attempt": 0,
+        "termination": {"kind": "signal", "raw_code": -11},
+    }
+    path = tmp_path / "report.jsonl"
+    _write_jsonl(
+        path,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -11),
+            _unit_marker("a.py", 1),
+            _process_report("a.py", None, -11),
+        ],
+    )
+    rows = _hydrate_process_observations([saved], path)
+    assert len(rows) == 2
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "units": ["a.py"],
+                "fingerprint": "",
+                "results": [],
+                "process_observations": rows,
+                "process_observations_complete": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    reread = json.loads(state_path.read_text(encoding="utf-8"))
+    assert [o["attempt"] for o in reread["process_observations"]] == [0, 1]
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [path])
+    out = tmp_path / "republished.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=out
+    )
+    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert len([r for r in records if r["$report_type"] == "ProcessReport"]) == 2
+
+
+def test_resume_saved_state_keeps_both_attempts(tmp_path: Path) -> None:
+    """Resume hydration: legacy saved row + framed pair persist as two."""
+    from pkcs11_check.core._report_records import _hydrate_process_observations
+
+    # Byte-equal to the ProcessReport observations below (same occurrence in
+    # state and log): reconcile must overlap it, not duplicate it.
+    saved: dict[str, Any] = {
+        "target": "a.py",
+        "role": "probe",
+        "attempt": 0,
+        "termination": {"kind": "signal", "raw_code": -11},
+    }
+    path = tmp_path / "report.jsonl"
+    _write_jsonl(
+        path,
+        [
+            _unit_marker("a.py", 0),
+            _process_report("a.py", None, -11),
+            _unit_marker("a.py", 1),
+            _process_report("a.py", None, -11),
+        ],
+    )
+    rows = _hydrate_process_observations([saved], path)
+    assert len(rows) == 2
+    assert [row["attempt"] for row in rows] == [0, 1]
+
+
+def test_reducer_keeps_framed_equal_reports(tmp_path: Path) -> None:
+    """Reducer: byte-equal reports in distinct attempts flatten separately."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    call = _attached_call("a.py::test_x", "failed", [_crash_row("a.py::test_x")])
+    detail = _build_detail_from_report_records(
+        [_unit_marker("a.py", 0), call, _unit_marker("a.py", 1), dict(call)]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row["occurrence_id"] for row in rows] == ["a.py::test_x#0", "a.py::test_x#1"]
+    assert_nested_rows_keyed(rows)
+
+
+def test_framed_equal_reports_survive_writer_and_salvage(tmp_path: Path) -> None:
+    """Nested multiplicity end to end: cache, publish, salvage, re-flatten."""
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+    from pkcs11_check.core._report_records import (
+        _write_report_jsonl_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"units": ["a.py"]}), encoding="utf-8")
+    call = _attached_call("a.py::test_x", "failed", [_crash_row("a.py::test_x")])
+    source = tmp_path / "source.jsonl"
+    _write_jsonl(source, [_unit_marker("a.py", 0), call, _unit_marker("a.py", 1), dict(call)])
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [source])
+    published = tmp_path / "published.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=published
+    )
+    payload = postprocess_jsonl_to_unified(published, tmp_path / "results.json")
+    (unit,) = [u for u in payload["units"] if u["target"] == "a.py"]
+    assert [row["occurrence_id"] for row in unit["executions"]] == [
+        "a.py::test_x#0",
+        "a.py::test_x#1",
+    ]
+    # Second pass: re-cache the published stream and republish; nested stamps
+    # re-derive deterministically (fixed point, no phantom growth).
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "a.py", [published])
+    republished = tmp_path / "republished.jsonl"
+    assert _write_report_jsonl_from_record_sources(
+        state_path, units=["a.py"], inline_records_by_unit={}, output_path=republished
+    )
+    repayload = postprocess_jsonl_to_unified(republished, tmp_path / "results2.json")
+    (reunit,) = [u for u in repayload["units"] if u["target"] == "a.py"]
+    assert [row["occurrence_id"] for row in reunit["executions"]] == [
+        "a.py::test_x#0",
+        "a.py::test_x#1",
+    ]
+
+
+def test_reducer_dedups_unmarked_replay() -> None:
+    """Reducer control: unmarked equal reports still collapse (same attempt)."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    call = _attached_call("a.py::test_x", "failed", [_crash_row("a.py::test_x")])
+    detail = _build_detail_from_report_records([call, dict(call)])
+    assert detail is not None
+    assert len(detail["executions"]) == 1
+
+
+def test_reducer_keeps_two_identical_observations_in_one_call() -> None:
+    """Reducer control: twin observations in one report both survive."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(
+        [
+            _attached_call(
+                "a.py::test_x",
+                "failed",
+                [_crash_row("a.py::test_x"), _crash_row("a.py::test_x")],
+            )
+        ]
+    )
+    assert detail is not None
+    rows = detail["executions"]
+    assert [row["occurrence_id"] for row in rows] == ["a.py::test_x#0", "a.py::test_x#1"]
+
+
+def test_live_retry_keeps_both_attempts_through_mergers() -> None:
+    """Mergers continue occurrence order: fresh == published == reconstructed."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core._unit_details import _group_results_by_file, _merge_attempt_details
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    prior = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_entry("x.py::test_t")],
+        "executions": [_keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0")],
+    }
+    fresh = {
+        "counts": {**_counts(), "failed": 1},
+        "tests": [_failed_entry("x.py::test_t")],
+        "executions": [_keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0")],
+    }
+    merged = _merge_attempt_details(prior, fresh, unit="x.py")
+    assert [row["occurrence_id"] for row in merged["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+    grouped = _group_results_by_file(
+        [
+            FileRunResult("x.py", "failed", 1, 0.1),
+            FileRunResult("x.py::test_t", "failed", 1, 0.1),
+        ],
+        {"x.py": prior, "x.py::test_t": fresh},
+    )
+    assert [row["occurrence_id"] for row in grouped[0][2]["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+    call = _attached_call("x.py::test_t", "failed", [_timeout_row("x.py::test_t")])
+    rebuilt = _build_detail_from_report_records(
+        [_unit_marker("x.py", 0), call, _unit_marker("x.py", 1), dict(call)]
+    )
+    assert rebuilt is not None
+    assert [row["occurrence_id"] for row in rebuilt["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+    published = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": merged})
+    unit = _unit(published, "x.py")
+    assert [row["occurrence_id"] for row in unit["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+    assert compute_child_subprocess_counts(published["units"]) == (0, 1)
+
+
+def test_live_retry_reconstruction_matches_through_cache(tmp_path: Path) -> None:
+    """Cache-real rebuild agrees with the fresh merged aggregation."""
+    from pkcs11_check.core._report_records import (
+        _build_per_unit_details_from_record_sources,
+        _write_unit_report_record_cache_from_jsonl_paths,
+    )
+
+    call = _attached_call("x.py::test_t", "failed", [_timeout_row("x.py::test_t")])
+    source = tmp_path / "source.jsonl"
+    _write_jsonl(source, [_unit_marker("x.py", 0), call, _unit_marker("x.py", 1), dict(call)])
+    state_path = tmp_path / "state.json"
+    state_path.write_text(json.dumps({"units": ["x.py"]}), encoding="utf-8")
+    _write_unit_report_record_cache_from_jsonl_paths(state_path, "x.py", [source])
+    details = _build_per_unit_details_from_record_sources(
+        state_path, units=["x.py"], inline_records_by_unit={}
+    )
+    assert [row["occurrence_id"] for row in details["x.py"]["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+
+
+def test_supplemental_merge_reconciles_same_occurrence() -> None:
+    """Supplemental control: same occurrence collapses; keys ride through."""
+    from pkcs11_check.core._unit_details import _merge_supplemental_special_details
+
+    row = _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0")
+    other = _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#1")
+    merged = _merge_supplemental_special_details(
+        {
+            "x.py": {
+                "counts": {**_counts(), "failed": 1},
+                "tests": [_failed_entry("x.py::test_t")],
+                "executions": [dict(row)],
+            }
+        },
+        {
+            "x.py": {
+                "counts": {**_counts(), "failed": 1},
+                "tests": [_failed_entry("x.py::test_t")],
+                "executions": [dict(row), dict(other)],
+            }
+        },
+    )
+    assert [row["occurrence_id"] for row in merged["x.py"]["executions"]] == [
+        "x.py::test_t#0",
+        "x.py::test_t#1",
+    ]
+
+
+def test_salvage_adds_no_testcase_outcomes(tmp_path: Path) -> None:
+    """Merge salvage: D1 evidence publishes with zero added test outcomes."""
+    from pkcs11_check.core.merge import merge_shard_dirs
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    (shard / "report.jsonl").write_text(
+        "".join(
+            json.dumps(record) + "\n"
+            for record in [
+                {"$report_type": "SessionStart"},
+                _attached_call("a.py::test_x", "failed", []),
+                _process_report("probe", "::test_y", -11),
+                {"$report_type": "SessionFinish", "exitstatus": 1},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    merged = merge_shard_dirs([shard], tmp_path / "merged")
+    assert sum(len(unit.get("tests", [])) for unit in merged["units"]) == 1
+    assert sum(len(unit.get("executions", [])) for unit in merged["units"]) == 1

@@ -46,11 +46,19 @@ _CHILD_TIMEOUT_MARKERS = (
 def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple[int, int]:
     """Count child-subprocess crash/timeout findings across ``units``.
 
-    Associates nested structured executions with failed ``tests[]`` by parent nodeid, using
-    the latest execution per failed test. Unmatched failed tests fall back to legacy ``longrepr``
-    markers. Returns ``(child_crash, child_timeout)``; these are a SUBSET of ``failed`` and must
-    never be added to ``summary["total"]``.
+    Associates nested structured executions with failed ``tests[]`` by parent nodeid. The
+    contributing row per parent comes from the D7 occurrence rule (counted occurrence
+    decides; keyless parents keep the historical latest-wins). Unmatched failed tests
+    fall back to legacy ``longrepr`` markers. Returns ``(child_crash, child_timeout)``;
+    these are a SUBSET of ``failed`` and must never be added to ``summary["total"]``.
     """
+    # Deferred import: _report_records pulls _run_units/quality_audit, which import
+    # this module; a top-level import would cycle.
+    from pkcs11_check.core._report_records import (
+        associable_executions_for_parent,
+        counted_execution_for_parent,
+    )
+
     child_crash = 0
     child_timeout = 0
     for unit in units:
@@ -60,11 +68,20 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
             if isinstance(tests, list)
             else []
         )
-        failed_records = {
-            str(record.get("nodeid")): record
-            for record in test_records
-            if record.get("outcome") == "failed" and record.get("nodeid")
-        }
+        # First failed record per nodeid (the counted occurrence's diagnostic) plus
+        # the per-nodeid failed-entry count (single entry vs retry tie).
+        failed_records: dict[str, Mapping[str, Any]] = {}
+        failed_entry_counts: dict[str, int] = {}
+        for record in test_records:
+            if record.get("outcome") != "failed":
+                continue
+            nodeid = record.get("nodeid")
+            if not nodeid:
+                continue
+            key = str(nodeid)
+            failed_entry_counts[key] = failed_entry_counts.get(key, 0) + 1
+            if key not in failed_records:
+                failed_records[key] = record
         failed_nodeids = set(failed_records)
         structured = unit.get("executions")
         structured_nested = (
@@ -76,13 +93,19 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
             if isinstance(structured, list)
             else []
         )
+        rows_by_parent: dict[str, list[Mapping[str, Any]]] = {}
+        for record in structured_nested:
+            rows_by_parent.setdefault(str(record.get("parent_nodeid") or ""), []).append(record)
         structured_by_parent: dict[str, Mapping[str, Any]] = {}
-        if structured_nested:
-            for record in structured_nested:
-                parent_nodeid = str(record.get("parent_nodeid") or "")
-                if parent_nodeid not in failed_nodeids:
-                    continue
-                structured_by_parent[parent_nodeid] = record
+        associable_rows: list[Mapping[str, Any]] = []
+        for parent_nodeid, rows in rows_by_parent.items():
+            associable_rows.extend(associable_executions_for_parent(rows))
+            if parent_nodeid not in failed_nodeids:
+                continue
+            winner = counted_execution_for_parent(rows, failed_entry_counts[parent_nodeid])
+            if winner is not None:
+                structured_by_parent[parent_nodeid] = winner
+        if structured_by_parent:
             for record in structured_by_parent.values():
                 termination = record.get("termination")
                 kind = termination.get("kind") if isinstance(termination, Mapping) else None
@@ -102,14 +125,22 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
                     child_crash += 1
                 elif kind == "timeout":
                     child_timeout += 1
+        counted_fallback_nodeids: set[str] = set()
         for record in test_records:
             if record.get("outcome") != "failed":
                 continue
             nodeid = str(record.get("nodeid") or "")
-            # Old unified artifacts may omit the failed test's nodeid. With structured
-            # executions present there is no safe ownership match, so keep their precedence.
-            if nodeid in structured_by_parent or (not nodeid and structured_nested):
+            # Old unified artifacts may omit the failed test's nodeid. With associable
+            # structured executions present there is no safe ownership match, so keep
+            # their precedence; unproven rows never suppress fallback evidence.
+            if nodeid in structured_by_parent or (not nodeid and associable_rows):
                 continue
+            # One logical testcase contributes at most one legacy count, read from
+            # its counted (first) diagnostic; nodeid-less records cannot dedup.
+            if nodeid:
+                if nodeid in counted_fallback_nodeids:
+                    continue
+                counted_fallback_nodeids.add(nodeid)
             longrepr = str(record.get("longrepr", "")).lower()
             if any(marker in longrepr for marker in _CHILD_CRASH_MARKERS):
                 child_crash += 1
