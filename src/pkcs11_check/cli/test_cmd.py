@@ -1257,7 +1257,6 @@ def _drop_none_stale_sidecar(
     *,
     isolation: str,
     output: str,
-    resume: bool,
     canonical_selection_path: Path | None,
     console: Console,
 ) -> None:
@@ -1267,15 +1266,15 @@ def _drop_none_stale_sidecar(
     the membership record while the prior summary survives an early
     exit -- the drop therefore happens only once the replacement
     summary is durable (early-failure writes, normal assembly). Scoped
-    to fresh manifest-less JSON runs: resumes keep the series manifest
-    and selection runs keep their staged one. Never unlinks the run's
-    OWN output file (KX2): with ``--output-file <dir>/selection.json``
-    the sidecar path and the just-written summary are the same file.
-    Warns (never raises) when the drop fails: the summary is already
-    saved, so a stuck sidecar warns loudly like the restore helper
-    instead of masking the exit.
+    to fresh manifest-less JSON runs: none+resume is refused as a usage
+    error (no resume operand remains), and selection runs keep their
+    staged one. Never unlinks the run's OWN output file (KX2): with
+    ``--output-file <dir>/selection.json`` the sidecar path and the
+    just-written summary are the same file. Warns (never raises) when
+    the drop fails: the summary is already saved, so a stuck sidecar
+    warns loudly like the restore helper instead of masking the exit.
     """
-    if isolation != "none" or output != "json" or resume:
+    if isolation != "none" or output != "json":
         return
     if canonical_selection_path is not None:
         return
@@ -3132,6 +3131,12 @@ def test_command(
             }
         )
         raise typer.Exit(code=0)
+    if isolation == "none" and resume:
+        console.print(
+            "[red]Error:[/red] --isolation none cannot be combined with "
+            "--resume (resume is isolated-only)"
+        )
+        raise typer.Exit(code=2)
     if key_inject not in _KEY_INJECT_MODES:
         console.print(
             "[red]Error:[/red] invalid --key-inject "
@@ -3294,7 +3299,6 @@ def test_command(
             output_file,
             isolation=isolation,
             output=output,
-            resume=resume,
             canonical_selection_path=canonical_selection_path,
             console=console,
         )
@@ -3882,7 +3886,6 @@ def test_command(
                         output_file,
                         isolation=isolation,
                         output=output,
-                        resume=resume,
                         canonical_selection_path=canonical_selection_path,
                         console=console,
                     )
@@ -4031,7 +4034,6 @@ def test_command(
                         output_file,
                         isolation=isolation,
                         output=output,
-                        resume=resume,
                         canonical_selection_path=canonical_selection_path,
                         console=console,
                     )
@@ -4674,7 +4676,7 @@ def test_command(
                 run_clock=provenance_mod.RunClock(
                     started_at=run_wall_start,
                     mono_start=run_mono_start,
-                    mode="resume" if resume else "fresh",
+                    mode="fresh",
                     isolation="none",
                     selection=run_selection,
                 ),
@@ -4694,7 +4696,6 @@ def test_command(
                 output_file,
                 isolation=isolation,
                 output=output,
-                resume=resume,
                 canonical_selection_path=canonical_selection_path,
                 console=console,
             )

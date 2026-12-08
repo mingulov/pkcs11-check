@@ -7078,12 +7078,290 @@ class TestTestCommand:
         assert rows == [(str(module), "crashed")]
         assert sidecar.read_text(encoding="utf-8") == sidecar_text
 
+    def test_none_resume_baseline_none_json_green(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 anchor (passes pre+post): none+json without resume runs green."""
+
+        def fake_main(args: list[str]) -> int:
+            Path(args[args.index("--report-log") + 1]).write_text(
+                "\n".join(
+                    [
+                        json.dumps({"$report_type": "SessionStart"}),
+                        json.dumps(
+                            {
+                                "$report_type": "TestReport",
+                                "nodeid": "test_demo.py::test_ok",
+                                "when": "call",
+                                "outcome": "passed",
+                            }
+                        ),
+                        json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return 0
+
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        results_path = tmp_path / "results.json"
+        monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+        _stub_preflight_subprocess(monkeypatch)
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--output",
+                "json",
+                "--output-file",
+                str(results_path),
+                "--isolation",
+                "none",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        payload = json.loads(results_path.read_text(encoding="utf-8"))
+        assert payload["summary"]["passed"] == 1
+        assert payload["run"]["mode"] == "fresh"
+        assert payload["run"]["isolation"] == "none"
+
+    def test_none_resume_refused_as_usage_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 RED: none+resume exits 2 naming both flags, zero side effects."""
+        import tempfile
+
+        def fake_main(args: list[str]) -> int:
+            Path(args[args.index("--report-log") + 1]).write_text(
+                "\n".join(
+                    [
+                        json.dumps({"$report_type": "SessionStart"}),
+                        json.dumps(
+                            {
+                                "$report_type": "TestReport",
+                                "nodeid": "test_demo.py::test_ok",
+                                "when": "call",
+                                "outcome": "passed",
+                            }
+                        ),
+                        json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return 0
+
+        monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        save_run_state(
+            state_file,
+            FileRunState(
+                units=["a.py"],
+                fingerprint="prior",
+                results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            ),
+        )
+        state_before = state_file.read_bytes()
+        mkdtemp_calls: list[str] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def _spy_mkdtemp(*args: object, **kwargs: object) -> str:
+            prefix = kwargs.get("prefix", args[0] if args else "")
+            mkdtemp_calls.append(str(prefix))
+            return real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(tempfile, "mkdtemp", _spy_mkdtemp)
+        preflight_calls: list[str] = []
+
+        def _spy_preflight(module: object, **kwargs: object) -> CapabilityManifest:
+            preflight_calls.append(str(module))
+            return _ok_preflight(
+                Path(str(module)),
+                interface=str(kwargs["interface"]),
+                slot=int(kwargs["slot"]),
+                timeout=int(kwargs["timeout"]),
+                output_path=Path(str(kwargs["output_path"])),
+            )
+
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _spy_preflight)
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "results.json"),
+                "--resume",
+                "--state-file",
+                str(state_file),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "--resume" in result.output
+        assert "--isolation none" in result.output
+        assert mkdtemp_calls == []
+        assert preflight_calls == []
+        assert state_file.read_bytes() == state_before
+        assert not (tmp_path / "results.json").exists()
+
+    def test_alias_guard_diagnostic_shown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 guard-alive pin (passes pre+post): json alias refused loudly."""
+        del monkeypatch
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "quality.json"),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "must not overwrite" in result.output
+        assert "quality.json" in result.output
+
+    def test_none_resume_alias_precedence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 RED: the combination message wins over the alias error."""
+        del monkeypatch
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--output",
+                "json",
+                "--output-file",
+                str(tmp_path / "quality.json"),
+                "--resume",
+                "--state-file",
+                str(tmp_path / "state.json"),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "--resume" in result.output
+        assert "--isolation none" in result.output
+        assert "must not overwrite" not in result.output
+
+    def test_none_resume_slow_flags_precedence(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5: the combination message wins over the slow-flags error."""
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        resume_calls: list[int] = []
+        real_resume_exit_code = test_cmd._resume_exit_code
+
+        def _spy_resume_exit_code(state_file: Path, code: int) -> int:
+            resume_calls.append(code)
+            return real_resume_exit_code(state_file, code)
+
+        monkeypatch.setattr(test_cmd, "_resume_exit_code", _spy_resume_exit_code)
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--output",
+                "json",
+                "--resume",
+                "--state-file",
+                str(tmp_path / "state.json"),
+                "--skip-slow",
+                "--only-slow",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "--resume" in result.output
+        assert "--isolation none" in result.output
+        assert "mutually exclusive" not in result.output
+        assert resume_calls == []
+
+    def test_none_resume_missing_module_refused_before_state(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 RED: usage error wins over module/state checks, no state read."""
+        module = tmp_path / "missing.so"
+        state_file = tmp_path / "state.json"
+        resume_calls: list[int] = []
+        real_resume_exit_code = test_cmd._resume_exit_code
+
+        def _spy_resume_exit_code(state_file: Path, code: int) -> int:
+            resume_calls.append(code)
+            return real_resume_exit_code(state_file, code)
+
+        monkeypatch.setattr(test_cmd, "_resume_exit_code", _spy_resume_exit_code)
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--output",
+                "json",
+                "--resume",
+                "--state-file",
+                str(state_file),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "--resume" in result.output
+        assert "--isolation none" in result.output
+        assert resume_calls == []
+
     def test_test_none_resume_cross_module_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """B1/R4-5: none+resume takes the same module gate (no silent merge)."""
+        """Task 5: none+resume refused as usage error; priors byte-preserved."""
         from pkcs11_check.core.file_runner import _path_snapshot
 
+        def fake_main(args: list[str]) -> int:
+            Path(args[args.index("--report-log") + 1]).write_text(
+                "\n".join(
+                    [
+                        json.dumps({"$report_type": "SessionStart"}),
+                        json.dumps({"$report_type": "SessionFinish", "exitstatus": 0}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            return 0
+
+        monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+        _stub_preflight_subprocess(monkeypatch)
         module_a = tmp_path / "a.so"
         module_a.write_bytes(b"provider-a-bytes")
         module_b = tmp_path / "b.so"
@@ -7098,20 +7376,16 @@ class TestTestCommand:
                 module_snapshot=_path_snapshot(str(module_a)),
             ),
         )
+        state_before = state_file.read_bytes()
         results_path = tmp_path / "results.json"
+        prior_summary = b'{"summary": {"passed": 1}}\n'
+        results_path.write_bytes(prior_summary)
+        sidecar = tmp_path / "selection.json"
+        prior_sidecar = b'{"selection": ["a.py"]}\n'
+        sidecar.write_bytes(prior_sidecar)
         prior_jsonl = tmp_path / "report.jsonl"
         prior_line = self._b1_counter_line(111, 10, run_id="run-1", worker_uuid="aa" * 16) + "\n"
         prior_jsonl.write_text(prior_line, encoding="utf-8")
-        # None-mode evidence is a private per-run temp file (never the state
-        # sibling), so only the state/JSONL merge needs the gate's refusal.
-        monkeypatch.setattr(
-            test_cmd,
-            "run_preflight_subprocess",
-            lambda module, **kwargs: self._b1_crashed_manifest(module),
-        )
-        monkeypatch.setattr(
-            test_cmd, "prepare_resume", lambda *args, **kwargs: {"barrier_ok": True}
-        )
         result = runner.invoke(
             app,
             [
@@ -7129,13 +7403,88 @@ class TestTestCommand:
                 str(state_file),
             ],
         )
-        assert result.exit_code == 1, result.output
-        assert "different module" in result.output
-        separate_path = tmp_path / "results.refused.json"
-        payload = json.loads(separate_path.read_text(encoding="utf-8"))
-        rows = [(unit["target"], unit["status"]) for unit in payload["units"]]
-        assert rows == [(str(module_b), "crashed")]
+        assert result.exit_code == 2, result.output
+        assert "--resume" in result.output
+        assert "--isolation none" in result.output
+        assert results_path.read_bytes() == prior_summary
+        assert sidecar.read_bytes() == prior_sidecar
+        assert not (tmp_path / "results.refused.json").exists()
         assert prior_jsonl.read_text(encoding="utf-8") == prior_line
+        assert state_file.read_bytes() == state_before
+
+    def test_slow_flags_precedence_control(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 control (passes pre+post): slow flags read state, exit 2."""
+        import tempfile
+
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        state_file = tmp_path / "state.json"
+        save_run_state(
+            state_file,
+            FileRunState(
+                units=["a.py"],
+                fingerprint="prior",
+                results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            ),
+        )
+        resume_calls: list[int] = []
+        real_resume_exit_code = test_cmd._resume_exit_code
+
+        def _spy_resume_exit_code(state_file: Path, code: int) -> int:
+            resume_calls.append(code)
+            return real_resume_exit_code(state_file, code)
+
+        monkeypatch.setattr(test_cmd, "_resume_exit_code", _spy_resume_exit_code)
+        mkdtemp_calls: list[str] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def _spy_mkdtemp(*args: object, **kwargs: object) -> str:
+            mkdtemp_calls.append("called")
+            return real_mkdtemp(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(tempfile, "mkdtemp", _spy_mkdtemp)
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "file",
+                "--resume",
+                "--state-file",
+                str(state_file),
+                "--skip-slow",
+                "--only-slow",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "mutually exclusive" in result.output
+        assert resume_calls == [2]
+        assert mkdtemp_calls == []
+
+    def test_show_config_with_combo_still_reports(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Task 5 control (passes pre+post): --show-config exits 0 with combo."""
+        del monkeypatch
+        module = tmp_path / "dummy.so"
+        module.write_text("", encoding="utf-8")
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                "--module",
+                str(module),
+                "--isolation",
+                "none",
+                "--resume",
+                "--show-config",
+            ],
+        )
+        assert result.exit_code == 0, result.output
 
     def test_persist_collection_failure_cross_module_reports_separately(
         self, tmp_path: Path
