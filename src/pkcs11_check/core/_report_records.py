@@ -531,6 +531,94 @@ def _execution_owner_file(execution: Mapping[str, Any]) -> str | None:
     return parent_nodeid.split("::", 1)[0] or None
 
 
+def fallback_execution_owner(details_key: str, parent: Any) -> str | None:
+    """Resolve an empty-head parent against its details key (D1 fallback).
+
+    Accepts ONLY a nonblank string parent with an empty head and a
+    nonempty tail, plus a key with a nonblank file head; a `::test`
+    or blank key is unresolvable (same as blank), and headed parents
+    stay with normal ownership. Returns the key's file head.
+    """
+    if not isinstance(parent, str):
+        return None
+    head, sep, tail = normalize_nodeid(parent.strip()).partition("::")
+    if not sep or head or not tail:
+        return None
+    key_head = normalize_nodeid(details_key).split("::", 1)[0]
+    if not key_head:
+        return None
+    return key_head
+
+
+def parent_is_collection_bound(parent: Any) -> bool:
+    """Whether an ownerless parent belongs in the `<collection>` unit.
+
+    ONLY a nonblank string parent with an empty head and a nonempty
+    tail qualifies (cross-drive `::test` rows); blank/None/non-string
+    parents stay discarded, and headed parents stay with normal
+    ownership. Shared by both builders (tier-1 will verify sameness).
+    """
+    if not isinstance(parent, str) or not parent.strip():
+        return False
+    head, sep, tail = normalize_nodeid(parent.strip()).partition("::")
+    return bool(sep) and not head and bool(tail)
+
+
+def execution_termination_ok(execution: Mapping[str, Any]) -> bool:
+    """Whether an execution row is complete evidence of nothing-amiss.
+
+    ONLY a clean exit (kind "exit" + code 0) qualifies; every other
+    shape (signal, timeout, nonzero exit, unknown, missing) is a
+    flag candidate when unexplained. Fail-closed on malformed rows.
+    """
+    termination = execution.get("termination")
+    if not isinstance(termination, Mapping):
+        return False
+    return termination.get("kind") == "exit" and termination.get("raw_code") == 0
+
+
+def unit_has_unexplained_execution(
+    executions: Iterable[Mapping[str, Any]],
+    failed_nodeids: set[str],
+    key: str,
+    *,
+    d1_unit: bool = False,
+) -> bool:
+    """D1a flag evaluation: any non-OK row without a counted carrier?
+
+    A row is EXPLAINED when its fallback-resolved parent names a
+    failed test of the same scope (resolved == failed entry, like the
+    metric matcher); success rows never participate. Outer (parentless)
+    rows evaluate ONLY under D1 (an executed unit's own result covers
+    them). Unresolvable parents never match. Both sides normalize
+    here, so callers pass raw spellings.
+    """
+    failed = {normalize_nodeid(str(nodeid)) for nodeid in failed_nodeids}
+    for execution in executions:
+        if not isinstance(execution, Mapping):
+            continue
+        if execution_termination_ok(execution):
+            continue
+        parent = execution.get("parent_nodeid")
+        if parent is None:
+            if d1_unit:
+                return True
+            continue
+        resolved: str | None = None
+        if isinstance(parent, str):
+            normalized = normalize_nodeid(parent.strip())
+            head, sep, tail = normalized.partition("::")
+            if sep and head:
+                resolved = normalized
+            elif sep and tail:
+                key_head = fallback_execution_owner(key, parent)
+                if key_head is not None:
+                    resolved = f"{key_head}::{tail}"
+        if resolved not in failed:
+            return True
+    return False
+
+
 def _reconcile_process_observations(
     prior_observations: Sequence[Mapping[str, Any]],
     saved_observations: Sequence[Mapping[str, Any]],
