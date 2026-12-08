@@ -180,3 +180,55 @@ def test_module_file_identity_still_gates() -> None:
     right = _payload(2, provenance=altered)
     with pytest.raises(ValueError, match="refusing to merge"):
         merge_results_payloads([left, right], coverage=None)
+
+
+def test_mixed_present_hand_built_pair_refuses() -> None:
+    """CONTROL (passes on base): the compare key retains `present` today."""
+    from pkcs11_check.provenance import provenance_compare_key
+
+    left = _payload(1, provenance=dict(_KNOWN))
+    right = _payload(2, provenance=dict(_KNOWN))
+    right["provenance"]["test_data"] = [{"name": "cts", "present": False}]
+    assert provenance_compare_key(left["provenance"]) != provenance_compare_key(right["provenance"])
+    with pytest.raises(ValueError, match="refusing to merge"):
+        merge_results_payloads([left, right], coverage=None)
+
+
+def test_squat_present_flips_legacy_pair_to_refusal(tmp_path: Path) -> None:
+    """RED (A#9): a squatting file reads absent, refusing a legacy pair.
+
+    Frozen legacy artifact (old producer: squat read present) + live
+    current-producer output generated against the SAME squat under one
+    framework block, every other field frozen, empty units: merges on
+    base (both True), refuses after the predicate fix (live False).
+    """
+    import copy
+
+    from pkcs11_check.provenance import provenance_compare_key, test_data_provenance
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "cts").write_text("squatter", encoding="utf-8")
+    manifest = {
+        "cts": {"repo": "X/Y", "commit": "a" * 40, "archive_sha256": "dead"},
+    }
+    framework = {"version": "v1", "dirty": False}
+    live = test_data_provenance(manifest, data_dir)
+    legacy_entry = copy.deepcopy(live[0])
+    legacy_entry["present"] = True
+    live_prov = {"framework": dict(framework), "test_data": live}
+    legacy_prov = {"framework": dict(framework), "test_data": [legacy_entry]}
+    with pytest.raises(ValueError, match="refusing to merge"):
+        merge_results_payloads(
+            [
+                _payload(1, provenance=legacy_prov),
+                _payload(2, provenance=live_prov),
+            ],
+            coverage=None,
+        )
+    live_key = provenance_compare_key(live_prov)
+    legacy_key = provenance_compare_key(legacy_prov)
+    assert live_key != legacy_key
+    only_present = copy.deepcopy(live_key)
+    only_present["test_data"][0]["present"] = True
+    assert only_present == legacy_key

@@ -699,7 +699,7 @@ def test_data_provenance(
             "commit": entry.get("commit"),
             "archive_sha256": entry.get("archive_sha256"),
             "include_sha256": include_selection_hash(entry),
-            "present": (data_dir / name).exists(),
+            "present": (data_dir / name).is_dir(),
         }
         if fetched_versions is not None:
             receipt = _fetched_receipt(fetched_versions.get(name))
