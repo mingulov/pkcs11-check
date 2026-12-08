@@ -114,6 +114,15 @@ from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
+    fallback_execution_owner as fallback_execution_owner,
+)
+from pkcs11_check.core._report_records import (
+    parent_is_collection_bound as parent_is_collection_bound,
+)
+from pkcs11_check.core._report_records import (
+    unit_has_unexplained_execution as unit_has_unexplained_execution,
+)
+from pkcs11_check.core._report_records import (
     write_quality_json_report as write_quality_json_report,
 )
 from pkcs11_check.core._report_records import (
@@ -382,66 +391,67 @@ def _build_isolated_json_payload(
         raw_target = parent if isinstance(parent, str) else execution.get("target", "")
         return owner_aliases.file_identity(str(raw_target)) or owner
 
+    # D1 ownerless collection (Task 3): empty-head nested rows no owner
+    # claims land here and emit ONE `<collection>` unit below (never
+    # dropped, never two). Probe-role and blank outers stay discarded
+    # (existing pin); owned outers keep their units.
+    ownerless_executions: list[Mapping[str, Any]] = []
+
+    def _group_nested(details_key: str, execution: Mapping[str, Any]) -> None:
+        owner = execution_owner(execution)
+        if owner is None:
+            owner = fallback_execution_owner(details_key, execution.get("parent_nodeid"))
+        if owner is not None and owner != "<collection>":
+            executions_by_unit.setdefault(owner, []).append([execution])
+            return
+        parent = execution.get("parent_nodeid")
+        if owner == "<collection>" or parent_is_collection_bound(parent):
+            ownerless_executions.append(execution)
+        # Else: blank/None/non-string parent — stays discarded.
+
+    def _group_outer(observation: Mapping[str, Any]) -> None:
+        owner = execution_owner(observation)
+        if owner is not None:
+            executions_by_unit.setdefault(owner, []).append([observation])
+        # Else: probe-role or malformed outer — stays discarded.
+
     if state.process_observations_complete:
         for observation in state_outer:
-            target = execution_owner(observation)
-            if target:
-                executions_by_unit.setdefault(target, []).append([observation])
-        for detail in details.values():
+            _group_outer(observation)
+        for details_key, detail in details.items():
             if not isinstance(detail, Mapping):
                 continue
             executions = detail.get("executions")
             if not isinstance(executions, list):
                 continue
-            nested_executions = [
-                execution
-                for execution in executions
-                if isinstance(execution, Mapping)
-                and execution.get("parent_nodeid") is not None
-                and execution_owner(execution) is not None
-            ]
-            for execution in nested_executions:
-                owner = execution_owner(execution)
-                if owner is not None:
-                    executions_by_unit.setdefault(owner, []).append([execution])
+            for execution in executions:
+                if not isinstance(execution, Mapping):
+                    continue
+                if execution.get("parent_nodeid") is None:
+                    continue
+                _group_nested(details_key, execution)
     else:
         # Legacy direct helpers have no canonical global sequence. Keep recovered
         # detail observations in source order and append only unmatched state entries.
         cached_outer: list[Mapping[str, Any]] = []
-        nested_by_unit: dict[str, list[list[Mapping[str, Any]]]] = {}
-        for detail in details.values():
+        for details_key, detail in details.items():
             if not isinstance(detail, Mapping):
                 continue
             executions = detail.get("executions")
             if not isinstance(executions, list):
                 continue
-            outer = [
-                execution
-                for execution in executions
-                if isinstance(execution, Mapping) and execution.get("parent_nodeid") is None
-            ]
-            nested = [
-                execution
-                for execution in executions
-                if isinstance(execution, Mapping)
-                and execution.get("parent_nodeid") is not None
-                and execution_owner(execution) is not None
-            ]
-            if outer:
-                cached_outer.extend(outer)
-            if nested:
-                for execution in nested:
-                    owner = execution_owner(execution)
-                    if owner is not None:
-                        nested_by_unit.setdefault(owner, []).append([execution])
+            for execution in executions:
+                if not isinstance(execution, Mapping):
+                    continue
+                if execution.get("parent_nodeid") is None:
+                    cached_outer.append(execution)
+                else:
+                    _group_nested(details_key, execution)
 
         for observation in _reconcile_process_observations(cached_outer, state_outer):
-            owner = execution_owner(observation)
-            if owner is not None:
-                executions_by_unit.setdefault(owner, []).append([observation])
-        for target, groups in nested_by_unit.items():
-            executions_by_unit.setdefault(target, []).extend(groups)
+            _group_outer(observation)
 
+    covered_execution_keys: set[str] = set()
     for file_target, file_results, merged_detail in grouped:
         special_entries = [
             entry
@@ -510,6 +520,14 @@ def _build_isolated_json_payload(
         executions = _canonical_executions(*executions_by_unit.get(execution_key, []))
         if executions:
             unit["executions"] = executions
+        covered_execution_keys.add(execution_key)
+        failed_here = {
+            str(test.get("nodeid", ""))
+            for test in detail.get("tests", [])
+            if isinstance(test, Mapping) and test.get("outcome") == "failed"
+        }
+        if unit_has_unexplained_execution(executions, failed_here, file_target):
+            unit["incomplete"] = True
 
         if selection is not None:
             is_selection_unit = False
@@ -534,6 +552,37 @@ def _build_isolated_json_payload(
                 unit["selection_batch_id"] = selection.batch_id
 
         units_out.append(unit)
+
+    # D1 zero-count + `<collection>` units (Task 3): execution groups no
+    # result covered. Zero added testcase outcomes; incomplete per D1a.
+    for owner_key in sorted(set(executions_by_unit) - covered_execution_keys):
+        d1_executions = _canonical_executions(*executions_by_unit[owner_key])
+        d1_unit: dict[str, Any] = {
+            "target": owner_key,
+            "status": "passed",
+            "returncode": 0,
+            "duration_s": 0.0,
+        }
+        if d1_executions:
+            d1_unit["executions"] = d1_executions
+        if unit_has_unexplained_execution(d1_executions, set(), owner_key, d1_unit=True):
+            d1_unit["incomplete"] = True
+        units_out.append(d1_unit)
+    if ownerless_executions:
+        collection_executions = _canonical_executions(ownerless_executions)
+        collection_unit: dict[str, Any] = {
+            "target": "<collection>",
+            "status": "passed",
+            "returncode": 0,
+            "duration_s": 0.0,
+        }
+        if collection_executions:
+            collection_unit["executions"] = collection_executions
+        if unit_has_unexplained_execution(
+            collection_executions, set(), "<collection>", d1_unit=True
+        ):
+            collection_unit["incomplete"] = True
+        units_out.append(collection_unit)
 
     recovery_events = _recovery_events_from_state(state)
     for event_index, event in enumerate(recovery_events, start=1):

@@ -95,6 +95,12 @@ from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
+    parent_is_collection_bound as parent_is_collection_bound,
+)
+from pkcs11_check.core._report_records import (
+    unit_has_unexplained_execution as unit_has_unexplained_execution,
+)
+from pkcs11_check.core._report_records import (
     write_quality_json_report as write_quality_json_report,
 )
 from pkcs11_check.core._report_records import (
@@ -1837,13 +1843,18 @@ def postprocess_jsonl_to_unified(
     raw_executions = [
         execution
         for execution in detail.get("executions", [])
-        if isinstance(execution, Mapping) and _execution_owner_file(execution) is not None
+        if isinstance(execution, Mapping)
+        and (
+            _execution_owner_file(execution) is not None
+            or parent_is_collection_bound(execution.get("parent_nodeid"))
+        )
     ]
     executions_by_file: dict[str, list[dict[str, Any]]] = {}
     for execution in _canonical_executions(raw_executions):
         owner_file = _execution_owner_file(execution)
-        if owner_file is not None:
-            executions_by_file.setdefault(owner_file, []).append(execution)
+        if owner_file is None:
+            owner_file = "<collection>"
+        executions_by_file.setdefault(owner_file, []).append(execution)
 
     summary: dict[str, int] = _empty_counts()
     units: list[dict[str, Any]] = []
@@ -1890,6 +1901,15 @@ def postprocess_jsonl_to_unified(
         executions = executions_by_file.get(target, [])
         if executions:
             unit["executions"] = executions
+        failed_here = {
+            str(test.get("nodeid", ""))
+            for test in tests
+            if isinstance(test, Mapping) and test.get("outcome") == "failed"
+        }
+        if unit_has_unexplained_execution(
+            executions, failed_here, target, d1_unit=(target == "<collection>")
+        ):
+            unit["incomplete"] = True
         units.append(unit)
 
     emitted_targets = {unit["target"] for unit in units}
