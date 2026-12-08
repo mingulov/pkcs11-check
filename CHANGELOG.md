@@ -64,7 +64,7 @@ not regressions): the key-encapsulation missing-permission-flag test
 reports a failure instead of a deferred result (provider rejects the
 full call, permission-flag readback is garbage), and probes hitting
 an unattributed aggregate refusal now end without a measurement
-(refused) instead of measuring fabricated zero bytes — or report
+(refused) instead of measuring fabricated zero bytes, or report
 conflicting provider behavior when the paired call provably wrote.
 Genuinely written values still report as measured. A few
 multi-finding checks also select a stronger headline record with
