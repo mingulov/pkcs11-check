@@ -39,6 +39,225 @@ def normalize_nodeid(nodeid: str) -> str:
     return head.replace("\\", "/") + sep + tail
 
 
+class AmbiguousCollectionError(ValueError):
+    """Collected node-ids that cannot be attributed to one proven file.
+
+    Raised instead of silently collapsing two owners onto one id (same
+    empty or nonempty head from targets that are not the same file).
+    A ValueError subclass so existing collection-failure handling keeps
+    working; consumers that must distinguish refusal from failure catch
+    this type explicitly.
+    """
+
+
+_ABSOLUTE_NODEID_HEAD = re.compile(r"^(?:[A-Za-z]:/|/)")
+
+
+def _is_degraded_head(head: str) -> bool:
+    """Whether a normalized head carries no usable relative identity.
+
+    Empty heads (cross-drive collection) and absolute heads (the
+    structured path's item_nodeid repair, or a natively absolute
+    spelling) both need owner-proven repair. ``../`` heads pass:
+    they resolve against a known root and are outside the Task-0
+    enumeration.
+    """
+    return not head or _ABSOLUTE_NODEID_HEAD.match(head) is not None
+
+
+def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -> list[str]:
+    """Repair degraded heads against proven owners, else refuse loud.
+
+    Each pair is (nodeid, owning file path) from structured collection.
+    Healthy unique ids pass byte-identical. A degraded head (empty or
+    absolute) with exactly one file target repairs to the target
+    basename; with directory targets the pairs fan out per file,
+    repaired relative to the shallowest owning target (matching the
+    healthy spelling); anything still colliding -- or any degraded or
+    cross-file shape without a directory target to fan out over --
+    raises AmbiguousCollectionError naming the owners. Repeats from
+    one file pass through untouched.
+    """
+    if not pairs:
+        return []
+    normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
+    if _is_single_file_repair(targets):
+        head = Path(targets[0].split("::", 1)[0]).name
+        return [_repair_single(nodeid, head) for nodeid, _file_path in normalized]
+    if _needs_fan_out_or_refusal(normalized):
+        if _has_dir_target(targets):
+            return _fan_out_by_file(normalized, targets)
+        _raise_ambiguous(normalized, targets)
+    return [nodeid for nodeid, _file_path in normalized]
+
+
+def _is_single_file_repair(targets: list[str]) -> bool:
+    if len(targets) != 1:
+        return False
+    sole_file = targets[0].split("::", 1)[0]
+    return bool(sole_file) and Path(sole_file).is_file()
+
+
+def _repair_single(nodeid: str, head: str) -> str:
+    old, sep, tail = nodeid.partition("::")
+    if not sep or not _is_degraded_head(old):
+        return nodeid
+    return f"{head}::{tail}"
+
+
+def _owners_by_key(pairs: list[tuple[str, str]], key: str) -> dict[str, set[str]]:
+    """Group proven file owners by full nodeid ("id") or head ("head")."""
+    owners: dict[str, set[str]] = {}
+    for nodeid, file_path in pairs:
+        name = nodeid.partition("::")[0] if key == "head" else nodeid
+        owners.setdefault(name, set()).add(
+            str(Path(file_path).resolve()) if file_path else "<unattributable>"
+        )
+    return owners
+
+
+def _needs_fan_out_or_refusal(pairs: list[tuple[str, str]]) -> bool:
+    for nodeid, _file_path in pairs:
+        if _is_degraded_head(nodeid.partition("::")[0]):
+            return True
+    owners = _owners_by_key(pairs, "id")
+    if any(len(files) > 1 for files in owners.values()):
+        return True
+    # Head ownership (tier-1 F4): the report owner index keys BY HEAD,
+    # so same-head pairs from two files (even with distinct full ids)
+    # must refuse here, not crash publication later.
+    heads = _owners_by_key(pairs, "head")
+    return any(len(files) > 1 for files in heads.values())
+
+
+def _has_dir_target(targets: list[str]) -> bool:
+    return any(
+        target.split("::", 1)[0] and Path(target.split("::", 1)[0]).is_dir() for target in targets
+    )
+
+
+def _fan_out_by_file(pairs: list[tuple[str, str]], targets: list[str]) -> list[str]:
+    """Regroup refused pairs per proven file and repair relative to roots.
+
+    Complete by construction: the same item set, only respelled. Each
+    file repairs against the shallowest owning target (a dir target
+    owns its tree, a file target its parent); files outside every
+    target fall back to their own basename. Repaired ids that still
+    collide across files refuse naming both owners.
+    """
+    roots = _repair_roots(targets)
+    repaired = [(_repair_head(nodeid, file_path, roots), file_path) for nodeid, file_path in pairs]
+    owners = _owners_by_key(repaired, "id")
+    collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
+    if collisions:
+        detail = "; ".join(
+            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+        )
+        raise AmbiguousCollectionError(
+            f"collected {len(repaired)} row(s) sharing {len(collisions)} node-id(s) "
+            f"across distinct files ({detail}); "
+            "one id cannot name tests from two files"
+        )
+    heads = _owners_by_key(repaired, "head")
+    head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
+    if head_collisions:
+        detail = "; ".join(
+            f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5]
+        )
+        raise AmbiguousCollectionError(
+            f"collected {len(repaired)} row(s) under {len(head_collisions)} shared "
+            f"file head(s) across distinct files ({detail}); "
+            "one head cannot name tests from two files"
+        )
+    return [nodeid for nodeid, _file_path in repaired]
+
+
+def _repair_roots(targets: list[str]) -> list[str]:
+    roots = []
+    for target in targets:
+        bare = target.split("::", 1)[0]
+        if not bare:
+            continue
+        candidate = Path(bare)
+        if candidate.is_dir():
+            roots.append(str(candidate.resolve()))
+        elif candidate.is_file():
+            roots.append(str(candidate.resolve().parent))
+    return roots
+
+
+def _repair_head(nodeid: str, file_path: str, roots: list[str]) -> str:
+    _head, sep, tail = nodeid.partition("::")
+    if not sep:
+        return nodeid
+    if not file_path:
+        return nodeid
+    try:
+        resolved = str(Path(file_path).resolve())
+    except OSError:
+        return f"{Path(file_path).name}::{tail}"
+    owners = [root for root in roots if resolved == root or resolved.startswith(root + os.sep)]
+    if not owners:
+        return f"{Path(resolved).name}::{tail}"
+    shallowest = min(owners, key=len)
+    relative = os.path.relpath(resolved, shallowest).replace(os.sep, "/")
+    return f"{relative}::{tail}"
+
+
+def _raise_ambiguous(pairs: list[tuple[str, str]], targets: list[str]) -> NoReturn:
+    degraded = sorted(
+        {nodeid for nodeid, _file_path in pairs if _is_degraded_head(nodeid.partition("::")[0])}
+    )
+    if degraded:
+        raise AmbiguousCollectionError(
+            f"collected {len(degraded)} node-id(s) without a usable file head from "
+            f"targets={targets} and no single file target to repair them "
+            f"against (ids={degraded[:5]}); rerun with one file target or a "
+            "rootdir inside the target tree"
+        )
+    owners = _owners_by_key(pairs, "id")
+    collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
+    if collisions:
+        detail = "; ".join(
+            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+        )
+        raise AmbiguousCollectionError(
+            f"collected {len(pairs)} row(s) sharing {len(collisions)} node-id(s) "
+            f"across distinct files ({detail}); "
+            "one id cannot name tests from two files"
+        )
+    heads = _owners_by_key(pairs, "head")
+    head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
+    detail = "; ".join(f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5])
+    raise AmbiguousCollectionError(
+        f"collected {len(pairs)} row(s) under {len(head_collisions)} shared "
+        f"file head(s) across distinct files ({detail}); "
+        "one head cannot name tests from two files"
+    )
+
+
+def literal_pytest_target(target: str) -> str:
+    """Return ``target`` spelled so pytest parses it as a literal path.
+
+    A target starting with ``-`` parses as an option and one starting
+    with ``@`` expands as a response file (argparse ``fromfile``), so
+    either smuggles options through a path position. Relative spellings
+    gain a ``./`` prefix, forcing literal path interpretation while
+    resolving the same file (portable: ``./`` is relative on POSIX and
+    Windows); an absolute rest after ``@`` is safe bare (it cannot start
+    with ``@`` anymore) and travels stripped. Everything else passes
+    through byte-identical.
+    """
+    if target.startswith("@"):
+        rest = target[1:]
+        if rest.startswith("/") or (len(rest) > 1 and rest[1] == ":" and rest[0].isalpha()):
+            return rest
+        return f"./{target}"
+    if target.startswith("-"):
+        return f"./{target}"
+    return target
+
+
 def testcases_tail(nodeid: str) -> str:
     """Reduce a collected node-id to its ``testcases/``-rooted tail.
 

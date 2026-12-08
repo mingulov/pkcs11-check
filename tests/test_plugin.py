@@ -1159,3 +1159,37 @@ def test_plugin_collection_modifyitems_selection_manifest(
     items_copy2 = list(all_items)
     with pytest.raises(pytest.UsageError, match="disabled"):
         plugin_mod.pytest_collection_modifyitems(config, items_copy2)
+
+
+def test_collection_modifyitems_deselects_by_file_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Degraded raw ids (empty head) still match baseline entries by identity.
+
+    The child collecting a file as sole target under a degraded root
+    sees `::test_case` while the baseline holds the planner-relative
+    spelling; literal comparison misses, so the proven (file, tail)
+    identity must catch it -- else the disabled test silently runs.
+    """
+    target = tmp_path / "pkg" / "test_demo.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    deselect_file = tmp_path / "disabled.txt"
+    deselect_file.write_text("pkg/test_demo.py::test_case\n", encoding="utf-8")
+    item = _FakeItem(target, {}, nodeid="::test_case")
+    hook = _FakeHook()
+    config = SimpleNamespace(
+        hook=hook,
+        getoption=lambda name, default=None: {
+            "p11_module": "/tmp/module.so",
+            "p11_destructive": False,
+            "p11_thread_safe": False,
+        }.get(name, default),
+    )
+    monkeypatch.setenv("PKCS11_CHECK_DESELECT_FILE", str(deselect_file))
+    monkeypatch.delenv("PKCS11_CHECK_SELECTION_MANIFEST", raising=False)
+
+    plugin_mod.pytest_collection_modifyitems(config, [item])
+
+    assert hook.deselected == [item]

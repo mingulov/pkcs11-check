@@ -115,6 +115,9 @@ from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
+    proved_zero_detail as proved_zero_detail,
+)
+from pkcs11_check.core._report_records import (
     write_quality_json_report as write_quality_json_report,
 )
 from pkcs11_check.core._report_records import (
@@ -276,6 +279,9 @@ from pkcs11_check.core._unit_discovery import (
 from pkcs11_check.core.crash_codes import is_crash_returncode
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import extract_required_mechanisms
+from pkcs11_check.core.test_selection import (
+    write_deselect_file as write_deselect_file,
+)
 
 
 def _group_results_by_file(
@@ -332,6 +338,12 @@ def _group_results_by_file(
             if isinstance(raw_logical_outcomes, Mapping):
                 has_logical_metadata = True
                 raw_skip_reasons = detail.get(_LOGICAL_SKIP_REASONS)
+                if not raw_logical_outcomes and not raw_skip_reasons:
+                    # Empty-logical details (proved-zero markers) carry
+                    # their skip evidence directly; the derivation below
+                    # would yield nothing and drop it (tier-1 F7).
+                    for reason, count in detail.get("skip_reasons", {}).items():
+                        merged_skip_reasons[reason] = merged_skip_reasons.get(reason, 0) + count
                 for raw_nodeid, raw_outcome in raw_logical_outcomes.items():
                     if not isinstance(raw_nodeid, str) or not isinstance(raw_outcome, str):
                         continue
@@ -650,16 +662,40 @@ def _synthetic_file_skip_detail(
     reason: str,
     pytest_args: list[str],
     env: Mapping[str, str],
+    *,
+    disabled_nodeids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Build counted skip detail for a file skipped before pytest execution."""
+    """Build counted skip detail for a file skipped before pytest execution.
+
+    Collection failures propagate (typed refusal and plain failure
+    alike): an uncollectable unit has an UNKNOWN count, and the
+    scheduler -- not this counter -- owns the unknown-count
+    disposition. An empty collection is proved zero (deselect-all or
+    an empty file), never an invented single skip.
+
+    The count is WORKER-effective: the unit's disabled ids ride the
+    SAME deselect file the worker child would get, so the helper
+    collection deselects identically and the count is the EXACT
+    remaining set (tier-1 F5). The helper and the worker share
+    default plugin discovery (neither pins `-p`), so no plugin setup
+    is threaded; repo-addopts `-p` is the documented residual (the
+    GH#143 determinism reset stays).
+    """
     collect_env = dict(env)
     collect_env[_DISABLE_COLLECTION_PROBES_ENV] = "1"
+    deselect_path = None
+    if disabled_nodeids:
+        deselect_path = write_deselect_file(disabled_nodeids)
+        collect_env["PKCS11_CHECK_DESELECT_FILE"] = str(deselect_path)
     try:
         nodeids = collect_pytest_nodeids([unit], pytest_args, env=collect_env)
-    except ValueError:
-        nodeids = []
+    finally:
+        if deselect_path is not None:
+            deselect_path.unlink(missing_ok=True)
 
-    skipped = len(nodeids) if nodeids else 1
+    if not nodeids:
+        return proved_zero_detail(reason)
+    skipped = len(nodeids)
     counts = _empty_counts()
     counts["skipped"] = skipped
     return {

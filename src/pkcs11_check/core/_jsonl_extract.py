@@ -59,6 +59,9 @@ from pkcs11_check.core._report_records import (
     _load_report_log_records as _load_report_log_records,
 )
 from pkcs11_check.core._report_records import (
+    _marker_is_wellformed as _marker_is_wellformed,
+)
+from pkcs11_check.core._report_records import (
     _ordered_report_record_units as _ordered_report_record_units,
 )
 from pkcs11_check.core._report_records import (
@@ -649,17 +652,13 @@ def _parse_lost_record(record: dict[str, Any]) -> dict[str, Any] | None:
 def _marker_is_static_skip(rec: dict[str, Any]) -> bool:
     """Whether a marker carries explicit static-skip provenance.
 
-    The writer (``_report_records._isolated_unit_report``) emits ``reason`` +
-    ``skipped`` together for a unit skipped before pytest execution, and
-    neither for plain attempt markers (stream framing). Only the full
-    writer shape reads as "never executed"; a partial shape fails visible
-    (startup loss), never silent.
+    Delegates to the ONE marker validation rule
+    (``_report_records._marker_is_wellformed``): a well-formed marker --
+    any of the proved/unattributed/refusal shapes -- reads as
+    "never executed" (the unit's test run never started). A partial or
+    malformed shape fails visible (startup loss), never silent.
     """
-    return (
-        isinstance(rec.get("reason"), str)
-        and isinstance(rec.get("skipped"), int)
-        and not isinstance(rec.get("skipped"), bool)
-    )
+    return _marker_is_wellformed(rec)
 
 
 def _is_framing_marker(rec: dict[str, Any], following: dict[str, Any] | None) -> bool:
@@ -1791,9 +1790,20 @@ def postprocess_jsonl_to_unified(
         outcome = _map_record_outcome(rec)
         file_counts[file_part][outcome] = file_counts[file_part].get(outcome, 0) + 1
 
+    # Static markers grouped by target (tier-1 F3): a mixed shard log
+    # carries marker-only units alongside ordinary evidence, but the
+    # aggregate reducer below drops markers once any evidence exists
+    # (`saw_evidence`). Marker-only targets get their own units after
+    # the main loop so the refusal/skip survives salvage.
+    markers_by_target: dict[str, list[dict[str, Any]]] = {}
+
     def _records_with_completion() -> Iterator[dict[str, Any]]:
         for record in _iter_report_log_records(jsonl_path, on_invalid=completion.invalidate):
             completion.observe(record)
+            if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
+                target = record.get("target")
+                if isinstance(target, str) and target:
+                    markers_by_target.setdefault(target, []).append(record)
             yield record
 
     # Parse the JSONL once: build the aggregate detail and the per-file counts
@@ -1881,6 +1891,43 @@ def postprocess_jsonl_to_unified(
         if executions:
             unit["executions"] = executions
         units.append(unit)
+
+    emitted_targets = {unit["target"] for unit in units}
+    for target in sorted(markers_by_target):
+        if target in emitted_targets or _none_file_group_key(target) in emitted_targets:
+            continue  # evidence wins; a superseded marker adds no unit
+        marker_detail = _build_detail_from_report_records(markers_by_target[target])
+        if marker_detail is None:
+            continue
+        marker_counts = marker_detail.get("counts", {})
+        for key in summary:
+            summary[key] += marker_counts.get(key, 0)
+        has_failure = any(
+            marker_counts.get(key, 0) > 0 for key in ("failed", "error", "crashed", "timeout")
+        )
+        marker_unit: dict[str, Any] = {
+            "target": target,
+            "status": "failed" if has_failure else "passed",
+            "returncode": 1 if has_failure else 0,
+            "duration_s": 0.0,
+            "counts": marker_counts,
+        }
+        if marker_detail.get("incomplete") is True:
+            marker_unit["incomplete"] = True
+        if marker_detail.get("harness_error") is True:
+            marker_unit["harness_error"] = True
+        if marker_detail.get("file_skip") is True:
+            marker_unit["file_skip"] = True
+        marker_skip_reasons = marker_detail.get("skip_reasons")
+        if marker_skip_reasons:
+            marker_unit["skip_reasons"] = marker_skip_reasons
+        marker_tests = marker_detail.get("tests")
+        if marker_tests:
+            marker_unit["tests"] = marker_tests
+        if not completion.complete:
+            marker_unit["completion_verified"] = False
+        units.append(marker_unit)
+        emitted_targets.add(target)
 
     summary["total"] = sum(summary[key] for key in RESULT_OUTCOME_KEYS)
     child_crash, child_timeout = compute_child_subprocess_counts(units)

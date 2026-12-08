@@ -178,3 +178,120 @@ def test_escalation_matches_raw_selection_before_anchoring(
     assert additions == [f"{target.resolve()}::test_enabled"]
     assert units == [str(target), f"{target.resolve()}::test_enabled"]
     assert seen_env["PKCS11_CHECK_NO_COLLECTION_CACHE"] == "1"
+
+
+def test_disabled_identity_matches_across_spellings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same (file, tail) matches under relative/absolute entry spellings."""
+    from pkcs11_check.core.test_selection import _disabled_entry_matches_file
+
+    target = tmp_path / "pkg" / "test_demo.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    # Relative entries resolve against the run cwd, as in production.
+    monkeypatch.chdir(tmp_path)
+    good = [
+        "pkg/test_demo.py::test_case",
+        f"{target}::test_case",
+        "pkg\\test_demo.py::test_case",
+    ]
+    for entry in good:
+        assert _disabled_entry_matches_file(entry, str(target), "test_case") is True
+
+
+def test_disabled_identity_rejects_other_file_and_tail(tmp_path: Path) -> None:
+    """Different file with the same tail, or a different tail, never matches."""
+    from pkcs11_check.core.test_selection import _disabled_entry_matches_file
+
+    left = tmp_path / "left" / "test_demo.py"
+    right = tmp_path / "right" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert (
+        _disabled_entry_matches_file("left/test_demo.py::test_case", str(right), "test_case")
+        is False
+    )
+    assert (
+        _disabled_entry_matches_file("left/test_demo.py::test_other", str(left), "test_case")
+        is False
+    )
+    assert _disabled_entry_matches_file("left/test_demo.py", str(left), "test_case") is False
+    assert (
+        _disabled_entry_matches_file("missing/test_demo.py::test_case", str(left), "test_case")
+        is False
+    )
+
+
+def test_escalation_excludes_disabled_by_file_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Escalation recollection matches disabled/excluded by proven identity.
+
+    The file re-collected as sole target under a degraded root spells
+    ids absolutely while the planner saved them relatively; the
+    literal filter would re-schedule the disabled case.
+    """
+    target = tmp_path / "pkg" / "test_demo.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    items = [
+        CollectedPytestItem(nodeid=f"{target}::test_disabled", file_path=str(target), markers=[]),
+        CollectedPytestItem(nodeid=f"{target}::test_excluded", file_path=str(target), markers=[]),
+        CollectedPytestItem(nodeid=f"{target}::test_enabled", file_path=str(target), markers=[]),
+    ]
+
+    def fake_collect(*args, **kwargs):
+        return items
+
+    monkeypatch.setattr(
+        escalation_mod,
+        "collect_pytest_item_metadata",
+        fake_collect,
+    )
+
+    units = [str(target)]
+    state = FileRunState(units=units.copy(), fingerprint="", results=[])
+    additions = escalation_mod._escalate_current_file(
+        unit=str(target),
+        units=units,
+        index=0,
+        state=state,
+        pytest_args=[],
+        env={},
+        console=Console(),
+        disabled_nodeids={"pkg/test_demo.py::test_disabled"},
+        exclude_nodeids={"pkg/test_demo.py::test_excluded"},
+    )
+
+    assert additions == [f"{target.resolve()}::test_enabled"]
+
+
+def test_report_ownership_resolves_fanned_out_repaired_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fan-out repaired ids (relative, distinct) resolve per proven file.
+
+    Round trip for the dir-pair repair: the listing emits
+    root-relative ids, the items prove absolute files, and the owner
+    index attributes each id to its own file (artifact publication)
+    instead of raising.
+    """
+    top = tmp_path / "test_search.py"
+    nested = tmp_path / "x509" / "test_search.py"
+    nested.parent.mkdir()
+    for target in (top, nested):
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    repaired = ["test_search.py::test_case", "x509/test_search.py::test_case"]
+    items = [
+        CollectedPytestItem(repaired[0], str(top), []),
+        CollectedPytestItem(repaired[1], str(nested), []),
+    ]
+    aliases = report_records_mod._build_report_owner_aliases(repaired, items, cwd=tmp_path)
+    assert aliases.file_identity(repaired[0]) == top.resolve().as_posix()
+    assert aliases.file_identity(repaired[1]) == nested.resolve().as_posix()
+    assert aliases.owner_for_nodeid(repaired[0]) == repaired[0]
+    assert aliases.owner_for_nodeid(repaired[1]) == repaired[1]

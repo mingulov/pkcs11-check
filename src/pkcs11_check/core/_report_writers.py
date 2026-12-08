@@ -480,6 +480,8 @@ def _build_isolated_json_payload(
             unit["completion_verified"] = False
         if detail.get("incomplete") is True:
             unit["incomplete"] = True
+        if detail.get("harness_error") is True:
+            unit["harness_error"] = True
         if stdout_parts:
             unit["stdout"] = "\n".join(stdout_parts)
         if stderr_parts:

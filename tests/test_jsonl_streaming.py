@@ -1333,3 +1333,214 @@ def test_saved_process_observations_emit_once_and_feed_unified_executions(tmp_pa
     )
     assert payload["units"][0]["executions"] == [outer, probe]
     assert payload["units"][0]["returncode"] == 9
+
+
+# --- 0.3.8 Task 2 slice 3a: refusal marker + unified validation ---
+
+
+def _marker(target: str, reason: object, skipped: object) -> dict[str, object]:
+    return {
+        "$report_type": "IsolatedUnitReport",
+        "target": target,
+        "attempt": 0,
+        "reason": reason,
+        "skipped": skipped,
+    }
+
+
+@pytest.mark.parametrize(
+    ("reason", "skipped"),
+    [
+        ("no-capability", 3),
+        ("no-capability", 0),
+        ("unprovable-static-skip-count:no-completion", 0),
+        ("unattributed-static-skip:degraded-root", 2),
+    ],
+)
+def test_marker_validation_accepts_wellformed_both_readers(reason: str, skipped: int) -> None:
+    """ONE validation rule: well-formed reads identically in both readers."""
+    from pkcs11_check.core._jsonl_extract import _marker_is_static_skip
+
+    rec = _marker("a.py", reason, skipped)
+    assert _marker_is_static_skip(rec) is True
+    assert report_records_mod._marker_is_wellformed(rec) is True
+
+
+@pytest.mark.parametrize(
+    ("reason", "skipped"),
+    [
+        ("", 3),
+        ("no-capability", True),
+        ("no-capability", -1),
+        ("no-capability", "3"),
+        ("no-capability", None),
+    ],
+)
+def test_marker_validation_rejects_malformed_both_readers(reason: object, skipped: object) -> None:
+    """Malformed counts/reasons reject IDENTICALLY in both readers."""
+    from pkcs11_check.core._jsonl_extract import _marker_is_static_skip
+
+    rec = _marker("a.py", reason, skipped)
+    assert _marker_is_static_skip(rec) is False
+    assert report_records_mod._marker_is_wellformed(rec) is False
+    assert report_records_mod._static_skip_from_markers([rec]) is None
+    assert report_records_mod._refusal_from_markers([rec]) is None
+    assert report_records_mod._proved_zero_from_markers([rec]) is None
+
+
+def test_detail_reconstructs_proved_counts() -> None:
+    """Positive plain marker rebuilds counts (existing shape, kept)."""
+    detail = report_records_mod._build_detail_from_report_records(
+        [_marker("a.py", "no-capability", 3)]
+    )
+    assert detail is not None
+    assert detail["counts"]["skipped"] == 3
+    assert detail["skip_reasons"] == {"no-capability": 3}
+    assert detail["file_skip"] is True
+    assert "incomplete" not in detail
+
+
+def test_detail_reconstructs_proved_zero_marker() -> None:
+    """Proved-zero (plain + 0) rebuilds the fresh-identical skip detail.
+
+    (3c flip of the 3a None-control: a rebuilt run must carry the
+    same file_skip provenance + zero counts the fresh run held, so
+    quality/JSON/XML read identically fresh and rebuilt.)
+    """
+    detail = report_records_mod._build_detail_from_report_records(
+        [_marker("a.py", "no-capability", 0)]
+    )
+    assert detail is not None
+    assert detail["counts"]["skipped"] == 0
+    assert detail["skip_reasons"] == {"no-capability": 0}
+    assert detail["tests"] == []
+    assert detail["file_skip"] is True
+    assert "incomplete" not in detail
+    assert "harness_error" not in detail
+
+
+def test_detail_reconstructs_unattributed_counts_without_rows() -> None:
+    """Unattributed-N restores counts only; rows are Task 3's."""
+    detail = report_records_mod._build_detail_from_report_records(
+        [_marker("a.py", "unattributed-static-skip:degraded-root", 2)]
+    )
+    assert detail is not None
+    assert detail["counts"]["skipped"] == 2
+    assert detail["skip_reasons"] == {"unattributed-static-skip:degraded-root": 2}
+    assert detail["tests"] == []
+    assert detail["file_skip"] is True
+    assert "incomplete" not in detail
+
+
+def test_detail_reconstructs_refusal_as_counted_harness_error() -> None:
+    """Unprovable-zero rebuilds a counted harness error, never a skip."""
+    detail = report_records_mod._build_detail_from_report_records(
+        [_marker("a.py", "unprovable-static-skip-count:no-completion", 0)]
+    )
+    assert detail is not None
+    assert detail["counts"]["error"] == 1
+    assert detail["counts"]["skipped"] == 0
+    assert detail["file_skip"] is True
+    assert detail["incomplete"] is True
+    assert detail["harness_error"] is True
+    assert detail["skip_reasons"] == {}
+    (row,) = detail["tests"]
+    assert row["nodeid"] == "a.py"
+    assert row["outcome"] == "error"
+    assert row["evidence_type"] == "harness"
+    assert "unprovable-static-skip-count:no-completion" in row["longrepr"]
+
+
+def test_detail_last_wellformed_marker_wins() -> None:
+    """Mixed attempts: the LAST well-formed marker governs."""
+    detail = report_records_mod._build_detail_from_report_records(
+        [
+            _marker("a.py", "no-capability", 2),
+            _marker("a.py", "unprovable-static-skip-count:no-completion", 0),
+        ]
+    )
+    assert detail is not None
+    assert detail["counts"]["error"] == 1
+    assert detail["counts"]["skipped"] == 0
+
+
+def _write_mixed_salvage_log(path: Path, reason: object, skipped: object) -> None:
+    """Shard log with Unit A evidence + Unit B marker-only (tier-1 F3)."""
+    _write_jsonl(
+        path,
+        [
+            {"$report_type": "SessionStart"},
+            {
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_a",
+                "when": "call",
+                "outcome": "passed",
+            },
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+            {
+                "$report_type": "IsolatedUnitReport",
+                "target": "b.py",
+                "attempt": 0,
+                "reason": reason,
+                "skipped": skipped,
+            },
+        ],
+    )
+
+
+def _unit_by_target(payload: dict[str, object], target: str) -> dict[str, object]:
+    units = payload["units"]
+    assert isinstance(units, list)
+    for unit in units:
+        assert isinstance(unit, dict)
+        if unit.get("target") == target:
+            return unit
+    raise AssertionError(f"no salvaged unit for {target!r}")
+
+
+def test_salvage_keeps_refusal_unit_alongside_evidence(tmp_path: Path) -> None:
+    """Mixed salvage: the refused unit survives with its error + reason."""
+    path = tmp_path / "report.jsonl"
+    _write_mixed_salvage_log(path, "unprovable-r: raw=1 pre=1 final=0", 0)
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+    kept = _unit_by_target(payload, "b.py")
+    assert kept["counts"]["error"] == 1
+    assert kept["counts"]["skipped"] == 0
+    assert kept["status"] == "failed"
+    assert kept["incomplete"] is True
+    assert kept["harness_error"] is True
+    (row,) = kept["tests"]
+    assert row["outcome"] == "error"
+    assert "unprovable-r" in row["longrepr"]
+    intact = _unit_by_target(payload, "a.py")
+    assert intact["counts"]["passed"] == 1
+    assert payload["summary"]["error"] == 1
+
+
+def test_salvage_keeps_known_skip_unit_alongside_evidence(tmp_path: Path) -> None:
+    """Mixed salvage: a known-skip marker unit survives with its count."""
+    path = tmp_path / "report.jsonl"
+    _write_mixed_salvage_log(path, "r", 3)
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+    kept = _unit_by_target(payload, "b.py")
+    assert kept["counts"]["skipped"] == 3
+    assert kept["status"] == "passed"
+    assert kept["file_skip"] is True
+    assert "incomplete" not in kept
+    assert payload["summary"]["skipped"] == 3
+
+
+def test_salvage_keeps_proved_zero_unit_alongside_evidence(tmp_path: Path) -> None:
+    """Mixed salvage: a proved-zero marker unit survives with zero counts."""
+    path = tmp_path / "report.jsonl"
+    _write_mixed_salvage_log(path, "r", 0)
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+    kept = _unit_by_target(payload, "b.py")
+    assert kept["counts"]["skipped"] == 0
+    assert kept["status"] == "passed"
+    assert kept["file_skip"] is True
+    assert kept["skip_reasons"] == {"r": 0}
+    assert "incomplete" not in kept

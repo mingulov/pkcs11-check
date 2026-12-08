@@ -111,3 +111,62 @@ def test_selection_config_reads_the_toml_key(tmp_path: Path, monkeypatch) -> Non
     monkeypatch.delenv("P11TEST_DISABLED_TESTS_FILE", raising=False)
 
     assert SelectionConfig().disabled_tests_file == Path("from-toml.txt")
+
+
+def test_list_tests_empty_baseline_lists_everything_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live pair (a): a baseline with no entries filters nothing.
+
+    Real collection + real baseline-file parse (tier-1 F6).
+    """
+    from pkcs11_check.cli import list_tests_cmd
+
+    (tmp_path / "test_demo.py").write_text(
+        "def test_keep():\n    assert True\ndef test_also():\n    assert True\n",
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "disabled-tests.txt"
+    baseline.write_text("# no disabled tests yet\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline))
+
+    assert list_tests_cmd.enumerate_nodeids(
+        ["test_demo.py"],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    ) == ["test_demo.py::test_also", "test_demo.py::test_keep"]
+
+
+def test_list_tests_baseline_entry_excluded_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Live pair (b): a baseline entry is excluded from real collection."""
+    from pkcs11_check.cli import list_tests_cmd
+
+    (tmp_path / "test_demo.py").write_text(
+        "def test_keep():\n    assert True\ndef test_drop():\n    assert True\n",
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "disabled-tests.txt"
+    baseline.write_text("test_demo.py::test_drop\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(baseline))
+
+    assert list_tests_cmd.enumerate_nodeids(
+        ["test_demo.py"],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    ) == ["test_demo.py::test_keep"]

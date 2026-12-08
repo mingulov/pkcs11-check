@@ -216,6 +216,7 @@ from pkcs11_check._plugin_state import (
 )
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.test_selection import (
+    _disabled_set_matches_file,
     _resolve_candidate_file,
     compute_collection_sha256,
     get_testcases_root,
@@ -662,6 +663,23 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize(requested, entries, ids=ids, indirect=False)
 
 
+def _deselect_matches_identity(deselect_nodeids: set[str], item: pytest.Item) -> bool:
+    """Whether a baseline entry names the item's proven (file, tail) identity.
+
+    Fallback behind the literal comparison: a file collected as sole
+    target under a degraded root spells its raw id differently than
+    the planner did (empty head, bare head), so the literal miss would
+    silently run a disabled test.
+    """
+    item_path = getattr(item, "path", None)
+    if item_path is None:
+        return False
+    tail = normalize_nodeid(item.nodeid).partition("::")[2]
+    if not tail:
+        return False
+    return _disabled_set_matches_file(deselect_nodeids, str(item_path), tail)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Apply collection-safe static skips and file-based deselection."""
     selection_manifest = os.environ.get("PKCS11_CHECK_SELECTION_MANIFEST")
@@ -765,7 +783,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         remaining: list[pytest.Item] = []
         deselected: list[pytest.Item] = []
         for item in items:
-            if normalize_nodeid(item.nodeid) in deselect_nodeids:
+            raw = normalize_nodeid(item.nodeid)
+            if raw in deselect_nodeids or _deselect_matches_identity(deselect_nodeids, item):
                 deselected.append(item)
             else:
                 remaining.append(item)

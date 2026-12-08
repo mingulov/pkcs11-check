@@ -111,7 +111,12 @@ def test_both_collectors_use_the_shared_message(module: str) -> None:
     text = source.read_text(encoding="utf-8")
 
     assert "unknown collection error" not in text, f"{module} still has the blind message"
-    assert "collection_failure_message" in text
+    if module == "_unit_discovery":
+        # The listing delegates failure messaging to the shared core,
+        # which uses the builder (transitive use, no private copy).
+        assert "collect_pytest_items_authoritative" in text
+    else:
+        assert "collection_failure_message" in text
 
 
 def test_failed_collection_insertion_streams_the_existing_report_log(

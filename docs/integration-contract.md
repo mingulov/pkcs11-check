@@ -18,6 +18,15 @@ series; anything not listed is internal and may change without notice.
 Drive a gate on `0` vs non-zero; distinguish "findings" (`1`) from "couldn't run"
 (`2`/`3`) when you need to.
 
+Static mechanism skips keep exit `0` with truthful counts: a known collection
+counts its ids, and a proved-zero collection (deselect-all or an empty file)
+skips nothing. When the skip count itself is unprovable -- collection refused
+or failed before any id could be proven -- the unit records a counted harness
+error (`failed`, returncode `1`, completion verified) instead of an invented
+skip, and the run exits `1`. The refusal carries no test outcomes: JSON/XML
+totals count the single harness error, and the `unprovable-` marker preserves
+the evidence through resume and merge, which exit `1` the same way.
+
 ## Machine-readable artifacts (`--output json`)
 
 `pkcs11-check test --output json --output-file results.json` writes, next to
@@ -267,7 +276,9 @@ provider or collection result.
 With `--output junit`, an unverified isolated unit is emitted as a testcase `<error>` with
 `type="incomplete"` and message `report log completion could not be verified`; it increments
 the suite's `errors` count rather than `failures` or `skipped`. This is distinct from the
-`crashed` and `timeout` error types. Harness evidence is additive: when provider
+`crashed` and `timeout` error types. A refused static-skip count renders the same harness
+`<error>` (the count was never verified), with the refusal diagnostic as its text and the
+unit's completion still verified; a proved-zero skip renders a childless passing testcase. Harness evidence is additive: when provider
 failed/crashed/timeout evidence coexists with an incomplete or persisted harness error, the
 provider testcase remains and a separate `type="incomplete"` testcase is emitted; a provider
 finding wins the public exit (`1`) over a same-unit harness-only exit (`2`). Collection evidence

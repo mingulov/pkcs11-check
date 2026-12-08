@@ -19,7 +19,12 @@ import pytest
 
 from pkcs11_check.core.cache_paths import secure_cache_dir
 from pkcs11_check.core.collection_errors import collection_failure_message
-from pkcs11_check.core.nodeids import item_nodeid
+from pkcs11_check.core.nodeids import (
+    AmbiguousCollectionError,
+    item_nodeid,
+    literal_pytest_target,
+    normalize_nodeid,
+)
 
 # Collection-metadata cache (Lever 2 of the speedup gap analysis). The full
 # --collect-only pass over ~106k items costs ~13-18s but its result changes only
@@ -347,18 +352,105 @@ class CollectedSkip:
     reason: str
 
 
+@dataclass(frozen=True)
+class CollectionCompletion:
+    """Reconciled completion signal for one collection pass.
+
+    ``completed`` holds iff the modifyitems hook ran, the finish hook
+    ran, the exit code is a clean-collection code (0, or 5 for
+    proved-zero), no collect report failed, and
+    raw == pre == final + deselected. ``count`` is the final
+    (post-deselection) set the manifest carries, None when unprovable.
+    The remaining fields are the raw signals, kept as refusal evidence.
+    """
+
+    completed: bool
+    count: int | None
+    exit_code: int
+    raw: int
+    pre: int | None
+    final: int | None
+    deselected: int
+    collect_failed: bool
+
+
 def save_collection_manifest(
     path: Path,
     items: list[CollectedPytestItem],
     skips: Sequence[CollectedSkip] = (),
+    *,
+    completion: CollectionCompletion | None = None,
 ) -> None:
-    """Persist collected pytest item metadata as JSON."""
+    """Persist collected pytest item metadata as JSON.
+
+    ``completion`` carries the reconciled completion signal; omitted
+    (legacy shape) when None. The helper always passes it; the
+    items-only cache never does (the authoritative count path
+    bypasses the cache, so it never reads a signal-less entry).
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "items": [asdict(item) for item in items],
         "collection_skips": [asdict(skip) for skip in skips],
     }
+    if completion is not None:
+        payload["completion"] = asdict(completion)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def load_collection_completed(path: Path) -> CollectionCompletion | None:
+    """Load the completion signal from a manifest, None when predating it.
+
+    Strict about a PRESENT signal (malformed completion fails loudly);
+    a missing key means a legacy signal-less entry (items-only cache
+    or an older helper), which the authoritative count path never
+    reads -- it bypasses the cache and the current helper always
+    writes the signal.
+    """
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"invalid collection manifest: {path}")
+    signal = raw.get("completion")
+    if signal is None:
+        return None
+    if not isinstance(signal, dict):
+        raise ValueError(f"invalid completion signal in manifest: {path}")
+    try:
+        return CollectionCompletion(
+            completed=_signal_bool(signal, "completed", path),
+            count=_signal_optional_int(signal, "count", path),
+            exit_code=_signal_int(signal, "exit_code", path),
+            raw=_signal_int(signal, "raw", path),
+            pre=_signal_optional_int(signal, "pre", path),
+            final=_signal_optional_int(signal, "final", path),
+            deselected=_signal_int(signal, "deselected", path),
+            collect_failed=_signal_bool(signal, "collect_failed", path),
+        )
+    except KeyError as exc:
+        raise ValueError(f"invalid completion signal in manifest: {path}") from exc
+
+
+def _signal_bool(signal: dict[str, Any], key: str, path: Path) -> bool:
+    value = signal[key]
+    if not isinstance(value, bool):
+        raise ValueError(f"invalid completion signal in manifest: {path}")
+    return value
+
+
+def _signal_int(signal: dict[str, Any], key: str, path: Path) -> int:
+    value = signal[key]
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"invalid completion signal in manifest: {path}")
+    return value
+
+
+def _signal_optional_int(signal: dict[str, Any], key: str, path: Path) -> int | None:
+    value = signal[key]
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"invalid completion signal in manifest: {path}")
+    return value
 
 
 def load_collection_manifest(path: Path) -> list[CollectedPytestItem]:
@@ -470,6 +562,47 @@ def collect_pytest_item_metadata(
     return items
 
 
+def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
+    """Refuse items sharing one node-id (or head) across distinct files.
+
+    The metadata channel carries proven owners, so unlike the listing
+    path no target comparison is needed: the same node-id from two
+    resolved files is ambiguous by itself, and so is the same file
+    HEAD from two files (the report owner index keys by head — keying
+    full ids only would slip different-selector pairs to a
+    post-execution publication crash). Repeats from one file pass
+    through untouched. Node-ids normalize before keying (parity with
+    the listing path).
+    """
+    owners: dict[str, set[str]] = {}
+    heads: dict[str, set[str]] = {}
+    for item in items:
+        nodeid = normalize_nodeid(item.nodeid)
+        resolved = str(Path(item.file_path).resolve())
+        owners.setdefault(nodeid, set()).add(resolved)
+        heads.setdefault(nodeid.partition("::")[0], set()).add(resolved)
+    collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
+    if collisions:
+        detail = "; ".join(
+            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+        )
+        raise AmbiguousCollectionError(
+            f"collected {len(items)} row(s) sharing {len(collisions)} node-id(s) "
+            f"across distinct files ({detail}); "
+            "one id cannot name tests from two files"
+        )
+    head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
+    if head_collisions:
+        detail = "; ".join(
+            f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5]
+        )
+        raise AmbiguousCollectionError(
+            f"collected {len(items)} row(s) under {len(head_collisions)} shared "
+            f"file head(s) across distinct files ({detail}); "
+            "one head cannot name tests from two files"
+        )
+
+
 def collect_pytest_items_with_skips(
     targets: list[str],
     pytest_args: list[str],
@@ -532,8 +665,43 @@ def collect_pytest_items_with_skips(
     if cache_path is not None:
         cached = _read_collection_cache(cache_path)
         if cached is not None:
+            _refuse_ambiguous_items(cached)
             return cached, []
 
+    items, skips, _completion = _run_collection_helper(targets, pytest_args, env, cwd)
+    _refuse_ambiguous_items(items)
+    if cache_path is not None and items:
+        _write_collection_cache(cache_path, items)
+    return items, skips
+
+
+def _synthetic_incomplete_completion(exit_code: int) -> CollectionCompletion:
+    """Fail-closed signal when the manifest carries no completion evidence."""
+    return CollectionCompletion(
+        completed=False,
+        count=None,
+        exit_code=exit_code,
+        raw=0,
+        pre=None,
+        final=None,
+        deselected=0,
+        collect_failed=False,
+    )
+
+
+def _run_collection_helper(
+    targets: list[str],
+    pytest_args: list[str],
+    env: dict[str, str] | None,
+    cwd: Path | str | None,
+) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]:
+    """Run the collection helper child and load its manifest + signal.
+
+    Shared by the cached planning path (which ignores the signal) and
+    the authoritative count path (which refuses on unprovable). A
+    missing manifest, or one predating the signal, yields a synthetic
+    incomplete completion: items without proof are unprovable.
+    """
     input_fd, input_raw_path = tempfile.mkstemp(
         prefix="pkcs11-check-collect-input-",
         suffix=".json",
@@ -585,15 +753,34 @@ def collect_pytest_items_with_skips(
             )
 
         if not output_path.exists():
-            return [], []
+            return [], [], _synthetic_incomplete_completion(completed.returncode)
 
         items, skips = load_collection_manifest_with_skips(output_path)
-        if cache_path is not None and items:
-            _write_collection_cache(cache_path, items)
-        return items, skips
+        signal = load_collection_completed(output_path)
+        if signal is None:
+            signal = _synthetic_incomplete_completion(completed.returncode)
+        return items, skips, signal
     finally:
         input_path.unlink(missing_ok=True)
         output_path.unlink(missing_ok=True)
+
+
+def collect_pytest_items_authoritative(
+    targets: list[str],
+    pytest_args: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    cwd: Path | str | None = None,
+) -> tuple[list[CollectedPytestItem], list[CollectedSkip], CollectionCompletion]:
+    """Fresh structured collection with the completion signal (count path).
+
+    ALWAYS bypasses the cache (determinism over speed): cached entries
+    drop skips and predate the completion signal, so no cached entry
+    can serve an authoritative count. Callers refuse on unprovable.
+    """
+    child_env = dict(env if env is not None else os.environ)
+    child_env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    return _run_collection_helper(targets, pytest_args, child_env, cwd)
 
 
 def _ignore_hookcall(hook_name: str, hook_impls: Any, kwargs: Any) -> None:
@@ -679,6 +866,17 @@ class _CollectionPlugin:
         self._file_starts: list[str] = []
         self._deselected_files: set[str] = set()
         self._pending: list[tuple[tuple[str, bool] | None, int, object]] = []
+        # Completion reconciliation (slice 3b): raw report-sum, tryfirst
+        # pre-count, deselected count, finish count. COMPLETE iff
+        # modifyitems-observed and finish-observed and rc in {0,5} and
+        # raw == pre == final + deselected.
+        self._raw_items = 0
+        self._pre_items: int | None = None
+        self._modifyitems_observed = False
+        self._deselected_count = 0
+        self._final_items: int | None = None
+        self._finish_observed = False
+        self._collect_failed = False
 
     def pytest_collectstart(self, collector: pytest.Collector) -> None:
         try:
@@ -689,10 +887,29 @@ class _CollectionPlugin:
             self._file_starts.append(str(collector.path))
 
     def pytest_deselected(self, items: list[pytest.Item]) -> None:
+        self._deselected_count += len(items)
         for item in items:
             item_path = getattr(item, "path", None)
             if item_path is not None:
                 self._deselected_files.add(os.path.normcase(str(item_path)))
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_collection_modifyitems(
+        self,
+        session: pytest.Session,
+        config: pytest.Config,
+        items: list[pytest.Item],
+    ) -> None:
+        """Observe the pre-modifyitems item count (pure observer).
+
+        tryfirst precedes every normal-priority hook regardless of
+        registration order, so this sees the raw item list unless an
+        earlier-tryfirst hook already mutated it -- and that shows as
+        a raw/pre split against the report sum. Never mutates, never
+        returns non-None (short-circuiting would corrupt collection).
+        """
+        self._modifyitems_observed = True
+        self._pre_items = len(items)
 
     @pytest.hookimpl(wrapper=True)
     def pytest_collection(self, session: pytest.Session) -> Generator[Any, Any, Any]:
@@ -716,6 +933,15 @@ class _CollectionPlugin:
         return report
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        # Raw item sum: collectreport fires during collection, strictly
+        # before pytest_collection_modifyitems, so no modifyitems hook
+        # (any priority) can alter this count. Each Item appears in
+        # exactly one parent report's result; pytest dedupes argv itself.
+        for node in getattr(report, "result", None) or []:
+            if isinstance(node, pytest.Item):
+                self._raw_items += 1
+        if report.outcome == "failed":
+            self._collect_failed = True
         if report.outcome != "skipped":
             return
         nodeid = str(report.nodeid)
@@ -795,6 +1021,8 @@ class _CollectionPlugin:
         self._pending.clear()
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self._finish_observed = True
+        self._final_items = len(session.items)
         for item in session.items:
             item_path = getattr(item, "path", None)
             if item_path is None:
@@ -810,6 +1038,37 @@ class _CollectionPlugin:
                 )
             )
         self._resolve_pending()
+
+    def collection_completeness(self, exit_code: int) -> CollectionCompletion:
+        """Reconcile the observed signals into a completion signal.
+
+        Complete iff modifyitems ran, finish ran, the exit code is a
+        clean-collection code (0, or 5 for proved-zero), no collect
+        report failed, and raw == pre == final + deselected. The count
+        is the final (post-deselection) set the manifest carries; an
+        unprovable collection yields count None and the caller must
+        refuse.
+        """
+        complete = (
+            self._modifyitems_observed
+            and self._finish_observed
+            and exit_code in (0, 5)
+            and not self._collect_failed
+            and self._pre_items is not None
+            and self._final_items is not None
+            and self._raw_items == self._pre_items
+            and self._pre_items == self._final_items + self._deselected_count
+        )
+        return CollectionCompletion(
+            completed=complete,
+            count=self._final_items if complete else None,
+            exit_code=exit_code,
+            raw=self._raw_items,
+            pre=self._pre_items,
+            final=self._final_items,
+            deselected=self._deselected_count,
+            collect_failed=self._collect_failed,
+        )
 
 
 def _parse_args() -> argparse.Namespace:
@@ -828,7 +1087,7 @@ def main() -> None:
     plugin = _CollectionPlugin()
     exit_code = pytest.main(
         [
-            *targets,
+            *(literal_pytest_target(target) for target in targets),
             *pytest_args,
             "--collect-only",
             "-qq",
@@ -836,7 +1095,8 @@ def main() -> None:
         ],
         plugins=[plugin],
     )
-    save_collection_manifest(Path(args.output), plugin.items, plugin.skips)
+    completion = plugin.collection_completeness(int(exit_code))
+    save_collection_manifest(Path(args.output), plugin.items, plugin.skips, completion=completion)
     raise SystemExit(int(exit_code))
 
 

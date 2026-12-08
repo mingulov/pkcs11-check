@@ -1193,3 +1193,574 @@ def test_collection_recollects_after_addopts_config_broadens_k(tmp_path: Path) -
         "test_alpha",
         "test_beta",
     ]
+
+
+# --- 0.3.8 Task 2 slice 1: literal target transport ---
+
+
+def test_collection_main_transports_targets_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The in-process collector passes literal `./`-paths to pytest.main."""
+    import sys
+
+    import pytest as _pytest
+
+    seen: list[list[str]] = []
+
+    def fake_main(args: list[str], **kwargs: object) -> int:
+        seen.append(list(args))
+        return 0
+
+    input_path = tmp_path / "in.json"
+    output_path = tmp_path / "out.json"
+    input_path.write_text(
+        json.dumps({"targets": ["@evil", "-s", "a.py"], "pytest_args": []}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(_pytest, "main", fake_main, raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["collection", "--input", str(input_path), "--output", str(output_path)],
+    )
+    with pytest.raises(SystemExit) as excinfo:
+        col.main()
+    assert excinfo.value.code == 0
+    assert seen and seen[0][:3] == ["./@evil", "./-s", "a.py"]
+
+
+def test_structured_collection_refuses_shared_id_across_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same node-id from two files refuses with owner evidence (live)."""
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    for pkg in ("left_pkg", "right_pkg"):
+        directory = tmp_path / pkg
+        directory.mkdir()
+        (directory / "__init__.py").write_text("", encoding="utf-8")
+        (directory / "test_demo.py").write_text(
+            "def test_case():\n    assert True\n", encoding="utf-8"
+        )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(tmp_path)
+    import os
+
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    with pytest.raises(AmbiguousCollectionError, match="test_demo.py::test_case"):
+        collect_pytest_items_with_skips(
+            ["left_pkg", "right_pkg"],
+            ["--rootdir", str(elsewhere)],
+            env=env,
+        )
+
+
+def _drive_reconcile(
+    plugin: col._CollectionPlugin,
+    *,
+    raw_results: list[list[object]],
+    pre: list[object] | None,
+    deselected: list[object] | None = None,
+    final: list[object] | None,
+    failed_report: bool = False,
+) -> None:
+    """Drive the completion observers with fakes (slice 3b)."""
+    from types import SimpleNamespace
+
+    for result in raw_results:
+        plugin.pytest_collectreport(
+            SimpleNamespace(
+                outcome="failed" if failed_report else "passed",
+                nodeid="test_mod.py",
+                longrepr="",
+                result=result,
+            )
+        )
+    if pre is not None:
+        plugin.pytest_collection_modifyitems(
+            session=SimpleNamespace(), config=None, items=list(pre)
+        )
+    for item in deselected or []:
+        plugin.pytest_deselected([item])
+    if final is not None:
+        _finish(plugin, final)
+
+
+def _raw_item() -> object:
+    """A fake collected node that passes the Item check."""
+    from unittest.mock import MagicMock
+
+    import pytest as _pytest
+
+    item = MagicMock(spec=_pytest.Item)
+    return item
+
+
+def test_completion_clean_run_proves_count(tmp_path: Path) -> None:
+    """raw == pre == final, rc 0 -> complete with the final count."""
+
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item()]
+    _drive_reconcile(
+        plugin,
+        raw_results=[raw],
+        pre=list(raw),
+        final=[_fake_item("a.py::t", tmp_path / "a.py")] * 2,
+    )
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (True, 2)
+
+
+def test_completion_legit_deselect_counts_final(tmp_path: Path) -> None:
+    """-k style deselection: raw == final + deselected -> complete, count 2."""
+
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item(), _raw_item()]
+    _drive_reconcile(
+        plugin,
+        raw_results=[raw],
+        pre=list(raw),
+        deselected=[raw[0]],
+        final=[_fake_item("a.py::t", tmp_path / "a.py")] * 2,
+    )
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (True, 2)
+
+
+def test_completion_evil_clear_is_unprovable() -> None:
+    """A modifyitems hook clearing items breaks raw == final -> refuse."""
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item()]
+    _drive_reconcile(plugin, raw_results=[raw], pre=list(raw), final=[])
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_tryfirst_evil_shows_as_raw_pre_split() -> None:
+    """An earlier tryfirst hook clearing first shows raw != pre -> refuse."""
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item()]
+    _drive_reconcile(plugin, raw_results=[raw], pre=[], final=[])
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_missing_finish_is_unprovable() -> None:
+    """Exit inside modifyitems: no finish -> refuse whatever rc says."""
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item()]
+    _drive_reconcile(plugin, raw_results=[raw], pre=list(raw), final=None)
+    signal = plugin.collection_completeness(3)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_short_circuited_modifyitems_is_unprovable() -> None:
+    """Our tryfirst never ran (short-circuit) -> refuse even with finish."""
+
+    plugin = col._CollectionPlugin()
+    _drive_reconcile(plugin, raw_results=[[]], pre=None, final=[])
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_failed_report_is_unprovable(tmp_path: Path) -> None:
+    """A failed collect report poisons completion even when numbers match."""
+
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item()]
+    _drive_reconcile(
+        plugin,
+        raw_results=[raw],
+        pre=list(raw),
+        final=[_fake_item("a.py::t", tmp_path / "a.py")],
+        failed_report=True,
+    )
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_empty_dir_proves_zero() -> None:
+    """No reports, empty flow, rc 5 -> complete with count 0."""
+    plugin = col._CollectionPlugin()
+    _drive_reconcile(plugin, raw_results=[], pre=[], final=[])
+    signal = plugin.collection_completeness(5)
+    assert (signal.completed, signal.count) == (True, 0)
+
+
+def test_completion_nonzero_rc_is_unprovable(tmp_path: Path) -> None:
+    """Collection errors (rc 2) refuse even when the flow completed."""
+
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item()]
+    _drive_reconcile(
+        plugin,
+        raw_results=[raw],
+        pre=list(raw),
+        final=[_fake_item("a.py::t", tmp_path / "a.py")],
+    )
+    signal = plugin.collection_completeness(2)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_completion_injected_item_is_unprovable(tmp_path: Path) -> None:
+    """A modifyitems hook adding items breaks raw == final -> refuse."""
+
+    plugin = col._CollectionPlugin()
+    raw = [_raw_item(), _raw_item()]
+    _drive_reconcile(
+        plugin,
+        raw_results=[raw],
+        pre=list(raw),
+        final=[_fake_item("a.py::t", tmp_path / "a.py")] * 3,
+    )
+    signal = plugin.collection_completeness(0)
+    assert (signal.completed, signal.count) == (False, None)
+
+
+def test_manifest_completion_round_trip(tmp_path: Path) -> None:
+    """save/load carry the completion signal (3b-2 transport)."""
+    from pkcs11_check.core.collection import CollectionCompletion
+
+    manifest = tmp_path / "manifest.json"
+    completion = CollectionCompletion(
+        completed=True,
+        count=2,
+        exit_code=0,
+        raw=2,
+        pre=2,
+        final=2,
+        deselected=0,
+        collect_failed=False,
+    )
+    col.save_collection_manifest(manifest, [], [], completion=completion)
+    assert col.load_collection_completed(manifest) == completion
+
+
+def test_manifest_completion_missing_is_legacy(tmp_path: Path) -> None:
+    """Manifests predating the signal read None (planning-only legacy)."""
+    manifest = tmp_path / "manifest.json"
+    col.save_collection_manifest(manifest, [], [])
+    assert col.load_collection_completed(manifest) is None
+
+
+def test_helper_manifest_marks_clean_collection_complete(tmp_path: Path) -> None:
+    """Live helper: a clean collect writes completed=True (3b-2)."""
+    import json
+    import subprocess
+    import sys
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8")
+    input_path = tmp_path / "input.json"
+    output_path = tmp_path / "output.json"
+    input_path.write_text(
+        json.dumps({"targets": [str(target)], "pytest_args": []}), encoding="utf-8"
+    )
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pkcs11_check.core.collection",
+            "--input",
+            str(input_path),
+            "--output",
+            str(output_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 0
+    signal = col.load_collection_completed(output_path)
+    assert signal is not None
+    assert signal.completed is True
+    assert signal.count == 2
+
+
+def test_helper_manifest_marks_cleared_collection_unprovable(tmp_path: Path) -> None:
+    """Live helper: a modifyitems hook clearing items writes completed=False."""
+    import json
+    import subprocess
+    import sys
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_collection_modifyitems(items):\n    del items[:]\n",
+        encoding="utf-8",
+    )
+    input_path = tmp_path / "input.json"
+    output_path = tmp_path / "output.json"
+    input_path.write_text(
+        json.dumps({"targets": [str(target)], "pytest_args": []}), encoding="utf-8"
+    )
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pkcs11_check.core.collection",
+            "--input",
+            str(input_path),
+            "--output",
+            str(output_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+    )
+    # Exit-clear is rc-5-identical to deselect-all: only the reconciled
+    # signals (raw=2 vs final=0) tell them apart.
+    assert completed.returncode == 5
+    signal = col.load_collection_completed(output_path)
+    assert signal is not None
+    assert signal.completed is False
+    assert (signal.raw, signal.pre, signal.final, signal.deselected) == (2, 2, 0, 0)
+
+
+def test_helper_manifest_marks_deselect_all_proved_zero(tmp_path: Path) -> None:
+    """Live helper: -k matching nothing is rc 5 AND completed (proved zero)."""
+    import json
+    import subprocess
+    import sys
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_a(): pass\ndef test_b(): pass\n", encoding="utf-8")
+    input_path = tmp_path / "input.json"
+    output_path = tmp_path / "output.json"
+    input_path.write_text(
+        json.dumps({"targets": [str(target)], "pytest_args": ["-k", "nomatch_xyz"]}),
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pkcs11_check.core.collection",
+            "--input",
+            str(input_path),
+            "--output",
+            str(output_path),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 5
+    signal = col.load_collection_completed(output_path)
+    assert signal is not None
+    assert (signal.completed, signal.count) == (True, 0)
+    assert (signal.raw, signal.pre, signal.final, signal.deselected) == (2, 2, 0, 2)
+
+
+def test_authoritative_missing_manifest_is_unprovable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child writing no manifest yields items-less incomplete (fail-closed)."""
+    import subprocess
+    from types import SimpleNamespace
+
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_a(): pass\n", encoding="utf-8")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        output = Path(cmd[cmd.index("--output") + 1])
+        output.unlink(missing_ok=True)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+    items, skips, signal = col.collect_pytest_items_authoritative([str(target)], [])
+    assert items == [] and skips == []
+    assert signal.completed is False
+    assert signal.count is None
+
+
+def _bypass_tree(tmp_path: Path) -> Path:
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_keep(): pass\ndef test_drop(): pass\n", encoding="utf-8")
+    skipped = tmp_path / "test_skipped_mod.py"
+    skipped.write_text(
+        'import pytest\npytest.skip("vectors not cloned", allow_module_level=True)\n',
+        encoding="utf-8",
+    )
+    return target
+
+
+def test_authoritative_ignores_cache_cold_and_warm(tmp_path: Path) -> None:
+    """Bypass determinism: identical (items + skips) cold and warm.
+
+    A planning call between the two authoritative calls fills the
+    cache; the authoritative path must not see it (the cache drops
+    skips, so any read would lose the skipped collector). Ambient env
+    throughout: an explicit env without the ambient DATA_DIR would
+    bypass the planning cache too and fake the warm leg.
+    """
+    target = _bypass_tree(tmp_path)
+    cold_items, cold_skips, cold_signal = col.collect_pytest_items_authoritative(
+        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+    )
+    assert cold_signal.completed is True
+    assert [item.nodeid for item in cold_items] == [
+        "test_demo.py::test_keep",
+        "test_demo.py::test_drop",
+    ]
+    assert len(cold_skips) == 1
+    # Fill the cache through the planning path (items-only write),
+    # then prove it served: the warm planning read keeps items but
+    # drops skips (pre-existing planning-cache contract, not new).
+    col.collect_pytest_items_with_skips(
+        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+    )
+    cached_items, cached_skips = col.collect_pytest_items_with_skips(
+        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+    )
+    assert len(cached_items) == 2
+    assert cached_skips == []
+    warm_items, warm_skips, warm_signal = col.collect_pytest_items_authoritative(
+        [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
+    )
+    assert warm_signal.completed is True
+    assert [item.nodeid for item in warm_items] == [item.nodeid for item in cold_items]
+    assert [skip.nodeid for skip in warm_skips] == [skip.nodeid for skip in cold_skips]
+
+
+def test_authoritative_counts_each_deselection_fresh(tmp_path: Path) -> None:
+    """Same target twice with different -k subsets counts each honestly."""
+    import os
+
+    target = _bypass_tree(tmp_path)
+    env = dict(os.environ)
+    keep_items, _, keep_signal = col.collect_pytest_items_authoritative(
+        [str(target)], ["-k", "test_keep"], env=env
+    )
+    drop_items, _, drop_signal = col.collect_pytest_items_authoritative(
+        [str(target)], ["-k", "test_drop"], env=env
+    )
+    assert keep_signal.completed is True and drop_signal.completed is True
+    assert [item.nodeid for item in keep_items] == ["test_demo.py::test_keep"]
+    assert [item.nodeid for item in drop_items] == ["test_demo.py::test_drop"]
+
+
+def test_cached_colliding_items_refuse_on_reload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale cache entry with colliding ids refuses instead of serving.
+
+    Fresh collection refuses before caching, so colliding entries only
+    exist from older writers; the reload path must still refuse loud.
+    """
+    import os
+
+    from pkcs11_check.core.collection import CollectedPytestItem
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    left = tmp_path / "left" / "test_demo.py"
+    right = tmp_path / "right" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(col, "_collection_cache_dir", lambda: cache_dir)
+    targets = [str(left), str(right)]
+    env = dict(os.environ)
+    digest = col._collection_inputs_digest(
+        targets, [], env.get("PKCS11_CHECK_DATA_DIR"), env.get("PYTEST_ADDOPTS", "")
+    )
+    assert digest is not None
+    col._write_collection_cache(
+        cache_dir / f"{digest}.json",
+        [
+            CollectedPytestItem("test_demo.py::test_case", str(left), []),
+            CollectedPytestItem("test_demo.py::test_case", str(right), []),
+        ],
+    )
+    with pytest.raises(AmbiguousCollectionError, match="2 row"):
+        col.collect_pytest_items_with_skips(targets, [], env=env)
+
+
+def test_helper_failure_path_decodes_lossily(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F18 wiring survives the switch: the core captures lossily.
+
+    Pins errors="replace" + utf-8 on the helper capture; the live
+    companion proves a stray byte lands as U+FFFD end to end.
+    """
+    import subprocess
+    from types import SimpleNamespace
+
+    seen: dict[str, object] = {}
+
+    def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
+        seen.update(kwargs)
+        return SimpleNamespace(returncode=4, stdout="ok\n", stderr="bad\xffline")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="exit code 4"):
+        col.collect_pytest_items_with_skips([str(tmp_path)], [], env=None)
+    assert seen.get("errors") == "replace"
+    assert seen.get("encoding") == "utf-8"
+
+
+def test_helper_failure_message_replaces_stray_bytes_live(tmp_path: Path) -> None:
+    """Live: a stray child byte lands as U+FFFD in the failure message.
+
+    The byte rides `os.write` at interpreter exit (after pytest's
+    capture teardown), so it reaches the parent pipe RAW in every
+    locale — writes during collection go through pytest's display
+    processing instead, which backslash-escapes them under C.
+    """
+    import os
+
+    (tmp_path / "test_broken.py").write_text("def broken(:\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text(
+        "import os, atexit\natexit.register(lambda: os.write(2, b'bad\\xffline\\n'))\n",
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    with pytest.raises(ValueError) as excinfo:
+        col.collect_pytest_items_with_skips([str(tmp_path)], [], env=env)
+    assert "bad\ufffdline" in str(excinfo.value)
+
+
+def test_refuse_ambiguous_items_binds_head_ownership(tmp_path: Path) -> None:
+    """Planning refusal triggers on shared heads, not just shared ids.
+
+    Different-selector pairs (`t.py::a` + `t.py::b` from two files)
+    would slip full-id keying and crash publication later, since the
+    owner index keys by head (tier-1 F4).
+    """
+    from pkcs11_check.core.collection import CollectedPytestItem
+    from pkcs11_check.core.nodeids import AmbiguousCollectionError
+
+    left = tmp_path / "left" / "test_demo.py"
+    right = tmp_path / "right" / "test_demo.py"
+    for target in (left, right):
+        target.parent.mkdir(parents=True)
+        target.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError, match="shared file head"):
+        col._refuse_ambiguous_items(
+            [
+                CollectedPytestItem("test_demo.py::test_a", str(left), []),
+                CollectedPytestItem("test_demo.py::test_b", str(right), []),
+            ]
+        )

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from pkcs11_check.cli import list_tests_cmd
 from pkcs11_check.cli.app import app
 from tests._plain_cli_runner import PlainCliRunner
@@ -150,4 +152,128 @@ def test_command_collection_error_exits_one(monkeypatch) -> None:
 def test_command_registered_help() -> None:
     result = runner.invoke(app, ["list-tests", "--help"])
     assert result.exit_code == 0
-    assert "node-id" in result.output.lower() or "enumerate" in result.output.lower()
+    assert "node-id" in result.output.lower() or "enumerate" in result
+
+
+# --- 0.3.8 Task 2 slice 1: target smuggling RED ---
+
+
+def test_command_atfile_target_never_smuggles_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing `@file` target rides literal; its bytes never parse."""
+    (tmp_path / "test_demo.py").write_text(
+        'print("diagnostic::message")\ndef test_case():\n    assert True\n',
+        encoding="utf-8",
+    )
+    evil = tmp_path / "evil.txt"
+    evil.write_text("-s\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["list-tests", f"@{evil}", "test_demo.py"])
+    assert result.exit_code == 0
+    assert "test_demo.py::test_case" in result.output
+    assert "diagnostic::message" not in result.output
+
+
+def test_command_dash_target_after_separator_fails_loud(tmp_path: Path, monkeypatch) -> None:
+    """`-- -s` rides literal: loud file-not-found, never an option."""
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["list-tests", "--", "-s"])
+    assert result.exit_code == 1
+    assert "-s" in result.output
+
+
+def test_command_bare_dash_target_is_usage_error(tmp_path: Path, monkeypatch) -> None:
+    """Control: bare `-s` dies in Typer parsing (exit 2), pre and post."""
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["list-tests", "-s"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
+def test_command_prefixed_evil_target_never_collects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reverse boundary: `./@evil`/`./-k` fail loud, never collected.
+
+    If a future normalizer stripped `./`, these would smuggle; the pin
+    guards the spelling end to end (tier-1 F6).
+    """
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    for evil in ("./@evil", "./-k"):
+        result = runner.invoke(app, ["list-tests", evil])
+        assert result.exit_code != 0
+        assert "test_demo.py::test_case" not in result.output
+
+
+def test_enumerate_duplicate_targets_list_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeat targets collapse: each id listed once (refusal-guaranteed).
+
+    Duplicates surviving refusal come from one file (contrapositive),
+    so `set()` dedup is lossless (tier-1 F6).
+    """
+    (tmp_path / "test_demo.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert list_tests_cmd.enumerate_nodeids(
+        ["test_demo.py", "test_demo.py"],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    ) == ["test_demo.py::test_case"]
+
+
+def test_enumerate_disjoint_targets_both_survive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Disjoint targets: both files collected (Task-0 control, committed)."""
+    for name in ("test_a.py", "test_b.py"):
+        (tmp_path / name).write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert list_tests_cmd.enumerate_nodeids(
+        ["test_a.py", "test_b.py"],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    ) == ["test_a.py::test_case", "test_b.py::test_case"]
+
+
+def test_enumerate_overlapping_dir_and_file_collect_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overlapping dir+file: BOTH files collected (dir survives).
+
+    "Explicit file wins" is FALSE (Task-0 control, committed): the dir
+    target contributes its whole tree alongside the explicit file.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "test_one.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    (pkg / "test_two.py").write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert list_tests_cmd.enumerate_nodeids(
+        ["pkg", "pkg/test_one.py"],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    ) == ["pkg/test_one.py::test_case", "pkg/test_two.py::test_case"]

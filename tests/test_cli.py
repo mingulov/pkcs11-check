@@ -12161,3 +12161,83 @@ def test_merge_shards_xfail_only_preserves_policy(tmp_path: Path) -> None:
     assert merged["summary"]["incomplete"] is False
     assert merged["summary"]["xfailed"] == 1
     assert res.exit_code == 0, res.output
+
+
+def test_test_none_transports_at_targets_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """None-mode pytest boundary: `@`-targets ride as literal `./`-paths.
+
+    pytest expands `@file` response files BEFORE option parsing, so a
+    raw `@evil.rsp` target would inject options into the in-process
+    run; the boundary must transport it as a path (tier-1 F1).
+    """
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    seen: list[list[str]] = []
+
+    def fake_main(args: list[str]) -> int:
+        seen.append(list(args))
+        return 5
+
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    runner.invoke(
+        app,
+        ["test", "--module", str(module), "--isolation", "none", "@evil.rsp"],
+    )
+
+    assert seen and seen[0][0] == "./@evil.rsp"
+
+
+def test_test_none_strips_absolute_after_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absolute rest after `@` travels stripped (deliberate DWIM).
+
+    `@/tmp/x.rsp` cannot be a relative smuggle; the boundary strips
+    the `@` and collects the absolute path (slice-1 rule, shared with
+    every other pytest boundary).
+    """
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    seen: list[list[str]] = []
+
+    def fake_main(args: list[str]) -> int:
+        seen.append(list(args))
+        return 5
+
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    runner.invoke(
+        app,
+        ["test", "--module", str(module), "--isolation", "none", "@/tmp/x.rsp"],
+    )
+
+    assert seen and seen[0][0] == "/tmp/x.rsp"
+
+
+def test_test_none_transports_dash_targets_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """None-mode pytest boundary: `-`-leading targets ride literally.
+
+    After Typer's `--` separator, `-k` arrives positionally; passed
+    raw it would re-parse as a pytest flag (tier-1 F1).
+    """
+    module = tmp_path / "dummy.so"
+    module.write_text("", encoding="utf-8")
+    seen: list[list[str]] = []
+
+    def fake_main(args: list[str]) -> int:
+        seen.append(list(args))
+        return 5
+
+    monkeypatch.setattr(test_cmd.pytest, "main", fake_main)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+
+    runner.invoke(app, ["test", "--module", str(module), "--isolation", "none", "--", "-k"])
+
+    assert seen and seen[0][0] == "./-k"

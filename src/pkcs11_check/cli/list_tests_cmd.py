@@ -12,7 +12,7 @@ import typer
 from rich.console import Console
 
 from pkcs11_check.cli._choices import InterfaceChoice
-from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker
+from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker, _opt_arg
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.file_runner import collect_pytest_nodeids
@@ -35,14 +35,18 @@ def _build_list_selection_args(
     """Build the pytest args for the collection subprocess (module trio + -m/-k selection)."""
     args: list[str] = []
     if module is not None:
-        args += ["--p11-module", str(module), "--p11-interface", interface, "--p11-slot", str(slot)]
+        args += (
+            _opt_arg("--p11-module", str(module))
+            + _opt_arg("--p11-interface", interface)
+            + _opt_arg("--p11-slot", slot)
+        )
     combined_marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
     if combined_marker:
-        args += ["-m", combined_marker]
+        args += _opt_arg("-m", combined_marker)
     if match:
-        args += ["-k", match]
+        args += _opt_arg("-k", match)
     elif category:
-        args += ["-k", category]
+        args += _opt_arg("-k", category)
     return args
 
 

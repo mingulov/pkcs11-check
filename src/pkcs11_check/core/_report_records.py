@@ -335,6 +335,33 @@ def _write_unit_report_record_cache(
     )
 
 
+#: Reason prefixes distinguishing unprovable/partial static-skip evidence.
+#: `unprovable-` claims the count itself is unknown (never counted);
+#: `unattributed-` claims a proven line count without proven owners
+#: (counted, rows deferred to owner restoration).
+_UNPROVABLE_REASON_PREFIX = "unprovable-"
+_UNATTRIBUTED_REASON_PREFIX = "unattributed-"
+
+
+def _marker_is_wellformed(rec: Mapping[str, Any]) -> bool:
+    """ONE validation rule for static-skip markers, both readers.
+
+    Well-formed iff nonempty-string reason AND non-bool-int skipped AND
+    skipped >= 0. Malformed markers (empty reason, bool/non-int/negative
+    counts) are rejected IDENTICALLY by the framing predicate and the
+    detail reducer -- never counted, never refused, never synthesized.
+    """
+    reason = rec.get("reason")
+    skipped = rec.get("skipped")
+    return (
+        isinstance(reason, str)
+        and bool(reason)
+        and isinstance(skipped, int)
+        and not isinstance(skipped, bool)
+        and skipped >= 0
+    )
+
+
 def _write_static_skip_report_record_cache(
     state_file: Path, unit: str, *, reason: str, skipped: int
 ) -> None:
@@ -1370,23 +1397,130 @@ def _static_skip_from_markers(
 ) -> tuple[str, int] | None:
     """Recover static-skip provenance from enriched isolated-unit markers.
 
-    Returns (reason, skipped) from the last enriched static-skip marker.
-    Plain attempt markers carry no reason and never synthesize evidence; the
-    caller guarantees no other evidence record was seen.
+    Returns (reason, skipped) when the last well-formed marker carries a
+    positive count under a non-refusal reason. Plain attempt markers carry
+    no reason and never synthesize evidence; unprovable markers route to
+    `_refusal_from_markers` instead; the caller guarantees no other
+    evidence record was seen.
     """
 
-    found: tuple[str, int] | None = None
+    last = _last_wellformed_marker(markers)
+    if last is None:
+        return None
+    reason = last.get("reason")
+    skipped = last.get("skipped")
+    if not isinstance(reason, str) or reason.startswith(_UNPROVABLE_REASON_PREFIX):
+        return None
+    if isinstance(skipped, int) and skipped > 0:
+        return (reason, skipped)
+    return None
+
+
+def _last_wellformed_marker(
+    markers: Iterable[Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Return the last well-formed static-skip marker, if any."""
+    found: Mapping[str, Any] | None = None
     for rec in markers:
-        marker_reason = rec.get("reason")
-        marker_skipped = rec.get("skipped")
-        if (
-            isinstance(marker_reason, str)
-            and marker_reason
-            and isinstance(marker_skipped, int)
-            and marker_skipped > 0
-        ):
-            found = (marker_reason, marker_skipped)
+        if _marker_is_wellformed(rec):
+            found = rec
     return found
+
+
+def _refusal_from_markers(
+    markers: Iterable[Mapping[str, Any]],
+) -> tuple[str, str] | None:
+    """Recover an unprovable-count refusal from enriched markers.
+
+    Returns (target, reason) when the last well-formed marker carries
+    the unprovable prefix (any count -- the flag dominates a disclaimed
+    number, which is never counted). Otherwise None.
+    """
+    last = _last_wellformed_marker(markers)
+    if last is None:
+        return None
+    reason = last.get("reason")
+    if isinstance(reason, str) and reason.startswith(_UNPROVABLE_REASON_PREFIX):
+        target = last.get("target")
+        return (str(target) if target is not None else "", reason)
+    return None
+
+
+def _proved_zero_from_markers(
+    markers: Sequence[Mapping[str, Any]],
+) -> tuple[str, int] | None:
+    """Recover proved-zero provenance from enriched markers.
+
+    Returns (reason, 0) when the last well-formed marker carries a
+    non-refusal reason with a zero count: zero runnable tests proven,
+    never an invented skip. Positive counts route to
+    `_static_skip_from_markers` instead.
+    """
+    last = _last_wellformed_marker(markers)
+    if last is None:
+        return None
+    reason = last.get("reason")
+    skipped = last.get("skipped")
+    if not isinstance(reason, str) or reason.startswith(_UNPROVABLE_REASON_PREFIX):
+        return None
+    if skipped == 0 and not isinstance(skipped, bool):
+        return (reason, 0)
+    return None
+
+
+def proved_zero_detail(reason: str) -> dict[str, Any]:
+    """Build the proved-zero file-skip detail (zero runnable, skip kept).
+
+    Shared by the fresh scheduler disposition and cache reconstruction
+    so both read identically (tier-1 F7): zero counts, no tests, the
+    zero-count reason entry proving the zero (not an absent unit),
+    file-skip provenance, and no incomplete flag. Reducer metadata
+    rides present-empty exactly as the rebuild arm emits it.
+    """
+    return {
+        "counts": _empty_counts(),
+        "tests": [],
+        _LOGICAL_TEST_OUTCOMES: {},
+        _DIAGNOSTIC_COUNTS: _empty_counts(),
+        _LOGICAL_SKIP_REASONS: {},
+        "skip_reasons": {reason: 0},
+        "file_skip": True,
+    }
+
+
+def unprovable_count_detail(target: str, reason: str) -> dict[str, Any]:
+    """Build the counted harness-error detail for an unprovable count.
+
+    Shared by the fresh scheduler disposition and cache reconstruction
+    so both read identically: one counted harness error, zero skips,
+    zero provider findings, incomplete + harness-error flags. The
+    `file_skip` provenance stays (the unit never executed) while the
+    error row keeps the run loud.
+    """
+    file_counts = _empty_counts()
+    file_counts["error"] = 1
+    diagnostic = (
+        f"{target or 'unit'}: static-skip count unprovable "
+        f"({reason}); no test executed, none counted"
+    )
+    return {
+        "counts": file_counts,
+        "tests": [
+            {
+                "nodeid": target or "<unknown>",
+                "outcome": "error",
+                "evidence_type": "harness",
+                "longrepr": diagnostic,
+            }
+        ],
+        _LOGICAL_TEST_OUTCOMES: {},
+        _DIAGNOSTIC_COUNTS: _empty_counts(),
+        _LOGICAL_SKIP_REASONS: {},
+        "skip_reasons": {},
+        "file_skip": True,
+        "incomplete": True,
+        "harness_error": True,
+    }
 
 
 def _build_detail_from_report_records(
@@ -1637,6 +1771,10 @@ def _build_detail_from_report_records(
     executions = execution_observations
     if not any(counts.values()) and not compliance_notes and not executions:
         if not saw_evidence:
+            refusal = _refusal_from_markers(static_markers)
+            if refusal is not None:
+                target, reason = refusal
+                return unprovable_count_detail(target, reason)
             static_skip = _static_skip_from_markers(static_markers)
             if static_skip is not None:
                 reason, skipped = static_skip
@@ -1651,6 +1789,10 @@ def _build_detail_from_report_records(
                     "skip_reasons": {reason: skipped},
                     "file_skip": True,
                 }
+            proved_zero = _proved_zero_from_markers(static_markers)
+            if proved_zero is not None:
+                reason, _zero = proved_zero
+                return proved_zero_detail(reason)
         return None
     result: dict[str, Any] = {
         "counts": counts,

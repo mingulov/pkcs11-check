@@ -197,6 +197,9 @@ from pkcs11_check.core._report_records import (
     extract_quality_report_records_from_jsonl as extract_quality_report_records_from_jsonl,
 )
 from pkcs11_check.core._report_records import (
+    unprovable_count_detail as unprovable_count_detail,
+)
+from pkcs11_check.core._report_records import (
     write_quality_json_report as write_quality_json_report,
 )
 from pkcs11_check.core._report_records import (
@@ -427,6 +430,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
+from pkcs11_check.core.nodeids import literal_pytest_target
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.recovery import (
     RecoveryConfig,
@@ -1508,6 +1512,23 @@ class _QuietDisplayFilter:
         if tail and _display_line_allowed(tail.decode("utf-8", errors="replace")):
             return tail
         return b""
+
+
+def _retry_pytest_cmd(unit: str, pytest_args: list[str], jsonl_path: Path) -> list[str]:
+    """Build a crash/timeout retry child command (single constructor).
+
+    Both retry sites share this shape so the literal unit transport
+    cannot drift between them again (tier-1 R2 F1).
+    """
+    return [
+        sys.executable,
+        "-m",
+        "pytest",
+        literal_pytest_target(unit),
+        *pytest_args,
+        "--report-log",
+        str(jsonl_path),
+    ]
 
 
 def _run_subprocess_tee(
@@ -3027,6 +3048,49 @@ def run_isolated_pytest_units(
                     missing = [m for m in required if m not in available_mechanisms]
                     if missing:
                         reason = f"{', '.join(missing)} not supported by module"
+                        # Worker-effective count (tier-1 F5): file units
+                        # count survivors after baseline deselection, like
+                        # the worker would; test units were already
+                        # excluded by the planner when disabled.
+                        static_disabled = (
+                            set(deselect_by_file.get(unit, set()))
+                            if unit_granularity == "file"
+                            else set()
+                        )
+                        try:
+                            file_skip_detail = _synthetic_file_skip_detail(
+                                unit,
+                                reason,
+                                pytest_args,
+                                env,
+                                disabled_nodeids=static_disabled,
+                            )
+                        except ValueError as exc:
+                            # Unknown count (typed refusal or collection
+                            # failure alike): the static reason is known
+                            # but nothing may be counted. Record the
+                            # counted harness error, never a skip.
+                            console.print(
+                                f"  [red]file-skip refused: {reason} (count unprovable)[/red]"
+                            )
+                            refusal_reason = f"unprovable-{reason}: {exc}"
+                            result = FileRunResult(
+                                target=unit,
+                                status="failed",
+                                returncode=1,
+                                duration_s=0.0,
+                            )
+                            _record_result(state, result)
+                            per_unit_details[unit] = unprovable_count_detail(unit, refusal_reason)
+                            _write_static_skip_report_record_cache(
+                                state_file,
+                                unit,
+                                reason=refusal_reason,
+                                skipped=0,
+                            )
+                            save_run_state(state_file, state)
+                            index += 1
+                            continue
                         console.print(f"  [dim]file-skip: {reason}[/dim]")
                         result = FileRunResult(
                             target=unit,
@@ -3035,12 +3099,6 @@ def run_isolated_pytest_units(
                             duration_s=0.0,
                         )
                         _record_result(state, result)
-                        file_skip_detail = _synthetic_file_skip_detail(
-                            unit,
-                            reason,
-                            pytest_args,
-                            env,
-                        )
                         per_unit_details[unit] = file_skip_detail
                         _write_static_skip_report_record_cache(
                             state_file,
@@ -3079,13 +3137,19 @@ def run_isolated_pytest_units(
                     sys.executable,
                     "-m",
                     "pytest",
-                    unit,
+                    literal_pytest_target(unit),
                     *pytest_args,
                     "--report-log",
                     str(unit_jsonl_path),
                 ]
             else:
-                cmd = [sys.executable, "-m", "pytest", unit, *pytest_args]
+                cmd = [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    literal_pytest_target(unit),
+                    *pytest_args,
+                ]
 
             try:
                 try:
@@ -3367,15 +3431,7 @@ def run_isolated_pytest_units(
 
                                 retry_env = dict(run_env)
                                 retry_env["PKCS11_CHECK_DESELECT_FILE"] = str(deselect_path)
-                                retry_cmd = [
-                                    sys.executable,
-                                    "-m",
-                                    "pytest",
-                                    unit,
-                                    *pytest_args,
-                                    "--report-log",
-                                    str(retry_jsonl_path),
-                                ]
+                                retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
                                     f"retrying {unit} with "
@@ -4045,15 +4101,7 @@ def run_isolated_pytest_units(
 
                                 retry_env = dict(run_env)
                                 retry_env["PKCS11_CHECK_DESELECT_FILE"] = str(deselect_path)
-                                retry_cmd = [
-                                    sys.executable,
-                                    "-m",
-                                    "pytest",
-                                    unit,
-                                    *pytest_args,
-                                    "--report-log",
-                                    str(retry_jsonl_path),
-                                ]
+                                retry_cmd = _retry_pytest_cmd(unit, pytest_args, retry_jsonl_path)
                                 console.print(
                                     f"[yellow]Adaptive isolation:[/yellow] "
                                     f"retrying {unit} with "
