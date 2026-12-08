@@ -15,14 +15,10 @@ updated checks now name the operation involved.
   reported first by the unified finding selection: a real failure
   can no longer hide behind a deferred one, and ties break by
   severity and finding kind instead of list position. A few checks
-  still order deferred findings their own way for now:
-  sensitive-attribute and restricted-attribute checks, some
-  low-level return-code checks, and the key-wrap confusion and
-  unwrap-and-reimport checks, which report the first failure they
-  recorded, or the first finding when nothing failed. One
-  key-encapsulation permission test now reports a failure instead
-  of a deferred result when the provider both rejects the call and
-  returns a garbage flag value (the same bug, observed live).
+  still use their own ordering for now (sensitive-attribute,
+  restricted-attribute, low-level return-code, key-wrap confusion,
+  and unwrap-and-reimport checks). The key-encapsulation verdict
+  fix is described below.
 - Failure reports for unexpected return codes now name the
   operation involved at the six checks this release updated, so
   multi-operation failures are easier to attribute; their reference
@@ -65,22 +61,14 @@ updated checks now name the operation involved.
 
 Compared to 0.3.6, verdicts change in two places by design (fixes,
 not regressions): the key-encapsulation missing-permission-flag test
-reports a failure instead of a deferred result when the provider
-rejects the full call after a successful size query and the
-permission-flag readback is garbage. A few other multi-finding
-checks now select a stronger headline record with the same
-overall outcome. Separately, a paired attribute read the provider
-refuses without saying which attribute it refused now re-reads
-each attribute on its own: genuinely written values are reported
-as measured (as in 0.3.6, so genuine failures still fail;
-template attributes such as key-wrap templates are reported when
-the module demonstrably wrote bytes, marked as less firmly
-established than other values), values no read shows were written
-are reported as refused instead of as zero bytes (a probe that
-hits that provider defect ends without a measurement instead of
-measuring fabricated inputs), and bytes the refused paired call
-provably wrote anyway are reported as conflicting provider
-behavior when the single re-read cannot confirm the value.
+reports a failure instead of a deferred result (provider rejects the
+full call, permission-flag readback is garbage), and probes hitting
+an unattributed aggregate refusal now end without a measurement
+(refused) instead of measuring fabricated zero bytes — or report
+conflicting provider behavior when the paired call provably wrote.
+Genuinely written values still report as measured. A few
+multi-finding checks also select a stronger headline record with
+the same overall outcome.
 
 ### Known limitations
 
@@ -92,10 +80,10 @@ behavior when the single re-read cannot confirm the value.
   (receipts gain a selection record).
 - A same-provider resume interrupted before completion can stamp
   replayed earlier-batch results with the incoming batch's label
-  (loud exit; 0.4.0 follow-up recorded).
+  (loud exit; follow-up recorded).
 - Early preflight failures can overwrite the prior run's raw event
   stream before any summary lands (the loader reports findings LOST;
-  0.4.0 follow-up recorded).
+  follow-up recorded).
 
 ## [0.3.6] - 2026-12-05
 
@@ -144,10 +132,10 @@ instead of silently accepted.
   (receipts gain a selection record).
 - A same-provider resume interrupted before completion can stamp
   replayed earlier-batch results with the incoming batch's label
-  (loud exit; 0.4.0 follow-up recorded).
+  (loud exit; follow-up recorded).
 - Early preflight failures can overwrite the prior run's raw event
   stream before any summary lands (the loader reports findings LOST;
-  0.4.0 follow-up recorded).
+  follow-up recorded).
 
 ## [0.3.5] - 2026-12-03
 
