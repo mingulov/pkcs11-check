@@ -536,6 +536,28 @@ def test_provenance_fingerprint_rejects_whitespace_only_test_data_identity(field
     assert provenance_fingerprint(payload) is None
 
 
+def test_provenance_fingerprint_accepts_either_present_boolean() -> None:
+    """A#9: identity type-checks `present`; True/False both admitted (Task 4)."""
+
+    def _print_for(present: object) -> object:
+        return provenance_fingerprint(
+            {
+                "provenance": {
+                    "framework": {"version": "v0.1.8", "dirty": False},
+                    "test_data": [{**_TEST_DATA[0], "present": present}],
+                }
+            }
+        )
+
+    true_print = _print_for(True)
+    false_print = _print_for(False)
+    assert true_print is not None
+    assert false_print is not None
+    assert true_print != false_print
+    assert _print_for("yes") is None
+    assert provenance_fingerprints_agree([true_print, false_print]) is False
+
+
 def test_provenance_fingerprint_rejects_whitespace_only_framework_version() -> None:
     payload = {
         "provenance": {

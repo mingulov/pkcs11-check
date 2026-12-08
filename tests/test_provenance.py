@@ -79,6 +79,16 @@ def test_read_build_provenance_loads_dict(tmp_path: Path) -> None:
     assert P.read_build_provenance(good) == {"provider": {"name": "softhsm2"}}
 
 
+def test_test_data_provenance_squatting_file_reads_absent(tmp_path: Path) -> None:
+    """A#9: `present` is dir-only -- a squatting file reads False (Task 4)."""
+    (tmp_path / "wycheproof").write_text("squatter", encoding="utf-8")
+    manifest = {
+        "wycheproof": {"repo": "C2SP/wycheproof", "commit": "ee7b4f", "archive_sha256": "abc"},
+    }
+    (got,) = P.test_data_provenance(manifest, tmp_path)
+    assert got["present"] is False
+
+
 def test_test_data_provenance_records_manifest_and_presence(tmp_path: Path) -> None:
     (tmp_path / "wycheproof").mkdir()  # present
     manifest = {

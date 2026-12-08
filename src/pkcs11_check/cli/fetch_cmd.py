@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import shutil
 import ssl
+import sys
 import tempfile
 import tomllib
 import zipfile
@@ -266,6 +269,81 @@ def _locate_upstream_license_paths(dest: Path, license_files: list[str]) -> list
     return found
 
 
+#: Bounded os.replace retries for the receipt publish (Task 4): a
+#: momentarily locked receipt (Windows AV/indexer class) succeeds on
+#: retry instead of failing the fetch.
+_RECEIPT_REPLACE_ATTEMPTS = 5
+_RECEIPT_REPLACE_BACKOFF_S = 0.05
+
+
+def _stage_versions_text(staging_path: Path, text: str, mode: int) -> None:
+    """Write receipt bytes to the staging path with the publish mode.
+
+    Uses `Path.write_text` (same newline translation as the receipt
+    writers ever used). Independently fault-injectable from the replace.
+    """
+    staging_path.write_text(text, encoding="utf-8")
+    os.chmod(staging_path, mode)
+
+
+def _replace_versions_receipt(staging_path: Path, receipt_path: Path) -> None:
+    """Publish the staged receipt over the live path (Task 4).
+
+    `os.replace` with bounded Windows retry; a filesystem that refuses
+    rename-over-existing (EPERM/EACCES past retries) falls back to a
+    direct write with a LOUD stderr warning naming the path (decided:
+    failing loud there would regress fetch where it works today; the
+    fallback reopens the torn window ONLY on such filesystems and
+    receipts self-heal since torn reads as empty). Independently
+    fault-injectable from the staging write (patch `os.replace`).
+    """
+    for attempt in range(_RECEIPT_REPLACE_ATTEMPTS):
+        try:
+            os.replace(staging_path, receipt_path)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EPERM):
+                raise
+            if sys.platform == "win32" and attempt + 1 < _RECEIPT_REPLACE_ATTEMPTS:
+                sleep(_RECEIPT_REPLACE_BACKOFF_S)
+                continue
+            break
+    print(
+        f"warning: {receipt_path} refuses rename-over-existing; "
+        "writing directly (a torn write stays possible here)",
+        file=sys.stderr,
+    )
+    receipt_path.write_bytes(staging_path.read_bytes())
+
+
+def _write_versions_json_atomic(receipt_path: Path, text: str) -> None:
+    """Publish receipt bytes atomically: same-dir temp + `os.replace`.
+
+    Old-or-new bytes survive interruption; staging is cleaned on
+    failure. The published mode keeps the live receipt's existing bits
+    on replacement (`0o666 & ~umask` on first creation). Deliberately
+    NOT `write_sidecar_atomic` (its unlink/in-place fallback breaks the
+    link + permission contract decided for receipts).
+    """
+    try:
+        mode = receipt_path.stat().st_mode & 0o777
+    except OSError:
+        current_umask = os.umask(0)
+        os.umask(current_umask)
+        mode = 0o666 & ~current_umask
+    fd, staging = tempfile.mkstemp(prefix=f"{receipt_path.name}.tmp-", dir=receipt_path.parent)
+    os.close(fd)
+    staging_path = Path(staging)
+    try:
+        _stage_versions_text(staging_path, text, mode)
+        _replace_versions_receipt(staging_path, receipt_path)
+    finally:
+        try:
+            staging_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _invalidate_fetched_version(name: str, data_dir: Path) -> None:
     """Drop `name` from the data-dir version manifest (receipt-first replace).
 
@@ -281,8 +359,9 @@ def _invalidate_fetched_version(name: str, data_dir: Path) -> None:
     if name not in versions:
         return
     del versions[name]
-    (data_dir / VERSIONS_FILE).write_text(
-        json.dumps(versions, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    _write_versions_json_atomic(
+        data_dir / VERSIONS_FILE,
+        json.dumps(versions, indent=2, sort_keys=True) + "\n",
     )
 
 
@@ -297,8 +376,9 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
         "include_sha256": include_selection_hash(entry),
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
-    (data_dir / VERSIONS_FILE).write_text(
-        json.dumps(versions, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    _write_versions_json_atomic(
+        data_dir / VERSIONS_FILE,
+        json.dumps(versions, indent=2, sort_keys=True) + "\n",
     )
 
 
@@ -355,6 +435,30 @@ def _fetch_one(name: str, entry: dict[str, object], data_dir: Path, *, force: bo
         return _fetch_one_locked(name, entry, data_dir, force=force)
 
 
+def _receipt_is_linked(receipt_path: Path) -> bool:
+    """Whether the receipt path is not a writable regular file (Task 4).
+
+    Lexical: `is_symlink` catches dangling links too; `st_nlink > 1`
+    catches hardlinks; an explicit `is_dir` catches directories (dir
+    link counts are filesystem-dependent -- verified 1 on some --
+    so the nlink check alone cannot carry them). `is_dir` follows
+    symlinks, but the verdict is order-free (every arm refuses). A
+    directory-entry replace would silently SEVER a link (verified
+    asymmetry), so the fetch refuses before ANY destructive step
+    instead -- even when no receipt for the target is recorded
+    (invalidation early-returns while the caller still removes+moves,
+    so a writer-internal refusal would land too late).
+    """
+    if receipt_path.is_symlink():
+        return True
+    if receipt_path.is_dir():
+        return True
+    try:
+        return receipt_path.stat().st_nlink > 1
+    except OSError:
+        return False
+
+
 def _fetch_one_locked(
     name: str, entry: dict[str, object], data_dir: Path, *, force: bool = False
 ) -> bool:
@@ -364,6 +468,14 @@ def _fetch_one_locked(
         if state == "current":
             _print_already_current(name, entry)
             return True
+    if _receipt_is_linked(data_dir / VERSIONS_FILE):
+        console.print(
+            f"  [red]Refusing fetch:[/red] {VERSIONS_FILE} is not a regular "
+            "file (symlink, hardlink, or directory); replace it with a "
+            "regular file first (an atomic receipt update would sever the "
+            "link)."
+        )
+        return False
     commit = str(entry["commit"])
     repo = str(entry["repo"])
     sha256 = str(entry.get("archive_sha256", ""))
