@@ -1491,7 +1491,7 @@ def _write_early_failure_results(
         results_path.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-    except OSError:
+    except Exception:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+reraise
         # MX3 parity: a helper/second-write fault restores the arm
         # snapshot, then the ORIGINAL fault re-raises (early keeps raw
         # raises -- no wrap here).
@@ -2222,7 +2222,7 @@ def _persist_collection_failure(
                 reporting_state,
                 per_unit_details=details,
             )
-    except OSError:
+    except Exception:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+reraise
         # MX3 parity: a publication fault (seed/rewrite/summary)
         # restores the pre-ensure bytes, then the ORIGINAL fault
         # re-raises (collection keeps raw raises -- no wrap here).

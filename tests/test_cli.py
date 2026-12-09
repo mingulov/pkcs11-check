@@ -19,12 +19,14 @@ from pkcs11_check.core import _report_rollback as report_rollback_mod
 from pkcs11_check.core import collection_errors as collection_errors_mod
 from pkcs11_check.core import disabled_baseline as disabled_baseline_mod
 from pkcs11_check.core._report_records import _write_unit_report_record_cache
+from pkcs11_check.core.call_counters import CounterPersistenceError
 from pkcs11_check.core.collection import CollectedPytestItem, CollectedSkip
 from pkcs11_check.core.doctor_probe import LoginProbe
 from pkcs11_check.core.file_runner import (
     FileRunResult,
     FileRunState,
     IsolatedReportConfig,
+    PublicationError,
     load_run_state,
     run_isolated_pytest_units,
     save_run_state,
@@ -14169,6 +14171,101 @@ def test_collection_failure_stream_rewrite_fault_restores_prior_stream(
     assert "could not be restored" not in result.output
 
 
+_V039_CLI_TYPED_PARTIAL = b'{"torn": "cli-typed", '
+
+
+def test_collection_failure_value_error_summary_write_restores_prior_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 C-VE (typed RED): a mutating ValueError rolls the collection arm back.
+
+    CLI-level through the real _persist_collection_failure handler path:
+    the summary seam lands torn partial bytes, THEN raises ValueError;
+    the ANY-fault transaction restores the pre-ensure bytes and the
+    ORIGINAL fault re-raises raw (exit 1, identical to the OSError case).
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    save_run_state(state_file, _v039_legacy_state())
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = (shard / "results.json").read_bytes()
+    stream_at_fault: list[bytes] = []
+    partial_at_fault: list[bytes] = []
+
+    def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        partial_at_fault.append(path.read_bytes())
+        raise ValueError("039 C-VE: mutating collection summary fault")
+
+    def _boom_collect(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("boom-collect")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_summary)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert type(result.exception) is ValueError
+    assert "mutating collection summary fault" in str(result.exception)
+    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert b"CollectReport" in stream_at_fault[0]
+    assert b"a.py::test_old" in stream_at_fault[0]
+    assert (shard / "results.json").read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+
+
+def test_collection_failure_counter_persistence_error_summary_write_restores_prior_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 C-CPE (typed RED): a mutating CounterPersistenceError rolls back.
+
+    Collection-arm twin of C-VE for the counter-persistence fault
+    class: partial bytes land first, then the typed fault; the arm
+    restores the pre-ensure bytes and re-raises raw (exit 1, identical
+    to the OSError case).
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    save_run_state(state_file, _v039_legacy_state())
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = (shard / "results.json").read_bytes()
+    stream_at_fault: list[bytes] = []
+    partial_at_fault: list[bytes] = []
+
+    def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        partial_at_fault.append(path.read_bytes())
+        raise CounterPersistenceError("039 C-CPE: mutating collection summary fault")
+
+    def _boom_collect(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("boom-collect")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_summary)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert type(result.exception) is CounterPersistenceError
+    assert "mutating collection summary fault" in str(result.exception)
+    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert b"CollectReport" in stream_at_fault[0]
+    assert b"a.py::test_old" in stream_at_fault[0]
+    assert (shard / "results.json").read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+
+
 def _v039_direct_early_kwargs(
     tmp_path: Path, results_path: Path, state_file: Path
 ) -> dict[str, Any]:
@@ -14417,6 +14514,125 @@ def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
     assert isinstance(result.exception, OSError)
     assert writes["count"] == 2
     assert len(stream_at_fault) == 1
+    assert scope_line in stream_at_fault[0]
+    assert results_path.read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+    assert "preflight counter evidence not retained" not in result.output
+
+
+def test_manifest_crash_value_error_summary_write_restores_prior_stream_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E-VE (typed RED): a mutating ValueError rolls the early arm back.
+
+    CLI manifest-path (P8): the crashed preflight's scope is RETAINED
+    into the stream, then the helper lands torn partial bytes and
+    raises ValueError; the ANY-fault transaction restores BOTH stream
+    and summary, and the ORIGINAL fault re-raises raw (exit 1,
+    identical to the OSError case).
+    """
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path = shard / "results.json"
+    results_path.write_bytes(prior_summary)
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
+    stream_at_fault: list[bytes] = []
+    partial_at_fault: list[bytes] = []
+    fired: list[bool] = []
+
+    def _mutating_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        partial_at_fault.append(path.read_bytes())
+        fired.append(True)
+        raise ValueError("039 E-VE: mutating helper fault")
+
+    monkeypatch.setattr(
+        test_cmd,
+        "run_preflight_subprocess",
+        _v039_appending_crashed_preflight(evidence_path, scope_line),
+    )
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_helper)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 1, result.output
+    assert type(result.exception) is ValueError
+    assert "mutating helper fault" in str(result.exception)
+    assert fired == [True]
+    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert scope_line in stream_at_fault[0]
+    assert results_path.read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+    assert "preflight counter evidence not retained" not in result.output
+
+
+def test_manifest_crash_counter_persistence_error_summary_write_restores_prior_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E-CPE (typed RED): a mutating CounterPersistenceError rolls back.
+
+    Early-arm twin of E-VE for the counter-persistence fault class:
+    retention lands, then the helper mutates and raises; the arm
+    restores BOTH stream and summary and re-raises raw (exit 1,
+    identical to the OSError case).
+    """
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path = shard / "results.json"
+    results_path.write_bytes(prior_summary)
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
+    stream_at_fault: list[bytes] = []
+    partial_at_fault: list[bytes] = []
+    fired: list[bool] = []
+
+    def _mutating_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        partial_at_fault.append(path.read_bytes())
+        fired.append(True)
+        raise CounterPersistenceError("039 E-CPE: mutating helper fault")
+
+    monkeypatch.setattr(
+        test_cmd,
+        "run_preflight_subprocess",
+        _v039_appending_crashed_preflight(evidence_path, scope_line),
+    )
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_helper)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 1, result.output
+    assert type(result.exception) is CounterPersistenceError
+    assert "mutating helper fault" in str(result.exception)
+    assert fired == [True]
+    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
     assert scope_line in stream_at_fault[0]
     assert results_path.read_bytes() == prior_summary
     assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
@@ -14973,12 +15189,11 @@ def test_cli_runner_typed_publication_fault_routing_preserved(
 ) -> None:
     """039 X-ROUT (control): typed runner faults route identically (exit 2).
 
-    A fresh-run FileNotFoundError publication fault surfaces exit 2 +
-    `Error:` + the message on BOTH revisions: raw on the old tree,
-    PublicationError-from-FNF (unwrapped at the call site) on the
-    repaired tree. Pins the dropped 2->1 delta stays dropped.
+    A fresh-run FileNotFoundError publication fault arrives wrapped
+    (PublicationError-from-FNF, unwrapped at the call site) and
+    surfaces exit 2 + `Error:` + the message. Pins the dropped 2->1
+    delta stays dropped.
     """
-    from pkcs11_check.core import file_runner as file_runner_mod
     from pkcs11_check.core.test_selection import get_testcases_root
 
     manifest_b = _write_single_case_manifest(
@@ -14989,16 +15204,11 @@ def test_cli_runner_typed_publication_fault_routing_preserved(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
-    publication_exc = getattr(file_runner_mod, "PublicationError", None)
 
     def _fnf_runner(*args: object, **kwargs: object) -> int:
         del args, kwargs
         fault = FileNotFoundError(2, "No such file or directory", str(shard / "results.json"))
-        if publication_exc is not None:
-            raise publication_exc(
-                fault, arm="final-reports", committed=False, restored=()
-            ) from fault
-        raise fault
+        raise PublicationError(fault, arm="final-reports", committed=False, restored=()) from fault
 
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _fnf_runner)
@@ -15027,3 +15237,112 @@ def test_cli_runner_typed_publication_fault_routing_preserved(
     assert result.exit_code == 2, result.output
     assert "Error:" in result.output
     assert "No such file or directory" in result.output
+
+
+def test_cli_runner_value_error_publication_fault_routing_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 X-ROUT-VE (control): a wrapped ValueError routes exit 2 + Error:.
+
+    Fresh-run PublicationError-from-ValueError unwraps at the call site
+    and routes exactly like the raw fault (exit 2 + `Error:` + the
+    message), identical to the X-ROUT FNF row per the typed matrix.
+    """
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _ve_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        fault = ValueError("039 X-ROUT-VE: mutating summary fault")
+        raise PublicationError(fault, arm="final-reports", committed=False, restored=()) from fault
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _ve_runner)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "Error:" in result.output
+    assert "039 X-ROUT-VE: mutating summary fault" in result.output
+
+
+def test_cli_runner_counter_persistence_error_publication_fault_routing_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 X-ROUT-CPE (control): a wrapped CounterPersistenceError routes 2.
+
+    Fresh-run PublicationError-from-CounterPersistenceError unwraps at
+    the call site and routes exactly like the raw fault (exit 2 +
+    `Error:` + the message), identical to the X-ROUT FNF row per the
+    typed matrix.
+    """
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    def _cpe_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        fault = CounterPersistenceError("039 X-ROUT-CPE: mutating summary fault")
+        raise PublicationError(fault, arm="final-reports", committed=False, restored=()) from fault
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _cpe_runner)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "Error:" in result.output
+    assert "039 X-ROUT-CPE: mutating summary fault" in result.output
