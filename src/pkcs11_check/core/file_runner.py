@@ -483,19 +483,21 @@ class PublicationError(Exception):
     """An isolated publication fault after rollback (039 failure channel).
 
     Direct ``Exception`` subclass (NOT ``OSError``/``FileNotFoundError``/
-    ``ValueError``): it escapes every ``except OSError`` rollback guard
-    in the runner and reaches the CLI call-site catch ahead of the
-    typed catch. Always raised ``from`` the original fault, carrying
-    the commit outcome (arm + committed flag + restored labels); the
-    CLI applies the commit decision from this evidence, then re-raises
-    the ORIGINAL fault so per-site routing is preserved exactly.
-    Post-commit secondary (quality/JUnit) faults stay RAW -- only
-    pre-commit publication faults wrap.
+    ``ValueError``/``CounterPersistenceError``): raised by the arm guard
+    itself after rollback (never inside the transaction, so no
+    self-capture), it matches no typed catch on the way out and reaches
+    the CLI call-site catch ahead of the typed catch. Always raised
+    ``from`` the original fault, carrying the commit outcome (arm +
+    committed flag + restored labels); the CLI applies the commit
+    decision from this evidence, then re-raises the ORIGINAL fault so
+    per-site routing is preserved exactly. Post-commit secondary
+    (quality/JUnit) faults stay RAW -- only pre-commit publication
+    faults wrap.
     """
 
     def __init__(
         self,
-        fault: OSError,
+        fault: Exception,
         *,
         arm: str,
         committed: bool,
@@ -2555,7 +2557,7 @@ def _exit_code_for_no_pending_units(
                     # JX3: the canonical summary is durable -- commit now,
                     # before the quality.json/JUnit secondaries below.
                     on_summary_saved()
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
                 raise
             _prior_shard.rollback()
@@ -2826,7 +2828,7 @@ def _write_final_reports(
                     # JX3: the canonical summary is durable -- commit now,
                     # before the quality.json/JUnit secondaries below.
                     on_summary_saved()
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
                 raise
             _prior_shard.rollback()

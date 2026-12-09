@@ -331,9 +331,9 @@ the guarantee is the same:
   publishes (collection reports publish no coverage/provisioning;
   early-failure reports cover stream + summary). Runner-side rollback
   engages only for JSON output: with `--output junit`, a runner summary
-  fault keeps today's raw behavior (no rollback), while the
-  collection-failure and early-failure arms roll back in every output
-  mode.
+  fault keeps today's raw behavior (no rollback). The collection-failure
+  arm rolls back in every output mode; the early-failure arm rolls back
+  JSON runs (it publishes nothing otherwise).
 `quality.json` and JUnit render after the summary commits, so their
 failures never un-commit it. Execution state (`state.json`, per-unit
 report caches) is outside the boundary: a failed publication still
