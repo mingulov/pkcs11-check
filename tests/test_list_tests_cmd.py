@@ -152,7 +152,7 @@ def test_command_collection_error_exits_one(monkeypatch) -> None:
 def test_command_registered_help() -> None:
     result = runner.invoke(app, ["list-tests", "--help"])
     assert result.exit_code == 0
-    assert "node-id" in result.output.lower() or "enumerate" in result
+    assert "node-id" in result.output.lower() or "enumerate" in result.output.lower()
 
 
 # --- 0.3.8 Task 2 slice 1: target smuggling RED ---
