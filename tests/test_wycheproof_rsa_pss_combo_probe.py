@@ -55,6 +55,9 @@ def _wire_probe(
     monkeypatch.setattr(probe_mod, "destroy_quietly", lambda *_a, **_kw: None)
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def test_rsa_pss_valid_rejected_xfails_when_combo_not_operational(monkeypatch: Any) -> None:
     """End-to-end: valid-vector rejected + roundtrip-fails => xfail, not fail."""
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _n: True)
@@ -68,7 +71,7 @@ def test_rsa_pss_valid_rejected_xfails_when_combo_not_operational(monkeypatch: A
         sign=lambda *_a, **_kw: b"sig",
         verify=lambda *_a, **_kw: False,
     )
-    monkeypatch.setattr(twrp, "generate_random", lambda *_a, **_kw: b"\x00" * 64)
+    monkeypatch.setattr(twrp, "get_session_info", lambda *_a, **_kw: dict(_NEUTRAL_SESSION_INFO))
 
     vec = {
         "msg": "00",
@@ -96,7 +99,7 @@ def test_rsa_pss_valid_rejected_fails_when_combo_operational(monkeypatch: Any) -
         sign=lambda *_a, **_kw: b"sig",
         verify=lambda *_a, **_kw: True,
     )
-    monkeypatch.setattr(twrp, "generate_random", lambda *_a, **_kw: b"\x00" * 64)
+    monkeypatch.setattr(twrp, "get_session_info", lambda *_a, **_kw: dict(_NEUTRAL_SESSION_INFO))
 
     vec = {
         "msg": "00",
@@ -146,7 +149,7 @@ def test_plain_assertion_from_probe_propagates_not_xfail(monkeypatch: Any) -> No
         sign=lambda *_a, **_kw: b"sig",
         verify=lambda *_a, **_kw: True,
     )
-    monkeypatch.setattr(twrp, "generate_random", lambda *_a, **_kw: b"\x00" * 64)
+    monkeypatch.setattr(twrp, "get_session_info", lambda *_a, **_kw: dict(_NEUTRAL_SESSION_INFO))
 
     vec = {
         "msg": "00",

@@ -54,6 +54,9 @@ def _vec(vec_id: str) -> dict[str, Any]:
     return hit
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def _wire_verify(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
     def _verify(*_a: Any, **_k: Any) -> bool:
         if isinstance(outcome, BaseException):
@@ -63,7 +66,7 @@ def _wire_verify(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
     monkeypatch.setattr(pss, "import_rsa_public_key_negotiated", lambda *_a, **_k: 1)
     monkeypatch.setattr(pss, "verify_single", _verify)
     monkeypatch.setattr(pss, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(pss, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(pss, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
     monkeypatch.setattr(pss, "_UNSUPPORTED_RSA_KEY_SIZES", set())
 
 

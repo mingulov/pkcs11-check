@@ -27,6 +27,9 @@ def _find_oaep(vec_id: str) -> dict[str, Any]:
     return next(vec for candidate_id, vec in rsa_oaep._ALL_OAEP_VECTORS if candidate_id == vec_id)
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def test_rsa_pss_import_uses_unsigned_pkcs11_bigint_encoding(
     monkeypatch: Any,
 ) -> None:
@@ -53,7 +56,7 @@ def test_rsa_pss_import_uses_unsigned_pkcs11_bigint_encoding(
     monkeypatch.setattr(rsa_pss, "import_rsa_public_key_negotiated", fake_import_rsa_public_key)
     monkeypatch.setattr(rsa_pss, "verify_single", lambda *args, **kwargs: True)
     monkeypatch.setattr(rsa_pss, "destroy_quietly", lambda *args: None)
-    monkeypatch.setattr(rsa_pss, "generate_random", lambda *args: b"")
+    monkeypatch.setattr(rsa_pss, "get_session_info", lambda *args: dict(_NEUTRAL_SESSION_INFO))
 
     rsa_pss.test_rsa_pss(_RsaSession(), vec_id, vec)
 

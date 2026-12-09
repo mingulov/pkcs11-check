@@ -126,6 +126,9 @@ def test_first_ecdsa_binding_defect_fails_then_cached_vectors_skip(
     )
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def test_coherent_ecdsa_import_reaches_verification(monkeypatch: pytest.MonkeyPatch) -> None:
     mod = test_wycheproof_ecdsa
     verified: list[bool] = []
@@ -133,7 +136,7 @@ def test_coherent_ecdsa_import_reaches_verification(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mod, "import_ec_public_key_negotiated", lambda *_a, **_k: 7)
     monkeypatch.setattr(mod, "ec_public_key_binding_defect", lambda *_a: None)
     monkeypatch.setattr(mod, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(mod, "generate_random", lambda *_a: b"x" * 64)
+    monkeypatch.setattr(mod, "get_session_info", lambda *_a: dict(_NEUTRAL_SESSION_INFO))
     monkeypatch.setattr(mod, "verify_single", lambda *_a: verified.append(True) or True)
 
     mod.test_ecdsa_wycheproof(_ecdsa_session(), "tc1", _ecdsa_vec())

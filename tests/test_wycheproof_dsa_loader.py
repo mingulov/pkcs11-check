@@ -45,6 +45,9 @@ def test_der_dsa_vectors_have_pkcs11_p1363_signature() -> None:
     assert sig[0] != 0x30
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def test_dsa_import_uses_unsigned_pkcs11_bigint_encoding(monkeypatch: Any) -> None:
     """Wycheproof DSA JSON sign-padding must not be imported as key material."""
     vec_id, vec = next(
@@ -97,7 +100,7 @@ def test_dsa_import_uses_unsigned_pkcs11_bigint_encoding(monkeypatch: Any) -> No
     monkeypatch.setattr(dsa, "import_dsa_public_key", fake_import_dsa_public_key)
     monkeypatch.setattr(dsa, "verify_single", fake_verify_single)
     monkeypatch.setattr(dsa, "destroy_quietly", lambda *args: None)
-    monkeypatch.setattr(dsa, "generate_random", lambda *args: b"")
+    monkeypatch.setattr(dsa, "get_session_info", lambda *args: dict(_NEUTRAL_SESSION_INFO))
 
     dsa.test_dsa(FakeSession(), vec_id, vec)
 
