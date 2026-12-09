@@ -44,6 +44,9 @@ def test_tc260_is_valid_20byte_iv() -> None:
     assert len(bytes.fromhex(vec["iv"])) == 20
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def _run_exact(
     monkeypatch: pytest.MonkeyPatch, tc_id: int, operation: Any, *, iv_override: bytes | None = None
 ) -> None:
@@ -54,7 +57,7 @@ def _run_exact(
     monkeypatch.setattr(wy, "provision_secret_key", lambda *_a, **_k: 7)
     monkeypatch.setattr(wy, "decrypt_single", operation)
     monkeypatch.setattr(wy, "destroy_quietly", lambda *_a, **_k: None)
-    monkeypatch.setattr(wy, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(wy, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
     wy.TestAESGCMWycheproof().test_aes_gcm(session, _STUB_CFG, vec)
 
 

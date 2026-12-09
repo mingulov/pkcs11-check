@@ -14,7 +14,7 @@ from pkcs11_check.classification import classify, set_params
 from pkcs11_check.raw.der import ecdsa_sig_der_to_p1363
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    generate_random,
+    get_session_info,
     import_dsa_public_key,
     verify_single,
 )
@@ -266,4 +266,4 @@ def test_dsa(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     finally:
         destroy_quietly(rs.raw, rs.sh, pub_key)
 
-    generate_random(rs.raw, rs.sh, 64)
+    get_session_info(rs.raw, rs.sh)

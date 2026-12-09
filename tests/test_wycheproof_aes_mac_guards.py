@@ -63,13 +63,16 @@ def _handle(*_args: Any, **_kwargs: Any) -> int:
 # --- AES-CMAC (Task 2d) ---
 
 
+_NEUTRAL_SESSION_INFO = {"slot_id": 0, "state": 0, "flags": 0, "device_error": 0}
+
+
 def test_cmac_invalid_vector_accepted_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     """An invalid CMAC tag that verifies must fail (forged-tag accepted)."""
     vec_id, vec = _first(aes._AES_CMAC_VECTORS, "invalid")
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: True)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
 
     with pytest.raises(pytest.fail.Exception, match="accepted invalid tag"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
@@ -81,7 +84,7 @@ def test_cmac_valid_vector_verifies(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: True)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
 
     aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)
 
@@ -92,7 +95,7 @@ def test_cmac_valid_vector_rejected_fails(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(aes, "import_secret_key_negotiated", _handle)
     monkeypatch.setattr(aes, "verify_single", lambda *_a, **_k: False)
     monkeypatch.setattr(aes, "destroy_quietly", lambda *_a: None)
-    monkeypatch.setattr(aes, "generate_random", lambda *_a, **_k: b"")
+    monkeypatch.setattr(aes, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
 
     with pytest.raises(pytest.fail.Exception, match="valid CMAC vector"):
         aes.test_aes_cmac(_AesSession("AES_CMAC"), vec_id, vec)

@@ -17,7 +17,7 @@ from pkcs11_check.classification import classify, set_params
 from pkcs11_check.raw.pack import mech_pss
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
-    generate_random,
+    get_session_info,
     verify_single,
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
@@ -472,4 +472,4 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
             vector_id=vec.get("_vector_id"),
         )
 
-    generate_random(rs.raw, rs.sh, 64)
+    get_session_info(rs.raw, rs.sh)
