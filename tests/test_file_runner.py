@@ -458,8 +458,29 @@ def test_collect_pytest_nodeids_lists_live_test_file(tmp_path: Path) -> None:
 
     units = collect_pytest_nodeids([str(target)], [])
 
-    # pytest prints node-ids relative to the tmp rootdir, not the absolute target.
-    assert units == [f"{target.name}::test_case", f"{target.name}::test_other"]
+    # Same drive: pytest anchors at the tmp rootdir and prints the basename.
+    # Cross-drive (Windows CI: checkout vs tmp): pytest emits empty-head ids
+    # and repair keeps the absolute target spelling (tier-2 R8: P).
+    head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
+    assert units == [f"{head}::test_case", f"{head}::test_other"]
+
+
+def test_collect_pytest_nodeids_degraded_rootdir_repairs_absolute(tmp_path: Path) -> None:
+    """Degraded rootdir (Linux stand-in for Windows cross-drive) repairs absolute.
+
+    Tier-2 R8 (P): with --rootdir outside the target tree, pytest emits
+    empty-head ids; repair keeps the absolute target spelling
+    (owner-precise) -- the same output Windows CI asserts via the
+    drive-conditional legs. Linux never hits this shape otherwise,
+    which is why the blind spot survived to CI.
+    """
+    target = tmp_path / "test_demo.py"
+    target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert collect_pytest_nodeids([str(target)], ["--rootdir", str(elsewhere)]) == [
+        f"{target.as_posix()}::test_case"
+    ]
 
 
 def test_collect_pytest_nodeids_ignores_repo_addopts(tmp_path: Path) -> None:
@@ -10731,7 +10752,9 @@ def test_collection_neutralized_spellings_yield_exact_ids(
     """Neutralized `-xvs` / `--verbosity=2` still collect exact IDs."""
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
-    expected = [f"{target.name}::test_case"]
+    # Cross-drive rule (tier-2 R8: P): absolute repair spelling there.
+    head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
+    expected = [f"{head}::test_case"]
     assert collect_pytest_nodeids([str(target)], ["-xvs"]) == expected
     assert collect_pytest_nodeids([str(target)], ["--verbosity=2"]) == expected
 
@@ -10803,8 +10826,10 @@ def test_collection_o_verbosity_spellings_neutralized(
     """CLI `-o verbosity_test_cases=` cannot override the renderer."""
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case():\n    assert True\n", encoding="utf-8")
+    # Cross-drive rule (tier-2 R8: P): absolute repair spelling there.
+    head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     assert collect_pytest_nodeids([str(target)], ["-o", "verbosity_test_cases=5"]) == [
-        f"{target.name}::test_case"
+        f"{head}::test_case"
     ]
 
 
@@ -13986,6 +14011,9 @@ def test_retry_pytest_cmd_transports_unit_literally() -> None:
 
     from pkcs11_check.core.file_runner import _retry_pytest_cmd
 
+    # The report-log path goes through str(Path) (native spelling);
+    # only the unit transport is pinned literally here.
+    log_arg = str(Path("/tmp/r.jsonl"))
     assert _retry_pytest_cmd("@evil", ["--p11-module", "m"], Path("/tmp/r.jsonl")) == [
         sys.executable,
         "-m",
@@ -13994,6 +14022,6 @@ def test_retry_pytest_cmd_transports_unit_literally() -> None:
         "--p11-module",
         "m",
         "--report-log",
-        "/tmp/r.jsonl",
+        log_arg,
     ]
     assert _retry_pytest_cmd("a.py::t", [], Path("/tmp/r.jsonl"))[3] == "a.py::t"

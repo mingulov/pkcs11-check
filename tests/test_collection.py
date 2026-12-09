@@ -1613,13 +1613,17 @@ def test_authoritative_ignores_cache_cold_and_warm(tmp_path: Path) -> None:
     bypass the planning cache too and fake the warm leg.
     """
     target = _bypass_tree(tmp_path)
+    # Cross-drive Windows (CI: checkout on D:, tmp on C:) makes pytest emit
+    # empty-head ids; the authoritative nodeid then carries the absolute
+    # target spelling (tier-2 R8: P). Same drive stays basename-relative.
+    head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     cold_items, cold_skips, cold_signal = col.collect_pytest_items_authoritative(
         [str(target), str(tmp_path / "test_skipped_mod.py")], [], env=None
     )
     assert cold_signal.completed is True
     assert [item.nodeid for item in cold_items] == [
-        "test_demo.py::test_keep",
-        "test_demo.py::test_drop",
+        f"{head}::test_keep",
+        f"{head}::test_drop",
     ]
     assert len(cold_skips) == 1
     # Fill the cache through the planning path (items-only write),
@@ -1647,6 +1651,8 @@ def test_authoritative_counts_each_deselection_fresh(tmp_path: Path) -> None:
 
     target = _bypass_tree(tmp_path)
     env = dict(os.environ)
+    # Same cross-drive rule as above (tier-2 R8: P).
+    head = target.name if Path.cwd().drive.lower() == target.drive.lower() else target.as_posix()
     keep_items, _, keep_signal = col.collect_pytest_items_authoritative(
         [str(target)], ["-k", "test_keep"], env=env
     )
@@ -1654,8 +1660,8 @@ def test_authoritative_counts_each_deselection_fresh(tmp_path: Path) -> None:
         [str(target)], ["-k", "test_drop"], env=env
     )
     assert keep_signal.completed is True and drop_signal.completed is True
-    assert [item.nodeid for item in keep_items] == ["test_demo.py::test_keep"]
-    assert [item.nodeid for item in drop_items] == ["test_demo.py::test_drop"]
+    assert [item.nodeid for item in keep_items] == [f"{head}::test_keep"]
+    assert [item.nodeid for item in drop_items] == [f"{head}::test_drop"]
 
 
 def test_cached_colliding_items_refuse_on_reload(
