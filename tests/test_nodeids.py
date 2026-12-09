@@ -276,8 +276,10 @@ def test_repair_single_file_empty_head_target_spelling(tmp_path: Path) -> None:
 
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case(): pass\n", encoding="utf-8")
+    # Canonical forward-slash form: repair normalizes heads, so a raw
+    # str(target) expectation breaks on Windows (tier-2 R4).
     assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)]) == [
-        f"{target}::test_case"
+        f"{target.as_posix()}::test_case"
     ]
 
 
@@ -292,7 +294,7 @@ def test_repair_single_file_absolute_head_target_spelling(tmp_path: Path) -> Non
         _pair("C:/work/test_demo.py::test_case", target),
         _pair("//server/share/test_demo.py::test_case", target),
     ]
-    assert repair_or_refuse_nodeids(pairs, [str(target)]) == [f"{target}::test_case"] * 3
+    assert repair_or_refuse_nodeids(pairs, [str(target)]) == [f"{target.as_posix()}::test_case"] * 3
 
 
 def test_repair_multi_file_empty_head_refuses(tmp_path: Path) -> None:
@@ -373,8 +375,8 @@ def test_repair_same_file_dupes_pass_through(tmp_path: Path) -> None:
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     pairs = [_pair("::test_case", target), _pair("::test_case", target)]
     assert repair_or_refuse_nodeids(pairs, [str(target)]) == [
-        f"{target}::test_case",
-        f"{target}::test_case",
+        f"{target.as_posix()}::test_case",
+        f"{target.as_posix()}::test_case",
     ]
 
 
@@ -429,7 +431,7 @@ def test_repair_file_selection_repairs_target_spelling(tmp_path: Path) -> None:
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     assert repair_or_refuse_nodeids([_pair("::test_case", target)], [f"{target}::test_case"]) == [
-        f"{target}::test_case"
+        f"{target.as_posix()}::test_case"
     ]
 
 
@@ -613,7 +615,7 @@ def test_repair_bracketed_ancestor_count_path_keeps_counting(tmp_path: Path) -> 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)]) == [
-        f"{target}::test_case"
+        f"{target.as_posix()}::test_case"
     ]
 
 
@@ -654,6 +656,36 @@ def test_repair_fan_out_bracketed_root_refuses(tmp_path: Path) -> None:
         repair_or_refuse_nodeids(
             [_pair("::test_case", demo)], [str(tmp_path)], require_parseable=True
         )
+
+
+def test_repair_fan_out_changed_healthy_head_refuses(tmp_path: Path) -> None:
+    """Tier-2 R4: fan-out that ADDS a bracket to a healthy head refuses.
+
+    Root-prefixing can rewrite a healthy bracket-free head into a
+    bracketed one (target root above pytest's rootdir); the guard
+    compares heads, not input degraded-ness, so the rewrite refuses
+    typed under the listing configuration. Pinned at repair level:
+    live listing cannot produce the skew (pytest reports the bracketed
+    spelling itself), and the flag's single setter is listing.
+    """
+    from _pytest.main import resolve_collection_argument
+
+    from pkcs11_check.core.nodeids import (
+        AmbiguousCollectionError,
+        repair_or_refuse_nodeids,
+    )
+
+    brass = tmp_path / "review[2]" / "test_ok.py"
+    brass.parent.mkdir(parents=True, exist_ok=True)
+    brass.write_text("def test_ok(): pass\n", encoding="utf-8")
+    other = tmp_path / "other.py"
+    other.write_text("def test_other(): pass\n", encoding="utf-8")
+    would_be = "review[2]/test_ok.py::test_ok"
+    with pytest.raises(pytest.UsageError, match=r"path cannot contain \[\]"):
+        resolve_collection_argument(tmp_path, would_be, 0)
+    pairs = [("test_ok.py::test_ok", str(brass)), ("::test_other", str(other))]
+    with pytest.raises(AmbiguousCollectionError, match="bracketed ancestor"):
+        repair_or_refuse_nodeids(pairs, [str(tmp_path)], require_parseable=True)
 
 
 def test_repaired_nested_id_disables_owner_not_peer(

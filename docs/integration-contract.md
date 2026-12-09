@@ -195,8 +195,11 @@ the evidence through resume and merge, which exit `1` the same way.
   so rootdir-relative child rows match absolute unit targets; group keys no
   proven file backs fold into `<collection>` instead of emitting phantom
   units. Outer rows (null parent) flag when their target owner has no result.
-  Child crash/timeout counts bind a row only when its occurrence is proven
-  (row/entry counts agree); unproven rows stay visible but uncounted.
+  Child crash/timeout counts bind on row/entry agreement; on a mismatch
+  the rule abstains and the counted report's diagnostic decides instead.
+  Agreement clears the check but does not prove linkage (a failed entry
+  without observations stays invisible); unproven rows stay visible but
+  uncounted.
   Merges exclude these evidence-only units (nonempty `executions`, no `tests`,
   absent or all-zero `counts`) from coverage claims, so they never double-count
   against a real unit for the same file.
