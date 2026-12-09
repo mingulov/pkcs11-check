@@ -315,6 +315,34 @@ migration-backlog count. Only `harness_error` entries are excluded from provider
 that do not understand `HarnessError` may ignore it safely, but must not reinterpret it as a
 provider or collection result.
 
+### Publication commit boundary
+A failed publication never leaves a mixed shard: when a summary,
+stream, coverage, or provisioning write fails, the shard rolls back to
+its exact pre-run bytes and the run exits non-zero through the usual
+routing (see CLI exit codes above). Publish order differs by mode but
+the guarantee is the same:
+- Non-isolated (`--isolation none`): coverage/provisioning publish
+  first, then the summary; the raw stream replaces the prior
+  `report.jsonl` only after the summary is durable.
+- Isolated (`file`/`test`/`auto`, fresh and resume runs, plus the
+  collection-failure and early-failure reports): the stream publishes
+  first, then coverage/provisioning, then the summary; a fault at any
+  of those steps restores the whole set. Each arm restores what it
+  publishes (collection reports publish no coverage/provisioning;
+  early-failure reports cover stream + summary). Runner-side rollback
+  engages only for JSON output: with `--output junit`, a runner summary
+  fault keeps today's raw behavior (no rollback), while the
+  collection-failure and early-failure arms roll back in every output
+  mode.
+`quality.json` and JUnit render after the summary commits, so their
+failures never un-commit it. Execution state (`state.json`, per-unit
+report caches) is outside the boundary: a failed publication still
+persists completed units, and the next resume republishes from that
+state without re-executing them. When `report.jsonl` is also the
+`--output-file` target, the summary wins the file (see the collision
+rule above); a rollback never inverts that order. Fresh runs start
+from post-reset absence -- no predecessors exist to restore.
+
 ### JUnit output
 
 With `--output junit`, an unverified isolated unit is emitted as a testcase `<error>` with

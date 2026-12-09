@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
 import pytest
+from rich.console import Console
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
@@ -2736,6 +2738,7 @@ class TestJunitSidecarPlumbing:
             executed_units=set(),
             provenance=None,
             parent_provenance_record={},
+            console=Console(file=StringIO(), force_terminal=False),
         )
         payload = json.loads(results_path.read_text(encoding="utf-8"))
         assert payload["summary"]["total"] == 2

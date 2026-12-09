@@ -556,6 +556,7 @@ def test_isolated_path_seeds_isolation_env_for_unit_children(
         recovery_config: object = None,
         counters_barrier_plan: object = None,
         quiet_unit_display: bool = False,
+        on_summary_saved: object = None,
     ) -> int:
         del (
             units,
@@ -1474,6 +1475,7 @@ def _invoke_isolated_with_env_probes(
         recovery_config: object = None,
         counters_barrier_plan: object = None,
         quiet_unit_display: bool = False,
+        on_summary_saved: object = None,
     ) -> int:
         del (
             units,

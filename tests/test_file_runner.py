@@ -2781,6 +2781,7 @@ def test_write_final_reports_reports_incomplete(tmp_path: Path) -> None:
         executed_units=set(),
         provenance=None,
         parent_provenance_record={},
+        console=Console(file=StringIO(), force_terminal=False),
     )
     assert reports_incomplete is True
     assert merged["x.py"]["executions"][0]["parent_nodeid"] == "::test_x"
@@ -2815,6 +2816,7 @@ def test_write_final_reports_none_config_probes_d1(tmp_path: Path) -> None:
         executed_units=set(),
         provenance=None,
         parent_provenance_record={},
+        console=Console(file=StringIO(), force_terminal=False),
     )
     assert reports_incomplete is True
     assert merged["x.py"]["executions"][0]["parent_nodeid"] == "::test_x"
@@ -2876,6 +2878,7 @@ def test_write_final_reports_none_config_sees_skipped_unit_d1(tmp_path: Path) ->
         executed_units={"b.py"},
         provenance=None,
         parent_provenance_record={},
+        console=Console(file=StringIO(), force_terminal=False),
     )
     assert reports_incomplete is True
     assert merged["a.py"]["executions"][0]["parent_nodeid"] == "::test_y"
@@ -2910,6 +2913,7 @@ def test_write_final_reports_junit_reports_incomplete(tmp_path: Path) -> None:
         executed_units=set(),
         provenance=None,
         parent_provenance_record={},
+        console=Console(file=StringIO(), force_terminal=False),
     )
     assert reports_incomplete is True
     assert report_path.exists()
@@ -2927,6 +2931,7 @@ def test_write_final_reports_clean_when_unreported(tmp_path: Path) -> None:
         executed_units=set(),
         provenance=None,
         parent_provenance_record={},
+        console=Console(file=StringIO(), force_terminal=False),
     )
     assert reports_incomplete is False
     assert merged == {}
@@ -14025,3 +14030,1323 @@ def test_retry_pytest_cmd_transports_unit_literally() -> None:
         log_arg,
     ]
     assert _retry_pytest_cmd("a.py::t", [], Path("/tmp/r.jsonl"))[3] == "a.py::t"
+
+
+# ---------------------------------------------------------------------------
+# 039 Task 2: isolated summary-write rollback (A#7, MX3 parity, 4 arms).
+# Runner arms (resume no-pending + final-reports) live here; the CLI arms
+# (collection + early) live in tests/test_cli.py. Revision gates below keep
+# every test collectible on BOTH revisions: pre-fix the runner raises the
+# raw fault and takes no callback; post-fix it raises PublicationError
+# (chained from the fault) after rolling back, and fires on_summary_saved
+# at each durable-summary point.
+# ---------------------------------------------------------------------------
+
+
+def _v039_runner_accepts_callback() -> bool:
+    import inspect
+
+    return "on_summary_saved" in inspect.signature(run_isolated_pytest_units).parameters
+
+
+_V039_RUNNER_ACCEPTS_CALLBACK = _v039_runner_accepts_callback()
+
+
+def _v039_expected_runner_exc(raw: type[OSError]) -> type[BaseException]:
+    """Runner-level publication-fault type on THIS tree (raw pre-fix)."""
+    return getattr(file_runner_mod, "PublicationError", raw)
+
+
+def _v039_new_unit_records(unit: str) -> list[dict[str, Any]]:
+    """Per-unit cache records whose extractors land every sibling (039)."""
+    return [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": f"{unit}::test_case",
+            "when": "call",
+            "outcome": "passed",
+            "duration": 0.1,
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+        {
+            "$report_type": "CoverageReport",
+            "function_coverage": {
+                "available": 1,
+                "called_names": ["C_Encrypt"],
+                "uncalled_names": [],
+                "called_counts": {"C_Encrypt": 1},
+                "bootstrap_counts": {},
+            },
+            "mechanism_coverage": {
+                "available": 1,
+                "available_names": ["CKM_AES_CBC"],
+                "invoked": 1,
+                "invoked_names": ["CKM_AES_CBC"],
+                "invoked_counts": {"CKM_AES_CBC": 1},
+                "not_invoked": 0,
+                "not_invoked_names": [],
+                "invoked_detail": ["newrun"],
+                "invoked_detail_counts": {"newrun": 1},
+            },
+        },
+        {
+            "$report_type": "ProvisioningReport",
+            "by_class": {"symmetric": {"ran_via_create": 1}},
+        },
+    ]
+
+
+def _v039_old_stream_bytes(unit: str) -> bytes:
+    """Prior-batch stream bytes (same unit names, old-batch records)."""
+    return "".join(
+        json.dumps(record) + "\n"
+        for record in [
+            {"$report_type": "SessionStart"},
+            {
+                "$report_type": "TestReport",
+                "nodeid": f"{unit}::test_old",
+                "when": "call",
+                "outcome": "passed",
+                "duration": 0.1,
+            },
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+            {
+                "$report_type": "CoverageReport",
+                "function_coverage": {
+                    "available": 1,
+                    "called_names": ["C_Old"],
+                    "uncalled_names": [],
+                    "called_counts": {"C_Old": 1},
+                    "bootstrap_counts": {},
+                },
+                "mechanism_coverage": {
+                    "available": 1,
+                    "available_names": ["CKM_OLD"],
+                    "invoked": 1,
+                    "invoked_names": ["CKM_OLD"],
+                    "invoked_counts": {"CKM_OLD": 1},
+                    "not_invoked": 0,
+                    "not_invoked_names": [],
+                    "invoked_detail": ["oldrun"],
+                    "invoked_detail_counts": {"oldrun": 1},
+                },
+            },
+            {
+                "$report_type": "ProvisioningReport",
+                "by_class": {"symmetric": {"ran_via_unwrap": 1}},
+            },
+        ]
+    ).encode("utf-8")
+
+
+_V039_PRIOR_SUMMARY = b'{"summary": {"total": 1, "passed": 1, "old_tag": true}, "units": []}\n'
+_V039_PRIOR_COVERAGE = b'{"old": "coverage"}\n'
+_V039_PRIOR_PROVISIONING = b'{"old": "provisioning"}\n'
+
+
+def _v039_resume_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pending: bool
+) -> dict[str, Any]:
+    """Completed (or one-passed-one-pending) resume shard with priors (039).
+
+    Returns the run inputs plus planted priors. The receipt REDs above
+    stay self-contained; every other 039 runner test builds on this.
+    """
+    units = ["test_a.py", "test_b.py"] if pending else ["test_a.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    coverage_path = tmp_path / "coverage.json"
+    provisioning_path = tmp_path / "provisioning.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    prior_stream = _v039_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(prior_stream)
+    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    if pending:
+
+        def fake_run(
+            cmd: list[str],
+            *,
+            env: dict[str, str] | None = None,
+            timeout: int = 0,
+        ) -> tuple[int, str, str]:
+            del env, timeout
+            _write_session_report(cmd, finish=0)
+            return (0, "", "")
+
+        monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    else:
+        monkeypatch.setattr(
+            file_runner_mod,
+            "_run_subprocess_tee",
+            lambda *_args, **_kwargs: pytest.fail("a completed resume must not execute"),
+        )
+    return {
+        "units": units,
+        "pytest_args": pytest_args,
+        "state_file": state_file,
+        "results_path": results_path,
+        "report_jsonl_path": report_jsonl_path,
+        "coverage_path": coverage_path,
+        "provisioning_path": provisioning_path,
+        "prior_stream": prior_stream,
+    }
+
+
+def _v039_run_resume(shard: dict[str, Any], console_output: StringIO, **extra: Any) -> int:
+    """Invoke the real runner over a 039 resume shard (JSON reports)."""
+    return run_isolated_pytest_units(
+        shard["units"],
+        shard["pytest_args"],
+        timeout=12,
+        state_file=shard["state_file"],
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", shard["results_path"], jsonl_path=shard["report_jsonl_path"]
+        ),
+        resume=True,
+        stop_on_failure=False,
+        console=Console(file=console_output, force_terminal=False),
+        granularity="file",
+        **extra,
+    )
+
+
+def _v039_onestore_deny(monkeypatch: pytest.MonkeyPatch, target: Path, message: str) -> list[bool]:
+    """One-shot denied write_text on exactly one path (039 sibling REDs)."""
+    fired: list[bool] = []
+    real_write_text = Path.write_text
+
+    def _denied(self: Path, *args: object, **kwargs: object) -> int:
+        if self == target and not fired:
+            fired.append(True)
+            raise PermissionError(message)
+        return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", _denied)
+    return fired
+
+
+def _v039_onestore_torn(
+    monkeypatch: pytest.MonkeyPatch, target: Path, prefix: bytes, message: str
+) -> list[bool]:
+    """One-shot torn write on exactly one path (close-before-raise, 039)."""
+    fired: list[bool] = []
+    real_open = Path.open
+
+    def _torn(self: Path, *args: object, **kwargs: object) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if self == target and ("w" in str(mode) or "+" in str(mode)) and not fired:
+            handle = real_open(self, *args, **kwargs)
+            try:
+                if "b" in str(mode):
+                    handle.write(prefix)
+                else:
+                    handle.write(prefix.decode("utf-8"))
+                handle.flush()
+            finally:
+                handle.close()
+            fired.append(True)
+            raise OSError(message)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _torn)
+    return fired
+
+
+def test_resume_completed_denied_summary_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 R1 (receipt): denied summary write restores the prior shard.
+
+    Resume arm (no pending units): stream + coverage + provisioning
+    publish BEFORE the summary; a denied summary write rolls all four
+    back to the exact pre-run bytes (MX3 parity). Pre-fix the new
+    siblings sit beside the old summary (silent mix) and the raise is
+    the raw PermissionError.
+    """
+    units = ["test_a.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    coverage_path = tmp_path / "coverage.json"
+    provisioning_path = tmp_path / "provisioning.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(_v039_old_stream_bytes("test_a.py"))
+    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    monkeypatch.setattr(
+        file_runner_mod,
+        "_run_subprocess_tee",
+        lambda *_args, **_kwargs: pytest.fail("a completed resume must not execute"),
+    )
+    landed: dict[str, bool] = {}
+    fired: list[bool] = []
+
+    def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        landed["stream"] = report_jsonl_path.read_bytes() != _v039_old_stream_bytes("test_a.py")
+        landed["coverage"] = coverage_path.read_bytes() != _V039_PRIOR_COVERAGE
+        landed["provisioning"] = provisioning_path.read_bytes() != _V039_PRIOR_PROVISIONING
+        fired.append(True)
+        raise PermissionError("039 R1: denied summary write")
+
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _denied_summary)
+    console_output = StringIO()
+    committed: list[bool] = []
+    callback_kwargs: dict[str, Any] = (
+        {"on_summary_saved": lambda: committed.append(True)}
+        if _V039_RUNNER_ACCEPTS_CALLBACK
+        else {}
+    )
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="denied summary write"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+            **callback_kwargs,
+        )
+    assert fired == [True]
+    assert landed == {"stream": True, "coverage": True, "provisioning": True}
+    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    assert report_jsonl_path.read_bytes() == _v039_old_stream_bytes("test_a.py")
+    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+    if _V039_RUNNER_ACCEPTS_CALLBACK:
+        assert committed == []
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    warnings: list[str] = []
+    payload = _load_shard_payload(tmp_path, warnings)
+    assert payload is not None
+    assert payload["summary"].get("old_tag") is True
+    assert warnings == []
+
+
+def test_resume_completed_partial_summary_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 R2: torn summary write restores the prior shard (resume arm).
+
+    Partial-write twin of R1: the summary write lands a torn prefix
+    then faults; post-fix the full prior shard is byte-identical and
+    the restored pair reads as the prior batch with no salvage.
+    """
+    units = ["test_a.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    coverage_path = tmp_path / "coverage.json"
+    provisioning_path = tmp_path / "provisioning.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    prior_stream = _v039_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(prior_stream)
+    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    monkeypatch.setattr(
+        file_runner_mod,
+        "_run_subprocess_tee",
+        lambda *_args, **_kwargs: pytest.fail("a completed resume must not execute"),
+    )
+    fired: list[bool] = []
+    real_open = Path.open
+
+    def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write('{"torn": "prefix", ')
+                handle.flush()
+            finally:
+                handle.close()
+            fired.append(True)
+            raise OSError("039 R2: torn summary write")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _torn_open)
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn summary write"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    assert report_jsonl_path.read_bytes() == prior_stream
+    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    warnings: list[str] = []
+    payload = _load_shard_payload(tmp_path, warnings)
+    assert payload is not None
+    assert payload["summary"].get("old_tag") is True
+    assert warnings == []
+
+
+def test_resume_pending_denied_summary_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 F1 (receipt): denied summary write restores priors (final arm).
+
+    Final-reports arm (one passed + one pending unit): the pending unit
+    executes, the arm publishes stream + siblings, then the denied
+    summary write rolls all four back to the exact pre-run bytes.
+    """
+    units = ["test_a.py", "test_b.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    coverage_path = tmp_path / "coverage.json"
+    provisioning_path = tmp_path / "provisioning.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    prior_stream = _v039_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(prior_stream)
+    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        _write_session_report(cmd, finish=0)
+        return (0, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    landed: dict[str, bool] = {}
+    fired: list[bool] = []
+
+    def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        landed["stream"] = report_jsonl_path.read_bytes() != prior_stream
+        landed["coverage"] = coverage_path.read_bytes() != _V039_PRIOR_COVERAGE
+        landed["provisioning"] = provisioning_path.read_bytes() != _V039_PRIOR_PROVISIONING
+        fired.append(True)
+        raise PermissionError("039 F1: denied summary write")
+
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _denied_summary)
+    console_output = StringIO()
+    committed: list[bool] = []
+    callback_kwargs: dict[str, Any] = (
+        {"on_summary_saved": lambda: committed.append(True)}
+        if _V039_RUNNER_ACCEPTS_CALLBACK
+        else {}
+    )
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="denied summary write"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+            **callback_kwargs,
+        )
+    assert fired == [True]
+    assert landed == {"stream": True, "coverage": True, "provisioning": True}
+    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    assert report_jsonl_path.read_bytes() == prior_stream
+    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+    if _V039_RUNNER_ACCEPTS_CALLBACK:
+        assert committed == []
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    warnings: list[str] = []
+    payload = _load_shard_payload(tmp_path, warnings)
+    assert payload is not None
+    assert payload["summary"].get("old_tag") is True
+    assert warnings == []
+
+
+def test_resume_pending_partial_summary_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 F2: torn summary write restores the prior shard (final arm).
+
+    Partial-write twin of F1 on the final-reports arm.
+    """
+    units = ["test_a.py", "test_b.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    coverage_path = tmp_path / "coverage.json"
+    provisioning_path = tmp_path / "provisioning.json"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    prior_stream = _v039_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(prior_stream)
+    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        _write_session_report(cmd, finish=0)
+        return (0, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    fired: list[bool] = []
+    real_open = Path.open
+
+    def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write('{"torn": "prefix", ')
+                handle.flush()
+            finally:
+                handle.close()
+            fired.append(True)
+            raise OSError("039 F2: torn summary write")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _torn_open)
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn summary write"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    assert report_jsonl_path.read_bytes() == prior_stream
+    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    warnings: list[str] = []
+    payload = _load_shard_payload(tmp_path, warnings)
+    assert payload is not None
+    assert payload["summary"].get("old_tag") is True
+    assert warnings == []
+
+
+def _v039_assert_prior_shard(shard: dict[str, Any], console_output: StringIO) -> None:
+    """The 039 prior-shard oracle: four files byte-identical, no warning."""
+    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
+    assert shard["coverage_path"].read_bytes() == _V039_PRIOR_COVERAGE
+    assert shard["provisioning_path"].read_bytes() == _V039_PRIOR_PROVISIONING
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def test_resume_completed_denied_coverage_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 RC1: denied coverage write restores priors (resume arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    stream_at_fault: list[bytes] = []
+    real_write_text = Path.write_text
+
+    def _denied(self: Path, *args: object, **kwargs: object) -> int:
+        if self == shard["coverage_path"] and not stream_at_fault:
+            stream_at_fault.append(shard["report_jsonl_path"].read_bytes())
+            raise PermissionError("039 RC1: denied coverage write")
+        return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", _denied)
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="denied coverage write"):
+        _v039_run_resume(shard, console_output)
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != shard["prior_stream"]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_completed_torn_coverage_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 RC2: torn coverage write restores priors (resume arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    fired = _v039_onestore_torn(
+        monkeypatch, shard["coverage_path"], b'{"torn": "cov", ', "039 RC2: torn coverage write"
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn coverage write"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_pending_denied_coverage_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 FC1: denied coverage write restores priors (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired = _v039_onestore_deny(
+        monkeypatch, shard["coverage_path"], "039 FC1: denied coverage write"
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="denied coverage write"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_pending_torn_coverage_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 FC2: torn coverage write restores priors (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired = _v039_onestore_torn(
+        monkeypatch, shard["coverage_path"], b'{"torn": "cov", ', "039 FC2: torn coverage write"
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn coverage write"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_completed_denied_provisioning_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 RP1: denied provisioning write restores priors (resume arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    landed: dict[str, bool] = {}
+    real_write_text = Path.write_text
+
+    def _denied(self: Path, *args: object, **kwargs: object) -> int:
+        if self == shard["provisioning_path"] and "stream" not in landed:
+            landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
+            landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
+            raise PermissionError("039 RP1: denied provisioning write")
+        return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", _denied)
+    console_output = StringIO()
+    with pytest.raises(
+        _v039_expected_runner_exc(PermissionError), match="denied provisioning write"
+    ):
+        _v039_run_resume(shard, console_output)
+    assert landed == {"stream": True, "coverage": True}
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_completed_torn_provisioning_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 RP2: torn provisioning write restores priors (resume arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    fired = _v039_onestore_torn(
+        monkeypatch,
+        shard["provisioning_path"],
+        b'{"torn": "prov", ',
+        "039 RP2: torn provisioning write",
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn provisioning write"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_pending_denied_provisioning_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 FP1: denied provisioning write restores priors (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired = _v039_onestore_deny(
+        monkeypatch, shard["provisioning_path"], "039 FP1: denied provisioning write"
+    )
+    console_output = StringIO()
+    with pytest.raises(
+        _v039_expected_runner_exc(PermissionError), match="denied provisioning write"
+    ):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def test_resume_pending_torn_provisioning_write_restores_prior_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 FP2: torn provisioning write restores priors (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired = _v039_onestore_torn(
+        monkeypatch,
+        shard["provisioning_path"],
+        b'{"torn": "prov", ',
+        "039 FP2: torn provisioning write",
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="torn provisioning write"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    _v039_assert_prior_shard(shard, console_output)
+
+
+def _v039_fault_stream_swap(
+    monkeypatch: pytest.MonkeyPatch, jsonl_path: Path, message: str
+) -> list[bool]:
+    """One-shot OSError on the .jsonl.tmp -> report.jsonl swap (039 S1)."""
+    fired: list[bool] = []
+    real_replace = Path.replace
+
+    def _faulty_replace(self: Path, target: object, *args: object, **kwargs: object) -> None:
+        if not fired and isinstance(target, Path) and target == jsonl_path:
+            fired.append(True)
+            raise OSError(message)
+        real_replace(self, target, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "replace", _faulty_replace)
+    return fired
+
+
+def test_resume_completed_stream_swap_failure_keeps_prior_stream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 S1 (control): a faulted stream swap keeps the prior stream.
+
+    tmp+replace atomicity: the original is intact, the tmp is cleaned,
+    the fault stays loud. Green on both revisions (the repaired tree
+    additionally rolls back, which is a byte-identical no-op here).
+    """
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    fired = _v039_fault_stream_swap(
+        monkeypatch, shard["report_jsonl_path"], "039 S1: stream swap fault"
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="stream swap fault"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
+    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert list(tmp_path.glob("report.jsonl.tmp*")) == []
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def test_resume_pending_stream_swap_failure_keeps_prior_stream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 S1 (control): a faulted stream swap keeps priors (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired = _v039_fault_stream_swap(
+        monkeypatch, shard["report_jsonl_path"], "039 S1: stream swap fault"
+    )
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(OSError), match="stream swap fault"):
+        _v039_run_resume(shard, console_output)
+    assert fired == [True]
+    assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
+    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert list(tmp_path.glob("report.jsonl.tmp*")) == []
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def _v039_assert_durable_new_summary(results_path: Path) -> dict[str, Any]:
+    """The post-commit secondary oracle: the NEW summary landed (039)."""
+    payload = json.loads(results_path.read_bytes().decode("utf-8"))
+    assert payload["summary"].get("old_tag") is None
+    assert payload["summary"]["passed"] >= 1
+    return payload
+
+
+def test_resume_completed_quality_failure_after_commit_keeps_new_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 Q1 (control): post-commit quality fault keeps the summary (OSError)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    fired: list[bool] = []
+
+    def _fault_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 Q1: quality write fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
+    console_output = StringIO()
+    committed: list[bool] = []
+    callback_kwargs: dict[str, Any] = (
+        {"on_summary_saved": lambda: committed.append(True)}
+        if _V039_RUNNER_ACCEPTS_CALLBACK
+        else {}
+    )
+    with pytest.raises(OSError, match="quality write fault") as excinfo:
+        _v039_run_resume(shard, console_output, **callback_kwargs)
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+    assert not (tmp_path / "quality.json").exists()
+    if _V039_RUNNER_ACCEPTS_CALLBACK:
+        assert committed == [True]
+
+
+def test_resume_completed_quality_failure_propagates_typed_raw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 Q1-FNF (control): a typed secondary fault propagates RAW (no wrap)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    fired: list[bool] = []
+
+    def _fault_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise FileNotFoundError("039 Q1-FNF: quality path fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
+    console_output = StringIO()
+    with pytest.raises(FileNotFoundError, match="quality path fault") as excinfo:
+        _v039_run_resume(shard, console_output)
+    assert type(excinfo.value) is FileNotFoundError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_completed_junit_failure_after_commit_keeps_new_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 J1 (control): post-commit JUnit fault keeps the summary (OSError)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    junit_path = tmp_path / "results.xml"
+    fired: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 J1: junit write fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_junit_from_results_payload", _fault_junit)
+    console_output = StringIO()
+    committed: list[bool] = []
+    callback_kwargs: dict[str, Any] = (
+        {"on_summary_saved": lambda: committed.append(True)}
+        if _V039_RUNNER_ACCEPTS_CALLBACK
+        else {}
+    )
+    with pytest.raises(OSError, match="junit write fault") as excinfo:
+        run_isolated_pytest_units(
+            shard["units"],
+            shard["pytest_args"],
+            timeout=12,
+            state_file=shard["state_file"],
+            policy_file=None,
+            report_config=IsolatedReportConfig(
+                "json",
+                shard["results_path"],
+                jsonl_path=shard["report_jsonl_path"],
+                junit_path=junit_path,
+            ),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+            **callback_kwargs,
+        )
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+    assert not junit_path.exists()
+    if _V039_RUNNER_ACCEPTS_CALLBACK:
+        assert committed == [True]
+
+
+def test_resume_completed_junit_failure_propagates_typed_raw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 J1-FNF (control): a typed JUnit fault propagates RAW (no wrap)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    junit_path = tmp_path / "results.xml"
+    fired: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise FileNotFoundError("039 J1-FNF: junit path fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_junit_from_results_payload", _fault_junit)
+    console_output = StringIO()
+    with pytest.raises(FileNotFoundError, match="junit path fault") as excinfo:
+        run_isolated_pytest_units(
+            shard["units"],
+            shard["pytest_args"],
+            timeout=12,
+            state_file=shard["state_file"],
+            policy_file=None,
+            report_config=IsolatedReportConfig(
+                "json",
+                shard["results_path"],
+                jsonl_path=shard["report_jsonl_path"],
+                junit_path=junit_path,
+            ),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert type(excinfo.value) is FileNotFoundError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_pending_quality_failure_after_commit_keeps_new_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 Q1 (control): post-commit quality fault keeps summary (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired: list[bool] = []
+
+    def _fault_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 Q1: quality write fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
+    console_output = StringIO()
+    with pytest.raises(OSError, match="quality write fault") as excinfo:
+        _v039_run_resume(shard, console_output)
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_pending_quality_failure_propagates_typed_raw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 Q1-FNF (control): a typed quality fault stays raw (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    fired: list[bool] = []
+
+    def _fault_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise FileNotFoundError("039 Q1-FNF: quality path fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
+    console_output = StringIO()
+    with pytest.raises(FileNotFoundError, match="quality path fault") as excinfo:
+        _v039_run_resume(shard, console_output)
+    assert type(excinfo.value) is FileNotFoundError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_pending_junit_failure_propagates_typed_raw(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 J1-FNF (control): a typed JUnit fault stays raw (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    junit_path = tmp_path / "results.xml"
+    fired: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise FileNotFoundError("039 J1-FNF: junit path fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_junit_from_results_payload", _fault_junit)
+    console_output = StringIO()
+    with pytest.raises(FileNotFoundError, match="junit path fault") as excinfo:
+        run_isolated_pytest_units(
+            shard["units"],
+            shard["pytest_args"],
+            timeout=12,
+            state_file=shard["state_file"],
+            policy_file=None,
+            report_config=IsolatedReportConfig(
+                "json",
+                shard["results_path"],
+                jsonl_path=shard["report_jsonl_path"],
+                junit_path=junit_path,
+            ),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert type(excinfo.value) is FileNotFoundError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_pending_junit_failure_after_commit_keeps_new_summary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 J1 (control): post-commit JUnit fault keeps summary (final arm)."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    junit_path = tmp_path / "results.xml"
+    fired: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 J1: junit write fault")
+
+    monkeypatch.setattr(file_runner_mod, "write_junit_from_results_payload", _fault_junit)
+    console_output = StringIO()
+    with pytest.raises(OSError, match="junit write fault") as excinfo:
+        run_isolated_pytest_units(
+            shard["units"],
+            shard["pytest_args"],
+            timeout=12,
+            state_file=shard["state_file"],
+            policy_file=None,
+            report_config=IsolatedReportConfig(
+                "json",
+                shard["results_path"],
+                jsonl_path=shard["report_jsonl_path"],
+                junit_path=junit_path,
+            ),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    _v039_assert_durable_new_summary(shard["results_path"])
+
+
+def test_resume_completed_healthy_run_publishes_without_warnings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 healthy (control): a clean resume publishes with no warnings."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    console_output = StringIO()
+    exit_code = _v039_run_resume(shard, console_output)
+    assert exit_code == 0
+    _v039_assert_durable_new_summary(shard["results_path"])
+    assert shard["report_jsonl_path"].exists()
+    assert shard["coverage_path"].exists()
+    assert shard["provisioning_path"].exists()
+    assert (tmp_path / "quality.json").exists()
+    assert "Warning" not in console_output.getvalue()
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def test_resume_pending_healthy_run_publishes_without_warnings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 healthy (control): a clean pending resume publishes, no warnings."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    console_output = StringIO()
+    exit_code = _v039_run_resume(shard, console_output)
+    assert exit_code == 0
+    _v039_assert_durable_new_summary(shard["results_path"])
+    assert shard["report_jsonl_path"].exists()
+    assert shard["coverage_path"].exists()
+    assert shard["provisioning_path"].exists()
+    assert (tmp_path / "quality.json").exists()
+    assert "Warning" not in console_output.getvalue()
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def test_fresh_run_denied_summary_write_restores_post_reset_absence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 fresh pin (RED): a fresh fault restores post-reset absence.
+
+    Fresh runs reset priors before publishing, so there are no
+    predecessors: a denied summary write leaves every publication
+    output absent (the post-reset baseline), never a partial shard.
+    """
+    units = ["test_a.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        _write_session_report(cmd, finish=0)
+        return (0, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    fired: list[bool] = []
+
+    def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        fired.append(True)
+        raise PermissionError("039 fresh: denied summary write")
+
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _denied_summary)
+    console_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="denied summary write"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=False,
+            stop_on_failure=False,
+            console=Console(file=console_output, force_terminal=False),
+            granularity="file",
+        )
+    assert fired == [True]
+    assert not results_path.exists()
+    assert not report_jsonl_path.exists()
+    assert not (tmp_path / "coverage.json").exists()
+    assert not (tmp_path / "provisioning.json").exists()
+    assert "could not be restored" not in console_output.getvalue()
+
+
+def test_failed_publication_then_resume_executes_each_unit_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 exactly-once (control): rollback never strands completed state.
+
+    A publication fault after execution still persists the completed
+    units; the follow-up resume republishes from state without
+    re-executing them. Green on both revisions.
+    """
+    units = ["test_a.py", "test_b.py"]
+    pytest_args = ["--p11-module", "/tmp/module.so"]
+    state_file = tmp_path / "state.json"
+    results_path = tmp_path / "results.json"
+    report_jsonl_path = tmp_path / "report.jsonl"
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=units,
+            fingerprint=build_state_fingerprint(units, pytest_args),
+            results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
+        ),
+    )
+    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    executed: list[str] = []
+
+    def fake_run(
+        cmd: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int = 0,
+    ) -> tuple[int, str, str]:
+        del env, timeout
+        executed.append(cmd[3] if len(cmd) > 3 else "?")
+        _write_session_report(cmd, finish=0)
+        return (0, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    armed = {"on": True}
+    real_summary = file_runner_mod.write_isolated_json_report
+
+    def _denied_once(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        if armed["on"]:
+            armed["on"] = False
+            raise PermissionError("039 exactly-once: first publication denied")
+        return real_summary(path, *args, **kwargs)
+
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _denied_once)
+    first_output = StringIO()
+    with pytest.raises(_v039_expected_runner_exc(PermissionError), match="first publication"):
+        run_isolated_pytest_units(
+            units,
+            pytest_args,
+            timeout=12,
+            state_file=state_file,
+            policy_file=None,
+            report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+            resume=True,
+            stop_on_failure=False,
+            console=Console(file=first_output, force_terminal=False),
+            granularity="file",
+        )
+    saved = load_run_state(state_file)
+    assert saved is not None
+    assert [result.target for result in saved.results] == ["test_a.py", "test_b.py"]
+    first_run_executions = list(executed)
+    assert first_run_executions != []
+    second_output = StringIO()
+    exit_code = run_isolated_pytest_units(
+        units,
+        pytest_args,
+        timeout=12,
+        state_file=state_file,
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+        resume=True,
+        stop_on_failure=False,
+        console=Console(file=second_output, force_terminal=False),
+        granularity="file",
+    )
+    assert exit_code == 0
+    assert executed == first_run_executions
+    _v039_assert_durable_new_summary(results_path)
+    assert report_jsonl_path.exists()
+
+
+def test_resume_same_path_stream_and_summary_summary_wins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 KX2 (control): report.jsonl as --output-file keeps the summary."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shared = tmp_path / "shared.json"
+    stream_calls: list[bool] = []
+    summary_calls: list[bool] = []
+    real_stream = file_runner_mod._write_report_jsonl_from_record_sources
+    real_summary = file_runner_mod.write_isolated_json_report
+
+    def _recording_stream(*args: object, **kwargs: object) -> bool:
+        stream_calls.append(True)
+        return real_stream(*args, **kwargs)  # type: ignore[arg-type]
+
+    def _recording_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        summary_calls.append(True)
+        return real_summary(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        file_runner_mod, "_write_report_jsonl_from_record_sources", _recording_stream
+    )
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _recording_summary)
+    console_output = StringIO()
+    exit_code = run_isolated_pytest_units(
+        shard["units"],
+        shard["pytest_args"],
+        timeout=12,
+        state_file=shard["state_file"],
+        policy_file=None,
+        report_config=IsolatedReportConfig("json", shared, jsonl_path=shared),
+        resume=True,
+        stop_on_failure=False,
+        console=Console(file=console_output, force_terminal=False),
+        granularity="file",
+    )
+    assert exit_code == 0
+    assert stream_calls == [True]
+    assert summary_calls == [True]
+    payload = json.loads(shared.read_bytes().decode("utf-8"))
+    assert "summary" in payload and "units" in payload
+
+
+def test_resume_summary_aliasing_coverage_summary_wins(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """039 KX2 (control): a summary aliasing coverage.json keeps the summary."""
+    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    alias_output = shard["coverage_path"]
+    stream_calls: list[bool] = []
+    summary_calls: list[bool] = []
+    real_stream = file_runner_mod._write_report_jsonl_from_record_sources
+    real_summary = file_runner_mod.write_isolated_json_report
+
+    def _recording_stream(*args: object, **kwargs: object) -> bool:
+        stream_calls.append(True)
+        return real_stream(*args, **kwargs)  # type: ignore[arg-type]
+
+    def _recording_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        summary_calls.append(True)
+        return real_summary(path, *args, **kwargs)
+
+    monkeypatch.setattr(
+        file_runner_mod, "_write_report_jsonl_from_record_sources", _recording_stream
+    )
+    monkeypatch.setattr(file_runner_mod, "write_isolated_json_report", _recording_summary)
+    console_output = StringIO()
+    exit_code = run_isolated_pytest_units(
+        shard["units"],
+        shard["pytest_args"],
+        timeout=12,
+        state_file=shard["state_file"],
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", alias_output, jsonl_path=shard["report_jsonl_path"]
+        ),
+        resume=True,
+        stop_on_failure=False,
+        console=Console(file=console_output, force_terminal=False),
+        granularity="file",
+    )
+    assert exit_code == 0
+    assert stream_calls == [True]
+    assert summary_calls == [True]
+    payload = json.loads(alias_output.read_bytes().decode("utf-8"))
+    assert "summary" in payload and "units" in payload
