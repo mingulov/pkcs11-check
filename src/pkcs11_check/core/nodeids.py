@@ -122,8 +122,8 @@ def _refuse_unparseable_repairs(
     The parser partitions ``[`` before ``::``, so a bracket in the file
     part (a target living under a bracketed ancestor) is unparseable --
     parametrized tails (brackets after ``::``) are fine. Only REWRITTEN
-    heads are checked (a head we changed and made unparseable is our
-    responsibility; an unchanged head is pytest's own spelling and
+    heads are checked (a head we rewrote that pytest's parser cannot
+    take back is our responsibility; an unchanged head is pytest's own spelling and
     passes through for literal matching and display), and only when the caller
     emits selectors (listing); counters match by string and never
     re-parse. Fan-out can add a bracket to a healthy head by
