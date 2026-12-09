@@ -487,10 +487,12 @@ class PublicationError(Exception):
     itself after rollback (never inside the transaction, so no
     self-capture), it matches no typed catch on the way out and reaches
     the CLI call-site catch ahead of the typed catch. Always raised
-    ``from`` the original fault, carrying the commit outcome (arm +
-    committed flag + restored labels); the CLI applies the commit
-    decision from this evidence, then re-raises the ORIGINAL fault so
-    per-site routing is preserved exactly. Post-commit secondary
+    ``from`` the original fault, carrying the rollback evidence (arm +
+    committed flag + restored labels) for diagnosis only: the CLI
+    reads NOTHING from the carrier but ``fault`` -- it unwraps and
+    re-raises the ORIGINAL fault so per-site routing is preserved
+    exactly, and the committed flag stands exactly as the callback
+    left it (never re-derived there). Post-commit secondary
     (quality/JUnit) faults stay RAW -- only pre-commit publication
     faults wrap.
     """
@@ -2556,6 +2558,9 @@ def _exit_code_for_no_pending_units(
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
                     # before the quality.json/JUnit secondaries below.
+                    # Contract: callbacks must not raise -- a raising
+                    # callback would roll back an already-signaled commit
+                    # (today's callbacks are infallible flag-setters).
                     on_summary_saved()
         except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
@@ -2827,6 +2832,9 @@ def _write_final_reports(
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
                     # before the quality.json/JUnit secondaries below.
+                    # Contract: callbacks must not raise -- a raising
+                    # callback would roll back an already-signaled commit
+                    # (today's callbacks are infallible flag-setters).
                     on_summary_saved()
         except Exception as exc:  # noqa: BLE001  # 039: ANY-fault transaction, rollback+wrap
             if _prior_shard is None:
