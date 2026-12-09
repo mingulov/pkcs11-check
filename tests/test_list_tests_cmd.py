@@ -301,13 +301,14 @@ def test_command_bracketed_cwd_skew_refuses_with_empty_stdout(
     brass.mkdir(parents=True)
     (brass / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
     (brass / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-    (outer / "other.py").write_text("def test_other(): pass\n", encoding="utf-8")
     side = tmp_path / "side"
     side.mkdir()
-    outside = side / "outside.py"
-    outside.write_text("def test_out(): pass\n", encoding="utf-8")
+    (side / "outside.py").write_text("def test_out(): pass\n", encoding="utf-8")
     monkeypatch.chdir(brass)
-    result = runner.invoke(app, ["list-tests", "..", ".", str(outside)])
+    # Relative outside arg: an absolute one breaks when the tmp root
+    # itself contains a bracket (tier-2 R6). Whitespace-normalized
+    # match: Rich wraps stderr at the terminal width (tier-2 R6).
+    result = runner.invoke(app, ["list-tests", "..", ".", "../../side/outside.py"])
     assert result.exit_code == 1
     assert result.stdout == ""
-    assert "bracketed ancestor" in result.stderr
+    assert "bracketed ancestor" in " ".join(result.stderr.split())
