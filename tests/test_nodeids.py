@@ -228,7 +228,7 @@ class TestGuardCollector:
     [
         ("-s", "./-s"),
         ("@evil.txt", "./@evil.txt"),
-        ("@/tmp/evil.txt", "/tmp/evil.txt"),
+        ("@/tmp/evil.txt", "./@/tmp/evil.txt"),
         ("--report-log=x", "./--report-log=x"),
         ("-s::test_x", "./-s::test_x"),
         ("::test_x", "::test_x"),
@@ -267,19 +267,22 @@ def test_repair_healthy_unique_pass_through(tmp_path: Path) -> None:
     ]
 
 
-def test_repair_single_file_empty_head_basename(tmp_path: Path) -> None:
-    """Single file target: empty head repairs to the target basename."""
+def test_repair_single_file_empty_head_target_spelling(tmp_path: Path) -> None:
+    """Single file target: empty head repairs to the target's own spelling.
+
+    Tier-2 #4: basename repair loses the owner for same-tail pairs.
+    """
     from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
 
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)]) == [
-        "test_demo.py::test_case"
+        f"{target}::test_case"
     ]
 
 
-def test_repair_single_file_absolute_head_basename(tmp_path: Path) -> None:
-    """Single file target: absolute heads (any platform) repair to basename."""
+def test_repair_single_file_absolute_head_target_spelling(tmp_path: Path) -> None:
+    """Single file target: absolute heads (any platform) repair to target spelling."""
     from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
 
     target = tmp_path / "test_demo.py"
@@ -289,7 +292,7 @@ def test_repair_single_file_absolute_head_basename(tmp_path: Path) -> None:
         _pair("C:/work/test_demo.py::test_case", target),
         _pair("//server/share/test_demo.py::test_case", target),
     ]
-    assert repair_or_refuse_nodeids(pairs, [str(target)]) == ["test_demo.py::test_case"] * 3
+    assert repair_or_refuse_nodeids(pairs, [str(target)]) == [f"{target}::test_case"] * 3
 
 
 def test_repair_multi_file_empty_head_refuses(tmp_path: Path) -> None:
@@ -370,8 +373,8 @@ def test_repair_same_file_dupes_pass_through(tmp_path: Path) -> None:
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     pairs = [_pair("::test_case", target), _pair("::test_case", target)]
     assert repair_or_refuse_nodeids(pairs, [str(target)]) == [
-        "test_demo.py::test_case",
-        "test_demo.py::test_case",
+        f"{target}::test_case",
+        f"{target}::test_case",
     ]
 
 
@@ -419,14 +422,14 @@ def test_repair_overlap_prefers_shallowest_root(tmp_path: Path) -> None:
     ) == ["sub/t.py::test_case"]
 
 
-def test_repair_file_selection_repairs_basename(tmp_path: Path) -> None:
-    """A `file.py::test` target repairs like its bare file."""
+def test_repair_file_selection_repairs_target_spelling(tmp_path: Path) -> None:
+    """A `file.py::test` target repairs like its file's own spelling."""
     from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
 
     target = tmp_path / "test_demo.py"
     target.write_text("def test_case(): pass\n", encoding="utf-8")
     assert repair_or_refuse_nodeids([_pair("::test_case", target)], [f"{target}::test_case"]) == [
-        "test_demo.py::test_case"
+        f"{target}::test_case"
     ]
 
 
@@ -515,3 +518,102 @@ def test_repair_same_head_same_file_passes(tmp_path: Path) -> None:
         "test_demo.py::test_a",
         "test_demo.py::test_b",
     ]
+
+
+def _same_tail_pair(tmp_path: Path) -> tuple[Path, Path]:
+    top = tmp_path / "test_search.py"
+    top.write_text("def test_case(): pass\n", encoding="utf-8")
+    nested = tmp_path / "x509" / "test_search.py"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_text("def test_case(): pass\n", encoding="utf-8")
+    return top, nested
+
+
+def test_repair_single_file_uses_target_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #4: single-file repair keeps the target's file spelling.
+
+    A basename repair loses the owner for same-tail pairs (the repaired
+    id then disables the peer file). Absolute targets repair absolute;
+    relative targets repair relative to the invocation spelling.
+    """
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    top, nested = _same_tail_pair(tmp_path)
+    assert repair_or_refuse_nodeids([_pair("::test_case", nested)], [str(nested)]) == [
+        f"{nested}::test_case"
+    ]
+    monkeypatch.chdir(tmp_path)
+    assert repair_or_refuse_nodeids([_pair("::test_case", nested)], ["x509/test_search.py"]) == [
+        "x509/test_search.py::test_case"
+    ]
+
+
+def test_literal_at_dir_target_collects(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tier-2 N2: a relative `@`-dir target collects through the literal form."""
+    import subprocess
+    import sys
+
+    from pkcs11_check.core.nodeids import literal_pytest_target
+
+    at_dir = tmp_path / "@"
+    at_dir.mkdir()
+    (at_dir / "test_a.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    literal = literal_pytest_target("@/test_a.py")
+    assert literal == "./@/test_a.py"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", literal],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "test_ok" in proc.stdout
+
+
+def test_repaired_nested_id_disables_owner_not_peer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #4: a repaired nested id round-trips to its true owner.
+
+    The degraded x509 id, repaired, must match the x509 file (via the
+    root-relative/CWD branches) and miss the top-level peer -- both at
+    the entry matcher and in the planner.
+    """
+    from pkcs11_check.core.collection import CollectedPytestItem
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+    from pkcs11_check.core.test_selection import (
+        _disabled_entry_matches_file,
+        build_disabled_selection_plan,
+    )
+
+    top, nested = _same_tail_pair(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    tail = "TestSearch::test_case"
+    other = "TestSearch::test_other"
+    (entry,) = repair_or_refuse_nodeids([(f"::{tail}", str(nested))], [str(nested)])
+    assert _disabled_entry_matches_file(entry, str(top), tail) is False
+    assert _disabled_entry_matches_file(entry, str(nested), tail) is True
+    items = [
+        CollectedPytestItem(nodeid=f"test_search.py::{tail}", file_path=str(top), markers=[]),
+        CollectedPytestItem(
+            nodeid=f"x509/test_search.py::{tail}", file_path=str(nested), markers=[]
+        ),
+        CollectedPytestItem(
+            nodeid=f"x509/test_search.py::{other}", file_path=str(nested), markers=[]
+        ),
+    ]
+    plan = build_disabled_selection_plan(
+        units=[str(top), str(nested)],
+        disabled_nodeids={entry},
+        baseline_fingerprint="tier2-4",
+        collected_items=items,
+    )
+    assert plan.units == [str(top), str(nested)]
+    assert str(nested) in plan.deselect_by_file
+    assert str(top) not in plan.deselect_by_file
+    assert plan.matched_items == 1

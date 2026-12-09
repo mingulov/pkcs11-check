@@ -33,6 +33,9 @@ from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
 from pkcs11_check.core._report_records import (
+    _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
+)
+from pkcs11_check.core._report_records import (
     _QUALITY_AUDIT_RECORD_FIELDS as _QUALITY_AUDIT_RECORD_FIELDS,
 )
 from pkcs11_check.core._report_records import (
@@ -472,8 +475,49 @@ def _build_isolated_json_payload(
         for observation in _reconcile_process_observations(cached_outer, state_outer):
             _group_outer(observation)
 
+    # D1 phantom guard (tier-2 B2): a headed group key with no proven
+    # file identity must not become a phantom unit. With aliases, fold
+    # such rows into `<collection>` (evaluated there; a carrier still
+    # explains them). Without aliases there is no identity information,
+    # so raw keys keep legacy emission.
+    if owner_aliases is not None:
+        for _key in [k for k in executions_by_unit if k != "<collection>"]:
+            if owner_aliases.file_identity(_key) is None:
+                executions_by_unit.setdefault("<collection>", []).extend(
+                    executions_by_unit.pop(_key)
+                )
     covered_execution_keys: set[str] = set()
     result_files = {normalize_nodeid(result.target).partition("::")[0] for result in state.results}
+    # D1a carrier visibility (tier-2 B1): the explained-set is every
+    # genuine report ID in the payload, whatever its outcome -- drawn
+    # from ALL details, since a carrier can live in a result-less
+    # detail (the D1 case itself) that grouping never visits.
+    tested_all: set[str] = set()
+    for _detail in details.values():
+        if not isinstance(_detail, Mapping):
+            continue
+        _logical = _detail.get(_LOGICAL_TEST_OUTCOMES)
+        if isinstance(_logical, Mapping):
+            tested_all.update(str(nodeid) for nodeid in _logical)
+
+    def _d1a_owner_has_result(owner: str) -> bool:
+        # D1a owner identity (tier-2 B2): no-result is decided by FILE
+        # IDENTITY, not raw spelling (units are absolute while child
+        # heads are rootdir-relative). Unresolvable owners fail closed
+        # to evaluation; the carrier check then decides honestly.
+        if owner_aliases is not None:
+            identity = owner_aliases.file_identity(owner)
+            if identity is None:
+                return False
+            return identity in result_identities
+        return normalize_nodeid(owner) in result_files
+
+    result_identities = {
+        (owner_aliases.file_identity(target) or normalize_nodeid(target))
+        if owner_aliases is not None
+        else normalize_nodeid(target)
+        for target in result_files
+    }
     for file_target, file_results, merged_detail in grouped:
         special_entries = [
             entry
@@ -543,15 +587,10 @@ def _build_isolated_json_payload(
         if executions:
             unit["executions"] = executions
         covered_execution_keys.add(execution_key)
-        tested_here = {
-            str(test.get("nodeid", ""))
-            for test in detail.get("tests", [])
-            if isinstance(test, Mapping)
-        }
         if unit_has_unexplained_execution(
             executions,
-            tested_here,
-            owner_has_result=lambda owner: normalize_nodeid(owner) in result_files,
+            tested_all,
+            owner_has_result=_d1a_owner_has_result,
         ):
             unit["incomplete"] = True
 
@@ -595,8 +634,8 @@ def _build_isolated_json_payload(
             d1_unit["executions"] = d1_executions
         if unit_has_unexplained_execution(
             d1_executions,
-            set(),
-            owner_has_result=lambda owner: normalize_nodeid(owner) in result_files,
+            tested_all,
+            owner_has_result=_d1a_owner_has_result,
         ):
             d1_unit["incomplete"] = True
         units_out.append(d1_unit)
@@ -1126,10 +1165,11 @@ def write_isolated_junit_report(
     )
 
     # Identity plan in emission order (results, then recovery events):
-    # sanitize-first construction (a raw NUL would kill Path ops), with
-    # cleanness decided BEFORE construction; the allocator then reserves
-    # clean identities first and suffixes only sanitizer-introduced
-    # collisions. Clean input is byte-identical (sanitize is a no-op).
+    # parse-first construction (NUL alone is pre-escaped: a raw NUL would
+    # kill Path ops), with whole-string cleanness decided BEFORE
+    # construction; the allocator then reserves clean identities first
+    # and suffixes only sanitizer-introduced collisions. Clean input is
+    # byte-identical (sanitize is a no-op).
     plan: list[_PrimaryEmitItem] = []
     for (
         plan_result,
@@ -1140,14 +1180,25 @@ def write_isolated_junit_report(
         plan_has_harness,
     ) in effective_results:
         plan_raw_target = report_target(plan_result.target)
-        plan_safe_target = _junit_sanitize_xml_text(plan_raw_target)
-        plan_class, plan_case = _junit_case_identity(plan_safe_target)
+        # Tier-2 #8b: parse-first (mirroring the sidecar), not
+        # sanitize-first: escaping before path parsing introduces
+        # backslashes that Windows reads as separators. NUL alone is
+        # pre-escaped (it kills Path ops and is unrepresentable in
+        # real paths); the escape alphabet adds no other separators,
+        # so POSIX output is byte-identical.
+        plan_parseable = plan_raw_target.replace("\x00", _junit_sanitize_xml_text("\x00"))
+        plan_class_raw, plan_case_raw = _junit_case_identity(plan_parseable)
+        plan_class = _junit_sanitize_xml_text(plan_class_raw)
+        plan_case = _junit_sanitize_xml_text(plan_case_raw)
         plan.append(
             _PrimaryEmitItem(
                 raw_source=plan_raw_target,
                 esc_class=plan_class,
                 esc_name=plan_case,
-                is_clean=plan_safe_target == plan_raw_target,
+                # Whole-string cleanness (not component-wise: the NUL
+                # pre-escape above must not read as clean, and suffix
+                # dropping must not launder dirty raws into retention).
+                is_clean=_junit_sanitize_xml_text(plan_raw_target) == plan_raw_target,
                 emits_collection_sibling=bool(plan_has_collection and plan_has_provider),
                 emits_harness_sibling=bool(
                     plan_has_harness and (plan_has_provider or plan_has_collection)
@@ -1217,7 +1268,9 @@ def write_isolated_junit_report(
             _junit_sanitize_xml_text(result.stderr).strip()
             or _junit_sanitize_xml_text(result.stdout).strip()
         )
-        safe_target = _junit_sanitize_xml_text(report_target(result.target))
+        # Tier-2 #8a: fallback diagnostics name the raw result target
+        # (base behavior); the alias is for identities, not diagnostics.
+        safe_target = _junit_sanitize_xml_text(result.target)
         class_name, case_name = final_identities[emit_index]
         case = ET.SubElement(
             suite,

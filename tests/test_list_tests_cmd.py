@@ -161,7 +161,13 @@ def test_command_registered_help() -> None:
 def test_command_atfile_target_never_smuggles_options(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An existing `@file` target rides literal; its bytes never parse."""
+    """Tier-2 N2: an `@file` target never expands; unresolvable errors loud.
+
+    `@/abs` travels `./`-prefixed (it may name a relative `@`-dir
+    target), so a stray-`@` absolute path fails collection LOUDLY
+    instead of stripping to a silently-ignored file -- either way its
+    bytes never parse as options (no phantom id).
+    """
     (tmp_path / "test_demo.py").write_text(
         'print("diagnostic::message")\ndef test_case():\n    assert True\n',
         encoding="utf-8",
@@ -170,8 +176,7 @@ def test_command_atfile_target_never_smuggles_options(
     evil.write_text("-s\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["list-tests", f"@{evil}", "test_demo.py"])
-    assert result.exit_code == 0
-    assert "test_demo.py::test_case" in result.output
+    assert result.exit_code == 1
     assert "diagnostic::message" not in result.output
 
 

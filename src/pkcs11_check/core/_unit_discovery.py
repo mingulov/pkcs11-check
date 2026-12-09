@@ -316,7 +316,7 @@ _COLLECTION_DROP_O_KEYS = frozenset({"addopts", "verbosity_test_cases"})
 _COLLECTION_VALUE_SHORTS = frozenset("kmor")
 
 
-def _collection_args(pytest_args: list[str]) -> list[str]:
+def _collection_args(pytest_args: list[str], *, reset_addopts: bool = True) -> list[str]:
     args: list[str] = []
     tokens = list(pytest_args)
     index = 0
@@ -396,17 +396,12 @@ def _collection_args(pytest_args: list[str]) -> list[str]:
     # (a repo -v would net -q back to default verbosity and print a tree).
     # Trailing -q lands exactly quiet. Single -q lists node-ids on
     # pytest 8 and 9 (GH #143); -qq prints per-file summaries instead.
-    args.extend(
-        [
-            "--verbosity=0",
-            "-o",
-            "verbosity_test_cases=-1",
-            "-o",
-            "addopts=",
-            "--collect-only",
-            "-q",
-        ]
-    )
+    # Tier-2 #3: worker-effective callers keep repo addopts (selection!).
+    tail = ["--verbosity=0", "-o", "verbosity_test_cases=-1"]
+    if reset_addopts:
+        tail += ["-o", "addopts="]
+    tail += ["--collect-only", "-q"]
+    args.extend(tail)
     return args
 
 
@@ -455,6 +450,7 @@ def collect_pytest_nodeids(
     pytest_args: list[str],
     *,
     env: Mapping[str, str] | None = None,
+    worker_effective: bool = False,
 ) -> list[str]:
     """Collect pytest nodeids for the requested targets (structured).
 
@@ -463,12 +459,18 @@ def collect_pytest_nodeids(
     proven file owners, refusing loud when no single file can own an
     id. Text parsing is gone: node-id LINES cannot carry file
     identity, which is what collapsed owners silently (A#3).
+
+    With worker_effective=True the child keeps ambient PYTEST_ADDOPTS
+    and repo addopts, matching the unit subprocess's effective
+    selection (static-skip counts); otherwise both are scrubbed for
+    listing determinism (GH #143).
     """
     child_env = dict(env if env is not None else os.environ)
-    # Ambient PYTEST_ADDOPTS stacks like repo addopts; scrub it so the
-    # helper child's collection shape is deterministic (GH #143).
-    child_env.pop("PYTEST_ADDOPTS", None)
-    shaped = _collection_args(pytest_args)
+    if not worker_effective:
+        # Ambient PYTEST_ADDOPTS stacks like repo addopts; scrub it so the
+        # helper child's collection shape is deterministic (GH #143).
+        child_env.pop("PYTEST_ADDOPTS", None)
+    shaped = _collection_args(pytest_args, reset_addopts=not worker_effective)
     items, _skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
     if not completion.completed:
         raise AmbiguousCollectionError(_unknown_count_message(completion, targets))

@@ -187,9 +187,14 @@ the evidence through resume and merge, which exit `1` the same way.
   intentional. Such units carry `"incomplete": true` exactly when an
   execution is unexplained, evaluated per row: ownerless rows are always
   evaluated, headed rows only when their owner file has no result, and a row is
-  explained when its parent names any recorded test of that unit (there is no
-  termination qualifier -- even a clean row flags when its test left no record).
-  Outer rows (null parent) flag when their target owner has no result.
+  explained when its parent names any genuine report in the run, whatever its
+  outcome -- a passing carrier explains its rows even though passing tests
+  never reach the published test list (there is no termination qualifier --
+  even a clean row flags when its test left no record at all). No-result
+  ownership is decided by file identity (resolved spellings, not raw text),
+  so rootdir-relative child rows match absolute unit targets; group keys no
+  proven file backs fold into `<collection>` instead of emitting phantom
+  units. Outer rows (null parent) flag when their target owner has no result.
   Merges exclude these evidence-only units (nonempty `executions`, no `tests`,
   absent or all-zero `counts`) from coverage claims, so they never double-count
   against a real unit for the same file.
@@ -412,10 +417,14 @@ spelling only (see the version-stamp gate below).
   loudly and never recorded).
 - No reserved slot/token keys are emitted by this release; the
   classification below is written for 0.4.0, when any such detail would be
-  module-reported, non-contractual, and strippable. Instance identity
-  (serials, labels, slot descriptions, hostnames) is omitted; a consented
-  operator label can ride in `provenance.extra`. Endpoints,
-  credentials-adjacent material, and config contents are never recorded.
+  module-reported, non-contractual, and strippable. The framework itself
+  never collects instance identity (serials, labels, slot descriptions,
+  hostnames), endpoints, or config contents; a consented operator label
+  can ride in `provenance.extra`, and operator-supplied `extra` values
+  pass through subject only to type and credential-free-URL validation
+  (an endpoint URL or config blob the operator writes there IS
+  recorded -- the omission guarantee covers framework-collected facts,
+  not operator assertions).
 
 Missing-value rules start from the source: an absent source yields an
 absent key -- never null, never a guess. A present-but-incomplete source is
@@ -423,10 +432,13 @@ different: a recognized data package whose manifest entry lacks `repo` /
 `commit` / `archive_sha256` still emits those keys as JSON `null`. So three
 wire shapes stay distinct: an omitted block (no source at all), a `null` pin
 field (recognized package, missing pin), and an absent optional receipt field
-(such as a receipt that never stamped `include_sha256`). A merged block claims
-an identity fact only on unanimous support; anything else is unknown (a
-dropped key, or the some-missing marker below) -- while disagreeing known
-blocks reject the merge outright instead of merging.
+(such as a receipt that never stamped `include_sha256`). Merged claims follow
+three separate rules: base identity requires all known blocks to agree
+(disagreement rejects the merge outright instead of merging); `fetched_at`
+requires every voting shard to carry the same value (otherwise dropped);
+optional leaves and selection identities follow the unknown rule (absent
+merges, a sole-supplied value is claimed, two differing values refuse).
+Whole-block unknown reads as the some-missing marker below.
 
 A pin that disagrees with its receipt is a stale cache, with one qualification:
 whole-receipt comparison and per-field freshness are separate checks. A

@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core._report_records import (
+    _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
+)
 from pkcs11_check.core._report_writers import _build_isolated_json_payload
 from pkcs11_check.core._run_units import FileRunResult, FileRunState
 
@@ -99,6 +102,7 @@ def test_fallback_lands_quietly_with_counted_carrier() -> None:
     detail = {
         "counts": {**_counts(), "failed": 1},
         "tests": [_failed_test("::test_x")],
+        _LOGICAL_TEST_OUTCOMES: {"::test_x": "failed"},
         "executions": [_keyed(_crash_row("::test_x"), "::test_x#0")],
     }
     payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
@@ -149,6 +153,7 @@ def test_matching_carrier_with_result_context_stays_quiet() -> None:
     detail = {
         "counts": {**_counts(), "failed": 1},
         "tests": [_failed_test("::test_x")],
+        _LOGICAL_TEST_OUTCOMES: {"::test_x": "failed"},
         "executions": [row],
     }
     state = FileRunState(
@@ -165,22 +170,31 @@ def test_matching_carrier_with_result_context_stays_quiet() -> None:
     assert file_runner_mod._final_state_exit_code(state, 0, {"x.py": detail}, False) == 1
 
 
-def test_matching_carrier_without_result_flags_on_placement() -> None:
-    """D8 without result: D1 drops the carrier record, so the row flags."""
+def test_matching_carrier_without_result_stays_quiet() -> None:
+    """D8 without result: the carrier report still explains the row.
+
+    Tier-2 B1 inversion: D1 drops the carrier *record* from the unit's
+    tests[] (zero added outcomes), but the flag follows the D1a table,
+    not record presence -- the run-wide `::test_x` report explains the
+    row, so no flag. (The old test pinned the failing-only `set()` at
+    the D1 site, contradicting the plan table.)
+    """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
     row = _keyed(_crash_row("::test_x"), "unknown")
     detail = {
         "counts": {**_counts(), "failed": 1},
         "tests": [_failed_test("::test_x")],
+        _LOGICAL_TEST_OUTCOMES: {"::test_x": "failed"},
         "executions": [row],
     }
     payload = _payload_for([], {"x.py": detail}, units=[])
     unit = _unit(payload, "x.py")
     assert any(ex.get("parent_nodeid") == "::test_x" for ex in unit.get("executions", []))
-    assert unit["incomplete"] is True
+    assert unit.get("tests", []) == []
+    assert "incomplete" not in unit
     assert compute_child_subprocess_counts(payload["units"]) == (0, 0)
-    assert payload["summary"]["incomplete"] is True
+    assert payload["summary"]["incomplete"] is False
 
 
 def test_fallback_other_id_carrier_does_not_explain() -> None:
@@ -255,6 +269,7 @@ def test_success_row_with_carrier_stays_quiet() -> None:
     detail = {
         "counts": {**_counts(), "failed": 1},
         "tests": [_failed_test("::test_x")],
+        _LOGICAL_TEST_OUTCOMES: {"::test_x": "failed"},
         "executions": [_ok_row("::test_x")],
     }
     payload = _payload_for([FileRunResult("x.py", "failed", 1, 0.1)], {"x.py": detail})
@@ -1163,11 +1178,21 @@ def test_keyed_retry_tie_binds_earliest_by_index_both_orders() -> None:
     assert compute_child_subprocess_counts(units) == (0, 2)
 
 
-def test_keyed_tie_with_passed_occurrence_binds_failed() -> None:
-    """Tie skips the passed occurrence: earliest failed occurrence decides."""
+def test_keyed_tie_with_passed_occurrence_abstains_to_diagnostic() -> None:
+    """Tier-2 #5: row/entry mismatch cannot prove the counted row: abstain.
+
+    Three rows vs two failed entries -- no binding is proven, so the
+    counted (first) diagnostic decides instead (timeout marker here).
+    The old earliest-non-success guess misbound past clean counted
+    children.
+    """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
-    entries = [_failed_entry("x.py::test_t"), _failed_entry("x.py::test_t")]
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
+    entries = [
+        _failed_entry("x.py::test_t", marker),
+        _failed_entry("x.py::test_t"),
+    ]
     units = [
         {
             "tests": entries,
@@ -1248,13 +1273,18 @@ def test_duplicate_indices_with_mixed_kinds_abstain() -> None:
     assert compute_child_subprocess_counts(units) == (1, 0)
 
 
-def test_duplicate_indices_with_same_kind_keep_earliest() -> None:
-    """Same-kind duplicates agree on the kind: earliest still decides."""
+def test_duplicate_indices_with_mismatch_abstain_to_diagnostic() -> None:
+    """Tier-2 #5: duplicate slots vs one entry cannot prove binding: abstain.
+
+    Kind agreement does not prove association (both rows could belong to
+    uncounted occurrences), so the counted diagnostic decides instead.
+    """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
+    marker = "subprocess.TimeoutExpired: timed out after 15 seconds"
     units = [
         {
-            "tests": [_failed_entry("x.py::test_t")],
+            "tests": [_failed_entry("x.py::test_t", marker)],
             "executions": [
                 _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
                 _keyed(_timeout_row("x.py::test_t"), "x.py::test_t#0"),
@@ -1299,8 +1329,8 @@ def test_indistinguishable_histories_read_identically() -> None:
     """Summary-only readers never derive: identical legacy bytes read alike.
 
     Two failure histories reaching the same keyless summary bytes get the
-    same legacy read (contrast test_raw_log_recovery_derives_occurrence_order,
-    where surviving reports let new writers derive the order).
+    same legacy read (contrast test_raw_log_recovery_abstains_without_linkage,
+    where surviving reports still cannot prove the row/entry linkage).
     """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
@@ -1401,8 +1431,13 @@ def test_av_diagnostic_binds_counted_occurrence_through_merge(tmp_path: Path) ->
         ) == expected
 
 
-def test_av_diagnostic_binds_first_placement() -> None:
-    """AV verdict reads the counted (first) diagnostic: crash."""
+def test_av_diagnostic_mismatch_defers_to_fallback_markers() -> None:
+    """Tier-2 #5: one row vs two entries cannot prove binding: abstain.
+
+    The precise AV parser needs a proven row binding, so the coarse
+    legacy markers decide instead -- and they do not parse AV phrasing,
+    hence silence. Full closure needs the outcome-linkage schema change.
+    """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
     units = [
@@ -1411,7 +1446,7 @@ def test_av_diagnostic_binds_first_placement() -> None:
             "executions": [_keyed(_exit1_row("x.py::test_t"), "x.py::test_t#0")],
         }
     ]
-    assert compute_child_subprocess_counts(units) == (1, 0)
+    assert compute_child_subprocess_counts(units) == (0, 0)
 
 
 def test_av_diagnostic_ignores_second_placement() -> None:
@@ -1629,8 +1664,14 @@ def test_carrier_and_orphan_share_parent_both_orders() -> None:
     assert compute_child_subprocess_counts(units) == (0, 2)
 
 
-def test_raw_log_recovery_derives_occurrence_order(tmp_path: Path) -> None:
-    """Raw histories derive order by evidence, not list position (contrast E2)."""
+def test_raw_log_recovery_abstains_without_linkage(tmp_path: Path) -> None:
+    """Tier-2 #5: salvage rows without entry linkage abstain, either order.
+
+    Attachment proves the linkage at salvage time, but units carry no
+    outcome linkage (schema residual), so metrics cannot bind either
+    row to the single failed entry -- silence in both orders, with the
+    rows retained as evidence.
+    """
     from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
 
     def history(first: dict[str, Any], second: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1646,8 +1687,8 @@ def test_raw_log_recovery_derives_occurrence_order(tmp_path: Path) -> None:
 
     timeout = {"outcome": "failed", "row": _timeout_row("a.py::test_x")}
     success = {"outcome": "passed", "row": _ok_row("a.py::test_x")}
-    assert compute_child_subprocess_counts(history(timeout, success)) == (0, 1)
-    assert compute_child_subprocess_counts(history(success, timeout)) == (0, 1)
+    assert compute_child_subprocess_counts(history(timeout, success)) == (0, 0)
+    assert compute_child_subprocess_counts(history(success, timeout)) == (0, 0)
 
 
 # --- slice 3c2: merge evidence-only carve-out ---
@@ -1768,6 +1809,7 @@ def test_malformed_key_d1a_flag_and_quiet_pair() -> None:
             "x.py": {
                 "counts": {**_counts(), "failed": 1},
                 "tests": [_failed_test("x.py::test_other")],
+                _LOGICAL_TEST_OUTCOMES: {"x.py::test_other": "failed"},
                 "executions": [dict(row)],
             }
         },
@@ -1779,6 +1821,7 @@ def test_malformed_key_d1a_flag_and_quiet_pair() -> None:
             "x.py": {
                 "counts": {**_counts(), "failed": 1},
                 "tests": [_failed_test("::test_m")],
+                _LOGICAL_TEST_OUTCOMES: {"::test_m": "failed"},
                 "executions": [dict(row)],
             }
         },
@@ -2393,3 +2436,226 @@ def test_salvage_adds_no_testcase_outcomes(tmp_path: Path) -> None:
     merged = merge_shard_dirs([shard], tmp_path / "merged")
     assert sum(len(unit.get("tests", [])) for unit in merged["units"]) == 1
     assert sum(len(unit.get("executions", [])) for unit in merged["units"]) == 1
+
+
+def _payload_for_with_aliases(results, details, owner_aliases, units=None):
+    from pkcs11_check.core._report_writers import _build_isolated_json_payload
+
+    state = FileRunState(
+        units=units if units is not None else [r.target for r in results],
+        fingerprint="t",
+        results=results,
+        process_observations=[],
+    )
+    return _build_isolated_json_payload(
+        state, per_unit_details=details, owner_aliases=owner_aliases
+    )
+
+
+def test_absolute_unit_relative_head_passing_probe_stays_quiet(tmp_path) -> None:
+    """Tier-2 B2 (auto mode): absolute unit + rootdir-relative child head.
+
+    Production shape: discovery yields absolute unit targets while the
+    child reports rootdir-relative node IDs. Owner scope resolves
+    through file identity (not raw spelling), so the passing probe row
+    lands in its unit with no flag and no phantom unit.
+    """
+    from pkcs11_check.core._report_records import (
+        _build_report_owner_aliases as _build_report_owner_aliases,
+    )
+    from pkcs11_check.core.collection import CollectedPytestItem
+
+    mod = tmp_path / "pkg" / "test_x.py"
+    mod.parent.mkdir(parents=True, exist_ok=True)
+    mod.write_text("", encoding="utf-8")
+    target = str(mod)
+    rel = "pkg/test_x.py::test_ok"
+    aliases = _build_report_owner_aliases(
+        [target],
+        [CollectedPytestItem(nodeid=rel, file_path=target, markers=[])],
+        cwd=tmp_path,
+    )
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [],
+        _LOGICAL_TEST_OUTCOMES: {rel: "passed"},
+        "executions": [_ok_row(rel)],
+    }
+    payload = _payload_for_with_aliases(
+        [FileRunResult(target, "passed", 0, 0.1)], {target: detail}, aliases
+    )
+    assert [unit["target"] for unit in payload["units"]] == [target]
+    unit = payload["units"][0]
+    assert [ex.get("parent_nodeid") for ex in unit.get("executions", [])] == [rel]
+    assert "incomplete" not in unit
+    assert payload["summary"]["incomplete"] is False
+
+
+def test_two_sessions_keep_distinct_execution_records(tmp_path) -> None:
+    """Tier-2 #7: execution dedup is session-scoped, not stream-global.
+
+    Two balanced sessions sharing one framing scope with byte-identical
+    execution records must BOTH survive the reducer, the hydrator, and
+    the publisher (association resets per SessionStart). Within-session
+    replay dedup is unaffected (separate control).
+    """
+    import json
+
+    from pkcs11_check.core._report_records import (
+        _build_detail_from_report_records,
+        _hydrate_process_observations,
+        _write_report_jsonl_from_record_sources,
+    )
+
+    start = {"$report_type": "SessionStart"}
+    finish = {"$report_type": "SessionFinish", "exitstatus": 0}
+    marker = {"$report_type": "IsolatedUnitReport", "target": "a.py", "attempt": 0}
+    outer = {
+        "$report_type": "ProcessReport",
+        "target": "a.py",
+        "observation": {"target": "a.py", "status": "timeout", "returncode": 124},
+    }
+
+    def session():
+        return [dict(start), dict(marker), dict(outer), dict(finish)]
+
+    records = session() + session()
+
+    detail = _build_detail_from_report_records(records)
+    assert len(detail.get("executions", [])) == 2
+
+    log = tmp_path / "two_sessions.jsonl"
+    log.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    assert len(_hydrate_process_observations([], log)) == 2
+
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({}), encoding="utf-8")
+    out = tmp_path / "republished.jsonl"
+    _write_report_jsonl_from_record_sources(
+        state, units=["a.py"], inline_records_by_unit={"a.py": records}, output_path=out
+    )
+    repub = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    segments = []
+    for record in repub:
+        if record.get("$report_type") == "SessionStart":
+            segments.append([])
+        elif segments:
+            segments[-1].append(record)
+    assert len(segments) == 2
+    for segment in segments:
+        assert any(
+            record.get("$report_type") == "IsolatedUnitReport"
+            and record.get("target") == "a.py"
+            and record.get("attempt") == 0
+            for record in segment
+        ), "each session segment keeps its framing marker"
+
+
+def _salvage_payload(records, tmp_path, name="case") -> dict:
+    import json
+
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    log = tmp_path / f"{name}.jsonl"
+    out = tmp_path / f"{name}.results.json"
+    log.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    return postprocess_jsonl_to_unified(log, out)
+
+
+def _refusal_marker(target: str) -> dict:
+    return {
+        "$report_type": "IsolatedUnitReport",
+        "target": target,
+        "attempt": 0,
+        "reason": "unprovable-static-skip-count:no-completion",
+        "skipped": 0,
+    }
+
+
+def test_salvage_refusal_only_stream_counts_loud(tmp_path) -> None:
+    """Tier-2 #2 case A: a refusal-only stream rebuilds the counted unit.
+
+    The marker-derived error testcase must not self-emit a passed unit
+    that then suppresses the marker arm (which would strand an error
+    testcase in a passed unit with summary.error=0).
+    """
+    payload = _salvage_payload(
+        [
+            {"$report_type": "SessionStart"},
+            _refusal_marker("a.py"),
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+        tmp_path,
+        "refusal_only",
+    )
+    assert payload["summary"].get("error") == 1
+    assert len(payload["units"]) == 1
+    unit = payload["units"][0]
+    assert unit["target"] == "a.py"
+    assert unit["status"] == "failed"
+    assert unit["returncode"] == 1
+    assert unit.get("harness_error") is True
+    assert any(t.get("outcome") == "error" for t in unit.get("tests", []))
+
+
+def test_salvage_test_marker_beside_sibling_report_survives(tmp_path) -> None:
+    """Tier-2 #2 case B2: a test-level marker is retained as its own unit.
+
+    The marker's target (`a.py::test_a`) has no ordinary evidence -- the
+    ordinary report belongs to a sibling test -- so the file-group match
+    must not merge it into the file unit (Task-0 salvage rule).
+    """
+    payload = _salvage_payload(
+        [
+            {"$report_type": "SessionStart"},
+            _refusal_marker("a.py::test_a"),
+            {
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_b",
+                "when": "call",
+                "outcome": "passed",
+            },
+            {"$report_type": "SessionFinish", "exitstatus": 0},
+        ],
+        tmp_path,
+        "test_marker_sibling",
+    )
+    by_target = {unit["target"]: unit for unit in payload["units"]}
+    assert by_target["a.py"]["status"] == "passed"
+    marker_unit = by_target["a.py::test_a"]
+    assert marker_unit["status"] == "failed"
+    assert marker_unit.get("harness_error") is True
+    assert payload["summary"].get("error") == 1
+
+
+def test_file_mode_unproven_head_folds_to_collection(tmp_path) -> None:
+    """Tier-2 B2 (file mode, no collection): unproven heads never phantom.
+
+    Without collected items no relative head resolves to a proven file,
+    so the row folds into `<collection>` instead of emitting a phantom
+    unit -- and its passing carrier still explains it (no flag).
+    """
+    from pkcs11_check.core._report_records import (
+        _build_report_owner_aliases as _build_report_owner_aliases,
+    )
+
+    mod = tmp_path / "pkg" / "test_x.py"
+    mod.parent.mkdir(parents=True, exist_ok=True)
+    mod.write_text("", encoding="utf-8")
+    target = str(mod)
+    rel = "pkg/test_x.py::test_ok"
+    aliases = _build_report_owner_aliases([target], (), cwd=tmp_path)
+    detail = {
+        "counts": {**_counts(), "passed": 1},
+        "tests": [],
+        _LOGICAL_TEST_OUTCOMES: {rel: "passed"},
+        "executions": [_ok_row(rel)],
+    }
+    payload = _payload_for_with_aliases(
+        [FileRunResult(target, "passed", 0, 0.1)], {target: detail}, aliases
+    )
+    assert sorted(unit["target"] for unit in payload["units"]) == sorted([target, "<collection>"])
+    collection = _unit(payload, "<collection>")
+    assert [ex.get("parent_nodeid") for ex in collection.get("executions", [])] == [rel]
+    assert all("incomplete" not in unit for unit in payload["units"])
+    assert payload["summary"]["incomplete"] is False

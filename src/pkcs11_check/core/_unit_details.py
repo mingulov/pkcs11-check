@@ -686,21 +686,28 @@ def _synthetic_file_skip_detail(
     an empty file), never an invented single skip.
 
     The count is WORKER-effective: the unit's disabled ids ride the
-    SAME deselect file the worker child would get, so the helper
-    collection deselects identically and the count is the EXACT
-    remaining set (tier-1 F5). The helper and the worker share
-    default plugin discovery (neither pins `-p`), so no plugin setup
-    is threaded; repo-addopts `-p` is the documented residual (the
-    GH#143 determinism reset stays).
+    SAME deselect file the worker child would get, the helper env
+    carries the SAME `-p` pins with plugin autoload disabled, and
+    ambient PYTEST_ADDOPTS plus repo addopts apply identically -- so
+    the helper collection selects EXACTLY what the worker would
+    (tier-1 F5; tier-2 #3 corrected the earlier "neither pins `-p`"
+    claim, which had checked argv only and missed the env pins).
     """
-    collect_env = dict(env)
+    # Deferred import: file_runner imports this module (cycle).
+    from pkcs11_check.core.file_runner import _UNIT_CHILD_ENV as _UNIT_CHILD_ENV
+    from pkcs11_check.core.file_runner import _subprocess_plugin_env as _subprocess_plugin_env
+
+    collect_env = _subprocess_plugin_env(dict(env), unit)
+    collect_env.pop(_UNIT_CHILD_ENV, None)
     collect_env[_DISABLE_COLLECTION_PROBES_ENV] = "1"
     deselect_path = None
     if disabled_nodeids:
         deselect_path = write_deselect_file(disabled_nodeids)
         collect_env["PKCS11_CHECK_DESELECT_FILE"] = str(deselect_path)
     try:
-        nodeids = collect_pytest_nodeids([unit], pytest_args, env=collect_env)
+        nodeids = collect_pytest_nodeids(
+            [unit], pytest_args, env=collect_env, worker_effective=True
+        )
     finally:
         if deselect_path is not None:
             deselect_path.unlink(missing_ok=True)
