@@ -2,13 +2,14 @@
 
 ## [0.3.9] - 2026-12-09
 
-Rollback release. A failed report write no longer leaves a mix of old
-and new results: interrupted restores keep their size and links, a
-failed report write on an isolated JSON run or a collection-failure
-report, or a failed summary write on an early-failure report, rolls
-the shard back to its pre-run bytes (unless the write-back itself
-fails: that failure warns and exits non-zero, but bytes may then
-differ), and round comparison gains a machine-readable JSON report.
+Rollback release. A failed report publication no longer leaves a mix
+of old and new results: interrupted restores keep their size and
+links, a failed report publication on an isolated JSON run or a
+collection-failure report, or a failed summary write on an
+early-failure report, rolls the shard back to its pre-run bytes
+(unless the write-back itself fails: that failure warns and exits
+non-zero, but bytes may then differ), and round comparison gains a
+machine-readable JSON report.
 
 ### Fixed
 
@@ -22,15 +23,17 @@ differ), and round comparison gains a machine-readable JSON report.
   target recreates the file with the recorded permissions; a target
   whose location cannot be proven safe is refused with a warning
   instead of being created.
-- Failed report writes roll back instead of mixing: when a summary, raw
-  event stream, coverage, or provisioning write fails on an isolated
-  JSON run (fresh or resumed) or a collection-failure report, the whole
-  shard is restored to its exact pre-run bytes and the run exits
-  non-zero through the usual routing (unless the write-back itself
-  fails: that failure warns and exits non-zero, but bytes may then
-  differ). On an early-failure report, a failed summary write restores
-  the prior stream and summary, subject to the same write-back caveat.
-  JUnit output keeps the previous behavior on runner faults.
+- Failed report publication rolls back instead of mixing: when
+  publishing the summary, raw event stream, coverage, or provisioning
+  fails on an isolated JSON run (fresh or resumed) or a
+  collection-failure report, the whole shard is restored to its exact
+  pre-run bytes and the run exits non-zero through the usual routing
+  (unless the write-back itself fails: that failure warns and exits
+  non-zero, but bytes may then differ). Best-effort counter updates
+  applied after the summary is published only warn and keep the run's
+  exit code. On an early-failure report, a failed summary write
+  restores the prior stream and summary, subject to the same write-back
+  caveat. JUnit output keeps the previous behavior on runner faults.
 - `compare-results` gains `--output json` for machine-readable round
   comparison (the default text rendering is unchanged): the JSON report
   carries the overall verdict plus new failures, fixed, lost, and added
