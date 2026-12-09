@@ -14,6 +14,7 @@ policy claim/effect-check fixes both directions:
 from __future__ import annotations
 
 import ctypes
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -34,6 +35,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_sensitivity
+
+pytest_plugins = ["pytester"]
 
 
 def _session() -> SimpleNamespace:
@@ -546,3 +549,86 @@ def test_extractable_attribute_type_invalid_is_visible_deviation(
 
 def _session_with_raw(raw: object) -> SimpleNamespace:
     return SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _name: True)
+
+
+# --- Task 8: canonical reducer migration -------------------------------------
+#
+# The mixed-template caller defers three records here: a malformed
+# CKA_SENSITIVE claim (wrong_result/metadata/MEDIUM fail), a wrong safe-row
+# length (wrong_result/policy/MEDIUM fail), and the non-True claim deviation
+# (honest_deviation/policy/LOW xfail). The old selector keys on (fail?,
+# severity) only, so the earlier metadata record wins by position; the
+# canonical reducer breaks the MEDIUM tie on kind, so the policy record wins.
+# Occurrences are identical under both selectors -- only the headline moves.
+
+
+def _run_mixed_claim_and_safe_row_flip(monkeypatch: pytest.MonkeyPatch) -> None:
+    label = b"p11chk-mixed-sensitive"
+    monkeypatch.setattr(test_sensitivity, "import_secret_key", lambda *_a, **_k: 7)
+    monkeypatch.setattr(test_sensitivity, "destroy_quietly", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        test_sensitivity, "read_attributes", lambda *_a, **_k: {CKA_SENSITIVE: b"\x00\x01"}
+    )
+
+    def _get_attribute(_sh: int, _handle: int, attrs: Any, _count: int) -> int:
+        attrs[1].ulValueLen = len(label) + 1
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    raw = SimpleNamespace(C_GetAttributeValue=_get_attribute)
+    test_sensitivity.TestSensitiveKeyValue().test_get_attribute_value_mixed_sensitive_template_continues(
+        _session_with_raw(raw)
+    )
+
+
+def test_mixed_malformed_claim_selects_policy_headline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(Failed) as excinfo:
+        _run_mixed_claim_and_safe_row_flip(monkeypatch)
+    assert "unexpected value length" in str(excinfo.value)
+    records = C.get_records()
+    assert [(r.reason, r.outcome, r.severity, r.kind) for r in records] == [
+        ("wrong_result", "fail", "MEDIUM", "metadata"),
+        ("wrong_result", "fail", "MEDIUM", "policy"),
+        ("honest_deviation", "xfail", "LOW", "policy"),
+    ]
+    assert records[1].summary in str(excinfo.value)
+
+
+def _mixed_flip_child_source() -> str:
+    return (
+        "from types import SimpleNamespace\n"
+        "from pkcs11_check.raw.types_std import CKA_SENSITIVE, CKR_ATTRIBUTE_SENSITIVE\n"
+        "from pkcs11_check.testcases import test_sensitivity\n"
+        "\n"
+        "def test_task8_mixed_flip_child():\n"
+        "    label = b'p11chk-mixed-sensitive'\n"
+        "    test_sensitivity.import_secret_key = lambda *_a, **_k: 7\n"
+        "    test_sensitivity.destroy_quietly = lambda *_a, **_k: None\n"
+        '    test_sensitivity.read_attributes = lambda *_a, **_k: {CKA_SENSITIVE: b"\\x00\\x01"}\n'
+        "    def _get_attribute(_sh, _handle, attrs, _count):\n"
+        "        attrs[1].ulValueLen = len(label) + 1\n"
+        "        return int(CKR_ATTRIBUTE_SENSITIVE)\n"
+        "    raw = SimpleNamespace(C_GetAttributeValue=_get_attribute)\n"
+        "    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _n: True)\n"
+        "    test_sensitivity.TestSensitiveKeyValue()"
+        ".test_get_attribute_value_mixed_sensitive_template_continues(rs)\n"
+    )
+
+
+def test_mixed_flip_wire_headline_is_policy(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_task8_mixed_flip=_mixed_flip_child_source())
+    result = pytester.runpytest_subprocess("--report-log=report.jsonl", "-q")
+    result.assert_outcomes(failed=1)
+    entries_text = (pytester.path / "report.jsonl").read_text(encoding="utf-8")
+    wire = [json.loads(line) for line in entries_text.splitlines() if line.strip()]
+    call = next(r for r in wire if r.get("when") == "call")
+    assert call["outcome"] == "failed"
+    assert "unexpected value length" in json.dumps(call["longrepr"])
+    entries = dict(call["user_properties"])["pkcs11_classification"]
+    assert [entry["reason"] for entry in entries] == [
+        "wrong_result",
+        "wrong_result",
+        "honest_deviation",
+    ]
+    assert entries[1]["label"] == "C_GetAttributeValue mixed safe row length"

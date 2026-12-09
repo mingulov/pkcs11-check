@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,7 @@ from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
     CKA_EXTRACTABLE,
+    CKA_NEVER_EXTRACTABLE,
     CKA_SENSITIVE,
     CKA_VALUE,
     CKR_ARGUMENTS_BAD,
@@ -23,11 +25,14 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
     CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.security import test_unwrap_reimport as target
+
+pytest_plugins = ["pytester"]
 
 _DEFAULT_TEMPLATE = object()
 
@@ -498,3 +503,152 @@ def test_default_strip_value_refusal_with_leaked_data_is_self_contradiction(
     assert len(value_records) == 1
     assert value_records[0].reason == "self_contradiction"
     assert value_records[0].kind == "policy"
+
+
+# --- Task 8: canonical reducer migration -------------------------------------
+#
+# The omitted-template caller defers one record per missing readback and the
+# filter wrapper raises one of them. With CKA_ALWAYS_SENSITIVE (metadata) and
+# CKA_SENSITIVE (policy) both missing -- both LOW xfails -- the old wrapper
+# takes the FIRST xfail while the canonical reducer breaks the tie on kind
+# and takes the policy record. The explicit-false caller defers two plain LOW
+# policy omissions, which tie under both selectors: it is the control.
+
+
+def _mock_unwrap_common(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(target, "gen_aes_key", lambda *_a, **_k: 1)
+    monkeypatch.setattr(target, "gen_aes_key_or_xfail", lambda *_a, **_k: 2)
+    monkeypatch.setattr(target, "wrap_key", lambda *_a, **_k: b"wrapped")
+    monkeypatch.setattr(target, "_qc8b_unwrap", lambda *_a, **_k: 3)
+    monkeypatch.setattr(target, "destroy_quietly", lambda *_a, **_k: None)
+
+
+def _run_omitted_template_flip(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_unwrap_common(monkeypatch)
+    monkeypatch.setattr(
+        target,
+        "read_attributes",
+        lambda *_a, **_k: {CKA_EXTRACTABLE: True, CKA_NEVER_EXTRACTABLE: False},
+    )
+    target.TestUnwrapOmittedExtractableDefault().test_omitted_extractable_defaults_true_and_wrappable(
+        _session(int(CKR_OK))
+    )
+
+
+def test_omitted_template_flip_selects_policy_headline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(XFailed) as excinfo:
+        _run_omitted_template_flip(monkeypatch)
+    assert "Omitted-extractable unwrap result CKA_SENSITIVE readback" in str(excinfo.value)
+    records = C.get_records()
+    assert [(r.reason, r.outcome, r.severity, r.kind) for r in records] == [
+        ("not_operational", "xfail", "LOW", "metadata"),
+        ("not_operational", "xfail", "LOW", "policy"),
+    ]
+
+
+def _run_explicit_false_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    _mock_unwrap_common(monkeypatch)
+    monkeypatch.setattr(target, "read_attributes", lambda *_a, **_k: {})
+    monkeypatch.setattr(
+        target,
+        "_operational_wrap",
+        lambda *_a, **_k: ("refused", int(CKR_GENERAL_ERROR)),
+    )
+    target.TestUnwrapOmittedExtractableDefault().test_explicit_false_extractable_is_the_negative_control(
+        _session(int(CKR_OK))
+    )
+
+
+def test_explicit_false_control_keeps_first_policy_omission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control: two plain LOW policy omissions tie under both selectors."""
+    with pytest.raises(XFailed) as excinfo:
+        _run_explicit_false_control(monkeypatch)
+    assert "Explicit-false unwrap result CKA_EXTRACTABLE readback" in str(excinfo.value)
+    records = C.get_records()
+    assert len(records) == 2
+    assert all(
+        (r.reason, r.outcome, r.severity, r.kind) == ("not_operational", "xfail", "LOW", "policy")
+        for r in records
+    )
+
+
+def _omitted_flip_child_source() -> str:
+    return (
+        "from types import SimpleNamespace\n"
+        "from pkcs11_check.raw.types_std import (\n"
+        "    CKA_EXTRACTABLE, CKA_NEVER_EXTRACTABLE, CKR_OK,\n"
+        ")\n"
+        "from pkcs11_check.testcases.security import test_unwrap_reimport as target\n"
+        "\n"
+        "def test_task8_omitted_flip_child():\n"
+        "    target.gen_aes_key = lambda *_a, **_k: 1\n"
+        "    target.gen_aes_key_or_xfail = lambda *_a, **_k: 2\n"
+        "    target.wrap_key = lambda *_a, **_k: b'wrapped'\n"
+        "    target._qc8b_unwrap = lambda *_a, **_k: 3\n"
+        "    target.destroy_quietly = lambda *_a, **_k: None\n"
+        "    target.read_attributes = lambda *_a, **_k: {\n"
+        "        CKA_EXTRACTABLE: True, CKA_NEVER_EXTRACTABLE: False}\n"
+        "    rs = SimpleNamespace(raw=object(), sh=1,\n"
+        "                         has_mechanism=lambda _n: True)\n"
+        "    target.TestUnwrapOmittedExtractableDefault()"
+        ".test_omitted_extractable_defaults_true_and_wrappable(rs)\n"
+    )
+
+
+def _wire_call(pytester: pytest.Pytester) -> dict[str, Any]:
+    entries_text = (pytester.path / "report.jsonl").read_text(encoding="utf-8")
+    wire = [json.loads(line) for line in entries_text.splitlines() if line.strip()]
+    return next(r for r in wire if r.get("when") == "call")
+
+
+def test_omitted_flip_wire_headline_is_policy(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_task8_omitted_flip=_omitted_flip_child_source())
+    result = pytester.runpytest_subprocess("--report-log=report.jsonl", "-q")
+    result.assert_outcomes(xfailed=1)
+    call = _wire_call(pytester)
+    assert call["outcome"] == "skipped"
+    assert "Omitted-extractable unwrap result CKA_SENSITIVE readback" in call["wasxfail"]
+    entries = dict(call["user_properties"])["pkcs11_classification"]
+    assert [entry["reason"] for entry in entries] == [
+        "not_operational",
+        "not_operational",
+    ]
+    assert entries[1]["kind"] == "policy"
+
+
+def _explicit_false_child_source() -> str:
+    return (
+        "from types import SimpleNamespace\n"
+        "from pkcs11_check.raw.types_std import CKR_GENERAL_ERROR\n"
+        "from pkcs11_check.testcases.security import test_unwrap_reimport as target\n"
+        "\n"
+        "def test_task8_explicit_false_child():\n"
+        "    target.gen_aes_key = lambda *_a, **_k: 1\n"
+        "    target.gen_aes_key_or_xfail = lambda *_a, **_k: 2\n"
+        "    target.wrap_key = lambda *_a, **_k: b'wrapped'\n"
+        "    target._qc8b_unwrap = lambda *_a, **_k: 3\n"
+        "    target.destroy_quietly = lambda *_a, **_k: None\n"
+        "    target.read_attributes = lambda *_a, **_k: {}\n"
+        "    target._operational_wrap = lambda *_a, **_k: (\n"
+        "        'refused', int(CKR_GENERAL_ERROR))\n"
+        "    rs = SimpleNamespace(raw=object(), sh=1,\n"
+        "                         has_mechanism=lambda _n: True)\n"
+        "    target.TestUnwrapOmittedExtractableDefault()"
+        ".test_explicit_false_extractable_is_the_negative_control(rs)\n"
+    )
+
+
+def test_explicit_false_wire_control(pytester: pytest.Pytester) -> None:
+    """Wire control: the tie keeps the first policy omission on the wire."""
+    pytester.makepyfile(test_task8_explicit_false=_explicit_false_child_source())
+    result = pytester.runpytest_subprocess("--report-log=report.jsonl", "-q")
+    result.assert_outcomes(xfailed=1)
+    call = _wire_call(pytester)
+    assert call["outcome"] == "skipped"
+    assert "Explicit-false unwrap result CKA_EXTRACTABLE readback" in call["wasxfail"]
+    entries = dict(call["user_properties"])["pkcs11_classification"]
+    assert len(entries) == 2

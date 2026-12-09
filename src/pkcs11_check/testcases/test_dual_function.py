@@ -183,6 +183,9 @@ def _require_result_fields(
         )
 
 
+# Deliberate order (not the canonical reducer): measurements precede
+# semantics; the first fail wins, else the first measurement, else the first
+# semantic.
 def _raise_provider_disposition(
     semantic: list[Classification], measurements: list[Classification]
 ) -> None:

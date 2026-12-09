@@ -335,6 +335,8 @@ def _assert_normal_probe(
     )
     if explicit_harness:
         return None
+    # Deliberate order (not the canonical reducer): the first protocol error
+    # fails fast, before any provider verdict.
     if protocol_errors:
         raise_for_record(protocol_errors[0])
     if mode == "lock" and values.init_rv is None:

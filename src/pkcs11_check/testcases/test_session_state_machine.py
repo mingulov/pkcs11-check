@@ -1198,6 +1198,8 @@ def _judge_cross_token_trace(trace: Any) -> None:
                 detail={"target_found": target_found, "control_found": control_found},
             )
         )
+    # Deliberate order (not the canonical reducer): grade-ordered fail-fast --
+    # the first fail, else the first xfail, in leg order.
     fails = [record for record in candidates if record.outcome == "fail"]
     if fails:
         raise_for_record(fails[0])

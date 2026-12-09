@@ -227,26 +227,6 @@ def _record_bytes_readback(
     )
 
 
-def _raise_deferred_hard(records: list[classification.Classification]) -> None:
-    """Raise a deferred malformed provider result after independent reads finish."""
-    if records:
-        priorities = {
-            "CRITICAL": 3,
-            "HIGH": 2,
-            "MEDIUM": 1,
-            "LOW": 0,
-            "INFO": 0,
-        }
-        strongest = max(
-            records,
-            key=lambda record: (
-                record.outcome == "fail",
-                priorities.get(record.severity, 0),
-            ),
-        )
-        classification.raise_for_record(strongest)
-
-
 def _classify_get_attribute_rv(
     rv: int,
     expected: tuple[int, ...],
@@ -574,7 +554,7 @@ class TestSensitiveKeyValue:
             )
             if record is not None:
                 hard_records.append(record)
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
             # gen_aes_key() above raises unless C_GenerateKey returns CKR_OK, so
             # reaching this point already proves the module accepted the
             # CKA_SENSITIVE=True template at creation -- that acceptance is
@@ -687,7 +667,7 @@ class TestSensitiveKeyValue:
                         observed=observed,
                         records=hard_records,
                     )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
             if deferred_rv is not None:
                 raise deferred_rv
             # import_secret_key() above either raises (re-raised unless a known
@@ -820,7 +800,7 @@ class TestSensitiveKeyValue:
                         ),
                     )
                 )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -857,7 +837,7 @@ class TestSensitiveKeyValue:
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
             )
-            _raise_deferred_hard([record] if record is not None else [])
+            classification.raise_strongest([record] if record is not None else [])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -940,7 +920,7 @@ class TestSensitiveKeyValue:
                             ),
                         )
                     )
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
             # gen_rsa_keypair_or_xfail() above raises/xfails unless the module
             # accepted the CKA_SENSITIVE=True private-key template, so reaching
             # this point already proves creation-time acceptance -- independent
@@ -1023,7 +1003,7 @@ class TestExtractableEnforcement:
             producer_operation="C_GenerateKey",
             producer_mechanism="CKM_AES_KEY_GEN",
         )
-        _raise_deferred_hard([record] if record is not None else [])
+        classification.raise_strongest([record] if record is not None else [])
 
         from pkcs11_check.compliance import ComplianceLevel, note
 
@@ -1094,7 +1074,7 @@ class TestExtractableEnforcement:
             )
             if record is not None:
                 hard_records.append(record)
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1127,7 +1107,7 @@ class TestSensitiveFlag:
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
             )
-            _raise_deferred_hard([record] if record is not None else [])
+            classification.raise_strongest([record] if record is not None else [])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1156,7 +1136,7 @@ class TestSensitiveFlag:
                 producer_operation="C_GenerateKey",
                 producer_mechanism="CKM_AES_KEY_GEN",
             )
-            _raise_deferred_hard([record] if record is not None else [])
+            classification.raise_strongest([record] if record is not None else [])
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
@@ -1224,7 +1204,7 @@ class TestSensitiveFlag:
             )
             if record is not None:
                 hard_records.append(record)
-            _raise_deferred_hard(hard_records)
+            classification.raise_strongest(hard_records)
         finally:
             destroy_quietly(rs.raw, rs.sh, key_sensitive)
             if key_not_sensitive is not None:
@@ -4166,7 +4146,7 @@ def _run_matrix_sealed_probes(
                 "extractable_claim": claim[1],
             },
         )
-    _raise_deferred_hard(terminal)
+    classification.raise_strongest(terminal)
 
 
 def _run_matrix_readable_probes(
@@ -4206,7 +4186,7 @@ def _run_matrix_readable_probes(
             gen_mandatory=_matrix_gen_seed_obligation(family.family, creation, component.attr),
             records=terminal,
         )
-    _raise_deferred_hard(terminal)
+    classification.raise_strongest(terminal)
 
 
 def _matrix_params(seals: tuple[str, ...]) -> tuple[list[list[str]], list[str]]:

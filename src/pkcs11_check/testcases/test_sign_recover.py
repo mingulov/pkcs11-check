@@ -197,6 +197,9 @@ def _inspect_probe(
     return semantic, measurements, False, has_ckr, function_not_supported
 
 
+# Deliberate order (not the canonical reducer): measurements precede
+# semantics; the first fail wins, else the first measurement, else the first
+# semantic.
 def _raise_provider_disposition(
     semantic: list[Classification], measurements: list[Classification]
 ) -> None:

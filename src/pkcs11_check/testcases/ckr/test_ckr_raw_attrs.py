@@ -458,6 +458,8 @@ def _check_permission_probe(
             and isinstance(process_record, C.Classification)
             and process_record.reason == "not_operational"
         ):
+            # Deliberate fallback (not the canonical reducer): a setup-xfail
+            # process record still lets the first semantic fail terminate.
             strongest = next((item for item in semantic if item.outcome == "fail"), None)
             if strongest is not None:
                 C.raise_for_record(strongest)

@@ -51,7 +51,7 @@ from pkcs11_check.classification import (
     Classification,
     classify,
     get_records,
-    raise_for_record,
+    raise_strongest,
 )
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import (
@@ -173,12 +173,7 @@ def _is_defined_rv(rv: int) -> bool:
 def _raise_missing_record(labels: list[str]) -> None:
     """Terminate with the strongest attr_or_record observation (one record)."""
     records: list[Classification] = [r for r in get_records() if r.label in labels]
-    if not records:
-        return
-    for record in records:
-        if record.outcome == "fail":
-            raise_for_record(record)
-    raise_for_record(records[0])
+    raise_strongest(records)
 
 
 def _readback_repr(raw: Any) -> str:

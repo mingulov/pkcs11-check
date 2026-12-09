@@ -325,6 +325,8 @@ def _normal_probe_rv(
     )
     if explicit_harness:
         return None
+    # Deliberate order (not the canonical reducer): protocol errors preempt
+    # setup records, which preempt the provider verdict.
     if protocol_errors:
         raise_for_record(protocol_errors[0])
     if setup_records:
