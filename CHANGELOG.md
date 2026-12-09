@@ -70,8 +70,8 @@ also select a different headline record with the same overall outcome.
 
 ### Known limitations
 
-- Child crash/timeout counts read lower than 0.3.7 when one failed
-  test ran several probes: rows whose occurrence cannot be proven
+- Child crash/timeout counts can read lower than 0.3.7 when one failed
+  test ran several probes: rows whose occurrence the rule cannot bind
   stay visible but out of the counts until outcome linkage lands
   (deliberate; guessing was worse).
 - No complete provider round has been run for this release; results

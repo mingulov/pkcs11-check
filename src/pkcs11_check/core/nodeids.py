@@ -80,10 +80,11 @@ def repair_or_refuse_nodeids(
     or cross-file shape without a directory target to fan out over --
     raises AmbiguousCollectionError naming the owners. Repeats from
     one file pass through untouched. With require_parseable=True
-    (selector-emitting callers: listing), a repaired id pytest's
+    (selector-emitting callers: listing), a REWRITTEN head pytest's
     selector parser cannot take back (bracket in the file part)
-    refuses typed; counters leave it off (they match by string and
-    never re-parse), and healthy ids always pass byte-identical.
+    refuses typed; unchanged heads pass through (they are pytest's
+    own spelling); counters leave the flag off (they match by string
+    and never re-parse).
     """
     if not pairs:
         return []
@@ -120,16 +121,21 @@ def _refuse_unparseable_repairs(
 
     The parser partitions ``[`` before ``::``, so a bracket in the file
     part (a target living under a bracketed ancestor) is unparseable --
-    parametrized tails (brackets after ``::``) are fine. Only degraded
-    INPUT heads are checked (healthy ids pass byte-identical by
-    contract), and only when the caller emits selectors (listing);
-    counters match by string and never re-parse.
+    parametrized tails (brackets after ``::``) are fine. Only REWRITTEN
+    heads are checked (a head we changed and made unparseable is our
+    responsibility; an unchanged head is pytest's own spelling and
+    passes through for literal matching and display), and only when the caller
+    emits selectors (listing); counters match by string and never
+    re-parse. Fan-out can add a bracket to a healthy head by
+    root-prefixing, so degraded-input alone under-checks (tier-2 R4).
     """
     if not require_parseable:
         return
-    if not _is_degraded_head(normalize_nodeid(original).partition("::")[0]):
+    original_head = normalize_nodeid(original).partition("::")[0]
+    repaired_head = repaired_id.partition("::")[0]
+    if repaired_head == original_head:
         return
-    if "[" in repaired_id.partition("::")[0]:
+    if "[" in repaired_head:
         raise AmbiguousCollectionError(
             f"repaired node-id {repaired_id!r} names a file under a "
             f"bracketed ancestor, which pytest's selector parser "

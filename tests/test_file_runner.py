@@ -726,8 +726,8 @@ def test_collect_pytest_nodeids_folds_and_repairs_drive_spellings(
     )
 
     assert collect_pytest_nodeids([str(target)], []) == [
-        f"{target}::test_case",
-        f"{target}::test_other",
+        f"{target.as_posix()}::test_case",
+        f"{target.as_posix()}::test_other",
     ]
 
 

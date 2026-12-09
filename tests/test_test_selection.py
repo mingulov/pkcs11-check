@@ -1258,5 +1258,5 @@ def test_build_disabled_selection_plan_matches_by_file_identity(
     )
 
     assert plan.units == [str(target)]
-    assert plan.deselect_by_file == {str(target): {f"{target}::test_case"}}
+    assert plan.deselect_by_file == {str(target): {f"{target.as_posix()}::test_case"}}
     assert plan.matched_items == 1
