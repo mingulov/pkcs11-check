@@ -304,6 +304,10 @@ def check_protocol(
         # protocol record for the marker the crash prevented.
         if protocol_error != "missing_terminal_marker":
             record(protocol)
+    # Deliberate adjudication (not the canonical reducer): after
+    # process-disposition adjudication, protocol errors preempt phase
+    # results; among semantic results an accepted-invalid or wrong-result
+    # preempts discovery order.
     termination, explicit_harness_seen = assert_subprocess_completed(
         rc, out, err, context=func, already_attributed=protocol_error is not None
     )

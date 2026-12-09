@@ -184,6 +184,8 @@ def _raise_for_missing_attribute(values: list[Any], records_before: int) -> None
     new_records = C.get_records()[records_before:]
     if not new_records:
         raise AssertionError("HKDF_DATA readback missing attribute produced no record")
+    # Deliberate termination (not the canonical reducer): the missing-attribute
+    # observation itself -- the last record by construction -- is terminal.
     C.raise_for_record(new_records[-1])
 
 

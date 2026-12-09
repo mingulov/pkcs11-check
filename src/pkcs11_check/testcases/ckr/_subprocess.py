@@ -243,6 +243,9 @@ def assert_ckr_subprocess_ok(
         # validated refusal).
         raise_for_record(malformed)
 
+    # Deliberate adjudication (not the canonical reducer): a
+    # self-contradiction preempts an honest deviation, which preempts
+    # discovery order.
     if semantic:
         strongest = next(
             (

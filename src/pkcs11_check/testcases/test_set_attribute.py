@@ -552,6 +552,8 @@ def _classify_readonly_write(
                     "attribute was unavailable so its effect could not be observed"
                 ),
             )
+        # Deliberate order (not the canonical reducer): hard setter evidence
+        # terminates before soft readback evidence.
         if hard_results:
             raise_for_record(hard_results[0])
         if soft_results:
@@ -653,6 +655,8 @@ def _classify_readonly_write(
                 "unavailable so the observed value cannot establish its effect"
             ),
         )
+    # Deliberate order (not the canonical reducer): hard setter evidence
+    # terminates before soft readback evidence.
     if hard_results:
         raise_for_record(hard_results[0])
     if soft_results:
@@ -813,6 +817,8 @@ class TestSetAttributePositive:
                         )
                     )
 
+            # Deliberate order (not the canonical reducer): hard setter evidence
+            # terminates before soft readback evidence.
             if hard_results:
                 raise_for_record(hard_results[0])
             if soft_results:
@@ -1095,6 +1101,8 @@ class TestSetAttributeAtomicity:
                     )
 
             if rv != CKR_OK:
+                # Deliberate order (not the canonical reducer): hard setter
+                # evidence terminates before soft readback evidence.
                 if hard_results:
                     raise_for_record(hard_results[0])
                 if soft_results:

@@ -793,6 +793,8 @@ def _run_pair_oracle(
                 label=relation_label,
                 hard_results=hard_results,
             )
+    # Deliberate chain (not the canonical reducer alone): hard shape findings
+    # first, then the read chain before derive rejections, each in order.
     C.raise_strongest(hard_results)
     if read_errors:
         raise read_errors[0]

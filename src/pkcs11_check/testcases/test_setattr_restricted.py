@@ -339,26 +339,6 @@ def _record_setter_result(
     )
 
 
-def _raise_deferred(records: list[classification.Classification]) -> None:
-    """Raise a deferred setter/baseline result after readback and cleanup."""
-    if not records:
-        return
-    kind_priority = {"metadata": 1, "lifecycle": 2, "policy": 2, "crypto": 3}
-    severity_priority = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-    candidates = [record for record in records if record.outcome in {"fail", "xfail"}]
-    if not candidates:
-        return
-    strongest = max(
-        candidates,
-        key=lambda record: (
-            1 if record.outcome == "fail" else 0,
-            kind_priority.get(record.kind or "", 0),
-            severity_priority.get(record.severity, 0),
-        ),
-    )
-    classification.raise_for_record(strongest)
-
-
 def _record_baseline_deviation(
     *,
     value: bool,
@@ -481,7 +461,7 @@ def _run_restricted_boolean_mutation(
             deferred.append(baseline)
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
-    _raise_deferred(deferred)
+    classification.raise_strongest(deferred)
 
 
 # ---------------------------------------------------------------------------
@@ -651,4 +631,4 @@ def test_cannot_mutate_class(p11_raw_session: Any) -> None:
             deferred.append(class_baseline)
     finally:
         destroy_quietly(rs.raw, rs.sh, key)
-    _raise_deferred(deferred)
+    classification.raise_strongest(deferred)

@@ -391,6 +391,8 @@ def _dh_read_and_validate(
     )
 
 
+# Deliberate order (not the canonical reducer): leg discovery order is the
+# contract; the first hard leg finding terminates.
 def _dh_raise_hard(records: list[C.Classification | None]) -> None:
     hard = [record for record in records if record is not None and record.outcome == "fail"]
     if hard:
