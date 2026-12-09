@@ -4,9 +4,11 @@
 
 Rollback release. A failed report write no longer leaves a mix of old
 and new results: interrupted restores keep their size and links, a
-failed write on an isolated run, a collection-failure report, or an
-early-failure report rolls the shard back to its pre-run bytes, and
-round comparison gains a machine-readable JSON report.
+failed report write on an isolated JSON run or a collection-failure
+report, or a failed summary write on an early-failure report, rolls
+the shard back to its pre-run bytes (unless the write-back itself
+fails: that failure warns and exits non-zero, but bytes may then
+differ), and round comparison gains a machine-readable JSON report.
 
 ### Fixed
 
@@ -22,10 +24,12 @@ round comparison gains a machine-readable JSON report.
   instead of being created.
 - Failed report writes roll back instead of mixing: when a summary, raw
   event stream, coverage, or provisioning write fails on an isolated
-  run (fresh or resumed) or a collection-failure report, the whole
+  JSON run (fresh or resumed) or a collection-failure report, the whole
   shard is restored to its exact pre-run bytes and the run exits
-  non-zero through the usual routing. On an early-failure report, a
-  failed summary write restores the prior stream and summary.
+  non-zero through the usual routing (unless the write-back itself
+  fails: that failure warns and exits non-zero, but bytes may then
+  differ). On an early-failure report, a failed summary write restores
+  the prior stream and summary, subject to the same write-back caveat.
   JUnit output keeps the previous behavior on runner faults.
 - `compare-results` gains `--output json` for machine-readable round
   comparison (the default text rendering is unchanged): the JSON report
