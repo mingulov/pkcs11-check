@@ -1,5 +1,82 @@
 # Changelog
 
+## [0.3.8] - 2026-12-09
+
+Correctness-patch release. Test and file identities stay truthful
+through collection, listing, disabling, and sharded merges; evidence
+that used to vanish from reports is restored with honest incomplete
+flags and exit statuses; downloads use atomic receipt writes; and the
+unified strongest-finding-first selection now covers the
+sensitive-attribute, restricted-attribute, and unwrap-and-reimport
+checks. Run provenance (what was tested, by which client) is now a
+documented consumer contract.
+
+### Fixed
+
+- Collection and listing identities are truthful: pytest targets are
+  scrubbed at every boundary so options can no longer smuggle into
+  collection, ambiguous cross-file listings refuse naming both owners
+  instead of silently collapsing to one id, single-file and directory
+  targets repair to their proven spellings, and disabled baselines
+  match proven file-plus-test identity in every mode (including runs
+  without process isolation).
+- Evidence for executions that left no test result is restored instead
+  of dropped: ownerless-but-bound rows land in the `<collection>` unit
+  and result-less owners gain zero-count units, each flagged incomplete
+  exactly when its execution is unexplained. Any incomplete unit exits
+  `1` in both modes and every output format -- incompleteness flips `0`
+  to `1` but never downgrades harness codes -- and merged runs carry the
+  same flags. JUnit output carries test outcomes only.
+- Collection the tool cannot prove is reported loudly instead of
+  guessed: an unprovable static-skip count records a counted harness
+  error and exits `1` (fresh, rebuilt, resumed, merged, and salvaged
+  alike), while a proved-zero collection stays a silent pass.
+- Vector downloads write receipts atomically (no torn reads under
+  concurrency), refuse to sever user-arranged links before any
+  destructive step, and fall back to a direct write with a loud warning
+  on filesystems that refuse renames. A source whose extracted path is
+  a squatting file (not a directory) now reads absent, so old and new
+  artifacts from one such setup refuse to merge rather than silently
+  agreeing.
+- `--isolation none --resume` is refused immediately as a usage error
+  (exit `2` naming both flags) instead of running a fresh session
+  stamped as a resume. Resume stays isolated-only.
+- Vector tests no longer fail their final session check on tokens
+  without a random-number generator: that check now asks only whether
+  the original session handle still answers.
+- JUnit bytes are corrected on dirty input only; clean runs emit
+  byte-identical output.
+- Unexpected provider return codes stay loud failures under
+  investigation and now count toward provider totals instead of being
+  excluded as test-tool bugs; their exact codes, summaries, and
+  headlines are unchanged.
+- The unified strongest-finding-first selection now also orders the
+  sensitive-attribute, restricted-attribute, and unwrap-and-reimport
+  checks; only headline records move, never outcomes. Low-level
+  return-code checks and the key-wrap confusion check keep their own
+  ordering, as documented at each site.
+
+### Verdict changes
+
+Compared to 0.3.7, verdicts change in two places by design (fixes, not
+regressions): token sessions without a random-number generator no longer
+fail their final liveness check (it now probes the original handle
+only), and unexpected-return-code reports count toward provider totals
+(they used to be excluded as test-tool bugs) while staying loud
+failures with identical codes and headlines. A few multi-finding checks
+also select a different headline record with the same overall outcome.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  follow-up recorded).
+
 ## [0.3.7] - 2026-12-07
 
 Correctness and resource-use release. Checks that raise several
