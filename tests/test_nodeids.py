@@ -544,7 +544,7 @@ def test_repair_single_file_uses_target_spelling(
 
     top, nested = _same_tail_pair(tmp_path)
     assert repair_or_refuse_nodeids([_pair("::test_case", nested)], [str(nested)]) == [
-        f"{nested}::test_case"
+        f"{nested.as_posix()}::test_case"
     ]
     monkeypatch.chdir(tmp_path)
     assert repair_or_refuse_nodeids([_pair("::test_case", nested)], ["x509/test_search.py"]) == [
@@ -664,9 +664,9 @@ def test_repair_fan_out_changed_healthy_head_refuses(tmp_path: Path) -> None:
     Root-prefixing can rewrite a healthy bracket-free head into a
     bracketed one (target root above pytest's rootdir); the guard
     compares heads, not input degraded-ness, so the rewrite refuses
-    typed under the listing configuration. Pinned at repair level:
-    live listing cannot produce the skew (pytest reports the bracketed
-    spelling itself), and the flag's single setter is listing.
+    typed under the listing configuration. The live route (a bracketed
+    cwd serving as pytest's rootdir) is pinned end-to-end at the CLI
+    (test_command_bracketed_cwd_skew_refuses_with_empty_stdout).
     """
     from _pytest.main import resolve_collection_argument
 

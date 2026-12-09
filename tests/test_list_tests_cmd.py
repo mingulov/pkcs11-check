@@ -282,3 +282,32 @@ def test_enumerate_overlapping_dir_and_file_collect_both(
         interface="auto",
         slot=0,
     ) == ["pkg/test_one.py::test_case", "pkg/test_two.py::test_case"]
+
+
+def test_command_bracketed_cwd_skew_refuses_with_empty_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 R5: live listing reaches the changed-head guard.
+
+    Cwd inside a bracketed dir (pytest's rootdir via its ini) with
+    unbracketed targets: pytest reports the healthy id relative to the
+    bracketed rootdir while the outside file's absolute id forces
+    fan-out, which re-roots the healthy head into a bracketed
+    spelling. The guard refuses typed: exit 1, empty stdout, the
+    typed error on stderr.
+    """
+    outer = tmp_path / "outer"
+    brass = outer / "review[2]"
+    brass.mkdir(parents=True)
+    (brass / "test_ok.py").write_text("def test_ok(): pass\n", encoding="utf-8")
+    (brass / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (outer / "other.py").write_text("def test_other(): pass\n", encoding="utf-8")
+    side = tmp_path / "side"
+    side.mkdir()
+    outside = side / "outside.py"
+    outside.write_text("def test_out(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(brass)
+    result = runner.invoke(app, ["list-tests", "..", ".", str(outside)])
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "bracketed ancestor" in result.stderr
