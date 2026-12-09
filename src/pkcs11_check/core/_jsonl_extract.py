@@ -17,6 +17,9 @@ from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
 from pkcs11_check.core._report_records import (
+    _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
+)
+from pkcs11_check.core._report_records import (
     _QUALITY_AUDIT_RECORD_FIELDS as _QUALITY_AUDIT_RECORD_FIELDS,
 )
 from pkcs11_check.core._report_records import (
@@ -1844,8 +1847,13 @@ def _assemble_none_units(
     """
     # Group tests by file; session-teardown lifecycle records group under the
     # <lifecycle> pseudo-unit (same tradition as <collection>), never a phantom file.
+    # Tier-2 #2: a marker-derived detail's tests[] (the refusal error row)
+    # is not ordinary evidence -- grouping it would self-emit a bogus
+    # unit that then suppresses the marker arm. The marker arm below
+    # rebuilds the counted unit authoritatively.
     by_file: dict[str, list[dict[str, Any]]] = {}
-    for test in detail["tests"]:
+    _group_tests = [] if detail.get("file_skip") is True else detail["tests"]
+    for test in _group_tests:
         if isinstance(test, Mapping) and test.get("lifecycle") == "session-teardown":
             file_part = _LIFECYCLE_UNIT
         else:
@@ -1877,6 +1885,13 @@ def _assemble_none_units(
 
     summary: dict[str, int] = _empty_counts()
     units: list[dict[str, Any]] = []
+    # D1a carrier visibility (tier-2 B1): the explained-set is every
+    # genuine report ID in the run, whatever its outcome -- passed
+    # carriers explain their rows even though `tests[]` omits them.
+    # Marker/synthetic entries never enter logical outcomes, so they
+    # cannot explain.
+    _logical = detail.get(_LOGICAL_TEST_OUTCOMES)
+    tested_all = set(_logical) if isinstance(_logical, Mapping) else set()
 
     for target in sorted(
         set(
@@ -1920,10 +1935,9 @@ def _assemble_none_units(
         executions = executions_by_file.get(target, [])
         if executions:
             unit["executions"] = executions
-        tested_here = {str(test.get("nodeid", "")) for test in tests if isinstance(test, Mapping)}
         if unit_has_unexplained_execution(
             executions,
-            tested_here,
+            tested_all,
             owner_has_result=lambda owner: (
                 bool(by_file.get(owner)) or any(file_counts.get(owner, {}).values())
             ),
@@ -1932,9 +1946,18 @@ def _assemble_none_units(
         units.append(unit)
 
     emitted_targets = {unit["target"] for unit in units}
+    # Tier-2 #2: suppression is target-granular (Task-0 salvage rule).
+    # A marker is stale only when its EXACT target has ordinary
+    # evidence: an emitted unit, or -- for test-level targets -- a
+    # genuine report with that node ID. Same-file evidence for a
+    # sibling test never merges the marker away.
+    _ordinary = detail.get(_LOGICAL_TEST_OUTCOMES)
+    ordinary_test_ids = set(_ordinary) if isinstance(_ordinary, Mapping) else set()
     for target in sorted(markers_by_target):
-        if target in emitted_targets or _none_file_group_key(target) in emitted_targets:
-            continue  # evidence wins; a superseded marker adds no unit
+        if target in emitted_targets:
+            continue  # exact unit exists from ordinary evidence
+        if "::" in target and target in ordinary_test_ids:
+            continue  # the test ran; its marker is stale
         marker_detail = _build_detail_from_report_records(markers_by_target[target])
         if marker_detail is None:
             continue

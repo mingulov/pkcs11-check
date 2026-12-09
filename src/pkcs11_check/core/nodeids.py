@@ -70,11 +70,12 @@ def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -
 
     Each pair is (nodeid, owning file path) from structured collection.
     Healthy unique ids pass byte-identical. A degraded head (empty or
-    absolute) with exactly one file target repairs to the target
-    basename; with directory targets the pairs fan out per file,
-    repaired relative to the shallowest owning target (matching the
-    healthy spelling); anything still colliding -- or any degraded or
-    cross-file shape without a directory target to fan out over --
+    absolute) with exactly one file target repairs to the target's own
+    file spelling (basename repair would lose the owner for same-tail
+    pairs -- tier-2 #4); with directory targets the pairs fan out per
+    file, repaired relative to the shallowest owning target (matching
+    the healthy spelling); anything still colliding -- or any degraded
+    or cross-file shape without a directory target to fan out over --
     raises AmbiguousCollectionError naming the owners. Repeats from
     one file pass through untouched.
     """
@@ -82,7 +83,7 @@ def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -
         return []
     normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
     if _is_single_file_repair(targets):
-        head = Path(targets[0].split("::", 1)[0]).name
+        head = normalize_nodeid(targets[0].split("::", 1)[0])
         return [_repair_single(nodeid, head) for nodeid, _file_path in normalized]
     if _needs_fan_out_or_refusal(normalized):
         if _has_dir_target(targets):
@@ -241,19 +242,15 @@ def literal_pytest_target(target: str) -> str:
 
     A target starting with ``-`` parses as an option and one starting
     with ``@`` expands as a response file (argparse ``fromfile``), so
-    either smuggles options through a path position. Relative spellings
-    gain a ``./`` prefix, forcing literal path interpretation while
-    resolving the same file (portable: ``./`` is relative on POSIX and
-    Windows); an absolute rest after ``@`` is safe bare (it cannot start
-    with ``@`` anymore) and travels stripped. Everything else passes
-    through byte-identical.
+    either smuggles options through a path position. Every ``@``- or
+    ``-``-leading spelling gains a ``./`` prefix, forcing literal path
+    interpretation (portable: ``./`` is relative on POSIX and Windows).
+    No absolute-rest exception: ``@/x`` can name a relative target
+    under a literal ``@`` directory, so stripping would silently
+    retarget (tier-2 N2). Everything else passes through
+    byte-identical.
     """
-    if target.startswith("@"):
-        rest = target[1:]
-        if rest.startswith("/") or (len(rest) > 1 and rest[1] == ":" and rest[0].isalpha()):
-            return rest
-        return f"./{target}"
-    if target.startswith("-"):
+    if target.startswith("@") or target.startswith("-"):
         return f"./{target}"
     return target
 

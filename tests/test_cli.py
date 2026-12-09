@@ -667,14 +667,15 @@ def test_test_none_cross_drive_owner_with_result_stays_green(
     assert [row["parent_nodeid"] for row in rows] == ["C:/work/test_demo.py::test_ok"]
 
 
-def test_test_none_file_less_invisible_carrier_flags(
+def test_test_none_file_less_passing_carrier_explains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Task 3: a file-less row whose passed carrier never lands still flags.
+    """Task 3 D1a control: a file-less row with a passing same-ID carrier stays green.
 
-    Passed reports never reach `tests[]`, so no carrier record can explain
-    the row; flagging is the honest conservative read (cf. the headed
-    cross-drive control, which stays green via owner scope).
+    Plan line 138: carrier node ID EQUALS the declared parent (winning or
+    not) means NO flag. The passing `::test_x` report explains the probe
+    row even though passed reports never reach `tests[]` (tier-2 B1: the
+    live builder consults all logical outcomes, not the failing-only set).
     """
 
     def fake_main(args: list[str]) -> int:
@@ -718,9 +719,12 @@ def test_test_none_file_less_invisible_carrier_flags(
 
     result = runner.invoke(app, _d1_cli_args(module, "json", results_path))
 
-    assert result.exit_code == 1
+    assert result.exit_code == 0
     payload = json.loads(results_path.read_text(encoding="utf-8"))
-    assert payload["summary"]["incomplete"] is True
+    assert payload["summary"]["incomplete"] is False
+    assert all("incomplete" not in unit for unit in payload["units"])
+    rows = [row for unit in payload["units"] for row in unit.get("executions", [])]
+    assert [row["parent_nodeid"] for row in rows] == ["::test_x"]
 
 
 def test_test_none_json_real_pytest_main_produces_report_log(
@@ -12933,14 +12937,14 @@ def test_test_none_transports_at_targets_literally(
     assert seen and seen[0][0] == "./@evil.rsp"
 
 
-def test_test_none_strips_absolute_after_at(
+def test_test_none_prefixes_absolute_after_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An absolute rest after `@` travels stripped (deliberate DWIM).
+    """Tier-2 N2: every `@`-leading target travels `./`-prefixed.
 
-    `@/tmp/x.rsp` cannot be a relative smuggle; the boundary strips
-    the `@` and collects the absolute path (slice-1 rule, shared with
-    every other pytest boundary).
+    The old deliberate DWIM (strip `@`, collect the absolute rest)
+    assumed `@/x` cannot name a relative target -- false when a `@`
+    directory exists, where stripping silently retargets (or rc-4s).
     """
     module = tmp_path / "dummy.so"
     module.write_text("", encoding="utf-8")
@@ -12958,7 +12962,7 @@ def test_test_none_strips_absolute_after_at(
         ["test", "--module", str(module), "--isolation", "none", "@/tmp/x.rsp"],
     )
 
-    assert seen and seen[0][0] == "/tmp/x.rsp"
+    assert seen and seen[0][0] == "./@/tmp/x.rsp"
 
 
 def test_test_none_transports_dash_targets_literally(

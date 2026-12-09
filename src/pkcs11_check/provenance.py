@@ -34,10 +34,11 @@ calls here):
 
 C4 deployment-fact classification (written for 0.4.0; no reserved keys are
 emitted by this release): slot/token detail is module-reported,
-non-contractual, and strippable. Instance identity (serials, labels, slot
-descriptions, hostnames) is omitted; a consented operator label can ride in
-``extra``. Endpoints, credentials-adjacent material, and config contents are
-never recorded.
+non-contractual, and strippable. The framework itself never collects
+instance identity (serials, labels, slot descriptions, hostnames),
+endpoints, or config contents; a consented operator label can ride in
+``extra``, and operator-supplied ``extra`` values pass through subject
+only to type and credential-free-URL validation.
 
 L0 PR-B field contract (issue #138; module-reported executor facts): the
 ``provenance.module`` block gains ``manufacturer_id`` / ``library_description``
@@ -59,9 +60,12 @@ and other volatile run facts are informational only and never merge-gated.
 merged receipt claims ``fetched_at`` only on unanimous support.
 
 Missing-value rules: an absent source yields an absent key (never null, never
-a guess). A merged block claims an identity fact only on unanimous support;
-anything else is unknown (whole-block: the existing mixed marker;
-``fetched_at``: dropped from the merged receipt).
+a guess). Merged claims follow three separate rules: base identity requires
+all known blocks to agree (disagreement rejects the merge); ``fetched_at``
+requires every voting shard to carry the same value (otherwise dropped);
+optional leaves and selection identities follow the unknown rule (absent
+merges, a sole-supplied value is claimed, two differing values refuse).
+Whole-block unknown reads as the some-missing mixed marker.
 """
 
 from __future__ import annotations

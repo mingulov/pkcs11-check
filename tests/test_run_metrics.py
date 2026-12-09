@@ -167,3 +167,82 @@ def test_direct_or_generic_exit_does_not_count_as_child_exception() -> None:
     ]
 
     assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def _keyed_row(parent: str, slot: int, termination: dict) -> dict:
+    return {
+        "parent_nodeid": parent,
+        "occurrence_id": f"{parent}#{slot}",
+        "termination": dict(termination),
+    }
+
+
+def test_row_entry_count_mismatch_abstains_to_counted_diagnostic() -> None:
+    """Tier-2 #5: 3 rows vs 2 failed entries cannot prove the counted row.
+
+    The reducer-kept occurrence (#1, clean child) owns the count, but the
+    rows alone cannot prove which slot that is -- so no structured row
+    binds, and the counted (first) diagnostic decides instead (clean
+    here, hence no child counts).
+    """
+    parent = "t.py::test_tied"
+    units = [
+        {
+            "tests": [
+                {
+                    "nodeid": parent,
+                    "outcome": "failed",
+                    "longrepr": "clean assertion, no marker",
+                },
+                {
+                    "nodeid": parent,
+                    "outcome": "failed",
+                    "longrepr": "subprocess.TimeoutExpired: timed out after 15 seconds",
+                },
+            ],
+            "executions": [
+                _keyed_row(parent, 0, {"kind": "exit", "raw_code": 0}),
+                _keyed_row(parent, 1, {"kind": "exit", "raw_code": 0}),
+                _keyed_row(parent, 2, {"kind": "timeout"}),
+            ],
+        }
+    ]
+
+    assert compute_child_subprocess_counts(units) == (0, 0)
+
+
+def test_keyless_winner_reads_latest_diagnostic() -> None:
+    """Tier-2 #6: legacy keyless binding keeps the historical latest read.
+
+    The structured winner for keyless rows is the latest row, so the
+    ctypes-AV verdict reads the latest failed diagnostic for the node --
+    the base behavior the first-record lookup regressed.
+    """
+    parent = "t.py::test_legacy"
+    units = [
+        {
+            "tests": [
+                {
+                    "nodeid": parent,
+                    "outcome": "failed",
+                    "longrepr": "plain assertion, no marker",
+                },
+                {
+                    "nodeid": parent,
+                    "outcome": "failed",
+                    "longrepr": (
+                        "Failed: child subprocess failed\n"
+                        "stderr:\nOSError: exception: access violation reading 0"
+                    ),
+                },
+            ],
+            "executions": [
+                {
+                    "parent_nodeid": parent,
+                    "termination": {"kind": "exit", "raw_code": 1},
+                }
+            ],
+        }
+    ]
+
+    assert compute_child_subprocess_counts(units) == (1, 0)

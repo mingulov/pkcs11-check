@@ -55,6 +55,7 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
     # Deferred import: _report_records pulls _run_units/quality_audit, which import
     # this module; a top-level import would cycle.
     from pkcs11_check.core._report_records import (
+        _occurrence_index,
         associable_executions_for_parent,
         counted_execution_for_parent,
     )
@@ -68,9 +69,11 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
             if isinstance(tests, list)
             else []
         )
-        # First failed record per nodeid (the counted occurrence's diagnostic) plus
-        # the per-nodeid failed-entry count (single entry vs retry tie).
+        # First failed record per nodeid (the counted occurrence's diagnostic)
+        # plus the latest (the legacy diagnostic read) plus the per-nodeid
+        # failed-entry count (single entry vs retry tie).
         failed_records: dict[str, Mapping[str, Any]] = {}
+        failed_records_last: dict[str, Mapping[str, Any]] = {}
         failed_entry_counts: dict[str, int] = {}
         for record in test_records:
             if record.get("outcome") != "failed":
@@ -82,6 +85,7 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
             failed_entry_counts[key] = failed_entry_counts.get(key, 0) + 1
             if key not in failed_records:
                 failed_records[key] = record
+            failed_records_last[key] = record
         failed_nodeids = set(failed_records)
         structured = unit.get("executions")
         structured_nested = (
@@ -116,7 +120,11 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
                     and kind == "exit"
                     and termination.get("raw_code") == 1
                     and (
-                        parent_record := failed_records.get(str(record.get("parent_nodeid") or ""))
+                        parent_record := (
+                            failed_records_last
+                            if _occurrence_index(record) is None
+                            else failed_records
+                        ).get(str(record.get("parent_nodeid") or ""))
                     )
                     is not None
                     and ctypes_access_violation_from_stderr(str(parent_record.get("longrepr", "")))

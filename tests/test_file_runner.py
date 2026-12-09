@@ -577,7 +577,7 @@ def test_collect_live_single_file_repairs_empty_head(
         _outside_root_args(elsewhere),
         env=_fresh_env(),
     )
-    assert got == ["test_demo.py::test_case"]
+    assert got == ["left_pkg/test_demo.py::test_case"]
 
 
 def test_collect_live_multi_file_refuses_empty_head(
@@ -672,20 +672,21 @@ def test_repaired_listing_round_trips_through_selector(
         _outside_root_args(elsewhere),
         env=_fresh_env(),
     )
-    assert repaired == ["test_demo.py::test_case"]
-    reselected = collect_pytest_nodeids(["left_pkg/test_demo.py::test_case"], [], env=_fresh_env())
+    assert repaired == ["left_pkg/test_demo.py::test_case"]
+    reselected = collect_pytest_nodeids(repaired, [], env=_fresh_env())
     assert reselected == ["left_pkg/test_demo.py::test_case"]
 
 
 def test_collect_pytest_nodeids_folds_and_repairs_drive_spellings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Backslash drive spellings fold, then repair to basename (GH #143 R2).
+    """Backslash drive spellings fold, then repair to target spelling (GH #143 R2).
 
     Absolute heads no longer pass through (Task-0 absolute rejection):
     the fold still applies first (backslash within a parametrization
     id stays byte-identical per normalize_nodeid), then the
-    single-file repair anchors the id to the target.
+    single-file repair anchors the id to the target's own spelling
+    (tier-2 #4: basename repair loses same-tail owners).
     """
     from pkcs11_check.core.collection import (
         CollectedPytestItem,
@@ -725,8 +726,8 @@ def test_collect_pytest_nodeids_folds_and_repairs_drive_spellings(
     )
 
     assert collect_pytest_nodeids([str(target)], []) == [
-        "test_demo.py::test_case",
-        "test_demo.py::test_other",
+        f"{target}::test_case",
+        f"{target}::test_other",
     ]
 
 
@@ -11621,7 +11622,7 @@ def test_file_skip_counts_collected_tests_as_skipped(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None):
+    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return [
             f"{test_file}::test_a",
             f"{test_file}::test_b",
@@ -11702,7 +11703,7 @@ def test_file_skip_refusal_is_counted_harness_error(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _refusing_collect(targets, pytest_args, *, env=None):
+    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
         raise AmbiguousCollectionError(
             "collection count unprovable for targets=['x']: raw=1 pre=1 final=0"
         )
@@ -11771,7 +11772,7 @@ def test_file_skip_collection_failure_is_counted_harness_error(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _failing_collect(targets, pytest_args, *, env=None):
+    def _failing_collect(targets, pytest_args, *, env=None, worker_effective=False):
         raise ValueError("pytest collection failed with exit code 4.")
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _failing_collect)
@@ -11812,7 +11813,7 @@ def test_file_skip_proved_zero_skips_nothing_loudly(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _empty_collect(targets, pytest_args, *, env=None):
+    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return []
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
@@ -11920,7 +11921,7 @@ def test_nodeid_unit_with_missing_required_mechanism_is_skipped_before_pytest(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None):
+    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return [nodeid]
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _fake_collect)
@@ -11983,7 +11984,7 @@ def test_file_skip_for_any_missing_required_mechanism_counts_collected_tests(
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"ML_DSA"})
     monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
 
-    def _fake_collect(targets, pytest_args, *, env=None):
+    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return [
             f"{test_file}::test_a",
             f"{test_file}::test_b",
@@ -12031,7 +12032,7 @@ def test_file_skip_counts_survive_report_jsonl_merge(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None):
+    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return [
             f"{skipped_file}::test_a",
             f"{skipped_file}::test_b",
@@ -13028,6 +13029,67 @@ def test_junit_primary_clean_corpus_byte_identical(tmp_path: Path) -> None:
     assert out.read_text(encoding="utf-8") == _PRIMARY_CLEAN_CORPUS_GOLDEN
 
 
+def test_junit_primary_fallback_diagnostic_keeps_raw_target(tmp_path: Path) -> None:
+    """Tier-2 #8a: fallback diagnostics render the raw result target.
+
+    With owner aliases resolving absolute->relative, the failure text
+    must still name the absolute target (base behavior); the alias is
+    for identities, not diagnostics. No longrepr/captured output, so
+    the fallback renders.
+    """
+    from pkcs11_check.core._report_records import _ReportOwnerAliases
+
+    abs_target = "/work/x/tests/test_demo.py"
+    rel_alias = "tests/test_demo.py"
+    aliases = _ReportOwnerAliases(
+        file_identities_by_alias={abs_target: abs_target, rel_alias: abs_target},
+        file_identities_by_candidate={},
+        candidates_by_alias={},
+        candidates_by_canonical_nodeid={},
+        file_owners={},
+        report_targets={abs_target: rel_alias},
+    )
+    state = FileRunState(
+        units=[abs_target],
+        fingerprint="8a",
+        results=[
+            FileRunResult(abs_target, "failed", 1, 0.5, stdout="", stderr=""),
+        ],
+    )
+    out = tmp_path / "primary.xml"
+    write_isolated_junit_report(
+        out, state, per_unit_details={abs_target: {"counts": {}}}, owner_aliases=aliases
+    )
+    failure = ET.parse(out).getroot().find("testcase/failure")
+    assert failure is not None
+    assert abs_target in (failure.text or "")
+
+
+def test_junit_primary_identity_parses_before_escaping(tmp_path: Path) -> None:
+    """Tier-2 #8b: identities parse the raw target, then escape components.
+
+    Sanitizing first introduces backslashes that Windows path parsing
+    treats as separators (`foo.bar.x1b`); parse-first yields
+    `foo.bar\\x1b`. Windows semantics via patched os.sep (input has no
+    `/`, so posix/Windows Path agree on parent/name).
+    """
+    from unittest import mock
+
+    raw = "foo\\bar\x1b::test_x"
+    state = FileRunState(
+        units=[raw],
+        fingerprint="8b",
+        results=[FileRunResult(raw, "failed", 1, 0.5)],
+    )
+    out = tmp_path / "primary.xml"
+    with mock.patch.object(os, "sep", "\\"):
+        write_isolated_junit_report(out, state, per_unit_details={raw: {"counts": {}}})
+    case = ET.parse(out).getroot().find("testcase")
+    assert case is not None
+    assert case.get("classname") == "foo.bar\\x1b"
+    assert case.get("name") == "test_x"
+
+
 def test_collect_pytest_nodeids_refuses_unprovable_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -13057,7 +13119,7 @@ def test_synthetic_file_skip_propagates_typed_refusal(
     """A typed collection refusal propagates (never substituted)."""
     from pkcs11_check.core.nodeids import AmbiguousCollectionError
 
-    def _refusing_collect(targets, pytest_args, *, env=None):
+    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
         raise AmbiguousCollectionError("count unprovable for targets=['x.py']")
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _refusing_collect)
@@ -13070,7 +13132,7 @@ def test_synthetic_file_skip_propagates_collection_failure(
 ) -> None:
     """A plain collection failure propagates too (count equally unknown)."""
 
-    def _failing_collect(targets, pytest_args, *, env=None):
+    def _failing_collect(targets, pytest_args, *, env=None, worker_effective=False):
         raise ValueError("pytest collection failed with exit code 4.")
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _failing_collect)
@@ -13083,7 +13145,7 @@ def test_synthetic_file_skip_empty_is_proved_zero(
 ) -> None:
     """An empty (proved-zero) collection skips 0 -- no invented skip."""
 
-    def _empty_collect(targets, pytest_args, *, env=None):
+    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return []
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
@@ -13099,7 +13161,7 @@ def test_synthetic_file_skip_counts_known_ids(
 ) -> None:
     """A known collection counts its ids (success control)."""
 
-    def _known_collect(targets, pytest_args, *, env=None):
+    def _known_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return ["x.py::test_a", "x.py::test_b"]
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _known_collect)
@@ -13269,7 +13331,7 @@ def _fresh_refusal_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     state_file = tmp_path / "state.json"
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _refusing_collect(targets, pytest_args, *, env=None):
+    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
         raise AmbiguousCollectionError("collection count unprovable: raw=1 pre=1")
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _refusing_collect)
@@ -13341,7 +13403,7 @@ def test_reconstruction_proved_zero_stays_green(
     state_file = tmp_path / "state.json"
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _empty_collect(targets, pytest_args, *, env=None):
+    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return []
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
@@ -13658,7 +13720,7 @@ def test_proved_zero_fresh_matches_rebuilt_constructor(
 ) -> None:
     """Fresh and rebuilt proved-zero share one constructor (tier-1 F7)."""
 
-    def _empty_collect(targets, pytest_args, *, env=None):
+    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
         return []
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
@@ -13725,6 +13787,94 @@ def test_synthetic_file_skip_counts_worker_effective_selection(
     )
     assert partial["counts"]["skipped"] == 1
     assert partial["skip_reasons"] == {"r": 1}
+
+
+def _two_test_file(tmp_path: Path) -> None:
+    (tmp_path / "test_demo.py").write_text(
+        "def test_keep():\n    assert True\ndef test_drop():\n    assert True\n",
+        encoding="utf-8",
+    )
+
+
+def _count_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+    return env
+
+
+def test_synthetic_file_skip_counts_ambient_addopts_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #3: ambient -k reaches the count child like the worker.
+
+    The worker preserves PYTEST_ADDOPTS; the count helper must not pop
+    it, or the static-skip count over-counts deselected tests.
+    """
+    _two_test_file(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    env = _count_env()
+    env["PYTEST_ADDOPTS"] = "-k test_keep"
+    detail = unit_details_mod._synthetic_file_skip_detail("test_demo.py", "r", [], env)
+    assert detail["counts"]["skipped"] == 1
+
+
+def test_synthetic_file_skip_refuses_collection_mutating_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #3: a collection-mutating -p plugin fails closed, not miscounted.
+
+    The count child loads ambient -p plugins like the worker; when one
+    alters the item set outside the deselect mechanism, the completion
+    gate refuses (typed) instead of reporting the worker-divergent
+    count. The scheduler turns this into the loud unprovable-count
+    disposition.
+    """
+    _two_test_file(tmp_path)
+    (tmp_path / "dropplugin.py").write_text(
+        "def pytest_collection_modifyitems(items):\n"
+        "    items[:] = [i for i in items if i.name != 'test_drop']\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    env = _count_env()
+    env["PYTEST_ADDOPTS"] = "-p dropplugin"
+    env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env.get("PYTHONPATH", "")
+    with pytest.raises(AmbiguousCollectionError, match="unprovable"):
+        unit_details_mod._synthetic_file_skip_detail("test_demo.py", "r", [], env)
+
+
+def test_synthetic_file_skip_counts_repo_ini_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #3: repo-ini addopts apply to the count child like the worker."""
+    _two_test_file(tmp_path)
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -k test_keep\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    env = _count_env()
+    detail = unit_details_mod._synthetic_file_skip_detail("test_demo.py", "r", [], env)
+    assert detail["counts"]["skipped"] == 1
+
+
+def test_synthetic_file_skip_refuses_repo_ini_mutating_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 #3: repo-ini -p plugins apply (no reset), then fail closed.
+
+    Repo addopts are visible to the count child like the worker; a
+    collection-mutating plugin refuses typed instead of miscounting.
+    """
+    _two_test_file(tmp_path)
+    (tmp_path / "dropplugin.py").write_text(
+        "def pytest_collection_modifyitems(items):\n"
+        "    items[:] = [i for i in items if i.name != 'test_drop']\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p dropplugin\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    env = _count_env()
+    env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env.get("PYTHONPATH", "")
+    with pytest.raises(AmbiguousCollectionError, match="unprovable"):
+        unit_details_mod._synthetic_file_skip_detail("test_demo.py", "r", [], env)
 
 
 def test_file_skip_partial_disable_counts_exact_remaining(

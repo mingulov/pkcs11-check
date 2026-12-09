@@ -376,9 +376,10 @@ def counted_execution_for_parent(
 
     Keyed parents (any row carrying the key): the counted occurrence
     decides. When every well-formed row's report failed (row count equals
-    failed-entry count) the earliest index wins the tie; otherwise the
-    earliest non-success row binds (a failed entry's occurrence failed),
-    else the earliest success row (suppresses without contributing).
+    failed-entry count) the earliest index wins the tie; on any other
+    count the counted occurrence is unprovable from rows alone, so this
+    abstains and the counted report's diagnostic decides instead (a
+    guessed non-success row would misbind past a clean counted child).
     Duplicate indices with differing terminations abstain (the slot's
     kind is ambiguous, so the legacy diagnostic decides instead); same
     terminations keep earliest. A success winner abstains when a
@@ -388,10 +389,9 @@ def counted_execution_for_parent(
     siblings; a parent with keys but no well-formed row contributes
     nothing (explicitly unproven). Legacy parents (no keys at all): the
     latest row, the unchanged historical rule. Zero failed entries: no
-    contribution. Residual: without per-row report outcomes, a failed
-    occurrence with a clean termination ahead of a non-success row can
-    misbind, and failed reports without observations are invisible here;
-    both need outcome linkage (a schema change) to close fully.
+    contribution. Residual: failed reports without observations are
+    invisible here; that needs outcome linkage (a schema change) to
+    close fully.
     """
     if failed_entry_count <= 0 or not rows:
         return None
@@ -404,11 +404,9 @@ def counted_execution_for_parent(
         if any(OCCURRENCE_ID_KEY in row for row in rows):
             return None
         return rows[-1]
-    if len(indexed) == failed_entry_count:
-        pool = indexed
-    else:
-        non_success = [(index, row) for index, row in indexed if not execution_termination_ok(row)]
-        pool = non_success or indexed
+    if len(indexed) != failed_entry_count:
+        return None
+    pool = indexed
     terminations_by_index: dict[int, set[str]] = {}
     for index, row in pool:
         terminations_by_index.setdefault(index, set()).add(
@@ -784,12 +782,13 @@ def unit_has_unexplained_execution(
     a success row flags when its test never produced a record (flags
     track coverage, while occurrence proof lives in the metric
     channel). A scoped row is EXPLAINED by carrier identity alone: its
-    parent names a tested node ID of any outcome (grouping co-locates
-    same-ID evidence, so unit-local matching suffices). Blank parents
-    fail closed. Outer rows flag when their target owner lacks a
-    result; probe-role outers never flag (builders discard them
-    upstream). Both sides normalize here, so callers pass raw
-    spellings.
+    parent names a tested node ID of any outcome. Callers pass the
+    BUILDER-WIDE genuine-report set (a details-fallback row can land
+    in a unit far from its carrier, so unit-local matching would miss
+    it). Blank parents fail closed. Outer rows flag when their target
+    owner lacks a result; probe-role outers never flag (builders
+    discard them upstream). Both sides normalize here, so callers
+    pass raw spellings.
     """
     tested = {normalize_nodeid(str(nodeid)) for nodeid in tested_nodeids}
     for execution in executions:
@@ -839,6 +838,11 @@ def _hydrate_process_observations(
     attempt_scope: tuple[str, int | None] | None = None
     if jsonl_path is not None:
         for record in _iter_report_log_records(jsonl_path):
+            if record.get("$report_type") == "SessionStart":
+                # Tier-2 #7: hydration dedup is session-scoped.
+                seen_records.clear()
+                attempt_scope = None
+                continue
             if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
                 attempt_scope = _marker_attempt_scope(record)
                 continue
@@ -1040,6 +1044,10 @@ def _write_report_jsonl_from_record_sources(
                 for record in _iter_unit_report_record_source(
                     state_file, unit, inline_records_by_unit
                 ):
+                    if record.get("$report_type") == "SessionStart":
+                        # Tier-2 #7: framing dedup is session-scoped; each
+                        # session segment keeps its own framing markers.
+                        framing_seen.clear()
                     if record.get("$report_type") in {"ProcessReport", "RecoveryEvent"}:
                         continue
                     if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
@@ -1915,6 +1923,13 @@ def _build_detail_from_report_records(
         when = rec.get("when", "")
         outcome = rec.get("outcome", "")
         nodeid = rec.get("nodeid", "")
+
+        if report_type == "SessionStart":
+            # Tier-2 #7: execution dedup is session-scoped (association
+            # resets per SessionStart); a new session re-opens every key.
+            execution_records_seen.clear()
+            attempt_scope = None
+            continue
 
         if report_type == "ProcessReport":
             observation = rec.get("observation")
