@@ -485,7 +485,7 @@ def _parse_ec_facts(
                     rv_display = f"{rv:#x}"[:64]
                     exact_protocol.append(
                         _ec_record(
-                            "harness_error",
+                            "probe_incomplete",
                             context=context,
                             actual=rv,
                             summary=(f"{context}: unexpected C_GetAttributeValue CKR {rv_display}"),

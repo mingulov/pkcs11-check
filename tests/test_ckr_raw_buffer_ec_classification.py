@@ -28,6 +28,8 @@ from pkcs11_check.testcases._probes import _attribute_facts
 from pkcs11_check.testcases._probes import ckr_raw_buffer as raw_probe
 from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer
 
+pytest_plugins = ["pytester"]
+
 
 def _raw_p256_point() -> bytes:
     private_key = ec.derive_private_key(1, ec.SECP256R1())
@@ -184,6 +186,8 @@ def test_read_error_after_done_retains_exact_reader_evidence() -> None:
     records = get_records()
     assert sum(record.actual_ckr == "CKR_FUNCTION_FAILED" for record in records) == 1
     assert any(record.reason == "harness_error" for record in records)
+    exact = [record for record in records if record.actual_ckr == "CKR_FUNCTION_FAILED"]
+    assert [record.reason for record in exact] == ["probe_incomplete"]
 
 
 def test_cleanup_before_setup_is_protocol_but_recorded() -> None:
@@ -354,7 +358,7 @@ def test_unexpected_read_error_survives_prior_malformed_line_and_crash() -> None
         record for record in records if record.actual_ckr and "FUNCTION_FAILED" in record.actual_ckr
     ]
     assert len(exact) == 1
-    assert [record.reason for record in records] == ["harness_error", "harness_error", "crash"]
+    assert [record.reason for record in records] == ["harness_error", "probe_incomplete", "crash"]
 
 
 def test_hostile_cleanup_role_is_a_bounded_protocol_error() -> None:
@@ -1324,7 +1328,7 @@ def test_accepted_direct_attribute_ckr_is_one_aggregate_observation(rv: int) -> 
     assert "requested_attributes" in records[0].detail
 
 
-def test_unexpected_direct_attribute_ckr_is_exact_harness_evidence() -> None:
+def test_unexpected_direct_attribute_ckr_records_exact_probe_incomplete() -> None:
     """An unexpected reader CKR is not converted into a provider setup xfail."""
     output = (
         _setup(
@@ -1344,7 +1348,7 @@ def test_unexpected_direct_attribute_ckr_is_exact_harness_evidence() -> None:
 
     records = get_records()
     assert len(records) == 1
-    assert records[0].reason == "harness_error"
+    assert records[0].reason == "probe_incomplete"
     assert records[0].actual_ckr is not None
     assert records[0].actual_ckr.endswith("FUNCTION_FAILED")
 
@@ -1917,7 +1921,7 @@ def test_ec_pair_read_unexpected_ckr_emits_read_error_alone(
     )
     assert protocol == []
     assert len(exact) == 1
-    assert exact[0].reason == "harness_error"
+    assert exact[0].reason == "probe_incomplete"
     assert "unexpected C_GetAttributeValue CKR" in exact[0].summary
 
 
@@ -1991,3 +1995,131 @@ def test_ec_paired_aggregate_refusal_withholds_fabricated_params(
     ]
     assert len(params_events) == 1
     assert params_events[0]["state"] == "missing"
+
+
+def _read_error_fixture(rv: int) -> str:
+    return (
+        _setup(
+            "read_error",
+            operation="C_GetAttributeValue",
+            requested_attributes=[
+                {"name": "CKA_EC_POINT", "id": 385},
+                {"name": "CKA_EC_PARAMS", "id": 384},
+            ],
+            rv=rv,
+        )
+        + "\n"
+    )
+
+
+def test_n6_ec_only_headline_is_protocol_first_with_two_occurrences() -> None:
+    """N6 fixture (a): EC-only rc=0 -> protocol[0] headline, two occurrences."""
+    output = (
+        'EC_SETUP:{"schema":1,"probe":"ecdh_aes_wrap_compressed_public_key_buffer_too_small",'
+        '"event":"attribute","operation":}\n' + _read_error_fixture(0x06)
+    )
+    with pytest.raises(pytest.fail.Exception, match="malformed EC protocol"):
+        _check_ec(0, output, "", context="EC setup")
+    records = get_records()
+    assert [record.reason for record in records] == ["harness_error", "probe_incomplete"]
+    assert records[1].actual_ckr == "CKR_FUNCTION_FAILED"
+    assert "unexpected C_GetAttributeValue CKR" in records[1].summary
+    assert all(record.outcome == "fail" for record in records)
+    assert all(record.severity == "HIGH" for record in records)
+
+
+def test_n6_rc1_companion_joint_shape() -> None:
+    """N6 fixture (b): rc=1 ordinary exit -> two probe_incomplete records."""
+    from pkcs11_check.classification import serialize
+    from pkcs11_check.report.extract import _group_key
+
+    output = _read_error_fixture(0x06)
+    with pytest.raises(pytest.fail.Exception, match="probe child exited without completing"):
+        _check_ec(1, output, "harmless", context="EC setup")
+    records = get_records()
+    assert [record.reason for record in records] == ["probe_incomplete", "probe_incomplete"]
+    assert records[0].actual_ckr == "CKR_FUNCTION_FAILED"
+    assert "unexpected C_GetAttributeValue CKR" in records[0].summary
+    termination = records[1].detail["termination"]
+    assert termination["kind"] == "exit"
+    assert termination["raw_code"] == 1
+    assert "subprocess exited with code 1" in records[1].summary
+    wires = serialize(records)
+    assert len(wires) == 2
+    keys = [_group_key(wire, "test_ckr_raw_buffer.py") for wire in wires]
+    assert len(set(keys)) == 2
+    assert [key[-1] for key in keys] == ["", "exit:1"]
+    assert all(record.outcome == "fail" for record in records)
+    assert all(record.severity == "HIGH" for record in records)
+    assert sum(record.reason == "harness_error" for record in records) == 0
+
+
+def _n6_child_source(*, rc: int, stderr: str) -> str:
+    return (
+        "from pathlib import Path\n"
+        "from pkcs11_check.testcases.ckr import test_ckr_raw_buffer as raw_buffer\n"
+        "\n"
+        "def test_n6_child():\n"
+        "    output = (Path(__file__).parent / 'fixture.txt').read_text(encoding='utf-8')\n"
+        "    raw_buffer._check_buffer_probe(\n"
+        f"        {rc},\n"
+        "        output,\n"
+        f"        {stderr!r},\n"
+        "        context='EC setup',\n"
+        "        probe='ecdh_aes_wrap_compressed_public_key_buffer_too_small',\n"
+        "    )\n"
+    )
+
+
+def _n6_wire_records(pytester: pytest.Pytester) -> list[dict[str, object]]:
+    report_log = pytester.path / "report.jsonl"
+    return [
+        json.loads(line)
+        for line in report_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def test_n6_wire_control_classified_child_emits_record(pytester: pytest.Pytester) -> None:
+    """Wire control: an unchanged malformed child emits a serialized record."""
+    (pytester.path / "fixture.txt").write_text(
+        'EC_SETUP:{"schema":1,"probe":"ecdh_aes_wrap_compressed_public_key_buffer_too_small",'
+        '"event":"attribute","operation":}\n',
+        encoding="utf-8",
+    )
+    pytester.makepyfile(test_n6_control=_n6_child_source(rc=0, stderr=""))
+    result = pytester.runpytest_subprocess("--report-log=report.jsonl", "-q")
+    result.assert_outcomes(failed=1)
+    call = next(r for r in _n6_wire_records(pytester) if r.get("when") == "call")
+    assert call["outcome"] == "failed"
+    entries = dict(call["user_properties"])["pkcs11_classification"]
+    assert [entry["reason"] for entry in entries] == ["harness_error"]
+
+
+def test_n6_wire_rc1_companion_joint_shape(pytester: pytest.Pytester) -> None:
+    """N6 wire: rc=1 child fails with two probe_incomplete records."""
+    (pytester.path / "fixture.txt").write_text(
+        _setup(
+            "read_error",
+            operation="C_GetAttributeValue",
+            requested_attributes=[
+                {"name": "CKA_EC_POINT", "id": 385},
+                {"name": "CKA_EC_PARAMS", "id": 384},
+            ],
+            rv=0x06,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pytester.makepyfile(test_n6_child=_n6_child_source(rc=1, stderr="harmless"))
+    result = pytester.runpytest_subprocess("--report-log=report.jsonl", "-q")
+    result.assert_outcomes(failed=1)
+    call = next(r for r in _n6_wire_records(pytester) if r.get("when") == "call")
+    assert call["outcome"] == "failed"
+    assert "wasxfail" not in call
+    assert "probe child exited without completing" in str(call.get("longrepr", ""))
+    entries = dict(call["user_properties"])["pkcs11_classification"]
+    assert [entry["reason"] for entry in entries] == ["probe_incomplete", "probe_incomplete"]
+    assert entries[0]["actual_ckr"] == "CKR_FUNCTION_FAILED"
+    assert entries[1]["detail"]["termination"]["kind"] == "exit"
+    assert entries[1]["detail"]["termination"]["raw_code"] == 1

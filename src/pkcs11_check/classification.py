@@ -53,6 +53,10 @@ _REASON_OUTCOME: dict[str, Outcome] = {
     # provider findings (a module writing past a caller-declared output length reached the
     # report as a pkcs11-check defect, excluded from the provider's counts). It stays a
     # loud provider-side fail until something identifies the cause.
+    # Exception (D5): a parent-side protocol parser may record this reason itself for an
+    # UNEXPECTED provider CKR that leaves the required measurement incomplete, when
+    # recorded BEFORE the parent selects or raises the terminal disposition verdict.
+    # Expected CKRs keep their specific reasons regardless of timing.
     "probe_incomplete": "fail",
 }
 
