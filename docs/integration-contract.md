@@ -316,10 +316,13 @@ that do not understand `HarnessError` may ignore it safely, but must not reinter
 provider or collection result.
 
 ### Publication commit boundary
-A failed publication write never leaves a mixed shard: when a covered
-summary, stream, coverage, or provisioning write fails, the shard rolls
-back to its exact pre-run bytes and the run exits non-zero through the
-usual routing (see CLI exit codes above). Publish order differs by mode:
+A failed publication write rolls back instead of leaving a mixed shard:
+when a covered summary, stream, coverage, or provisioning write fails,
+the shard rolls back to its exact pre-run bytes and the run exits
+non-zero through the usual routing (see CLI exit codes above), provided
+the write-back itself succeeds -- a failed write-back warns and still
+exits non-zero, but bytes may then differ (see below). Publish order
+differs by mode:
 - Non-isolated (`--isolation none`): coverage/provisioning publish
   first, then the summary; the raw stream replaces the prior
   `report.jsonl` only after the summary is durable. A summary write or
@@ -332,8 +335,9 @@ usual routing (see CLI exit codes above). Publish order differs by mode:
   steps restores the whole set. The collection-failure arm publishes
   no coverage/provisioning, so it restores stream + summary.
 - Early-failure reports (both modes): a failed summary write restores
-  the pre-retention stream and the summary. A retention fault only
-  warns while the run continues; it never triggers this rollback.
+  the pre-retention stream and the summary. A retention write that
+  fails with an I/O error only warns while the run continues; it never
+  triggers this rollback.
 Runner-side rollback engages only for JSON output: with
 `--output junit`, a runner summary fault keeps today's raw behavior
 (no rollback). The collection-failure arm rolls back in every output
