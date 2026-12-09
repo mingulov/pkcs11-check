@@ -933,6 +933,11 @@ def _write_report_jsonl_from_record_sources(
                     for record in _iter_unit_report_record_source(
                         state_file, unit, inline_records_by_unit
                     ):
+                        if record.get("$report_type") == "SessionStart":
+                            # Tier-2 R2: source-history dedup is session-scoped.
+                            seen_process_records.clear()
+                            attempt_scope = None
+                            continue
                         if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
                             attempt_scope = _marker_attempt_scope(record)
                             continue

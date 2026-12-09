@@ -575,6 +575,30 @@ def test_literal_at_dir_target_collects(tmp_path: Path, monkeypatch: pytest.Monk
     assert "test_ok" in proc.stdout
 
 
+def test_repair_bracketed_ancestor_takes_typed_refusal(tmp_path: Path) -> None:
+    """Tier-2 R2: repaired ids under bracketed ancestors refuse typed.
+
+    pytest's selector parser partitions `[` before `::`, so an id whose
+    file part contains a bracket is unusable as a target. Repair refuses
+    typed instead of emitting it (Task-0 A#2: admit iff parseable).
+    """
+    from _pytest.main import resolve_collection_argument
+
+    from pkcs11_check.core.nodeids import (
+        AmbiguousCollectionError,
+        repair_or_refuse_nodeids,
+    )
+
+    target = tmp_path / "[br]" / "test_demo.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    would_be = f"{target}::test_case"
+    with pytest.raises(pytest.UsageError, match=r"path cannot contain \[\]"):
+        resolve_collection_argument(tmp_path, would_be, 0)
+    with pytest.raises(AmbiguousCollectionError, match="bracketed ancestor"):
+        repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)])
+
+
 def test_repaired_nested_id_disables_owner_not_peer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

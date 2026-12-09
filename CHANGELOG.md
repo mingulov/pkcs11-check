@@ -32,8 +32,9 @@ documented consumer contract.
   error and exits `1` (fresh, rebuilt, resumed, merged, and salvaged
   alike), while a proved-zero collection stays a silent pass.
 - Vector downloads write receipts atomically (no torn reads, except on
-  filesystems that refuse renames, where a warned direct write can tear
-  under concurrency), refuse to sever user-arranged links before any
+  filesystems that refuse renames -- in practice Windows lock contention
+  from a concurrent reader -- where a warned direct write can tear under
+  concurrency), refuse to sever user-arranged links before any
   destructive step, and fall back to a direct write with a loud warning
   on such filesystems. A source whose extracted path is
   a squatting file (not a directory) now reads absent, so old and new

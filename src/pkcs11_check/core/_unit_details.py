@@ -694,11 +694,13 @@ def _synthetic_file_skip_detail(
     claim, which had checked argv only and missed the env pins).
     """
     # Deferred import: file_runner imports this module (cycle).
-    from pkcs11_check.core.file_runner import _UNIT_CHILD_ENV as _UNIT_CHILD_ENV
     from pkcs11_check.core.file_runner import _subprocess_plugin_env as _subprocess_plugin_env
 
+    # Tier-2 R2: the unit-child flag stays set (worker-identical). It arms
+    # per-item timeout timers that never fire under --collect-only and
+    # suppresses a per-child git shell-out; dropping it would let
+    # flag-conditional plugins select differently than the worker.
     collect_env = _subprocess_plugin_env(dict(env), unit)
-    collect_env.pop(_UNIT_CHILD_ENV, None)
     collect_env[_DISABLE_COLLECTION_PROBES_ENV] = "1"
     deselect_path = None
     if disabled_nodeids:
