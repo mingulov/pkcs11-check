@@ -596,7 +596,64 @@ def test_repair_bracketed_ancestor_takes_typed_refusal(tmp_path: Path) -> None:
     with pytest.raises(pytest.UsageError, match=r"path cannot contain \[\]"):
         resolve_collection_argument(tmp_path, would_be, 0)
     with pytest.raises(AmbiguousCollectionError, match="bracketed ancestor"):
-        repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)])
+        repair_or_refuse_nodeids(
+            [_pair("::test_case", target)], [str(target)], require_parseable=True
+        )
+
+
+def test_repair_bracketed_ancestor_count_path_keeps_counting(tmp_path: Path) -> None:
+    """Tier-2 R3: counters never re-parse, so they keep bracketed repairs.
+
+    Without require_parseable (the count path), a repaired bracketed id
+    is returned, not refused -- the count stays provable.
+    """
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "[br]" / "test_demo.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("def test_case(): pass\n", encoding="utf-8")
+    assert repair_or_refuse_nodeids([_pair("::test_case", target)], [str(target)]) == [
+        f"{target}::test_case"
+    ]
+
+
+def test_repair_healthy_bracketed_head_passes_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 R3: healthy ids pass byte-identical even when bracketed.
+
+    The parseability refusal covers repaired heads only; a healthy
+    bracketed id (still usable as a literal disabled-baseline entry)
+    is untouched even with require_parseable=True.
+    """
+    from pkcs11_check.core.nodeids import repair_or_refuse_nodeids
+
+    target = tmp_path / "proj[v2]" / "pkg" / "test_x.py"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("def test_a(): pass\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    healthy = "proj[v2]/pkg/test_x.py::test_a"
+    assert repair_or_refuse_nodeids(
+        [(healthy, str(target))],
+        ["proj[v2]/pkg/test_x.py"],
+        require_parseable=True,
+    ) == [healthy]
+
+
+def test_repair_fan_out_bracketed_root_refuses(tmp_path: Path) -> None:
+    """Tier-2 R3: fan-out repairs under bracketed roots refuse typed too."""
+    from pkcs11_check.core.nodeids import (
+        AmbiguousCollectionError,
+        repair_or_refuse_nodeids,
+    )
+
+    demo = tmp_path / "[br]" / "test_demo.py"
+    demo.parent.mkdir(parents=True, exist_ok=True)
+    demo.write_text("def test_case(): pass\n", encoding="utf-8")
+    with pytest.raises(AmbiguousCollectionError, match="bracketed ancestor"):
+        repair_or_refuse_nodeids(
+            [_pair("::test_case", demo)], [str(tmp_path)], require_parseable=True
+        )
 
 
 def test_repaired_nested_id_disables_owner_not_peer(

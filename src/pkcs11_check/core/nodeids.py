@@ -65,7 +65,9 @@ def _is_degraded_head(head: str) -> bool:
     return not head or _ABSOLUTE_NODEID_HEAD.match(head) is not None
 
 
-def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -> list[str]:
+def repair_or_refuse_nodeids(
+    pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool = False
+) -> list[str]:
     """Repair degraded heads against proven owners, else refuse loud.
 
     Each pair is (nodeid, owning file path) from structured collection.
@@ -77,19 +79,29 @@ def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -
     the healthy spelling); anything still colliding -- or any degraded
     or cross-file shape without a directory target to fan out over --
     raises AmbiguousCollectionError naming the owners. Repeats from
-    one file pass through untouched.
+    one file pass through untouched. With require_parseable=True
+    (selector-emitting callers: listing), a repaired id pytest's
+    selector parser cannot take back (bracket in the file part)
+    refuses typed; counters leave it off (they match by string and
+    never re-parse), and healthy ids always pass byte-identical.
     """
     if not pairs:
         return []
     normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
     if _is_single_file_repair(targets):
         head = normalize_nodeid(targets[0].split("::", 1)[0])
-        repaired = [_repair_single(nodeid, head) for nodeid, _file_path in normalized]
-        _refuse_unparseable_repairs(repaired, owner=targets[0].split("::", 1)[0])
+        owner = targets[0].split("::", 1)[0]
+        repaired = []
+        for nodeid, _file_path in normalized:
+            repaired_id = _repair_single(nodeid, head)
+            _refuse_unparseable_repairs(
+                nodeid, repaired_id, owner=owner, require_parseable=require_parseable
+            )
+            repaired.append(repaired_id)
         return repaired
     if _needs_fan_out_or_refusal(normalized):
         if _has_dir_target(targets):
-            return _fan_out_by_file(normalized, targets)
+            return _fan_out_by_file(normalized, targets, require_parseable=require_parseable)
         _raise_ambiguous(normalized, targets)
     return [nodeid for nodeid, _file_path in normalized]
 
@@ -101,24 +113,29 @@ def _is_single_file_repair(targets: list[str]) -> bool:
     return bool(sole_file) and Path(sole_file).is_file()
 
 
-def _refuse_unparseable_repairs(repaired: list[str], *, owner: str) -> None:
-    """Refuse repaired ids pytest's selector parser cannot take back.
+def _refuse_unparseable_repairs(
+    original: str, repaired_id: str, *, owner: str, require_parseable: bool
+) -> None:
+    """Refuse a repaired id pytest's selector parser cannot take back.
 
     The parser partitions ``[`` before ``::``, so a bracket in the file
     part (a target living under a bracketed ancestor) is unparseable --
-    parametrized tails (brackets after ``::``) are fine. Emitting such
-    an id would crash downstream selection; fail typed instead (Task-0
-    A#2: the admitted spelling must pass the real parser or refuse).
+    parametrized tails (brackets after ``::``) are fine. Only degraded
+    INPUT heads are checked (healthy ids pass byte-identical by
+    contract), and only when the caller emits selectors (listing);
+    counters match by string and never re-parse.
     """
-    for repaired_id in repaired:
-        head = repaired_id.partition("::")[0]
-        if "[" in head:
-            raise AmbiguousCollectionError(
-                f"repaired node-id {repaired_id!r} names a file under a "
-                f"bracketed ancestor, which pytest's selector parser "
-                f"rejects (`[` partitions before `::`); refusing to emit "
-                f"an unusable id (owner: {owner})"
-            )
+    if not require_parseable:
+        return
+    if not _is_degraded_head(normalize_nodeid(original).partition("::")[0]):
+        return
+    if "[" in repaired_id.partition("::")[0]:
+        raise AmbiguousCollectionError(
+            f"repaired node-id {repaired_id!r} names a file under a "
+            f"bracketed ancestor, which pytest's selector parser "
+            f"rejects (`[` partitions before `::`); refusing to emit "
+            f"an unusable id (owner: {owner})"
+        )
 
 
 def _repair_single(nodeid: str, head: str) -> str:
@@ -159,7 +176,9 @@ def _has_dir_target(targets: list[str]) -> bool:
     )
 
 
-def _fan_out_by_file(pairs: list[tuple[str, str]], targets: list[str]) -> list[str]:
+def _fan_out_by_file(
+    pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool = False
+) -> list[str]:
     """Regroup refused pairs per proven file and repair relative to roots.
 
     Complete by construction: the same item set, only respelled. Each
@@ -169,9 +188,13 @@ def _fan_out_by_file(pairs: list[tuple[str, str]], targets: list[str]) -> list[s
     collide across files refuse naming both owners.
     """
     roots = _repair_roots(targets)
-    repaired = [(_repair_head(nodeid, file_path, roots), file_path) for nodeid, file_path in pairs]
-    for repaired_id, file_path in repaired:
-        _refuse_unparseable_repairs([repaired_id], owner=file_path)
+    repaired = []
+    for nodeid, file_path in pairs:
+        repaired_id = _repair_head(nodeid, file_path, roots)
+        _refuse_unparseable_repairs(
+            nodeid, repaired_id, owner=file_path, require_parseable=require_parseable
+        )
+        repaired.append((repaired_id, file_path))
     owners = _owners_by_key(repaired, "id")
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:
