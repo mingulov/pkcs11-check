@@ -2213,6 +2213,9 @@ def _persist_collection_failure(
                 # JX3: the canonical summary is durable -- commit now,
                 # before the quality.json/JUnit secondaries below can fail
                 # (the separate refused report never commits).
+                # Contract: callbacks must not raise -- a raising
+                # callback would roll back an already-signaled commit
+                # (today's callbacks are infallible flag-setters).
                 on_summary_saved()
         else:
             write_isolated_report(

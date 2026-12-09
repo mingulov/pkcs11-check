@@ -14044,7 +14044,7 @@ def test_retry_pytest_cmd_transports_unit_literally() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _v039_new_unit_records(unit: str) -> list[dict[str, Any]]:
+def _resume_new_unit_records(unit: str) -> list[dict[str, Any]]:
     """Per-unit cache records whose extractors land every sibling (039)."""
     return [
         {"$report_type": "SessionStart"},
@@ -14084,7 +14084,7 @@ def _v039_new_unit_records(unit: str) -> list[dict[str, Any]]:
     ]
 
 
-def _v039_old_stream_bytes(unit: str) -> bytes:
+def _shard_old_stream_bytes(unit: str) -> bytes:
     """Prior-batch stream bytes (same unit names, old-batch records)."""
     return "".join(
         json.dumps(record) + "\n"
@@ -14127,12 +14127,12 @@ def _v039_old_stream_bytes(unit: str) -> bytes:
     ).encode("utf-8")
 
 
-_V039_PRIOR_SUMMARY = b'{"summary": {"total": 1, "passed": 1, "old_tag": true}, "units": []}\n'
-_V039_PRIOR_COVERAGE = b'{"old": "coverage"}\n'
-_V039_PRIOR_PROVISIONING = b'{"old": "provisioning"}\n'
+_SHARD_PRIOR_SUMMARY = b'{"summary": {"total": 1, "passed": 1, "old_tag": true}, "units": []}\n'
+_SHARD_PRIOR_COVERAGE = b'{"old": "coverage"}\n'
+_SHARD_PRIOR_PROVISIONING = b'{"old": "provisioning"}\n'
 
 
-def _v039_resume_shard(
+def _resume_shard_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, pending: bool
 ) -> dict[str, Any]:
     """Completed (or one-passed-one-pending) resume shard with priors (039).
@@ -14155,12 +14155,12 @@ def _v039_resume_shard(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
-    prior_stream = _v039_old_stream_bytes("test_a.py")
-    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
+    prior_stream = _shard_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_SHARD_PRIOR_SUMMARY)
     report_jsonl_path.write_bytes(prior_stream)
-    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
-    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    coverage_path.write_bytes(_SHARD_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_SHARD_PRIOR_PROVISIONING)
     if pending:
 
         def fake_run(
@@ -14192,7 +14192,7 @@ def _v039_resume_shard(
     }
 
 
-def _v039_run_resume(shard: dict[str, Any], console_output: StringIO, **extra: Any) -> int:
+def _resume_run(shard: dict[str, Any], console_output: StringIO, **extra: Any) -> int:
     """Invoke the real runner over a 039 resume shard (JSON reports)."""
     return run_isolated_pytest_units(
         shard["units"],
@@ -14211,7 +14211,9 @@ def _v039_run_resume(shard: dict[str, Any], console_output: StringIO, **extra: A
     )
 
 
-def _v039_onestore_deny(monkeypatch: pytest.MonkeyPatch, target: Path, message: str) -> list[bool]:
+def _publication_onestore_deny(
+    monkeypatch: pytest.MonkeyPatch, target: Path, message: str
+) -> list[bool]:
     """One-shot denied write_text on exactly one path (039 sibling REDs)."""
     fired: list[bool] = []
     real_write_text = Path.write_text
@@ -14226,7 +14228,7 @@ def _v039_onestore_deny(monkeypatch: pytest.MonkeyPatch, target: Path, message: 
     return fired
 
 
-def _v039_onestore_torn(
+def _publication_onestore_torn(
     monkeypatch: pytest.MonkeyPatch, target: Path, prefix: bytes, message: str
 ) -> list[bool]:
     """One-shot torn write on exactly one path (close-before-raise, 039)."""
@@ -14279,11 +14281,11 @@ def test_resume_completed_denied_summary_write_restores_prior_shard(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
-    results_path.write_bytes(_V039_PRIOR_SUMMARY)
-    report_jsonl_path.write_bytes(_v039_old_stream_bytes("test_a.py"))
-    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
-    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
+    results_path.write_bytes(_SHARD_PRIOR_SUMMARY)
+    report_jsonl_path.write_bytes(_shard_old_stream_bytes("test_a.py"))
+    coverage_path.write_bytes(_SHARD_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_SHARD_PRIOR_PROVISIONING)
     monkeypatch.setattr(
         file_runner_mod,
         "_run_subprocess_tee",
@@ -14294,9 +14296,9 @@ def test_resume_completed_denied_summary_write_restores_prior_shard(
 
     def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del path, args, kwargs
-        landed["stream"] = report_jsonl_path.read_bytes() != _v039_old_stream_bytes("test_a.py")
-        landed["coverage"] = coverage_path.read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = provisioning_path.read_bytes() != _V039_PRIOR_PROVISIONING
+        landed["stream"] = report_jsonl_path.read_bytes() != _shard_old_stream_bytes("test_a.py")
+        landed["coverage"] = coverage_path.read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = provisioning_path.read_bytes() != _SHARD_PRIOR_PROVISIONING
         fired.append(True)
         raise PermissionError("039 R1: denied summary write")
 
@@ -14319,12 +14321,12 @@ def test_resume_completed_denied_summary_write_restores_prior_shard(
         )
     assert fired == [True]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
     assert committed == []
-    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
-    assert report_jsonl_path.read_bytes() == _v039_old_stream_bytes("test_a.py")
-    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
-    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert results_path.read_bytes() == _SHARD_PRIOR_SUMMARY
+    assert report_jsonl_path.read_bytes() == _shard_old_stream_bytes("test_a.py")
+    assert coverage_path.read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _SHARD_PRIOR_PROVISIONING
     assert "could not be restored" not in console_output.getvalue()
     from pkcs11_check.core.merge import _load_shard_payload
 
@@ -14359,12 +14361,12 @@ def test_resume_completed_partial_summary_write_restores_prior_shard(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
-    prior_stream = _v039_old_stream_bytes("test_a.py")
-    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
+    prior_stream = _shard_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_SHARD_PRIOR_SUMMARY)
     report_jsonl_path.write_bytes(prior_stream)
-    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
-    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    coverage_path.write_bytes(_SHARD_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_SHARD_PRIOR_PROVISIONING)
     monkeypatch.setattr(
         file_runner_mod,
         "_run_subprocess_tee",
@@ -14402,11 +14404,11 @@ def test_resume_completed_partial_summary_write_restores_prior_shard(
             granularity="file",
         )
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
-    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
+    assert results_path.read_bytes() == _SHARD_PRIOR_SUMMARY
     assert report_jsonl_path.read_bytes() == prior_stream
-    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
-    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert coverage_path.read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _SHARD_PRIOR_PROVISIONING
     assert "could not be restored" not in console_output.getvalue()
     from pkcs11_check.core.merge import _load_shard_payload
 
@@ -14441,12 +14443,12 @@ def test_resume_pending_denied_summary_write_restores_prior_shard(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
-    prior_stream = _v039_old_stream_bytes("test_a.py")
-    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
+    prior_stream = _shard_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_SHARD_PRIOR_SUMMARY)
     report_jsonl_path.write_bytes(prior_stream)
-    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
-    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    coverage_path.write_bytes(_SHARD_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_SHARD_PRIOR_PROVISIONING)
 
     def fake_run(
         cmd: list[str],
@@ -14465,8 +14467,8 @@ def test_resume_pending_denied_summary_write_restores_prior_shard(
     def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del path, args, kwargs
         landed["stream"] = report_jsonl_path.read_bytes() != prior_stream
-        landed["coverage"] = coverage_path.read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = provisioning_path.read_bytes() != _V039_PRIOR_PROVISIONING
+        landed["coverage"] = coverage_path.read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = provisioning_path.read_bytes() != _SHARD_PRIOR_PROVISIONING
         fired.append(True)
         raise PermissionError("039 F1: denied summary write")
 
@@ -14489,12 +14491,12 @@ def test_resume_pending_denied_summary_write_restores_prior_shard(
         )
     assert fired == [True]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
     assert committed == []
-    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    assert results_path.read_bytes() == _SHARD_PRIOR_SUMMARY
     assert report_jsonl_path.read_bytes() == prior_stream
-    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
-    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert coverage_path.read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _SHARD_PRIOR_PROVISIONING
     assert "could not be restored" not in console_output.getvalue()
     from pkcs11_check.core.merge import _load_shard_payload
 
@@ -14527,12 +14529,12 @@ def test_resume_pending_partial_summary_write_restores_prior_shard(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
-    prior_stream = _v039_old_stream_bytes("test_a.py")
-    results_path.write_bytes(_V039_PRIOR_SUMMARY)
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
+    prior_stream = _shard_old_stream_bytes("test_a.py")
+    results_path.write_bytes(_SHARD_PRIOR_SUMMARY)
     report_jsonl_path.write_bytes(prior_stream)
-    coverage_path.write_bytes(_V039_PRIOR_COVERAGE)
-    provisioning_path.write_bytes(_V039_PRIOR_PROVISIONING)
+    coverage_path.write_bytes(_SHARD_PRIOR_COVERAGE)
+    provisioning_path.write_bytes(_SHARD_PRIOR_PROVISIONING)
 
     def fake_run(
         cmd: list[str],
@@ -14577,11 +14579,11 @@ def test_resume_pending_partial_summary_write_restores_prior_shard(
             granularity="file",
         )
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
-    assert results_path.read_bytes() == _V039_PRIOR_SUMMARY
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
+    assert results_path.read_bytes() == _SHARD_PRIOR_SUMMARY
     assert report_jsonl_path.read_bytes() == prior_stream
-    assert coverage_path.read_bytes() == _V039_PRIOR_COVERAGE
-    assert provisioning_path.read_bytes() == _V039_PRIOR_PROVISIONING
+    assert coverage_path.read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert provisioning_path.read_bytes() == _SHARD_PRIOR_PROVISIONING
     assert "could not be restored" not in console_output.getvalue()
     from pkcs11_check.core.merge import _load_shard_payload
 
@@ -14592,10 +14594,10 @@ def test_resume_pending_partial_summary_write_restores_prior_shard(
     assert warnings == []
 
 
-_V039_TYPED_PARTIAL = b'{"torn": "typed", '
+_PUBLICATION_TYPED_PARTIAL = b'{"torn": "typed", '
 
 
-def _v039_assert_runner_carrier(
+def _publication_assert_runner_carrier(
     carrier: PublicationError, *, raw: type[BaseException], arm: str
 ) -> None:
     """Strict PublicationError pin: type/cause/fault/arm/committed/restored (039)."""
@@ -14617,7 +14619,7 @@ def test_resume_completed_value_error_summary_write_restores_prior_shard(
     wraps the fault in PublicationError (identical carrier shape to the
     OSError case, so the CLI unwrap routes identically).
     """
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     landed: dict[str, bool] = {}
     partial_at_fault: list[bytes] = []
     fired: list[bool] = []
@@ -14625,9 +14627,11 @@ def test_resume_completed_value_error_summary_write_restores_prior_shard(
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
-        landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = shard["provisioning_path"].read_bytes() != _V039_PRIOR_PROVISIONING
-        path.write_bytes(_V039_TYPED_PARTIAL)
+        landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = (
+            shard["provisioning_path"].read_bytes() != _SHARD_PRIOR_PROVISIONING
+        )
+        path.write_bytes(_PUBLICATION_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise ValueError("039 R-VE: mutating summary fault")
@@ -14636,13 +14640,13 @@ def test_resume_completed_value_error_summary_write_restores_prior_shard(
     console_output = StringIO()
     committed: list[bool] = []
     with pytest.raises(PublicationError, match="mutating summary fault") as excinfo:
-        _v039_run_resume(shard, console_output, on_summary_saved=lambda: committed.append(True))
+        _resume_run(shard, console_output, on_summary_saved=lambda: committed.append(True))
     assert fired == [True]
-    assert partial_at_fault == [_V039_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_TYPED_PARTIAL]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=ValueError, arm="no-pending")
+    _publication_assert_runner_carrier(excinfo.value, raw=ValueError, arm="no-pending")
     assert committed == []
-    _v039_assert_prior_shard(shard, console_output)
+    _rollback_assert_prior_shard(shard, console_output)
     from pkcs11_check.core.merge import _load_shard_payload
 
     warnings: list[str] = []
@@ -14661,7 +14665,7 @@ def test_resume_completed_counter_persistence_error_summary_write_restores_prior
     partial bytes land first, then the typed fault; the transaction
     restores the exact priors and wraps identically to the OSError case.
     """
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     landed: dict[str, bool] = {}
     partial_at_fault: list[bytes] = []
     fired: list[bool] = []
@@ -14669,9 +14673,11 @@ def test_resume_completed_counter_persistence_error_summary_write_restores_prior
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
-        landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = shard["provisioning_path"].read_bytes() != _V039_PRIOR_PROVISIONING
-        path.write_bytes(_V039_TYPED_PARTIAL)
+        landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = (
+            shard["provisioning_path"].read_bytes() != _SHARD_PRIOR_PROVISIONING
+        )
+        path.write_bytes(_PUBLICATION_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise CounterPersistenceError("039 R-CPE: mutating summary fault")
@@ -14680,13 +14686,13 @@ def test_resume_completed_counter_persistence_error_summary_write_restores_prior
     console_output = StringIO()
     committed: list[bool] = []
     with pytest.raises(PublicationError, match="mutating summary fault") as excinfo:
-        _v039_run_resume(shard, console_output, on_summary_saved=lambda: committed.append(True))
+        _resume_run(shard, console_output, on_summary_saved=lambda: committed.append(True))
     assert fired == [True]
-    assert partial_at_fault == [_V039_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_TYPED_PARTIAL]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=CounterPersistenceError, arm="no-pending")
+    _publication_assert_runner_carrier(excinfo.value, raw=CounterPersistenceError, arm="no-pending")
     assert committed == []
-    _v039_assert_prior_shard(shard, console_output)
+    _rollback_assert_prior_shard(shard, console_output)
     from pkcs11_check.core.merge import _load_shard_payload
 
     warnings: list[str] = []
@@ -14705,7 +14711,7 @@ def test_resume_pending_value_error_summary_write_restores_prior_shard(
     publishes stream + siblings, then the mutating ValueError restores
     all four priors and wraps identically to the OSError case.
     """
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     landed: dict[str, bool] = {}
     partial_at_fault: list[bytes] = []
     fired: list[bool] = []
@@ -14713,9 +14719,11 @@ def test_resume_pending_value_error_summary_write_restores_prior_shard(
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
-        landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = shard["provisioning_path"].read_bytes() != _V039_PRIOR_PROVISIONING
-        path.write_bytes(_V039_TYPED_PARTIAL)
+        landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = (
+            shard["provisioning_path"].read_bytes() != _SHARD_PRIOR_PROVISIONING
+        )
+        path.write_bytes(_PUBLICATION_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise ValueError("039 F-VE: mutating summary fault")
@@ -14724,13 +14732,13 @@ def test_resume_pending_value_error_summary_write_restores_prior_shard(
     console_output = StringIO()
     committed: list[bool] = []
     with pytest.raises(PublicationError, match="mutating summary fault") as excinfo:
-        _v039_run_resume(shard, console_output, on_summary_saved=lambda: committed.append(True))
+        _resume_run(shard, console_output, on_summary_saved=lambda: committed.append(True))
     assert fired == [True]
-    assert partial_at_fault == [_V039_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_TYPED_PARTIAL]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=ValueError, arm="final-reports")
+    _publication_assert_runner_carrier(excinfo.value, raw=ValueError, arm="final-reports")
     assert committed == []
-    _v039_assert_prior_shard(shard, console_output)
+    _rollback_assert_prior_shard(shard, console_output)
     from pkcs11_check.core.merge import _load_shard_payload
 
     warnings: list[str] = []
@@ -14749,7 +14757,7 @@ def test_resume_pending_counter_persistence_error_summary_write_restores_prior_s
     class: partial bytes land first, then the typed fault; the priors
     restore byte-exact and the carrier matches the OSError shape.
     """
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     landed: dict[str, bool] = {}
     partial_at_fault: list[bytes] = []
     fired: list[bool] = []
@@ -14757,9 +14765,11 @@ def test_resume_pending_counter_persistence_error_summary_write_restores_prior_s
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
-        landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
-        landed["provisioning"] = shard["provisioning_path"].read_bytes() != _V039_PRIOR_PROVISIONING
-        path.write_bytes(_V039_TYPED_PARTIAL)
+        landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
+        landed["provisioning"] = (
+            shard["provisioning_path"].read_bytes() != _SHARD_PRIOR_PROVISIONING
+        )
+        path.write_bytes(_PUBLICATION_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise CounterPersistenceError("039 F-CPE: mutating summary fault")
@@ -14768,13 +14778,15 @@ def test_resume_pending_counter_persistence_error_summary_write_restores_prior_s
     console_output = StringIO()
     committed: list[bool] = []
     with pytest.raises(PublicationError, match="mutating summary fault") as excinfo:
-        _v039_run_resume(shard, console_output, on_summary_saved=lambda: committed.append(True))
+        _resume_run(shard, console_output, on_summary_saved=lambda: committed.append(True))
     assert fired == [True]
-    assert partial_at_fault == [_V039_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_TYPED_PARTIAL]
     assert landed == {"stream": True, "coverage": True, "provisioning": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=CounterPersistenceError, arm="final-reports")
+    _publication_assert_runner_carrier(
+        excinfo.value, raw=CounterPersistenceError, arm="final-reports"
+    )
     assert committed == []
-    _v039_assert_prior_shard(shard, console_output)
+    _rollback_assert_prior_shard(shard, console_output)
     from pkcs11_check.core.merge import _load_shard_payload
 
     warnings: list[str] = []
@@ -14784,12 +14796,12 @@ def test_resume_pending_counter_persistence_error_summary_write_restores_prior_s
     assert warnings == []
 
 
-def _v039_assert_prior_shard(shard: dict[str, Any], console_output: StringIO) -> None:
+def _rollback_assert_prior_shard(shard: dict[str, Any], console_output: StringIO) -> None:
     """The 039 prior-shard oracle: four files byte-identical, no warning."""
-    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert shard["results_path"].read_bytes() == _SHARD_PRIOR_SUMMARY
     assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
-    assert shard["coverage_path"].read_bytes() == _V039_PRIOR_COVERAGE
-    assert shard["provisioning_path"].read_bytes() == _V039_PRIOR_PROVISIONING
+    assert shard["coverage_path"].read_bytes() == _SHARD_PRIOR_COVERAGE
+    assert shard["provisioning_path"].read_bytes() == _SHARD_PRIOR_PROVISIONING
     assert "could not be restored" not in console_output.getvalue()
 
 
@@ -14797,7 +14809,7 @@ def test_resume_completed_denied_coverage_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 RC1: denied coverage write restores priors (resume arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     stream_at_fault: list[bytes] = []
     real_write_text = Path.write_text
 
@@ -14810,91 +14822,91 @@ def test_resume_completed_denied_coverage_write_restores_prior_shard(
     monkeypatch.setattr(Path, "write_text", _denied)
     console_output = StringIO()
     with pytest.raises(PublicationError, match="denied coverage write") as excinfo:
-        _v039_run_resume(shard, console_output)
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
+        _resume_run(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
     assert len(stream_at_fault) == 1
     assert stream_at_fault[0] != shard["prior_stream"]
-    _v039_assert_prior_shard(shard, console_output)
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_completed_torn_coverage_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 RC2: torn coverage write restores priors (resume arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
-    fired = _v039_onestore_torn(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
+    fired = _publication_onestore_torn(
         monkeypatch, shard["coverage_path"], b'{"torn": "cov", ', "039 RC2: torn coverage write"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn coverage write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_pending_denied_coverage_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 FC1: denied coverage write restores priors (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
-    fired = _v039_onestore_deny(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
+    fired = _publication_onestore_deny(
         monkeypatch, shard["coverage_path"], "039 FC1: denied coverage write"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="denied coverage write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_pending_torn_coverage_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 FC2: torn coverage write restores priors (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
-    fired = _v039_onestore_torn(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
+    fired = _publication_onestore_torn(
         monkeypatch, shard["coverage_path"], b'{"torn": "cov", ', "039 FC2: torn coverage write"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn coverage write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_completed_denied_provisioning_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 RP1: denied provisioning write restores priors (resume arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     landed: dict[str, bool] = {}
     real_write_text = Path.write_text
 
     def _denied(self: Path, *args: object, **kwargs: object) -> int:
         if self == shard["provisioning_path"] and "stream" not in landed:
             landed["stream"] = shard["report_jsonl_path"].read_bytes() != shard["prior_stream"]
-            landed["coverage"] = shard["coverage_path"].read_bytes() != _V039_PRIOR_COVERAGE
+            landed["coverage"] = shard["coverage_path"].read_bytes() != _SHARD_PRIOR_COVERAGE
             raise PermissionError("039 RP1: denied provisioning write")
         return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "write_text", _denied)
     console_output = StringIO()
     with pytest.raises(PublicationError, match="denied provisioning write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert landed == {"stream": True, "coverage": True}
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="no-pending")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_completed_torn_provisioning_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 RP2: torn provisioning write restores priors (resume arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
-    fired = _v039_onestore_torn(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
+    fired = _publication_onestore_torn(
         monkeypatch,
         shard["provisioning_path"],
         b'{"torn": "prov", ',
@@ -14902,34 +14914,34 @@ def test_resume_completed_torn_provisioning_write_restores_prior_shard(
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn provisioning write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_pending_denied_provisioning_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 FP1: denied provisioning write restores priors (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
-    fired = _v039_onestore_deny(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
+    fired = _publication_onestore_deny(
         monkeypatch, shard["provisioning_path"], "039 FP1: denied provisioning write"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="denied provisioning write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
 def test_resume_pending_torn_provisioning_write_restores_prior_shard(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 FP2: torn provisioning write restores priors (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
-    fired = _v039_onestore_torn(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
+    fired = _publication_onestore_torn(
         monkeypatch,
         shard["provisioning_path"],
         b'{"torn": "prov", ',
@@ -14937,13 +14949,13 @@ def test_resume_pending_torn_provisioning_write_restores_prior_shard(
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="torn provisioning write") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
-    _v039_assert_prior_shard(shard, console_output)
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
+    _rollback_assert_prior_shard(shard, console_output)
 
 
-def _v039_fault_stream_swap(
+def _rollback_fault_stream_swap(
     monkeypatch: pytest.MonkeyPatch, jsonl_path: Path, message: str
 ) -> list[bool]:
     """One-shot OSError on the .jsonl.tmp -> report.jsonl swap (039 S1)."""
@@ -14969,17 +14981,17 @@ def test_resume_completed_stream_swap_failure_keeps_prior_stream(
     the fault stays loud. Green on both revisions (the repaired tree
     additionally rolls back, which is a byte-identical no-op here).
     """
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
-    fired = _v039_fault_stream_swap(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
+    fired = _rollback_fault_stream_swap(
         monkeypatch, shard["report_jsonl_path"], "039 S1: stream swap fault"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="stream swap fault") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="no-pending")
     assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
-    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert shard["results_path"].read_bytes() == _SHARD_PRIOR_SUMMARY
     assert list(tmp_path.glob("report.jsonl.tmp*")) == []
     assert "could not be restored" not in console_output.getvalue()
 
@@ -14988,22 +15000,22 @@ def test_resume_pending_stream_swap_failure_keeps_prior_stream(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 S1 (control): a faulted stream swap keeps priors (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
-    fired = _v039_fault_stream_swap(
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
+    fired = _rollback_fault_stream_swap(
         monkeypatch, shard["report_jsonl_path"], "039 S1: stream swap fault"
     )
     console_output = StringIO()
     with pytest.raises(PublicationError, match="stream swap fault") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
+    _publication_assert_runner_carrier(excinfo.value, raw=OSError, arm="final-reports")
     assert shard["report_jsonl_path"].read_bytes() == shard["prior_stream"]
-    assert shard["results_path"].read_bytes() == _V039_PRIOR_SUMMARY
+    assert shard["results_path"].read_bytes() == _SHARD_PRIOR_SUMMARY
     assert list(tmp_path.glob("report.jsonl.tmp*")) == []
     assert "could not be restored" not in console_output.getvalue()
 
 
-def _v039_assert_durable_new_summary(results_path: Path) -> dict[str, Any]:
+def _publication_assert_durable_new_summary(results_path: Path) -> dict[str, Any]:
     """The post-commit secondary oracle: the NEW summary landed (039)."""
     payload = json.loads(results_path.read_bytes().decode("utf-8"))
     assert payload["summary"].get("old_tag") is None
@@ -15015,7 +15027,7 @@ def test_resume_completed_quality_failure_after_commit_keeps_new_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 Q1 (control): post-commit quality fault keeps the summary (OSError)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     fired: list[bool] = []
 
     def _fault_quality(*args: object, **kwargs: object) -> None:
@@ -15027,10 +15039,10 @@ def test_resume_completed_quality_failure_after_commit_keeps_new_summary(
     console_output = StringIO()
     committed: list[bool] = []
     with pytest.raises(OSError, match="quality write fault") as excinfo:
-        _v039_run_resume(shard, console_output, on_summary_saved=lambda: committed.append(True))
+        _resume_run(shard, console_output, on_summary_saved=lambda: committed.append(True))
     assert type(excinfo.value) is OSError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
     assert not (tmp_path / "quality.json").exists()
     assert committed == [True]
 
@@ -15039,7 +15051,7 @@ def test_resume_completed_quality_failure_propagates_typed_raw(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 Q1-FNF (control): a typed secondary fault propagates RAW (no wrap)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     fired: list[bool] = []
 
     def _fault_quality(*args: object, **kwargs: object) -> None:
@@ -15050,17 +15062,17 @@ def test_resume_completed_quality_failure_propagates_typed_raw(
     monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
     console_output = StringIO()
     with pytest.raises(FileNotFoundError, match="quality path fault") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert type(excinfo.value) is FileNotFoundError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_completed_junit_failure_after_commit_keeps_new_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 J1 (control): post-commit JUnit fault keeps the summary (OSError)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     junit_path = tmp_path / "results.xml"
     fired: list[bool] = []
 
@@ -15093,7 +15105,7 @@ def test_resume_completed_junit_failure_after_commit_keeps_new_summary(
         )
     assert type(excinfo.value) is OSError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
     assert not junit_path.exists()
     assert committed == [True]
 
@@ -15102,7 +15114,7 @@ def test_resume_completed_junit_failure_propagates_typed_raw(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 J1-FNF (control): a typed JUnit fault propagates RAW (no wrap)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     junit_path = tmp_path / "results.xml"
     fired: list[bool] = []
 
@@ -15133,14 +15145,14 @@ def test_resume_completed_junit_failure_propagates_typed_raw(
         )
     assert type(excinfo.value) is FileNotFoundError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_pending_quality_failure_after_commit_keeps_new_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 Q1 (control): post-commit quality fault keeps summary (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     fired: list[bool] = []
 
     def _fault_quality(*args: object, **kwargs: object) -> None:
@@ -15151,17 +15163,17 @@ def test_resume_pending_quality_failure_after_commit_keeps_new_summary(
     monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
     console_output = StringIO()
     with pytest.raises(OSError, match="quality write fault") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert type(excinfo.value) is OSError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_pending_quality_failure_propagates_typed_raw(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 Q1-FNF (control): a typed quality fault stays raw (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     fired: list[bool] = []
 
     def _fault_quality(*args: object, **kwargs: object) -> None:
@@ -15172,17 +15184,17 @@ def test_resume_pending_quality_failure_propagates_typed_raw(
     monkeypatch.setattr(file_runner_mod, "write_quality_json_report", _fault_quality)
     console_output = StringIO()
     with pytest.raises(FileNotFoundError, match="quality path fault") as excinfo:
-        _v039_run_resume(shard, console_output)
+        _resume_run(shard, console_output)
     assert type(excinfo.value) is FileNotFoundError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_pending_junit_failure_propagates_typed_raw(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 J1-FNF (control): a typed JUnit fault stays raw (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     junit_path = tmp_path / "results.xml"
     fired: list[bool] = []
 
@@ -15213,14 +15225,14 @@ def test_resume_pending_junit_failure_propagates_typed_raw(
         )
     assert type(excinfo.value) is FileNotFoundError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_pending_junit_failure_after_commit_keeps_new_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 J1 (control): post-commit JUnit fault keeps summary (final arm)."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     junit_path = tmp_path / "results.xml"
     fired: list[bool] = []
 
@@ -15251,18 +15263,18 @@ def test_resume_pending_junit_failure_after_commit_keeps_new_summary(
         )
     assert type(excinfo.value) is OSError
     assert fired == [True]
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
 
 
 def test_resume_completed_healthy_run_publishes_without_warnings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 healthy (control): a clean resume publishes with no warnings."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     console_output = StringIO()
-    exit_code = _v039_run_resume(shard, console_output)
+    exit_code = _resume_run(shard, console_output)
     assert exit_code == 0
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
     assert shard["report_jsonl_path"].exists()
     assert shard["coverage_path"].exists()
     assert shard["provisioning_path"].exists()
@@ -15275,11 +15287,11 @@ def test_resume_pending_healthy_run_publishes_without_warnings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 healthy (control): a clean pending resume publishes, no warnings."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     console_output = StringIO()
-    exit_code = _v039_run_resume(shard, console_output)
+    exit_code = _resume_run(shard, console_output)
     assert exit_code == 0
-    _v039_assert_durable_new_summary(shard["results_path"])
+    _publication_assert_durable_new_summary(shard["results_path"])
     assert shard["report_jsonl_path"].exists()
     assert shard["coverage_path"].exists()
     assert shard["provisioning_path"].exists()
@@ -15337,7 +15349,7 @@ def test_fresh_run_denied_summary_write_restores_post_reset_absence(
             granularity="file",
         )
     assert fired == [True]
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
     assert not results_path.exists()
     assert not report_jsonl_path.exists()
     assert not (tmp_path / "coverage.json").exists()
@@ -15367,7 +15379,7 @@ def test_failed_publication_then_resume_executes_each_unit_once(
             results=[FileRunResult("test_a.py", "passed", 0, 0.1)],
         ),
     )
-    _write_unit_report_record_cache(state_file, "test_a.py", _v039_new_unit_records("test_a.py"))
+    _write_unit_report_record_cache(state_file, "test_a.py", _resume_new_unit_records("test_a.py"))
     executed: list[str] = []
 
     def fake_run(
@@ -15406,7 +15418,7 @@ def test_failed_publication_then_resume_executes_each_unit_once(
             console=Console(file=first_output, force_terminal=False),
             granularity="file",
         )
-    _v039_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
+    _publication_assert_runner_carrier(excinfo.value, raw=PermissionError, arm="final-reports")
     saved = load_run_state(state_file)
     assert saved is not None
     assert [result.target for result in saved.results] == ["test_a.py", "test_b.py"]
@@ -15427,7 +15439,7 @@ def test_failed_publication_then_resume_executes_each_unit_once(
     )
     assert exit_code == 0
     assert executed == first_run_executions
-    _v039_assert_durable_new_summary(results_path)
+    _publication_assert_durable_new_summary(results_path)
     assert report_jsonl_path.exists()
 
 
@@ -15435,7 +15447,7 @@ def test_resume_same_path_stream_and_summary_summary_wins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 KX2 (control): report.jsonl as --output-file keeps the summary."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=False)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=False)
     shared = tmp_path / "shared.json"
     stream_calls: list[bool] = []
     summary_calls: list[bool] = []
@@ -15478,7 +15490,7 @@ def test_resume_summary_aliasing_coverage_summary_wins(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """039 KX2 (control): a summary aliasing coverage.json keeps the summary."""
-    shard = _v039_resume_shard(tmp_path, monkeypatch, pending=True)
+    shard = _resume_shard_setup(tmp_path, monkeypatch, pending=True)
     alias_output = shard["coverage_path"]
     stream_calls: list[bool] = []
     summary_calls: list[bool] = []

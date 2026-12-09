@@ -13983,7 +13983,7 @@ def test_test_none_transports_dash_targets_literally(
 # ---------------------------------------------------------------------------
 
 
-def _v039_string_console() -> tuple[Any, Any]:
+def _rollback_string_console() -> tuple[Any, Any]:
     """A (Console, StringIO) pair for direct-helper 039 tests."""
     import io
 
@@ -13993,7 +13993,7 @@ def _v039_string_console() -> tuple[Any, Any]:
     return Console(file=output, force_terminal=False, width=100), output
 
 
-_V039_OLD_CLI_STREAM = (
+_ROLLBACK_OLD_CLI_STREAM = (
     b'{"$report_type": "SessionStart"}\n'
     b'{"$report_type": "TestReport", "nodeid": "a.py::test_old", '
     b'"when": "call", "outcome": "passed"}\n'
@@ -14001,7 +14001,7 @@ _V039_OLD_CLI_STREAM = (
 )
 
 
-def _v039_legacy_state() -> FileRunState:
+def _resume_legacy_state() -> FileRunState:
     """Legacy prior state (no module snapshot: UNVERIFIABLE, never refused)."""
     return FileRunState(
         units=["a.py"],
@@ -14010,7 +14010,7 @@ def _v039_legacy_state() -> FileRunState:
     )
 
 
-def _v039_resume_file_argv(
+def _resume_file_argv(
     module: Path, shard: Path, state_file: Path, manifest: Path | None
 ) -> list[str]:
     """Isolated-file resume argv over a planted shard (039 CLI arms)."""
@@ -14049,8 +14049,8 @@ def test_collection_failure_denied_summary_write_restores_prior_shard(
     bytes. Collection keeps raw raises (exit 1 + PermissionError).
     """
     shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
-    save_run_state(state_file, _v039_legacy_state())
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    save_run_state(state_file, _resume_legacy_state())
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = (shard / "results.json").read_bytes()
     stream_at_fault: list[bytes] = []
 
@@ -14066,16 +14066,16 @@ def test_collection_failure_denied_summary_write_restores_prior_shard(
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_summary)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, manifest_b))
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, PermissionError)
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
     assert b"a.py::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
 
 
@@ -14084,8 +14084,8 @@ def test_collection_failure_partial_summary_write_restores_prior_shard(
 ) -> None:
     """039 C2: torn collection summary write restores priors (CLI arm)."""
     shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
-    save_run_state(state_file, _v039_legacy_state())
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    save_run_state(state_file, _resume_legacy_state())
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = (shard / "results.json").read_bytes()
     results_path = shard / "results.json"
     stream_at_fault: list[bytes] = []
@@ -14113,17 +14113,17 @@ def test_collection_failure_partial_summary_write_restores_prior_shard(
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
     monkeypatch.setattr(Path, "open", _torn_open)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, manifest_b))
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, OSError)
     assert fired == [True]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
     assert b"a.py::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
 
 
@@ -14137,8 +14137,8 @@ def test_collection_failure_stream_rewrite_fault_restores_prior_stream(
     the planted old bytes.
     """
     shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
-    save_run_state(state_file, _v039_legacy_state())
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    save_run_state(state_file, _resume_legacy_state())
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = (shard / "results.json").read_bytes()
     stream_at_fault: list[bytes] = []
     fired: list[bool] = []
@@ -14158,20 +14158,20 @@ def test_collection_failure_stream_rewrite_fault_restores_prior_stream(
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
     monkeypatch.setattr(test_cmd, "_write_report_jsonl_from_record_sources", _fault_rewrite)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, manifest_b))
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, OSError)
     assert fired == [True]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0].startswith(_V039_OLD_CLI_STREAM)
+    assert stream_at_fault[0].startswith(_ROLLBACK_OLD_CLI_STREAM)
     assert b"CollectReport" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
 
 
-_V039_CLI_TYPED_PARTIAL = b'{"torn": "cli-typed", '
+_PUBLICATION_CLI_TYPED_PARTIAL = b'{"torn": "cli-typed", '
 
 
 def test_collection_failure_value_error_summary_write_restores_prior_shard(
@@ -14185,8 +14185,8 @@ def test_collection_failure_value_error_summary_write_restores_prior_shard(
     ORIGINAL fault re-raises raw (exit 1, identical to the OSError case).
     """
     shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
-    save_run_state(state_file, _v039_legacy_state())
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    save_run_state(state_file, _resume_legacy_state())
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = (shard / "results.json").read_bytes()
     stream_at_fault: list[bytes] = []
     partial_at_fault: list[bytes] = []
@@ -14194,7 +14194,7 @@ def test_collection_failure_value_error_summary_write_restores_prior_shard(
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         stream_at_fault.append((shard / "report.jsonl").read_bytes())
-        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        path.write_bytes(_PUBLICATION_CLI_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         raise ValueError("039 C-VE: mutating collection summary fault")
 
@@ -14205,18 +14205,18 @@ def test_collection_failure_value_error_summary_write_restores_prior_shard(
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_summary)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, manifest_b))
 
     assert result.exit_code == 1, result.output
     assert type(result.exception) is ValueError
     assert "mutating collection summary fault" in str(result.exception)
-    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_CLI_TYPED_PARTIAL]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
     assert b"a.py::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
 
 
@@ -14231,8 +14231,8 @@ def test_collection_failure_counter_persistence_error_summary_write_restores_pri
     to the OSError case).
     """
     shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
-    save_run_state(state_file, _v039_legacy_state())
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    save_run_state(state_file, _resume_legacy_state())
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = (shard / "results.json").read_bytes()
     stream_at_fault: list[bytes] = []
     partial_at_fault: list[bytes] = []
@@ -14240,7 +14240,7 @@ def test_collection_failure_counter_persistence_error_summary_write_restores_pri
     def _mutating_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         stream_at_fault.append((shard / "report.jsonl").read_bytes())
-        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        path.write_bytes(_PUBLICATION_CLI_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         raise CounterPersistenceError("039 C-CPE: mutating collection summary fault")
 
@@ -14251,22 +14251,22 @@ def test_collection_failure_counter_persistence_error_summary_write_restores_pri
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
     monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_summary)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, manifest_b))
 
     assert result.exit_code == 1, result.output
     assert type(result.exception) is CounterPersistenceError
     assert "mutating collection summary fault" in str(result.exception)
-    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_CLI_TYPED_PARTIAL]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert b"CollectReport" in stream_at_fault[0]
     assert b"a.py::test_old" in stream_at_fault[0]
     assert (shard / "results.json").read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
 
 
-def _v039_direct_early_kwargs(
+def _rollback_direct_early_kwargs(
     tmp_path: Path, results_path: Path, state_file: Path
 ) -> dict[str, Any]:
     """Direct-writer kwargs for a resume-with-priors early failure (039)."""
@@ -14282,7 +14282,7 @@ def _v039_direct_early_kwargs(
         "case_selection": None,
         "preflight_evidence_path": None,
         "state_file": state_file,
-        "prior_state": _v039_legacy_state(),
+        "prior_state": _resume_legacy_state(),
         "provenance": None,
         "retain": (True, b""),
         "refused_tail": None,
@@ -14300,7 +14300,7 @@ def test_early_failure_helper_torn_write_restores_prior_summary(
     restores the exact prior bytes (CLI form: E5).
     """
     results_path = tmp_path / "results.json"
-    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (tmp_path / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     state_file = tmp_path / "state.json"
@@ -14313,10 +14313,10 @@ def test_early_failure_helper_torn_write_restores_prior_summary(
         raise OSError("039 E2: helper torn write")
 
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _torn_helper)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="helper torn write"):
         test_cmd._write_early_failure_results(
-            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            **_rollback_direct_early_kwargs(tmp_path, results_path, state_file),
             console=console,
         )
     assert fired == [True]
@@ -14334,7 +14334,7 @@ def test_early_failure_second_write_fault_restores_prior_summary(
     prior bytes are restored (CLI form: E6).
     """
     results_path = tmp_path / "results.json"
-    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (tmp_path / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     state_file = tmp_path / "state.json"
@@ -14351,10 +14351,10 @@ def test_early_failure_second_write_fault_restores_prior_summary(
         return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "write_text", _counting_write_text)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="second write fault"):
         test_cmd._write_early_failure_results(
-            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            **_rollback_direct_early_kwargs(tmp_path, results_path, state_file),
             console=console,
         )
     assert writes["count"] == 2
@@ -14369,7 +14369,7 @@ def test_early_failure_second_write_torn_restores_prior_summary(
 ) -> None:
     """039 E3-torn (unit RED): a torn second write restores priors."""
     results_path = tmp_path / "results.json"
-    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (tmp_path / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     state_file = tmp_path / "state.json"
@@ -14393,17 +14393,17 @@ def test_early_failure_second_write_torn_restores_prior_summary(
         return real_open(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", _torn_second)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="second write torn"):
         test_cmd._write_early_failure_results(
-            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            **_rollback_direct_early_kwargs(tmp_path, results_path, state_file),
             console=console,
         )
     assert fired == [True]
     assert results_path.read_bytes() == prior_summary
 
 
-def _v039_appending_crashed_preflight(
+def _resume_appending_crashed_preflight(
     evidence_path: Path, scope_line: bytes
 ) -> Callable[..., CapabilityManifest]:
     """Crashed preflight that appends one evidence scope mid-run (039 P8)."""
@@ -14433,11 +14433,11 @@ def test_manifest_crash_denied_summary_write_restores_prior_stream_and_summary(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path = shard / "results.json"
     results_path.write_bytes(prior_summary)
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     evidence_path = preflight_evidence_path_for_state(state_file)
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
@@ -14454,19 +14454,19 @@ def test_manifest_crash_denied_summary_write_restores_prior_stream_and_summary(
     monkeypatch.setattr(
         test_cmd,
         "run_preflight_subprocess",
-        _v039_appending_crashed_preflight(evidence_path, scope_line),
+        _resume_appending_crashed_preflight(evidence_path, scope_line),
     )
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _torn_helper)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, None))
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, OSError)
     assert fired == [True]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert scope_line in stream_at_fault[0]
     assert results_path.read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
     assert "preflight counter evidence not retained" not in result.output
 
@@ -14482,11 +14482,11 @@ def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path = shard / "results.json"
     results_path.write_bytes(prior_summary)
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     evidence_path = preflight_evidence_path_for_state(state_file)
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
@@ -14505,10 +14505,10 @@ def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
     monkeypatch.setattr(
         test_cmd,
         "run_preflight_subprocess",
-        _v039_appending_crashed_preflight(evidence_path, scope_line),
+        _resume_appending_crashed_preflight(evidence_path, scope_line),
     )
     monkeypatch.setattr(Path, "write_text", _counting_write_text)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, None))
 
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, OSError)
@@ -14516,7 +14516,7 @@ def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
     assert len(stream_at_fault) == 1
     assert scope_line in stream_at_fault[0]
     assert results_path.read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
     assert "preflight counter evidence not retained" not in result.output
 
@@ -14539,11 +14539,11 @@ def test_manifest_crash_value_error_summary_write_restores_prior_stream_and_summ
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path = shard / "results.json"
     results_path.write_bytes(prior_summary)
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     evidence_path = preflight_evidence_path_for_state(state_file)
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
@@ -14554,7 +14554,7 @@ def test_manifest_crash_value_error_summary_write_restores_prior_stream_and_summ
     def _mutating_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         stream_at_fault.append((shard / "report.jsonl").read_bytes())
-        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        path.write_bytes(_PUBLICATION_CLI_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise ValueError("039 E-VE: mutating helper fault")
@@ -14562,21 +14562,21 @@ def test_manifest_crash_value_error_summary_write_restores_prior_stream_and_summ
     monkeypatch.setattr(
         test_cmd,
         "run_preflight_subprocess",
-        _v039_appending_crashed_preflight(evidence_path, scope_line),
+        _resume_appending_crashed_preflight(evidence_path, scope_line),
     )
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_helper)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, None))
 
     assert result.exit_code == 1, result.output
     assert type(result.exception) is ValueError
     assert "mutating helper fault" in str(result.exception)
     assert fired == [True]
-    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_CLI_TYPED_PARTIAL]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert scope_line in stream_at_fault[0]
     assert results_path.read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
     assert "preflight counter evidence not retained" not in result.output
 
@@ -14598,11 +14598,11 @@ def test_manifest_crash_counter_persistence_error_summary_write_restores_prior_s
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path = shard / "results.json"
     results_path.write_bytes(prior_summary)
-    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (shard / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     evidence_path = preflight_evidence_path_for_state(state_file)
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
@@ -14613,7 +14613,7 @@ def test_manifest_crash_counter_persistence_error_summary_write_restores_prior_s
     def _mutating_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
         del args, kwargs
         stream_at_fault.append((shard / "report.jsonl").read_bytes())
-        path.write_bytes(_V039_CLI_TYPED_PARTIAL)
+        path.write_bytes(_PUBLICATION_CLI_TYPED_PARTIAL)
         partial_at_fault.append(path.read_bytes())
         fired.append(True)
         raise CounterPersistenceError("039 E-CPE: mutating helper fault")
@@ -14621,21 +14621,21 @@ def test_manifest_crash_counter_persistence_error_summary_write_restores_prior_s
     monkeypatch.setattr(
         test_cmd,
         "run_preflight_subprocess",
-        _v039_appending_crashed_preflight(evidence_path, scope_line),
+        _resume_appending_crashed_preflight(evidence_path, scope_line),
     )
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _mutating_helper)
-    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+    result = runner.invoke(app, _resume_file_argv(module, shard, state_file, None))
 
     assert result.exit_code == 1, result.output
     assert type(result.exception) is CounterPersistenceError
     assert "mutating helper fault" in str(result.exception)
     assert fired == [True]
-    assert partial_at_fault == [_V039_CLI_TYPED_PARTIAL]
+    assert partial_at_fault == [_PUBLICATION_CLI_TYPED_PARTIAL]
     assert len(stream_at_fault) == 1
-    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert stream_at_fault[0] != _ROLLBACK_OLD_CLI_STREAM
     assert scope_line in stream_at_fault[0]
     assert results_path.read_bytes() == prior_summary
-    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert (shard / "report.jsonl").read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert "could not be restored" not in result.output
     assert "preflight counter evidence not retained" not in result.output
 
@@ -14728,7 +14728,7 @@ def test_early_failure_helper_denied_write_leaves_priors_intact(
 ) -> None:
     """039 E1 (control): a denied helper write lands nothing (both revisions)."""
     results_path = tmp_path / "results.json"
-    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (tmp_path / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     state_file = tmp_path / "state.json"
@@ -14740,10 +14740,10 @@ def test_early_failure_helper_denied_write_leaves_priors_intact(
         raise PermissionError("039 E1: helper denied")
 
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_helper)
-    console, output = _v039_string_console()
+    console, output = _rollback_string_console()
     with pytest.raises(PermissionError, match="helper denied"):
         test_cmd._write_early_failure_results(
-            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            **_rollback_direct_early_kwargs(tmp_path, results_path, state_file),
             console=console,
         )
     assert fired == [True]
@@ -14756,7 +14756,7 @@ def test_early_failure_junit_fault_after_summary_keeps_new_summary(
 ) -> None:
     """039 E4 (control): JUnit-after-summary fault keeps the summary (raw)."""
     results_path = tmp_path / "results.json"
-    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    (tmp_path / "report.jsonl").write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     state_file = tmp_path / "state.json"
@@ -14770,10 +14770,10 @@ def test_early_failure_junit_fault_after_summary_keeps_new_summary(
         raise OSError("039 E4: junit write fault")
 
     monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="junit write fault") as excinfo:
         test_cmd._write_early_failure_results(
-            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            **_rollback_direct_early_kwargs(tmp_path, results_path, state_file),
             console=console,
             junit_file=junit_file,
             on_summary_saved=lambda: committed.append(True),
@@ -14797,13 +14797,13 @@ def test_retain_evidence_append_fault_warns_and_continues(
     evidence_path = tmp_path / "evidence.jsonl"
     blob = b'{"$report_type": "SessionStart"}\n'
     evidence_path.write_bytes(blob)
-    console, output = _v039_string_console()
+    console, output = _rollback_string_console()
     ok, kept = test_cmd._retain_early_failure_evidence(
         output="json",
         output_file=str(blocker / "results.json"),
         preflight_evidence_path=evidence_path,
         console=console,
-        prior_state=_v039_legacy_state(),
+        prior_state=_resume_legacy_state(),
         pre_size=None,
     )
     assert ok is False
@@ -14827,8 +14827,8 @@ def test_early_failure_refused_summary_fault_leaves_canonical_intact(
         raise PermissionError("039 ER1: refused summary denied")
 
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_helper)
-    console, _ = _v039_string_console()
-    kwargs = _v039_direct_early_kwargs(tmp_path, results_path, state_file)
+    console, _ = _rollback_string_console()
+    kwargs = _rollback_direct_early_kwargs(tmp_path, results_path, state_file)
     kwargs["refused_tail"] = b"quarantined-scope\n"
     kwargs["prior_state"] = None
     with pytest.raises(PermissionError, match="refused summary denied"):
@@ -14856,8 +14856,8 @@ def test_early_failure_refused_junit_fault_never_commits(
         raise OSError("039 ER1: refused junit fault")
 
     monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
-    console, _ = _v039_string_console()
-    kwargs = _v039_direct_early_kwargs(tmp_path, results_path, state_file)
+    console, _ = _rollback_string_console()
+    kwargs = _rollback_direct_early_kwargs(tmp_path, results_path, state_file)
     kwargs["refused_tail"] = b"quarantined-scope\n"
     kwargs["prior_state"] = None
     with pytest.raises(OSError, match="refused junit fault"):
@@ -14874,7 +14874,7 @@ def test_early_failure_refused_junit_fault_never_commits(
     assert not (tmp_path / "early.refused.xml").exists()
 
 
-def _v039_direct_persist_kwargs(
+def _rollback_direct_persist_kwargs(
     state_file: Path, report_config: IsolatedReportConfig, module: Path, console: Any
 ) -> dict[str, Any]:
     """Direct _persist_collection_failure kwargs (039 collection controls)."""
@@ -14898,12 +14898,12 @@ def test_collection_ensure_sidecar_fault_lands_nothing(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = tmp_path / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     report_jsonl_path = tmp_path / "report.jsonl"
-    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    report_jsonl_path.write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     calls: list[Path] = []
 
     def _fault_first_ensure(path: Path, *args: object, **kwargs: object) -> bool:
@@ -14912,10 +14912,10 @@ def test_collection_ensure_sidecar_fault_lands_nothing(
         raise OSError("039 CE1: sidecar ensure fault")
 
     monkeypatch.setattr(test_cmd, "ensure_failed_collection_report", _fault_first_ensure)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="sidecar ensure fault"):
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
                 module,
@@ -14926,7 +14926,7 @@ def test_collection_ensure_sidecar_fault_lands_nothing(
     assert not collection_failure_sidecar_path(state_file).exists()
     assert list(state_file.parent.glob("*.tmp*")) == []
     assert results_path.read_bytes() == prior_summary
-    assert report_jsonl_path.read_bytes() == _V039_OLD_CLI_STREAM
+    assert report_jsonl_path.read_bytes() == _ROLLBACK_OLD_CLI_STREAM
 
 
 def test_collection_ensure_stream_fault_keeps_sidecar_new_stream_intact(
@@ -14938,12 +14938,12 @@ def test_collection_ensure_stream_fault_keeps_sidecar_new_stream_intact(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = tmp_path / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     report_jsonl_path = tmp_path / "report.jsonl"
-    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    report_jsonl_path.write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     calls: list[Path] = []
     real_ensure = test_cmd.ensure_failed_collection_report
 
@@ -14954,10 +14954,10 @@ def test_collection_ensure_stream_fault_keeps_sidecar_new_stream_intact(
         return real_ensure(path, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(test_cmd, "ensure_failed_collection_report", _fault_second_ensure)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="stream ensure fault"):
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
                 module,
@@ -14967,11 +14967,11 @@ def test_collection_ensure_stream_fault_keeps_sidecar_new_stream_intact(
     sidecar = collection_failure_sidecar_path(state_file)
     assert calls == [sidecar, report_jsonl_path]
     assert b"CollectReport" in sidecar.read_bytes()
-    assert report_jsonl_path.read_bytes() == _V039_OLD_CLI_STREAM
+    assert report_jsonl_path.read_bytes() == _ROLLBACK_OLD_CLI_STREAM
     assert results_path.read_bytes() == prior_summary
 
 
-def _v039_foreign_state(tmp_path: Path, state_file: Path) -> tuple[Path, Path]:
+def _resume_foreign_state(tmp_path: Path, state_file: Path) -> tuple[Path, Path]:
     """Save a module-A state; return (module_a, module_b) (039 refused)."""
     from pkcs11_check.core.file_runner import _path_snapshot
 
@@ -14996,7 +14996,7 @@ def test_collection_refused_summary_fault_lands_nothing_canonical(
 ) -> None:
     """039 CR1 (control): refused-path summary faults land nothing."""
     state_file = tmp_path / "state.json"
-    _, module_b = _v039_foreign_state(tmp_path, state_file)
+    _, module_b = _resume_foreign_state(tmp_path, state_file)
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": "provider-a"}\n'
     results_path.write_bytes(prior_summary)
@@ -15008,10 +15008,10 @@ def test_collection_refused_summary_fault_lands_nothing_canonical(
         raise PermissionError("039 CR1: refused summary denied")
 
     monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_summary)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(PermissionError, match="refused summary denied"):
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig("json", results_path, jsonl_path=tmp_path / "report.jsonl"),
                 module_b,
@@ -15029,7 +15029,7 @@ def test_collection_refused_junit_fault_keeps_separate_report(
 ) -> None:
     """039 CR2 (control): refused-path JUnit faults keep the separate report."""
     state_file = tmp_path / "state.json"
-    _, module_b = _v039_foreign_state(tmp_path, state_file)
+    _, module_b = _resume_foreign_state(tmp_path, state_file)
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": "provider-a"}\n'
     results_path.write_bytes(prior_summary)
@@ -15042,10 +15042,10 @@ def test_collection_refused_junit_fault_keeps_separate_report(
         raise OSError("039 CR2: refused junit fault")
 
     monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="refused junit fault"):
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig(
                     "json",
@@ -15070,12 +15070,12 @@ def test_collection_quality_fault_after_commit_keeps_new_summary(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = tmp_path / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     report_jsonl_path = tmp_path / "report.jsonl"
-    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    report_jsonl_path.write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     fired: list[bool] = []
 
     def _fault_quality(*args: object, **kwargs: object) -> None:
@@ -15084,10 +15084,10 @@ def test_collection_quality_fault_after_commit_keeps_new_summary(
         raise OSError("039 CQ1: quality write fault")
 
     monkeypatch.setattr(test_cmd, "write_quality_json_report", _fault_quality)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="quality write fault") as excinfo:
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
                 module,
@@ -15108,12 +15108,12 @@ def test_collection_junit_fault_after_commit_keeps_new_summary(
     module = tmp_path / "dummy.so"
     module.write_bytes(b"provider-bytes")
     state_file = tmp_path / "state.json"
-    save_run_state(state_file, _v039_legacy_state())
+    save_run_state(state_file, _resume_legacy_state())
     results_path = tmp_path / "results.json"
     prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
     results_path.write_bytes(prior_summary)
     report_jsonl_path = tmp_path / "report.jsonl"
-    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    report_jsonl_path.write_bytes(_ROLLBACK_OLD_CLI_STREAM)
     junit_path = tmp_path / "collection.xml"
     fired: list[bool] = []
     committed: list[bool] = []
@@ -15124,10 +15124,10 @@ def test_collection_junit_fault_after_commit_keeps_new_summary(
         raise OSError("039 CC-J1: junit write fault")
 
     monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
-    console, _ = _v039_string_console()
+    console, _ = _rollback_string_console()
     with pytest.raises(OSError, match="junit write fault") as excinfo:
         test_cmd._persist_collection_failure(
-            **_v039_direct_persist_kwargs(
+            **_rollback_direct_persist_kwargs(
                 state_file,
                 IsolatedReportConfig(
                     "json",

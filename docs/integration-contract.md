@@ -316,32 +316,42 @@ that do not understand `HarnessError` may ignore it safely, but must not reinter
 provider or collection result.
 
 ### Publication commit boundary
-A failed publication never leaves a mixed shard: when a summary,
-stream, coverage, or provisioning write fails, the shard rolls back to
-its exact pre-run bytes and the run exits non-zero through the usual
-routing (see CLI exit codes above). Publish order differs by mode but
-the guarantee is the same:
+A failed publication write never leaves a mixed shard: when a covered
+summary, stream, coverage, or provisioning write fails, the shard rolls
+back to its exact pre-run bytes and the run exits non-zero through the
+usual routing (see CLI exit codes above). Publish order differs by mode:
 - Non-isolated (`--isolation none`): coverage/provisioning publish
   first, then the summary; the raw stream replaces the prior
-  `report.jsonl` only after the summary is durable.
+  `report.jsonl` only after the summary is durable. A summary write or
+  stream replace that fails with an I/O error restores the
+  summary/coverage/provisioning snapshot and keeps the prior stream;
+  the pre-summary sibling writes sit outside the boundary.
 - Isolated (`file`/`test`/`auto`, fresh and resume runs, plus the
-  collection-failure and early-failure reports): the stream publishes
-  first, then coverage/provisioning, then the summary; a fault at any
-  of those steps restores the whole set. Each arm restores what it
-  publishes (collection reports publish no coverage/provisioning;
-  early-failure reports cover stream + summary). Runner-side rollback
-  engages only for JSON output: with `--output junit`, a runner summary
-  fault keeps today's raw behavior (no rollback). The collection-failure
-  arm rolls back in every output mode; the early-failure arm rolls back
-  JSON runs (it publishes nothing otherwise).
+  collection-failure reports): the stream publishes first, then
+  coverage/provisioning, then the summary; a fault at any of those
+  steps restores the whole set. The collection-failure arm publishes
+  no coverage/provisioning, so it restores stream + summary.
+- Early-failure reports (both modes): a failed summary write restores
+  the pre-retention stream and the summary. A retention fault only
+  warns while the run continues; it never triggers this rollback.
+Runner-side rollback engages only for JSON output: with
+`--output junit`, a runner summary fault keeps today's raw behavior
+(no rollback). The collection-failure arm rolls back in every output
+mode; the early-failure arm rolls back JSON runs (it publishes
+nothing otherwise).
 `quality.json` and JUnit render after the summary commits, so their
 failures never un-commit it. Execution state (`state.json`, per-unit
 report caches) is outside the boundary: a failed publication still
 persists completed units, and the next resume republishes from that
 state without re-executing them. When `report.jsonl` is also the
 `--output-file` target, the summary wins the file (see the collision
-rule above); a rollback never inverts that order. Fresh runs start
-from post-reset absence -- no predecessors exist to restore.
+rule above); a rollback never inverts that order. Fresh isolated runs
+start from post-reset absence -- no predecessors exist to restore.
+A rollback whose own restoration fails stays loud (warning plus the
+original non-zero exit) but the shard may then differ from its
+pre-run bytes. Interrupts (`KeyboardInterrupt`/`SystemExit`) skip
+rollback by design: the boundary covers failed writes, not an
+interrupted process.
 
 ### JUnit output
 
