@@ -583,8 +583,11 @@ def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
         heads.setdefault(nodeid.partition("::")[0], set()).add(resolved)
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes (tier-1 N1, same class as the nodeids sites).
         detail = "; ".join(
-            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+            f"{nodeid} owned by {', '.join(sorted(owners[nodeid])[:3])}"
+            for nodeid in collisions[:5]
         )
         raise AmbiguousCollectionError(
             f"collected {len(items)} row(s) sharing {len(collisions)} node-id(s) "
@@ -593,8 +596,10 @@ def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
         )
     head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
     if head_collisions:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes (tier-1 N1, same class as the nodeids sites).
         detail = "; ".join(
-            f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5]
+            f"{head} owned by {', '.join(sorted(heads[head])[:3])}" for head in head_collisions[:5]
         )
         raise AmbiguousCollectionError(
             f"collected {len(items)} row(s) under {len(head_collisions)} shared "

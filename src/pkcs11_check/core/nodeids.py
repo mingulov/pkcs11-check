@@ -204,8 +204,11 @@ def _fan_out_by_file(
     owners = _owners_by_key(repaired, "id")
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes, breaking copy-paste of the named owners.
         detail = "; ".join(
-            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+            f"{nodeid} owned by {', '.join(sorted(owners[nodeid])[:3])}"
+            for nodeid in collisions[:5]
         )
         raise AmbiguousCollectionError(
             f"collected {len(repaired)} row(s) sharing {len(collisions)} node-id(s) "
@@ -215,8 +218,10 @@ def _fan_out_by_file(
     heads = _owners_by_key(repaired, "head")
     head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
     if head_collisions:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes, breaking copy-paste of the named owners.
         detail = "; ".join(
-            f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5]
+            f"{head} owned by {', '.join(sorted(heads[head])[:3])}" for head in head_collisions[:5]
         )
         raise AmbiguousCollectionError(
             f"collected {len(repaired)} row(s) under {len(head_collisions)} shared "
@@ -263,17 +268,22 @@ def _raise_ambiguous(pairs: list[tuple[str, str]], targets: list[str]) -> NoRetu
         {nodeid for nodeid, _file_path in pairs if _is_degraded_head(nodeid.partition("::")[0])}
     )
     if degraded:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes (tier-2 R8-N1); ids are already forward-slash.
         raise AmbiguousCollectionError(
             f"collected {len(degraded)} node-id(s) without a usable file head from "
-            f"targets={targets} and no single file target to repair them "
+            f"targets={', '.join(targets)} and no single file target to repair them "
             f"against (ids={degraded[:5]}); rerun with one file target or a "
             "rootdir inside the target tree"
         )
     owners = _owners_by_key(pairs, "id")
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:
+        # Joined (not a list repr): repr would double Windows
+        # backslashes, breaking copy-paste of the named owners.
         detail = "; ".join(
-            f"{nodeid} owned by {sorted(owners[nodeid])[:3]}" for nodeid in collisions[:5]
+            f"{nodeid} owned by {', '.join(sorted(owners[nodeid])[:3])}"
+            for nodeid in collisions[:5]
         )
         raise AmbiguousCollectionError(
             f"collected {len(pairs)} row(s) sharing {len(collisions)} node-id(s) "
@@ -282,7 +292,10 @@ def _raise_ambiguous(pairs: list[tuple[str, str]], targets: list[str]) -> NoRetu
         )
     heads = _owners_by_key(pairs, "head")
     head_collisions = sorted(head for head, files in heads.items() if len(files) > 1)
-    detail = "; ".join(f"{head} owned by {sorted(heads[head])[:3]}" for head in head_collisions[:5])
+    # Joined (not a list repr): repr would double Windows backslashes.
+    detail = "; ".join(
+        f"{head} owned by {', '.join(sorted(heads[head])[:3])}" for head in head_collisions[:5]
+    )
     raise AmbiguousCollectionError(
         f"collected {len(pairs)} row(s) under {len(head_collisions)} shared "
         f"file head(s) across distinct files ({detail}); "
