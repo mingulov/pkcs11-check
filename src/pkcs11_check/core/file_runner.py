@@ -208,6 +208,9 @@ from pkcs11_check.core._report_records import (
 from pkcs11_check.core._report_records import (
     write_report_jsonl as write_report_jsonl,
 )
+from pkcs11_check.core._report_rollback import (
+    PriorShardRollback as PriorShardRollback,
+)
 from pkcs11_check.core._report_writers import (
     _build_isolated_json_payload as _build_isolated_json_payload,
 )
@@ -474,6 +477,35 @@ _NO_TESTS_COLLECTED_EXIT = 2
 # a provider DLL more readily leaves a handle-inheriting helper process). Daemon
 # readers are abandoned after the grace and die at process exit.
 _POST_EXIT_DRAIN_GRACE_S = 3.0
+
+
+class PublicationError(Exception):
+    """An isolated publication fault after rollback (039 failure channel).
+
+    Direct ``Exception`` subclass (NOT ``OSError``/``FileNotFoundError``/
+    ``ValueError``): it escapes every ``except OSError`` rollback guard
+    in the runner and reaches the CLI call-site catch ahead of the
+    typed catch. Always raised ``from`` the original fault, carrying
+    the commit outcome (arm + committed flag + restored labels); the
+    CLI applies the commit decision from this evidence, then re-raises
+    the ORIGINAL fault so per-site routing is preserved exactly.
+    Post-commit secondary (quality/JUnit) faults stay RAW -- only
+    pre-commit publication faults wrap.
+    """
+
+    def __init__(
+        self,
+        fault: OSError,
+        *,
+        arm: str,
+        committed: bool,
+        restored: tuple[str, ...],
+    ) -> None:
+        self.fault = fault
+        self.arm = arm
+        self.committed = committed
+        self.restored = restored
+        super().__init__(f"isolated {arm} publication failed and rolled back ({fault})")
 
 
 def _stream_has_test_reports(jsonl_path: Path | None) -> bool:
@@ -2366,6 +2398,7 @@ def _exit_code_for_no_pending_units(
     console: Console,
     provenance: dict[str, Any] | None,
     parent_provenance_record: dict[str, Any],
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> int:
     """Report and exit when no units are pending (fresh empty run or full resume).
 
@@ -2373,6 +2406,10 @@ def _exit_code_for_no_pending_units(
     behavior -- writes the same reports from durable state and returns the
     same exit code. Separated for reviewability; no oracle changes besides
     the Task 3 incomplete probe (0->1 only, plus the rich INCOMPLETE line).
+
+    039: on the JSON arm a publication fault rolls the shard back to the
+    snapshot and raises PublicationError (from the fault); on_summary_saved
+    fires once the summary is durable, before the secondaries (JX3).
     """
     resume_exit_code = max(
         _NO_TESTS_COLLECTED_EXIT if not units else 0,
@@ -2430,62 +2467,105 @@ def _exit_code_for_no_pending_units(
             counts = resume_detail.setdefault("counts", _empty_counts())
             counts[result.status] = max(counts.get(result.status, 0), 1)
         resume_exit_code = _final_state_exit_code(state, resume_exit_code, merged_details)
-        if report_config.jsonl_path is not None:
-            wrote_report_jsonl = _write_report_jsonl_from_record_sources(
-                state_file,
-                units=output_state.units,
-                inline_records_by_unit=inline_report_records_by_unit,
-                output_path=report_config.jsonl_path,
-                attempt_history=state.attempt_history,
-                recovery_events=state.recovery_events,
-                collection_failure_path=collection_failure_sidecar_path(state_file),
-                provenance_record=parent_provenance_record,
+        # 039: snapshot the publication set BEFORE the first write below
+        # (JSON arms only -- other formats keep today's raw behavior).
+        _rollback_pairs: list[tuple[Path, str]] = []
+        if report_config.output_format == "json":
+            if report_config.jsonl_path is not None:
+                _rollback_pairs.append((report_config.jsonl_path, "stream"))
+                _rollback_pairs.append(
+                    (report_config.jsonl_path.parent / "coverage.json", "coverage")
+                )
+                _rollback_pairs.append(
+                    (
+                        report_config.jsonl_path.parent / "provisioning.json",
+                        "provisioning",
+                    )
+                )
+            _rollback_pairs.append((report_config.output_path, "summary"))
+        _prior_shard = (
+            PriorShardRollback(
+                _rollback_pairs,
+                on_warning=lambda message: console.print(f"[yellow]Warning:[/yellow] {message}"),
             )
-            if wrote_report_jsonl or report_config.jsonl_path.exists():
-                coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
-                call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
-                quality_records = extract_quality_report_records_from_jsonl(
-                    report_config.jsonl_path
+            if _rollback_pairs
+            else None
+        )
+        # Assigned in the JSON branch below; initialized for the
+        # post-try secondary block (mypy definite-assignment).
+        results_payload: dict[str, Any] = {}
+        try:
+            if report_config.jsonl_path is not None:
+                wrote_report_jsonl = _write_report_jsonl_from_record_sources(
+                    state_file,
+                    units=output_state.units,
+                    inline_records_by_unit=inline_report_records_by_unit,
+                    output_path=report_config.jsonl_path,
+                    attempt_history=state.attempt_history,
+                    recovery_events=state.recovery_events,
+                    collection_failure_path=collection_failure_sidecar_path(state_file),
+                    provenance_record=parent_provenance_record,
                 )
-                # The single-run raw report.jsonl IS the declared authoritative source for
-                # this run's classification observability (never sum shard quality.json
-                # counts -- there is only one source here).
-                quality_report_evidence = extract_quality_report_evidence_from_jsonl(
-                    [report_config.jsonl_path]
-                )
-                coverage_data = _augment_mechanism_coverage_from_unit_outcomes(
-                    coverage_data,
+                if wrote_report_jsonl or report_config.jsonl_path.exists():
+                    coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
+                    call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
+                    quality_records = extract_quality_report_records_from_jsonl(
+                        report_config.jsonl_path
+                    )
+                    # The single-run raw report.jsonl IS the declared authoritative source for
+                    # this run's classification observability (never sum shard quality.json
+                    # counts -- there is only one source here).
+                    quality_report_evidence = extract_quality_report_evidence_from_jsonl(
+                        [report_config.jsonl_path]
+                    )
+                    coverage_data = _augment_mechanism_coverage_from_unit_outcomes(
+                        coverage_data,
+                        output_state,
+                        per_unit_details=merged_details,
+                        owner_aliases=owner_aliases,
+                    )
+                    if coverage_data:
+                        coverage_path = report_config.jsonl_path.parent / "coverage.json"
+                        coverage_path.write_text(
+                            json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
+                        )
+                    provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
+                    if provisioning_data is not None:
+                        provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
+                        provisioning_path.write_text(
+                            json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
+                        )
+                        if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+                            _emit_external_provision_banner(
+                                provisioning_data["totals"]["ran_via_external"]
+                            )
+            if report_config.output_format == "json":
+                results_payload = write_isolated_json_report(
+                    report_config.output_path,
                     output_state,
                     per_unit_details=merged_details,
+                    coverage=coverage_data,
+                    call_counters=call_counters_data,
+                    provenance=provenance,
                     owner_aliases=owner_aliases,
+                    selection=report_config.selection if report_config else None,
+                    disabled_baseline=report_config.disabled_baseline if report_config else None,
                 )
-                if coverage_data:
-                    coverage_path = report_config.jsonl_path.parent / "coverage.json"
-                    coverage_path.write_text(
-                        json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
-                    )
-                provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
-                if provisioning_data is not None:
-                    provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
-                    provisioning_path.write_text(
-                        json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
-                    )
-                    if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-                        _emit_external_provision_banner(
-                            provisioning_data["totals"]["ran_via_external"]
-                        )
+                if on_summary_saved is not None:
+                    # JX3: the canonical summary is durable -- commit now,
+                    # before the quality.json/JUnit secondaries below.
+                    on_summary_saved()
+        except OSError as exc:
+            if _prior_shard is None:
+                raise
+            _prior_shard.rollback()
+            raise PublicationError(
+                exc,
+                arm="no-pending",
+                committed=False,
+                restored=tuple(label for _, label in _rollback_pairs),
+            ) from exc
         if report_config.output_format == "json":
-            results_payload = write_isolated_json_report(
-                report_config.output_path,
-                output_state,
-                per_unit_details=merged_details,
-                coverage=coverage_data,
-                call_counters=call_counters_data,
-                provenance=provenance,
-                owner_aliases=owner_aliases,
-                selection=report_config.selection if report_config else None,
-                disabled_baseline=report_config.disabled_baseline if report_config else None,
-            )
             quality_path = report_config.output_path.parent / "quality.json"
             write_quality_json_report(
                 quality_path,
@@ -2582,6 +2662,8 @@ def _write_final_reports(
     executed_units: set[str],
     provenance: dict[str, Any] | None,
     parent_provenance_record: dict[str, Any],
+    console: Console,
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -2591,6 +2673,10 @@ def _write_final_reports(
     carries incomplete (Task 3 exit rule, probed in memory on every path
     including rich, which configures no report files).
     Separated for reviewability; no oracle changes besides that flag.
+
+    039: on the JSON arm a publication fault rolls the shard back to the
+    snapshot and raises PublicationError (from the fault); on_summary_saved
+    fires once the summary is durable, before the secondaries (JX3).
     """
     coverage_data = None
     call_counters_data: dict[str, Any] | None = None
@@ -2618,33 +2704,103 @@ def _write_final_reports(
             ),
             collected_items or (),
         )
-        if report_config.jsonl_path is not None:
-            if resume and report_config.jsonl_path.exists():
-                candidate_targets = set(output_state.units) | {
-                    result.target for result in output_state.results
-                }
-                for unit in executed_units:
-                    inline_report_records_by_unit.pop(unit, None)
-                _seed_missing_report_record_caches_from_jsonl(
-                    state_file,
-                    report_config.jsonl_path,
-                    candidate_targets=candidate_targets,
-                    skip_units=set(state.report_records_by_unit)
-                    | set(inline_report_records_by_unit)
-                    | executed_units,
-                    owner_aliases=owner_aliases,
+        # 039: snapshot the publication set BEFORE the first write below
+        # (JSON arms only -- other formats keep today's raw behavior).
+        _rollback_pairs: list[tuple[Path, str]] = []
+        if report_config.output_format == "json":
+            if report_config.jsonl_path is not None:
+                _rollback_pairs.append((report_config.jsonl_path, "stream"))
+                _rollback_pairs.append(
+                    (report_config.jsonl_path.parent / "coverage.json", "coverage")
                 )
-            wrote_report_jsonl = _write_report_jsonl_from_record_sources(
-                state_file,
-                units=output_state.units,
-                inline_records_by_unit=inline_report_records_by_unit,
-                output_path=report_config.jsonl_path,
-                attempt_history=state.attempt_history,
-                recovery_events=state.recovery_events,
-                collection_failure_path=collection_failure_sidecar_path(state_file),
-                provenance_record=parent_provenance_record,
+                _rollback_pairs.append(
+                    (
+                        report_config.jsonl_path.parent / "provisioning.json",
+                        "provisioning",
+                    )
+                )
+            _rollback_pairs.append((report_config.output_path, "summary"))
+        _prior_shard = (
+            PriorShardRollback(
+                _rollback_pairs,
+                on_warning=lambda message: console.print(f"[yellow]Warning:[/yellow] {message}"),
             )
-            if wrote_report_jsonl or report_config.jsonl_path.exists():
+            if _rollback_pairs
+            else None
+        )
+        # Assigned in the JSON branch below; initialized for the
+        # post-try secondary block (mypy definite-assignment).
+        results_payload: dict[str, Any] = {}
+        try:
+            if report_config.jsonl_path is not None:
+                if resume and report_config.jsonl_path.exists():
+                    candidate_targets = set(output_state.units) | {
+                        result.target for result in output_state.results
+                    }
+                    for unit in executed_units:
+                        inline_report_records_by_unit.pop(unit, None)
+                    _seed_missing_report_record_caches_from_jsonl(
+                        state_file,
+                        report_config.jsonl_path,
+                        candidate_targets=candidate_targets,
+                        skip_units=set(state.report_records_by_unit)
+                        | set(inline_report_records_by_unit)
+                        | executed_units,
+                        owner_aliases=owner_aliases,
+                    )
+                wrote_report_jsonl = _write_report_jsonl_from_record_sources(
+                    state_file,
+                    units=output_state.units,
+                    inline_records_by_unit=inline_report_records_by_unit,
+                    output_path=report_config.jsonl_path,
+                    attempt_history=state.attempt_history,
+                    recovery_events=state.recovery_events,
+                    collection_failure_path=collection_failure_sidecar_path(state_file),
+                    provenance_record=parent_provenance_record,
+                )
+                if wrote_report_jsonl or report_config.jsonl_path.exists():
+                    merged_details = _build_per_unit_details_from_record_sources(
+                        state_file,
+                        units=output_state.units,
+                        inline_records_by_unit=inline_report_records_by_unit,
+                    )
+                    merged_details = _merge_supplemental_special_details(
+                        merged_details,
+                        per_unit_details,
+                    )
+                    coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
+                    call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
+                    quality_records = extract_quality_report_records_from_jsonl(
+                        report_config.jsonl_path
+                    )
+                    # The single-run raw report.jsonl IS the declared authoritative source for
+                    # this run's classification observability (never sum shard quality.json
+                    # counts -- there is only one source here).
+                    quality_report_evidence = extract_quality_report_evidence_from_jsonl(
+                        [report_config.jsonl_path]
+                    )
+                    coverage_data = _augment_mechanism_coverage_from_unit_outcomes(
+                        coverage_data,
+                        output_state,
+                        per_unit_details=merged_details,
+                        owner_aliases=owner_aliases,
+                    )
+                if coverage_data:
+                    coverage_path = report_config.jsonl_path.parent / "coverage.json"
+                    coverage_path.write_text(
+                        json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
+                    )
+                provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
+                if provisioning_data is not None:
+                    provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
+                    provisioning_path.write_text(
+                        json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
+                    )
+                    if provisioning_data["totals"].get("ran_via_external", 0) > 0:
+                        _emit_external_provision_banner(
+                            provisioning_data["totals"]["ran_via_external"]
+                        )
+            else:
                 merged_details = _build_per_unit_details_from_record_sources(
                     state_file,
                     units=output_state.units,
@@ -2654,58 +2810,33 @@ def _write_final_reports(
                     merged_details,
                     per_unit_details,
                 )
-                coverage_data = extract_coverage_from_jsonl(report_config.jsonl_path)
-                call_counters_data = extract_call_counters_from_jsonl(report_config.jsonl_path)
-                quality_records = extract_quality_report_records_from_jsonl(
-                    report_config.jsonl_path
-                )
-                # The single-run raw report.jsonl IS the declared authoritative source for
-                # this run's classification observability (never sum shard quality.json
-                # counts -- there is only one source here).
-                quality_report_evidence = extract_quality_report_evidence_from_jsonl(
-                    [report_config.jsonl_path]
-                )
-                coverage_data = _augment_mechanism_coverage_from_unit_outcomes(
-                    coverage_data,
+            if report_config.output_format == "json":
+                results_payload = write_isolated_json_report(
+                    report_config.output_path,
                     output_state,
                     per_unit_details=merged_details,
+                    coverage=coverage_data,
+                    call_counters=call_counters_data,
+                    provenance=provenance,
                     owner_aliases=owner_aliases,
+                    selection=report_config.selection if report_config else None,
+                    disabled_baseline=report_config.disabled_baseline if report_config else None,
                 )
-            if coverage_data:
-                coverage_path = report_config.jsonl_path.parent / "coverage.json"
-                coverage_path.write_text(
-                    json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8"
-                )
-            provisioning_data = extract_provisioning_from_jsonl(report_config.jsonl_path)
-            if provisioning_data is not None:
-                provisioning_path = report_config.jsonl_path.parent / "provisioning.json"
-                provisioning_path.write_text(
-                    json.dumps(provisioning_data, indent=2) + "\n", encoding="utf-8"
-                )
-                if provisioning_data["totals"].get("ran_via_external", 0) > 0:
-                    _emit_external_provision_banner(provisioning_data["totals"]["ran_via_external"])
-        else:
-            merged_details = _build_per_unit_details_from_record_sources(
-                state_file,
-                units=output_state.units,
-                inline_records_by_unit=inline_report_records_by_unit,
-            )
-            merged_details = _merge_supplemental_special_details(
-                merged_details,
-                per_unit_details,
-            )
+                if on_summary_saved is not None:
+                    # JX3: the canonical summary is durable -- commit now,
+                    # before the quality.json/JUnit secondaries below.
+                    on_summary_saved()
+        except OSError as exc:
+            if _prior_shard is None:
+                raise
+            _prior_shard.rollback()
+            raise PublicationError(
+                exc,
+                arm="final-reports",
+                committed=False,
+                restored=tuple(label for _, label in _rollback_pairs),
+            ) from exc
         if report_config.output_format == "json":
-            results_payload = write_isolated_json_report(
-                report_config.output_path,
-                output_state,
-                per_unit_details=merged_details,
-                coverage=coverage_data,
-                call_counters=call_counters_data,
-                provenance=provenance,
-                owner_aliases=owner_aliases,
-                selection=report_config.selection if report_config else None,
-                disabled_baseline=report_config.disabled_baseline if report_config else None,
-            )
             quality_path = report_config.output_path.parent / "quality.json"
             write_quality_json_report(
                 quality_path,
@@ -2803,8 +2934,14 @@ def run_isolated_pytest_units(
     selection_digest: str | None = None,
     counters_barrier_plan: CountersBarrierPlan | None = None,
     quiet_unit_display: bool = False,
+    on_summary_saved: Callable[[], None] | None = None,
 ) -> int:
     """Run pytest units in fresh subprocesses and persist progress.
+
+    ``on_summary_saved`` (039) fires once the canonical JSON summary is
+    durable at each publication point (no-pending + final-reports arms,
+    before the secondaries): the CLI's explicit commit signal, replacing
+    the (mtime, ino) inference on the runner path.
 
     ``quiet_unit_display`` (U6) withholds internal per-unit chatter lines
     (e.g. the reportlog plugin's tmp-path notice) from live display;
@@ -3033,6 +3170,7 @@ def run_isolated_pytest_units(
             console=console,
             provenance=provenance,
             parent_provenance_record=parent_provenance_record,
+            on_summary_saved=on_summary_saved,
         )
 
     exit_code = max(
@@ -4430,6 +4568,8 @@ def run_isolated_pytest_units(
             executed_units=executed_units,
             provenance=provenance,
             parent_provenance_record=parent_provenance_record,
+            console=console,
+            on_summary_saved=on_summary_saved,
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:

@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check import __version__
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core import _report_rollback as report_rollback_mod
 from pkcs11_check.core import collection_errors as collection_errors_mod
 from pkcs11_check.core import disabled_baseline as disabled_baseline_mod
 from pkcs11_check.core._report_records import _write_unit_report_record_cache
@@ -893,6 +894,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del console
             called["units"] = units
@@ -2663,6 +2665,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -2735,6 +2738,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -2808,6 +2812,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -2879,6 +2884,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 pytest_args,
@@ -2979,6 +2985,7 @@ class TestTestCommand:
             recovery_config: object = None,
             counters_barrier_plan: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 pytest_args,
@@ -3417,6 +3424,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -3496,6 +3504,7 @@ class TestTestCommand:
             recovery_config: object = None,
             counters_barrier_plan: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 pytest_args,
@@ -3666,6 +3675,7 @@ class TestTestCommand:
             recovery_config: object = None,
             counters_barrier_plan: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -4581,6 +4591,7 @@ class TestTestCommand:
             recovery_config: object = None,
             counters_barrier_plan: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 pytest_args,
@@ -4689,6 +4700,7 @@ class TestTestCommand:
             recovery_config: object = None,
             counters_barrier_plan: object = None,
             collected_items: list[CollectedPytestItem] | None = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 pytest_args,
@@ -4808,6 +4820,7 @@ class TestTestCommand:
             provenance: object = None,
             recovery_config: object = None,
             counters_barrier_plan: object = None,
+            on_summary_saved: object = None,
         ) -> int:
             del (
                 units,
@@ -9016,11 +9029,15 @@ def test_cli_selection_manifest_kept_when_runner_commits(
     def _committing_runner(*args: object, **kwargs: object) -> int:
         from pkcs11_check.core.test_selection import load_case_selection as _load
 
-        del args, kwargs
+        del args
         (shard / "results.json").write_text(
             json.dumps({"summary": {"total": 1}, "selection": _load(manifest_b).to_dict()}) + "\n",
             encoding="utf-8",
         )
+        # 039: a durable summary fires the commit callback (stub migration).
+        _commit_callback = kwargs.get("on_summary_saved")
+        if _commit_callback is not None:
+            _commit_callback()
         return 0
 
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
@@ -9200,11 +9217,15 @@ def test_cli_selection_manifest_kept_when_runner_writes_then_raises(
     state_file = shard / "state.json"
 
     def _writing_raising_runner(*args: object, **kwargs: object) -> int:
-        del args, kwargs
+        del args
         (shard / "results.json").write_text(
             json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
             encoding="utf-8",
         )
+        # 039: a durable summary fires the commit callback (stub migration).
+        _commit_callback = kwargs.get("on_summary_saved")
+        if _commit_callback is not None:
+            _commit_callback()
         raise ValueError("boom")
 
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
@@ -9240,11 +9261,15 @@ def test_cli_selection_manifest_kept_when_runner_writes_then_interrupted(
     state_file = shard / "state.json"
 
     def _writing_interrupted_runner(*args: object, **kwargs: object) -> int:
-        del args, kwargs
+        del args
         (shard / "results.json").write_text(
             json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
             encoding="utf-8",
         )
+        # 039: a durable summary fires the commit callback (stub migration).
+        _commit_callback = kwargs.get("on_summary_saved")
+        if _commit_callback is not None:
+            _commit_callback()
         raise KeyboardInterrupt
 
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
@@ -9272,11 +9297,15 @@ def test_cli_selection_manifest_kept_when_resume_runner_writes_then_raises(
     expected = (selection_b.canonical_json() + "\n").encode("utf-8")
 
     def _writing_raising_runner(*args: object, **kwargs: object) -> int:
-        del args, kwargs
+        del args
         (shard / "results.json").write_text(
             json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n",
             encoding="utf-8",
         )
+        # 039: a durable summary fires the commit callback (stub migration).
+        _commit_callback = kwargs.get("on_summary_saved")
+        if _commit_callback is not None:
+            _commit_callback()
         raise ValueError("boom")
 
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
@@ -10978,19 +11007,21 @@ def test_strict_created_target_file_ancestor_is_unreachable(tmp_path: Path) -> N
     (tmp_path / "sub").write_bytes(b"RACE-WINNER")
     # THE RED: the file-ancestor spelling must refuse (None); pre-fix
     # it resolves to the live notes.json.
-    assert test_cmd._strict_created_target(link) is None
+    assert report_rollback_mod._strict_created_target(link) is None
     link2 = tmp_path / "results2.json"
     link2.symlink_to(os.path.join("flink", "..", "notes.json"))
-    assert test_cmd._strict_created_target(link2) is None
+    assert report_rollback_mod._strict_created_target(link2) is None
     # No-change controls: an absent parent still refuses, a directory
     # parent still resolves, a single-hop dangling link still names
     # the creatable final path.
     (tmp_path / "sub").unlink()
-    assert test_cmd._strict_created_target(link) is None
+    assert report_rollback_mod._strict_created_target(link) is None
     (tmp_path / "sub").mkdir()
-    assert test_cmd._strict_created_target(link) == notes
+    assert report_rollback_mod._strict_created_target(link) == notes
     (tmp_path / "ok.json").symlink_to("real.json")
-    assert test_cmd._strict_created_target(tmp_path / "ok.json") == tmp_path / "real.json"
+    assert report_rollback_mod._strict_created_target(tmp_path / "ok.json") == (
+        tmp_path / "real.json"
+    )
     assert notes.read_bytes() == b'{"operator": "new"}\n'
 
 
@@ -11690,7 +11721,7 @@ def test_cli_none_denied_summary_write_recreates_missing_symlink_target_after_st
     assert isinstance(result.exception, PermissionError)
     assert fired["stat"] == 1
     assert summary.is_symlink()
-    assert test_cmd._strict_created_target(summary) == real_target
+    assert report_rollback_mod._strict_created_target(summary) == real_target
     assert real_target.read_bytes() == prior
     assert summary.read_bytes() == prior
     assert "could not be restored" not in result.output
@@ -11982,7 +12013,7 @@ def test_cli_none_denied_summary_write_recreated_target_keeps_umask_mode(
     assert isinstance(result.exception, PermissionError)
     assert fired["stat"] == 1
     assert summary.is_symlink()
-    assert test_cmd._strict_created_target(summary) == real_target
+    assert report_rollback_mod._strict_created_target(summary) == real_target
     assert real_target.read_bytes() == prior
     assert summary.read_bytes() == prior
     assert stat.S_IMODE(os.stat(real_target).st_mode) == 0o644
@@ -12069,7 +12100,7 @@ def test_cli_none_denied_summary_write_recreated_target_carries_recorded_mode(
     assert isinstance(result.exception, PermissionError)
     assert fired["stat"] == 1
     assert summary.is_symlink()
-    assert test_cmd._strict_created_target(summary) == real_target
+    assert report_rollback_mod._strict_created_target(summary) == real_target
     assert real_target.read_bytes() == prior
     assert summary.read_bytes() == prior
     assert stat.S_IMODE(os.stat(real_target).st_mode) == 0o600
@@ -13939,3 +13970,1060 @@ def test_test_none_transports_dash_targets_literally(
     runner.invoke(app, ["test", "--module", str(module), "--isolation", "none", "--", "-k"])
 
     assert seen and seen[0][0] == "./-k"
+
+
+# ---------------------------------------------------------------------------
+# 039 Task 2: isolated summary-write rollback (A#7, MX3 parity, 4 arms).
+# CLI arms (collection + early) + the runner->CLI signal pins live here;
+# the runner arms live in tests/test_file_runner.py. Collection/early arms
+# keep RAW raises on both revisions (no PublicationError there); only the
+# runner arms wrap (see the X-ROUT control for the routing pin).
+# ---------------------------------------------------------------------------
+
+
+def _v039_string_console() -> tuple[Any, Any]:
+    """A (Console, StringIO) pair for direct-helper 039 tests."""
+    import io
+
+    from rich.console import Console
+
+    output = io.StringIO()
+    return Console(file=output, force_terminal=False, width=100), output
+
+
+_V039_OLD_CLI_STREAM = (
+    b'{"$report_type": "SessionStart"}\n'
+    b'{"$report_type": "TestReport", "nodeid": "a.py::test_old", '
+    b'"when": "call", "outcome": "passed"}\n'
+    b'{"$report_type": "SessionFinish", "exitstatus": 0}\n'
+)
+
+
+def _v039_legacy_state() -> FileRunState:
+    """Legacy prior state (no module snapshot: UNVERIFIABLE, never refused)."""
+    return FileRunState(
+        units=["a.py"],
+        fingerprint="legacy",
+        results=[FileRunResult("a.py", "passed", 0, 0.1)],
+    )
+
+
+def _v039_resume_file_argv(
+    module: Path, shard: Path, state_file: Path, manifest: Path | None
+) -> list[str]:
+    """Isolated-file resume argv over a planted shard (039 CLI arms)."""
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    target = str(get_testcases_root() / "test_encrypt.py")
+    argv = [
+        "test",
+        "--module",
+        str(module),
+        "--output",
+        "json",
+        "--output-file",
+        str(shard / "results.json"),
+        "--resume",
+        "--state-file",
+        str(state_file),
+        "--isolation",
+        "file",
+        "--ignore-disabled-tests",
+    ]
+    if manifest is not None:
+        argv.extend(["--selection-manifest", str(manifest)])
+    argv.append(target)
+    return argv
+
+
+def test_collection_failure_denied_summary_write_restores_prior_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 C1 (receipt): denied collection summary write restores priors.
+
+    CLI-level through the real _persist_collection_failure handler path:
+    ensure mutates the stream, the rewrite lands, then the denied
+    summary write rolls summary AND stream back to the planted old
+    bytes. Collection keeps raw raises (exit 1 + PermissionError).
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    save_run_state(state_file, _v039_legacy_state())
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = (shard / "results.json").read_bytes()
+    stream_at_fault: list[bytes] = []
+
+    def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        raise PermissionError("039 C1: denied collection summary write")
+
+    def _boom_collect(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("boom-collect")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_summary)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert b"CollectReport" in stream_at_fault[0]
+    assert b"a.py::test_old" in stream_at_fault[0]
+    assert (shard / "results.json").read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+
+
+def test_collection_failure_partial_summary_write_restores_prior_shard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 C2: torn collection summary write restores priors (CLI arm)."""
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    save_run_state(state_file, _v039_legacy_state())
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = (shard / "results.json").read_bytes()
+    results_path = shard / "results.json"
+    stream_at_fault: list[bytes] = []
+    fired: list[bool] = []
+    real_open = Path.open
+
+    def _torn_open(self: Path, *args: object, **kwargs: object) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if self == results_path and ("w" in str(mode) or "+" in str(mode)) and not fired:
+            stream_at_fault.append((shard / "report.jsonl").read_bytes())
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write('{"torn": "prefix", ')
+                handle.flush()
+            finally:
+                handle.close()
+            fired.append(True)
+            raise OSError("039 C2: torn collection summary write")
+        return real_open(self, *args, **kwargs)
+
+    def _boom_collect(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("boom-collect")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
+    monkeypatch.setattr(Path, "open", _torn_open)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, OSError)
+    assert fired == [True]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert b"CollectReport" in stream_at_fault[0]
+    assert b"a.py::test_old" in stream_at_fault[0]
+    assert (shard / "results.json").read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+
+
+def test_collection_failure_stream_rewrite_fault_restores_prior_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 C3: a faulted collection stream rewrite restores the old stream.
+
+    The seeder/rewrite raise escapes like C1; the ensure-mutated
+    stream (old + CollectReport, rewrite never landed) rolls back to
+    the planted old bytes.
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    save_run_state(state_file, _v039_legacy_state())
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = (shard / "results.json").read_bytes()
+    stream_at_fault: list[bytes] = []
+    fired: list[bool] = []
+    real_rewrite = test_cmd._write_report_jsonl_from_record_sources
+
+    def _fault_rewrite(*args: object, **kwargs: object) -> bool:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        fired.append(True)
+        raise OSError("039 C3: stream rewrite fault")
+
+    def _boom_collect(*args: object, **kwargs: object) -> list[str]:
+        del args, kwargs
+        raise ValueError("boom-collect")
+
+    del real_rewrite
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "discover_pytest_units", _boom_collect)
+    monkeypatch.setattr(test_cmd, "_write_report_jsonl_from_record_sources", _fault_rewrite)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, OSError)
+    assert fired == [True]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0].startswith(_V039_OLD_CLI_STREAM)
+    assert b"CollectReport" in stream_at_fault[0]
+    assert (shard / "results.json").read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+
+
+def _v039_direct_early_kwargs(
+    tmp_path: Path, results_path: Path, state_file: Path
+) -> dict[str, Any]:
+    """Direct-writer kwargs for a resume-with-priors early failure (039)."""
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    return {
+        "output": "json",
+        "output_file": str(results_path),
+        "module": module,
+        "status": "crashed",
+        "legacy_returncode": -11,
+        "observation": None,
+        "case_selection": None,
+        "preflight_evidence_path": None,
+        "state_file": state_file,
+        "prior_state": _v039_legacy_state(),
+        "provenance": None,
+        "retain": (True, b""),
+        "refused_tail": None,
+        "resume": True,
+    }
+
+
+def test_early_failure_helper_torn_write_restores_prior_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E2 (unit RED): a torn helper write restores the prior summary.
+
+    Direct _write_early_failure_results: the helper write lands a torn
+    prefix then faults; post-fix the writer's pre-write snapshot
+    restores the exact prior bytes (CLI form: E5).
+    """
+    results_path = tmp_path / "results.json"
+    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    fired: list[bool] = []
+
+    def _torn_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        path.write_bytes(b'{"tor')
+        fired.append(True)
+        raise OSError("039 E2: helper torn write")
+
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _torn_helper)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="helper torn write"):
+        test_cmd._write_early_failure_results(
+            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            console=console,
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+
+
+def test_early_failure_second_write_fault_restores_prior_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E3-raise (unit RED): a faulted second write restores priors.
+
+    The helper lands, then the SECOND results.json write faults
+    before writing: pre-fix the helper bytes remain WITHOUT
+    incomplete=true (the crash report claims complete); post-fix the
+    prior bytes are restored (CLI form: E6).
+    """
+    results_path = tmp_path / "results.json"
+    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    helper_at_fault: list[bytes] = []
+    writes = {"count": 0}
+    real_write_text = Path.write_text
+
+    def _counting_write_text(self: Path, *args: object, **kwargs: object) -> int:
+        if self == results_path:
+            writes["count"] += 1
+            if writes["count"] == 2:
+                helper_at_fault.append(self.read_bytes())
+                raise OSError("039 E3: second write fault")
+        return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", _counting_write_text)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="second write fault"):
+        test_cmd._write_early_failure_results(
+            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            console=console,
+        )
+    assert writes["count"] == 2
+    assert len(helper_at_fault) == 1
+    helper_payload = json.loads(helper_at_fault[0].decode("utf-8"))
+    assert helper_payload["summary"].get("incomplete") is not True
+    assert results_path.read_bytes() == prior_summary
+
+
+def test_early_failure_second_write_torn_restores_prior_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E3-torn (unit RED): a torn second write restores priors."""
+    results_path = tmp_path / "results.json"
+    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    writes = {"count": 0}
+    fired: list[bool] = []
+    real_open = Path.open
+
+    def _torn_second(self: Path, *args: object, **kwargs: object) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if self == results_path and ("w" in str(mode) or "+" in str(mode)):
+            writes["count"] += 1
+            if writes["count"] == 2:
+                handle = real_open(self, *args, **kwargs)
+                try:
+                    handle.write('{"torn": "e3", ')
+                    handle.flush()
+                finally:
+                    handle.close()
+                fired.append(True)
+                raise OSError("039 E3-torn: second write torn")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _torn_second)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="second write torn"):
+        test_cmd._write_early_failure_results(
+            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            console=console,
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+
+
+def _v039_appending_crashed_preflight(
+    evidence_path: Path, scope_line: bytes
+) -> Callable[..., CapabilityManifest]:
+    """Crashed preflight that appends one evidence scope mid-run (039 P8)."""
+
+    def _stub(module_arg: object, **kwargs: object) -> CapabilityManifest:
+        with open(evidence_path, "ab") as handle:
+            handle.write(scope_line)
+        return _crashed_preflight(module_arg, **kwargs)
+
+    return _stub
+
+
+def test_manifest_crash_denied_summary_write_restores_prior_stream_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E5 (receipt): retention + torn helper write restores both.
+
+    CLI manifest-path (P8): the crashed preflight's scope is RETAINED
+    into the stream before the summary write; the torn helper write
+    then rolls BOTH stream and summary back to the planted old bytes.
+    A summary-only restore cannot repair this shape.
+    """
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path = shard / "results.json"
+    results_path.write_bytes(prior_summary)
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
+    stream_at_fault: list[bytes] = []
+    fired: list[bool] = []
+
+    def _torn_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del args, kwargs
+        stream_at_fault.append((shard / "report.jsonl").read_bytes())
+        path.write_bytes(b'{"tor')
+        fired.append(True)
+        raise OSError("039 E5: helper torn write")
+
+    monkeypatch.setattr(
+        test_cmd,
+        "run_preflight_subprocess",
+        _v039_appending_crashed_preflight(evidence_path, scope_line),
+    )
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _torn_helper)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, OSError)
+    assert fired == [True]
+    assert len(stream_at_fault) == 1
+    assert stream_at_fault[0] != _V039_OLD_CLI_STREAM
+    assert scope_line in stream_at_fault[0]
+    assert results_path.read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+    assert "preflight counter evidence not retained" not in result.output
+
+
+def test_manifest_crash_second_write_fault_restores_prior_stream_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E6: retention + second-write fault restores both (CLI arm)."""
+    from pkcs11_check.core.preflight import preflight_evidence_path_for_state
+
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path = shard / "results.json"
+    results_path.write_bytes(prior_summary)
+    (shard / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    evidence_path = preflight_evidence_path_for_state(state_file)
+    evidence_path.parent.mkdir(parents=True, exist_ok=True)
+    scope_line = b'{"$report_type": "SessionStart", "039": "retained-scope"}\n'
+    writes = {"count": 0}
+    stream_at_fault: list[bytes] = []
+    real_write_text = Path.write_text
+
+    def _counting_write_text(self: Path, *args: object, **kwargs: object) -> int:
+        if self == results_path:
+            writes["count"] += 1
+            if writes["count"] == 2:
+                stream_at_fault.append((shard / "report.jsonl").read_bytes())
+                raise OSError("039 E6: second write fault")
+        return real_write_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        test_cmd,
+        "run_preflight_subprocess",
+        _v039_appending_crashed_preflight(evidence_path, scope_line),
+    )
+    monkeypatch.setattr(Path, "write_text", _counting_write_text)
+    result = runner.invoke(app, _v039_resume_file_argv(module, shard, state_file, None))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, OSError)
+    assert writes["count"] == 2
+    assert len(stream_at_fault) == 1
+    assert scope_line in stream_at_fault[0]
+    assert results_path.read_bytes() == prior_summary
+    assert (shard / "report.jsonl").read_bytes() == _V039_OLD_CLI_STREAM
+    assert "could not be restored" not in result.output
+    assert "preflight counter evidence not retained" not in result.output
+
+
+def test_cli_runner_torn_summary_write_restores_prior_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CLI pin (RED): a mutating-but-failed publication restores.
+
+    The runner stub mutates results.json (torn bytes) then raises
+    WITHOUT firing the commit callback; the staged manifest must be
+    restored to the prior bytes. Pre-fix the (mtime, ino) inference
+    false-commits on the mutation and keeps the staged manifest.
+    """
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    prior_selection = (shard / "selection.json").read_bytes()
+
+    def _torn_raising_runner(*args: object, **kwargs: object) -> int:
+        (shard / "results.json").write_bytes(b'{"torn": "summary", ')
+        # Notably: never fires on_summary_saved (failed publication).
+        del args, kwargs
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _torn_raising_runner)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 2, result.output
+    assert "boom" in result.output
+    assert (shard / "results.json").read_bytes() == b'{"torn": "summary", '
+    assert (shard / "selection.json").read_bytes() == prior_selection
+
+
+def test_cli_aliased_summary_failure_restores_exact_pre_run_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 ALIAS-SEL (RED): an aliased summary failure restores pre-run bytes.
+
+    KX2 alias (summary requested AT selection.json): the CLI stages the
+    incoming manifest over the pre-run summary bytes, the runner's
+    publication fails after mutating the alias, and the CLI outer
+    restore must win with the EXACT pre-run bytes. Pre-fix the
+    mutation false-commits and the staged bytes stay.
+    """
+    from pkcs11_check.core.merge import _load_shard_payload
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    pre_run = (json.dumps({"summary": {"total": 1, "passed": 1}, "units": []}) + "\n").encode(
+        "utf-8"
+    )
+    (shard / "results.json").unlink()
+    (shard / "selection.json").write_bytes(pre_run)
+    pre_warnings: list[str] = []
+    try:
+        _load_shard_payload(shard, pre_warnings)
+        pre_error: str | None = None
+    except ValueError as exc:
+        pre_error = str(exc)
+    assert pre_error is not None and "missing required keys" in pre_error
+    alias_argv = _gx2r_refusal_argv(module, shard, state_file, manifest_b)
+    alias_argv[alias_argv.index("--output-file") + 1] = str(shard / "selection.json")
+
+    def _rollback_to_staged_runner(*args: object, **kwargs: object) -> int:
+        # Simulate the repaired runner: its snapshot captured the
+        # CLI-staged manifest bytes, so its rollback re-states them
+        # (a mutation all the same), then it raises unfired.
+        staged = (shard / "selection.json").read_bytes()
+        assert staged != pre_run
+        (shard / "selection.json").write_bytes(staged)
+        del args, kwargs
+        raise ValueError("boom")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _rollback_to_staged_runner)
+    result = runner.invoke(app, alias_argv)
+
+    assert result.exit_code == 2, result.output
+    assert (shard / "selection.json").read_bytes() == pre_run
+    post_warnings: list[str] = []
+    try:
+        _load_shard_payload(shard, post_warnings)
+        post_error: str | None = None
+    except ValueError as exc:
+        post_error = str(exc)
+    assert post_error == pre_error
+
+
+def test_early_failure_helper_denied_write_leaves_priors_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E1 (control): a denied helper write lands nothing (both revisions)."""
+    results_path = tmp_path / "results.json"
+    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    fired: list[bool] = []
+
+    def _denied_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        fired.append(True)
+        raise PermissionError("039 E1: helper denied")
+
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_helper)
+    console, output = _v039_string_console()
+    with pytest.raises(PermissionError, match="helper denied"):
+        test_cmd._write_early_failure_results(
+            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            console=console,
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+    assert "could not be restored" not in output.getvalue()
+
+
+def test_early_failure_junit_fault_after_summary_keeps_new_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E4 (control): JUnit-after-summary fault keeps the summary (raw)."""
+    results_path = tmp_path / "results.json"
+    (tmp_path / "report.jsonl").write_bytes(_V039_OLD_CLI_STREAM)
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    junit_file = str(tmp_path / "early.xml")
+    fired: list[bool] = []
+    committed: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 E4: junit write fault")
+
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="junit write fault") as excinfo:
+        test_cmd._write_early_failure_results(
+            **_v039_direct_early_kwargs(tmp_path, results_path, state_file),
+            console=console,
+            junit_file=junit_file,
+            on_summary_saved=lambda: committed.append(True),
+        )
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    assert committed == [True]
+    payload = json.loads(results_path.read_bytes().decode("utf-8"))
+    assert payload["summary"]["incomplete"] is True
+    assert results_path.read_bytes() != prior_summary
+    assert not (tmp_path / "early.xml").exists()
+
+
+def test_retain_evidence_append_fault_warns_and_continues(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 E7 (control): a retention fault warns (plumbing, never silent)."""
+    del monkeypatch
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a dir", encoding="utf-8")
+    evidence_path = tmp_path / "evidence.jsonl"
+    blob = b'{"$report_type": "SessionStart"}\n'
+    evidence_path.write_bytes(blob)
+    console, output = _v039_string_console()
+    ok, kept = test_cmd._retain_early_failure_evidence(
+        output="json",
+        output_file=str(blocker / "results.json"),
+        preflight_evidence_path=evidence_path,
+        console=console,
+        prior_state=_v039_legacy_state(),
+        pre_size=None,
+    )
+    assert ok is False
+    assert kept == blob
+    assert "preflight counter evidence not retained" in output.getvalue()
+
+
+def test_early_failure_refused_summary_fault_leaves_canonical_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 ER1-summary (control): refused-path faults never touch canonical."""
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": "provider-a"}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    fired: list[bool] = []
+
+    def _denied_helper(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        fired.append(True)
+        raise PermissionError("039 ER1: refused summary denied")
+
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_helper)
+    console, _ = _v039_string_console()
+    kwargs = _v039_direct_early_kwargs(tmp_path, results_path, state_file)
+    kwargs["refused_tail"] = b"quarantined-scope\n"
+    kwargs["prior_state"] = None
+    with pytest.raises(PermissionError, match="refused summary denied"):
+        test_cmd._write_early_failure_results(**kwargs, console=console)
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+    assert not (tmp_path / "results.refused.json").exists()
+
+
+def test_early_failure_refused_junit_fault_never_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 ER1-junit (control): the separate refused report never commits."""
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": "provider-a"}\n'
+    results_path.write_bytes(prior_summary)
+    state_file = tmp_path / "state.json"
+    junit_file = str(tmp_path / "early.xml")
+    fired: list[bool] = []
+    committed: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 ER1: refused junit fault")
+
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
+    console, _ = _v039_string_console()
+    kwargs = _v039_direct_early_kwargs(tmp_path, results_path, state_file)
+    kwargs["refused_tail"] = b"quarantined-scope\n"
+    kwargs["prior_state"] = None
+    with pytest.raises(OSError, match="refused junit fault"):
+        test_cmd._write_early_failure_results(
+            **kwargs,
+            console=console,
+            junit_file=junit_file,
+            on_summary_saved=lambda: committed.append(True),
+        )
+    assert fired == [True]
+    assert committed == []
+    assert results_path.read_bytes() == prior_summary
+    assert (tmp_path / "results.refused.json").exists()
+    assert not (tmp_path / "early.refused.xml").exists()
+
+
+def _v039_direct_persist_kwargs(
+    state_file: Path, report_config: IsolatedReportConfig, module: Path, console: Any
+) -> dict[str, Any]:
+    """Direct _persist_collection_failure kwargs (039 collection controls)."""
+    return {
+        "diagnostic": "boom-collect",
+        "state_file": state_file,
+        "report_config": report_config,
+        "resume": True,
+        "provenance": {},
+        "module": module,
+        "console": console,
+    }
+
+
+def test_collection_ensure_sidecar_fault_lands_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CE1 (control): the FIRST ensure write fault lands nothing."""
+    from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
+
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    report_jsonl_path = tmp_path / "report.jsonl"
+    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    calls: list[Path] = []
+
+    def _fault_first_ensure(path: Path, *args: object, **kwargs: object) -> bool:
+        del args, kwargs
+        calls.append(path)
+        raise OSError("039 CE1: sidecar ensure fault")
+
+    monkeypatch.setattr(test_cmd, "ensure_failed_collection_report", _fault_first_ensure)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="sidecar ensure fault"):
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+                module,
+                console,
+            )
+        )
+    assert calls == [collection_failure_sidecar_path(state_file)]
+    assert not collection_failure_sidecar_path(state_file).exists()
+    assert list(state_file.parent.glob("*.tmp*")) == []
+    assert results_path.read_bytes() == prior_summary
+    assert report_jsonl_path.read_bytes() == _V039_OLD_CLI_STREAM
+
+
+def test_collection_ensure_stream_fault_keeps_sidecar_new_stream_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CE2 (control): sidecar-first order (sidecar lands, stream intact)."""
+    from pkcs11_check.core.collection_errors import collection_failure_sidecar_path
+
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    report_jsonl_path = tmp_path / "report.jsonl"
+    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    calls: list[Path] = []
+    real_ensure = test_cmd.ensure_failed_collection_report
+
+    def _fault_second_ensure(path: Path, *args: object, **kwargs: object) -> bool:
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError("039 CE2: stream ensure fault")
+        return real_ensure(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(test_cmd, "ensure_failed_collection_report", _fault_second_ensure)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="stream ensure fault"):
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+                module,
+                console,
+            )
+        )
+    sidecar = collection_failure_sidecar_path(state_file)
+    assert calls == [sidecar, report_jsonl_path]
+    assert b"CollectReport" in sidecar.read_bytes()
+    assert report_jsonl_path.read_bytes() == _V039_OLD_CLI_STREAM
+    assert results_path.read_bytes() == prior_summary
+
+
+def _v039_foreign_state(tmp_path: Path, state_file: Path) -> tuple[Path, Path]:
+    """Save a module-A state; return (module_a, module_b) (039 refused)."""
+    from pkcs11_check.core.file_runner import _path_snapshot
+
+    module_a = tmp_path / "a.so"
+    module_a.write_bytes(b"provider-a-bytes")
+    module_b = tmp_path / "b.so"
+    module_b.write_bytes(b"provider-b-bytes")
+    save_run_state(
+        state_file,
+        FileRunState(
+            units=["a.py"],
+            fingerprint="prior",
+            results=[FileRunResult("a.py", "passed", 0, 0.1)],
+            module_snapshot=_path_snapshot(str(module_a)),
+        ),
+    )
+    return module_a, module_b
+
+
+def test_collection_refused_summary_fault_lands_nothing_canonical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CR1 (control): refused-path summary faults land nothing."""
+    state_file = tmp_path / "state.json"
+    _, module_b = _v039_foreign_state(tmp_path, state_file)
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": "provider-a"}\n'
+    results_path.write_bytes(prior_summary)
+    fired: list[bool] = []
+
+    def _denied_summary(path: Path, *args: object, **kwargs: object) -> dict[str, Any]:
+        del path, args, kwargs
+        fired.append(True)
+        raise PermissionError("039 CR1: refused summary denied")
+
+    monkeypatch.setattr(test_cmd, "write_isolated_json_report", _denied_summary)
+    console, _ = _v039_string_console()
+    with pytest.raises(PermissionError, match="refused summary denied"):
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig("json", results_path, jsonl_path=tmp_path / "report.jsonl"),
+                module_b,
+                console,
+            )
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+    assert not (tmp_path / "results.refused.json").exists()
+    assert not (tmp_path / "report.jsonl").exists()
+
+
+def test_collection_refused_junit_fault_keeps_separate_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CR2 (control): refused-path JUnit faults keep the separate report."""
+    state_file = tmp_path / "state.json"
+    _, module_b = _v039_foreign_state(tmp_path, state_file)
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": "provider-a"}\n'
+    results_path.write_bytes(prior_summary)
+    junit_path = tmp_path / "collection.xml"
+    fired: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 CR2: refused junit fault")
+
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="refused junit fault"):
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig(
+                    "json",
+                    results_path,
+                    jsonl_path=tmp_path / "report.jsonl",
+                    junit_path=junit_path,
+                ),
+                module_b,
+                console,
+            )
+        )
+    assert fired == [True]
+    assert results_path.read_bytes() == prior_summary
+    assert (tmp_path / "results.refused.json").exists()
+    assert not (tmp_path / "collection.refused.xml").exists()
+
+
+def test_collection_quality_fault_after_commit_keeps_new_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CQ1 (control): post-commit quality faults keep the summary."""
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    report_jsonl_path = tmp_path / "report.jsonl"
+    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    fired: list[bool] = []
+
+    def _fault_quality(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 CQ1: quality write fault")
+
+    monkeypatch.setattr(test_cmd, "write_quality_json_report", _fault_quality)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="quality write fault") as excinfo:
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig("json", results_path, jsonl_path=report_jsonl_path),
+                module,
+                console,
+            )
+        )
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    payload = json.loads(results_path.read_bytes().decode("utf-8"))
+    assert payload["summary"]["incomplete"] is True
+    assert results_path.read_bytes() != prior_summary
+
+
+def test_collection_junit_fault_after_commit_keeps_new_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 CC-J1 (control): canonical JUnit faults keep the summary (raw)."""
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = tmp_path / "state.json"
+    save_run_state(state_file, _v039_legacy_state())
+    results_path = tmp_path / "results.json"
+    prior_summary = b'{"summary": {"total": 1, "passed": 1}, "units": []}\n'
+    results_path.write_bytes(prior_summary)
+    report_jsonl_path = tmp_path / "report.jsonl"
+    report_jsonl_path.write_bytes(_V039_OLD_CLI_STREAM)
+    junit_path = tmp_path / "collection.xml"
+    fired: list[bool] = []
+    committed: list[bool] = []
+
+    def _fault_junit(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        fired.append(True)
+        raise OSError("039 CC-J1: junit write fault")
+
+    monkeypatch.setattr(test_cmd, "write_junit_from_results_payload", _fault_junit)
+    console, _ = _v039_string_console()
+    with pytest.raises(OSError, match="junit write fault") as excinfo:
+        test_cmd._persist_collection_failure(
+            **_v039_direct_persist_kwargs(
+                state_file,
+                IsolatedReportConfig(
+                    "json",
+                    results_path,
+                    jsonl_path=report_jsonl_path,
+                    junit_path=junit_path,
+                ),
+                module,
+                console,
+            ),
+            on_summary_saved=lambda: committed.append(True),
+        )
+    assert type(excinfo.value) is OSError
+    assert fired == [True]
+    assert committed == [True]
+    assert results_path.read_bytes() != prior_summary
+    assert not junit_path.exists()
+
+
+def test_cli_runner_secondary_failure_after_commit_keeps_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 secondary-after-publication (control): commit survives secondaries.
+
+    The runner stub writes a durable summary, fires the commit callback
+    where the tree passes one, then raises the post-commit secondary
+    fault RAW: the manifest stays committed on both revisions (pre-fix
+    the inference commits on the mutation; post-fix the callback does).
+    """
+    from pkcs11_check.core.test_selection import load_case_selection
+
+    shard, module, state_file, manifest_b = _gx2r_prior_shard(tmp_path, with_manifest=True)
+    selection_b = load_case_selection(manifest_b)
+    expected = (selection_b.canonical_json() + "\n").encode("utf-8")
+    written = (
+        json.dumps({"summary": {"total": 1}, "selection": selection_b.to_dict()}) + "\n"
+    ).encode("utf-8")
+
+    def _durable_then_fault(*args: object, **kwargs: object) -> int:
+        del args
+        (shard / "results.json").write_bytes(written)
+        callback = kwargs.get("on_summary_saved")
+        if callback is not None:
+            callback()
+        raise OSError("039 secondary: quality write fault")
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _durable_then_fault)
+    result = runner.invoke(app, _gx2r_refusal_argv(module, shard, state_file, manifest_b))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, OSError)
+    assert (shard / "results.json").read_bytes() == written
+    assert (shard / "selection.json").read_bytes() == expected
+
+
+def test_cli_runner_typed_publication_fault_routing_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """039 X-ROUT (control): typed runner faults route identically (exit 2).
+
+    A fresh-run FileNotFoundError publication fault surfaces exit 2 +
+    `Error:` + the message on BOTH revisions: raw on the old tree,
+    PublicationError-from-FNF (unwrapped at the call site) on the
+    repaired tree. Pins the dropped 2->1 delta stays dropped.
+    """
+    from pkcs11_check.core import file_runner as file_runner_mod
+    from pkcs11_check.core.test_selection import get_testcases_root
+
+    manifest_b = _write_single_case_manifest(
+        tmp_path, "manifest-b.json", "test_encrypt.py::test_beta"
+    )
+    shard = tmp_path / "shard"
+    shard.mkdir(parents=True, exist_ok=True)
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+    publication_exc = getattr(file_runner_mod, "PublicationError", None)
+
+    def _fnf_runner(*args: object, **kwargs: object) -> int:
+        del args, kwargs
+        fault = FileNotFoundError(2, "No such file or directory", str(shard / "results.json"))
+        if publication_exc is not None:
+            raise publication_exc(
+                fault, arm="final-reports", committed=False, restored=()
+            ) from fault
+        raise fault
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", _fnf_runner)
+    target = str(get_testcases_root() / "test_encrypt.py")
+    result = runner.invoke(
+        app,
+        [
+            "test",
+            "--module",
+            str(module),
+            "--output",
+            "json",
+            "--output-file",
+            str(shard / "results.json"),
+            "--state-file",
+            str(state_file),
+            "--selection-manifest",
+            str(manifest_b),
+            "--isolation",
+            "file",
+            "--ignore-disabled-tests",
+            target,
+        ],
+    )
+
+    assert result.exit_code == 2, result.output
+    assert "Error:" in result.output
+    assert "No such file or directory" in result.output

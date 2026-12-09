@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import json
 import logging
 import os
@@ -54,6 +53,12 @@ from pkcs11_check.core._report_records import (
     _seed_missing_report_record_caches_from_jsonl,
     _write_report_jsonl_from_record_sources,
 )
+from pkcs11_check.core._report_rollback import (
+    PriorShardRollback,
+)
+from pkcs11_check.core._report_rollback import (
+    _strict_created_target as _strict_created_target,
+)
 from pkcs11_check.core._run_guard import RunArtifactsLockedError, run_artifact_guard
 from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core.call_counters import (
@@ -87,6 +92,7 @@ from pkcs11_check.core.file_runner import (
     FileRunResult,
     FileRunState,
     IsolatedReportConfig,
+    PublicationError,
     StateFingerprintMismatchError,
     _collection_failure_reporting_copy,
     _emit_external_provision_banner,
@@ -470,25 +476,6 @@ def _same_file(first: Path, second: Path) -> bool:
         return False
 
 
-def _path_is_linked(path: Path) -> bool:
-    """True when a write to ``path`` lands through a link (MX1).
-
-    The run's summary/sibling writers (``write_text``/``write_bytes``)
-    follow symlinks and share hardlinked inodes, so rollback must use
-    the same write-through semantics there: a temp-file + rename would
-    restore the directory entry while the linked bytes keep this run's
-    file. A vanished path compares as plain (the rename arm then
-    recreates the entry). QX1: the predicate still reports a symlink
-    as linked, but the restore routes a link by SNAPSHOT kind -- a
-    link where the snapshot saw a plain file is a file->link flip
-    and is dropped, not written through.
-    """
-    try:
-        return path.is_symlink() or path.stat().st_nlink > 1
-    except OSError:
-        return False
-
-
 def _chain_contains_entry(configured: Path, derived: Path) -> bool:
     """True when the derived entry is any hop of the configured path's chain (RX2).
 
@@ -590,72 +577,6 @@ def _chain_contains_entry(configured: Path, derived: Path) -> bool:
         resolved = Path(target)
         current = resolved if resolved.is_absolute() else current.parent / resolved
     return True
-
-
-def _strict_created_target(link_path: Path) -> Path | None:
-    """Resolve a dangling symlink to the exact target a write would create (PX1).
-
-    Hop-by-hop strict resolution: every component but the FINAL one
-    must exist, with symlinks expanded eagerly (kernel-style, so a
-    ``..`` after a link pops the resolved target, not the spelling).
-    Returns the absolute resolved final path when all parents are
-    present (the writer's write lands there); None when any parent
-    is missing or not a directory (POSIX open then fails ENOENT /
-    ENOTDIR, so the writer can never create anything and rollback
-    must unlink nothing). Raises OSError on resolution faults (a
-    vanished cwd, races, loops past SYMLOOP_MAX): the caller keeps
-    the NX1 lexical fallback there.
-    """
-    base = link_path if link_path.is_absolute() else Path(os.getcwd()) / link_path
-    anchor = base.anchor
-    rest: list[str] = list(base.parts[1:])
-    resolved: list[str] = []
-    followed = 0
-    index = 0
-    while index < len(rest):
-        component = rest[index]
-        if component in ("", "."):
-            index += 1
-            continue
-        if component == "..":
-            if resolved:
-                resolved.pop()
-            index += 1
-            continue
-        probe = Path(anchor, *resolved, component)
-        try:
-            mode = os.lstat(probe).st_mode
-        except FileNotFoundError:
-            if index == len(rest) - 1:
-                return probe
-            return None
-        except NotADirectoryError:
-            # An ancestor is a file, not a dir: open fails ENOTDIR
-            # whatever follows, so this is unreachable too.
-            return None
-        if stat.S_ISLNK(mode):
-            followed += 1
-            if followed > 40:
-                raise OSError(errno.ELOOP, f"too many links resolving {link_path}")
-            target = Path(os.readlink(probe))
-            if target.is_absolute():
-                anchor = target.anchor
-                resolved = []
-                rest = list(target.parts[1:]) + rest[index + 1 :]
-            else:
-                rest = list(target.parts) + rest[index + 1 :]
-            index = 0
-            continue
-        # 039 S1: a traversed non-final component must be a directory
-        # AFTER symlink expansion -- a regular-file ancestor followed
-        # by ".." resolved here where the kernel returns ENOTDIR, so
-        # the fallback would authorize a replace the write could never
-        # reach (the final component may still be the missing target).
-        if index != len(rest) - 1 and not stat.S_ISDIR(mode):
-            return None
-        resolved.append(component)
-        index += 1
-    return Path(anchor, *resolved)
 
 
 def _protected_run_artifacts(
@@ -1376,6 +1297,7 @@ def _write_early_failure_results(
     run_mono_end: float | None = None,
     junit_file: str | None = None,
     on_summary_saved: Callable[[], None] | None = None,
+    rollback: PriorShardRollback | None = None,
 ) -> Path | None:
     """Write results.json for a JSON run dead on arrival (exit 1), else nothing.
 
@@ -1412,7 +1334,10 @@ def _write_early_failure_results(
     before the JUnit secondary below (JX3): a failing sidecar must not
     roll the new manifest back. The caller hook also drops the none-path
     stale sidecar there (KX1). Never fired for the separate refused
-    report.
+    report. ``rollback`` is the caller's arm snapshot (stream +
+    summary, taken before retention); a helper/second-write fault
+    restores it and re-raises raw. Direct callers without a handle get
+    a summary-only self-snapshot on the canonical path.
     """
     if output != "json":
         return None
@@ -1539,19 +1464,40 @@ def _write_early_failure_results(
             # fallback's claim covers its own bytes, not the report.
             counters["complete"] = False
         report_provenance = provenance
-    payload = write_isolated_json_report(
-        results_path,
-        report_state,
-        selection=case_selection,
-        call_counters=counters,
-        per_unit_details=details,
-        provenance=report_provenance,
-        run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
+    # 039: the manifest/login callers snapshot (stream + summary) before
+    # retention and pass the handle; direct/unit callers get a
+    # summary-only self-snapshot (no caller handle on the canonical
+    # path -- the refused path never snapshots, ER1).
+    _own_snapshot = (
+        PriorShardRollback(
+            [(results_path, "summary")],
+            on_warning=lambda message: console.print(f"[yellow]Warning:[/yellow] {message}"),
+        )
+        if rollback is None and refused_tail is None
+        else None
     )
-    payload["summary"]["incomplete"] = True
-    results_path.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    _rollback_handle = rollback if rollback is not None else _own_snapshot
+    try:
+        payload = write_isolated_json_report(
+            results_path,
+            report_state,
+            selection=case_selection,
+            call_counters=counters,
+            per_unit_details=details,
+            provenance=report_provenance,
+            run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
+        )
+        payload["summary"]["incomplete"] = True
+        results_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+    except OSError:
+        # MX3 parity: a helper/second-write fault restores the arm
+        # snapshot, then the ORIGINAL fault re-raises (early keeps raw
+        # raises -- no wrap here).
+        if _rollback_handle is not None:
+            _rollback_handle.rollback()
+        raise
     if on_summary_saved is not None and refused_tail is None:
         # JX3: the canonical summary is durable -- commit now, before
         # the JUnit secondary below can fail (the separate refused
@@ -2144,6 +2090,23 @@ def _persist_collection_failure(
 
     jsonl_path = report_config.jsonl_path if report_config is not None else None
     collection_sidecar = collection_failure_sidecar_path(state_file)
+    # 039: snapshot the publication set (stream + summary) BEFORE the
+    # ensure loop touches the public stream. After the fresh reset +
+    # foreign gate (above); none on the refused path (ER1/CR1/CR2 --
+    # the separate report never overwrites canonical bytes).
+    _collection_pairs: list[tuple[Path, str]] = []
+    if not prior_refused and report_config is not None:
+        if jsonl_path is not None:
+            _collection_pairs.append((jsonl_path, "stream"))
+        _collection_pairs.append((report_config.output_path, "summary"))
+    _collection_prior = (
+        PriorShardRollback(
+            _collection_pairs,
+            on_warning=lambda message: console.print(f"[yellow]Warning:[/yellow] {message}"),
+        )
+        if _collection_pairs
+        else None
+    )
     if not prior_refused:
         for path in (collection_sidecar, jsonl_path):
             if path is not None:
@@ -2207,46 +2170,66 @@ def _persist_collection_failure(
         # R4-3, same rule as the early paths: the requested summary path
         # holds the other provider's artifact.
         output_path = _refused_results_path(report_config.output_path)
-    if jsonl_path is not None and jsonl_path.exists() and not prior_refused:
-        candidate_targets = set(reporting_state.units) | {
-            result.target for result in reporting_state.results
-        }
-        _seed_missing_report_record_caches_from_jsonl(
+    # Assigned in the JSON branch below; initialized for the
+    # post-try secondary block (mypy definite-assignment).
+    payload: dict[str, Any] = {}
+    try:
+        if jsonl_path is not None and jsonl_path.exists() and not prior_refused:
+            candidate_targets = set(reporting_state.units) | {
+                result.target for result in reporting_state.results
+            }
+            _seed_missing_report_record_caches_from_jsonl(
+                state_file,
+                jsonl_path,
+                candidate_targets=candidate_targets,
+                skip_units=set(inline_records_by_unit),
+            )
+            _write_report_jsonl_from_record_sources(
+                state_file,
+                units=reporting_state.units,
+                inline_records_by_unit=inline_records_by_unit,
+                output_path=jsonl_path,
+                collection_failure_path=collection_sidecar,
+            )
+        details = _build_per_unit_details_from_record_sources(
             state_file,
-            jsonl_path,
-            candidate_targets=candidate_targets,
-            skip_units=set(inline_records_by_unit),
-        )
-        _write_report_jsonl_from_record_sources(
-            state_file,
-            units=reporting_state.units,
+            units=list(reporting_state.units),
             inline_records_by_unit=inline_records_by_unit,
-            output_path=jsonl_path,
-            collection_failure_path=collection_sidecar,
+            # Refused (R5-F5): the foreign cache shards are not ours to read
+            # (nor to delete); the separate report renders inline records only.
+            consult_cache=not prior_refused,
         )
-    details = _build_per_unit_details_from_record_sources(
-        state_file,
-        units=list(reporting_state.units),
-        inline_records_by_unit=inline_records_by_unit,
-        # Refused (R5-F5): the foreign cache shards are not ours to read
-        # (nor to delete); the separate report renders inline records only.
-        consult_cache=not prior_refused,
-    )
+        if report_config.output_format == "json":
+            payload = write_isolated_json_report(
+                output_path,
+                reporting_state,
+                per_unit_details=details,
+                provenance=provenance,
+                selection=report_config.selection,
+                disabled_baseline=report_config.disabled_baseline,
+                run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
+            )
+            if on_summary_saved is not None and not prior_refused:
+                # JX3: the canonical summary is durable -- commit now,
+                # before the quality.json/JUnit secondaries below can fail
+                # (the separate refused report never commits).
+                on_summary_saved()
+        else:
+            write_isolated_report(
+                _dataclass_replace(report_config, output_path=output_path)
+                if prior_refused
+                else report_config,
+                reporting_state,
+                per_unit_details=details,
+            )
+    except OSError:
+        # MX3 parity: a publication fault (seed/rewrite/summary)
+        # restores the pre-ensure bytes, then the ORIGINAL fault
+        # re-raises (collection keeps raw raises -- no wrap here).
+        if _collection_prior is not None:
+            _collection_prior.rollback()
+        raise
     if report_config.output_format == "json":
-        payload = write_isolated_json_report(
-            output_path,
-            reporting_state,
-            per_unit_details=details,
-            provenance=provenance,
-            selection=report_config.selection,
-            disabled_baseline=report_config.disabled_baseline,
-            run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
-        )
-        if on_summary_saved is not None and not prior_refused:
-            # JX3: the canonical summary is durable -- commit now,
-            # before the quality.json/JUnit secondaries below can fail
-            # (the separate refused report never commits).
-            on_summary_saved()
         if not prior_refused:
             # The separate report is the whole record; no derived
             # quality.json beside a file that is not the run's summary.
@@ -2272,14 +2255,6 @@ def _persist_collection_failure(
                 else report_config.junit_path
             )
             write_junit_from_results_payload(junit_output, payload)
-    else:
-        write_isolated_report(
-            _dataclass_replace(report_config, output_path=output_path)
-            if prior_refused
-            else report_config,
-            reporting_state,
-            per_unit_details=details,
-        )
     return prior_refused
 
 
@@ -2338,486 +2313,32 @@ def _assemble_json_artifacts_from_jsonl(
     quality_report_evidence = extract_quality_report_evidence_from_jsonl([jsonl_p])
     coverage_path = unified_path.parent / "coverage.json"
     provisioning_path = unified_path.parent / "provisioning.json"
-    # LX2: snapshot every output-dir artifact below BEFORE the first
-    # write, so a failed summary write (MX3) or stream replace can
-    # roll the shard back to its exact pre-run bytes. Only
-    # FileNotFoundError means absent; any other read fault propagates
-    # -- clobbering bytes we cannot restore is refused
-    # (HX1-manifest precedent), with nothing clobbered yet.
-    _prior_bytes: dict[Path, bytes | None] = {}
-    # NX1: a DANGLING symlink reads as FileNotFoundError but is NOT
-    # plain "absent" -- the run's write through it CREATES the
-    # target. Record the raw link target alongside the bytes (None
-    # when the path is no link) so rollback can remove the created
-    # target and recreate the link exactly. QX1: a LIVE link reads
-    # its target's bytes without error, so its raw target is recorded
-    # in the read-ok arm too -- rollback compares full entry identity
-    # (link-ness + target) either way, never mere existence.
-    # OX1: chains (A->B->C) need the FULLY-RESOLVED final target
-    # too: the run's write lands there, so unlinking the recorded
-    # first hop would delete the operator's middle link and strand
-    # the new bytes. Recorded at snapshot time (never re-resolved
-    # at rollback -- a planted link must not divert the unlink).
-    # PX1: the resolution is STRICT hop-by-hop (never the non-strict
-    # realpath: it collapses missing parents lexically, so a link
-    # like missing/../notes.json resolved to the live notes.json and
-    # rollback deleted bytes the writer could never reach). A missing
-    # parent means the writer's open faults: nothing can be created
-    # there, so no created target is recorded (the rollback then
-    # unlinks nothing -- link state is already as-was). Only a
-    # dangling FINAL link (all parents present) records a
-    # created-target unlink.
-    _prior_links: dict[Path, str | None] = {}
-    _prior_targets: dict[Path, str | None] = {}
-    _prior_unreachable: set[Path] = set()
-    # NX3: record the permission bits beside the bytes so the
-    # plain-file restore can chmod back to the prior mode before
-    # the replace (DX4 stamper precedent) instead of publishing
-    # prior bytes at the process umask. None when the path was
-    # absent (the unlink arm creates no file, so no mode question
-    # arises) or the stat raced (the restore then keeps the
-    # restrictive staging mode -- the safe direction).
-    _prior_modes: dict[Path, int | None] = {}
-    for _snap_path in (unified_path, coverage_path, provisioning_path):
-        _prior_links[_snap_path] = None
-        _prior_targets[_snap_path] = None
-        _prior_modes[_snap_path] = None
-        try:
-            _prior_bytes[_snap_path] = _snap_path.read_bytes()
-        except FileNotFoundError:
-            _prior_bytes[_snap_path] = None
-            if _snap_path.is_symlink():
-                try:
-                    _prior_links[_snap_path] = os.readlink(_snap_path)
-                except OSError:
-                    # Raced away between the read and the readlink:
-                    # the entry is effectively absent now (plain
-                    # unlink arm).
-                    pass
-                else:
-                    try:
-                        _strict_target = _strict_created_target(_snap_path)
-                    except OSError:
-                        # Unresolvable (a vanished cwd under a
-                        # relative path): the rollback falls back
-                        # to the lexical first hop (NX1 shape).
-                        pass
-                    else:
-                        if _strict_target is None:
-                            _prior_unreachable.add(_snap_path)
-                        else:
-                            _prior_targets[_snap_path] = str(_strict_target)
-        else:
-            # QX1: the bytes above may have been read THROUGH a live
-            # link, so record the link-ness beside them -- rollback
-            # recreates a flipped or dropped link instead of restoring
-            # a bare regular file.
-            if _snap_path.is_symlink():
-                try:
-                    _prior_links[_snap_path] = os.readlink(_snap_path)
-                except OSError:
-                    # Raced away between the read and the readlink:
-                    # fall back to the plain-file restore (a link
-                    # reappearing there is then dropped as a
-                    # file->link flip).
-                    pass
-            try:
-                _prior_modes[_snap_path] = stat.S_IMODE(_snap_path.stat().st_mode)
-            except OSError:
-                # Raced away after a successful read: keep the
-                # staged restore restrictive (0600) rather than
-                # guessing the lost mode.
-                pass
 
-    def _restore_prior_entry(path: Path, label: str) -> None:
-        # RX1 phase 1: entry surgery ONLY -- recreate recorded links,
-        # drop created/flipped entries, remove run-created targets.
-        # NO content writes of any kind (not even the plain
-        # temp+replace): every write-through in phase 2 must find its
-        # full chain already complete, so no write can ever create an
-        # interim regular file at the process umask holding prior
-        # bytes (a coverage link restored and written while its
-        # provisioning middle link was still absent published the
-        # 0600 target bytes at 0644 until the next restore removed
-        # the copy). Arm semantics from the snapshots above: None
-        # bytes with no recorded link means absent (delete what we
-        # wrote); None bytes WITH a recorded link is a dangling
-        # pre-run link (NX1: remove the target the run's write
-        # created, then recreate the link exactly -- OX1: the removed
-        # target is the FULLY-RESOLVED one, so chains restore exactly
-        # with the middle links untouched; PX1: a missing-parent link
-        # records no target, so rollback unlinks nothing past the
-        # entry itself); a recorded LIVE link recreates its entry
-        # here and takes its bytes in phase 2b. QX1: a kind flip in
-        # either direction restores the recorded KIND -- a created
-        # regular file (or a dropped entry, or a different link)
-        # where the snapshot saw a link is removed and the link
-        # recreated; a link where the snapshot saw a plain file is
-        # dropped by the phase-2a file arm beside its replace.
-        # Never raises: a failed restore warns loudly and never masks
-        # the error it runs under.
-        prior = _prior_bytes[path]
-        prior_link = _prior_links[path]
-        prior_target = _prior_targets[path]
-        # QX1: the CURRENT entry identity, read once -- every
-        # link-recorded arm below compares full identity (link-ness +
-        # target), never mere existence. None covers missing,
-        # non-link, and read faults alike: all differ from any
-        # recorded link.
-        try:
-            _current_link: str | None = os.readlink(path)
-        except OSError:
-            _current_link = None
-        try:
-            if prior is None and prior_link is not None and path in _prior_unreachable:
-                # PX1: strict resolution proved a missing parent at
-                # snapshot, so the writer's write faulted without
-                # creating anything THROUGH this link (and the unlink
-                # arm, if it ran, only dropped the entry): rollback
-                # unlinks NOTHING past the entry itself. QX1: the
-                # entry itself is still compared by FULL identity -- a
-                # sibling writer can create a regular file AT this
-                # path (write-through via another link), and existence
-                # alone would then skip the restore and leave the new
-                # file beside the old stream. Whenever the current
-                # entry is not the recorded link, it is removed (entry
-                # removal never follows) and the link recreated.
-                if _current_link != prior_link:
-                    path.unlink(missing_ok=True)
-                    os.symlink(prior_link, path)
-            elif prior is None and prior_link is not None:
-                # OX1: remove what the run's write created (the
-                # resolved final target -- dangling at snapshot, so
-                # anything there now is ours; the middle links are
-                # the operator's and stay untouched), then recreate
-                # the recorded first hop exactly. os.unlink never
-                # follows the final component, and the target was
-                # resolved at snapshot (never re-resolved here), so
-                # a planted link cannot divert this off the shard.
-                created = (
-                    Path(prior_target) if prior_target is not None else (path.parent / prior_link)
-                )
-                created.unlink(missing_ok=True)
-                path.unlink(missing_ok=True)
-                os.symlink(prior_link, path)
-            elif prior is None:
-                path.unlink(missing_ok=True)
-            elif prior_link is not None:
-                # QX1: the snapshot saw a LIVE link (its target's bytes
-                # were read through it). A flipped entry (created
-                # regular file, dropped entry, different link) is
-                # removed and the recorded link recreated; the prior
-                # target bytes go through in phase 2b, after every
-                # middle link is back. Entry removal never follows
-                # the final component, so a stranger target is never
-                # touched.
-                if _current_link != prior_link:
-                    path.unlink(missing_ok=True)
-                    os.symlink(prior_link, path)
-            elif _path_is_linked(path) and not path.is_symlink():
-                # Hardlinked only (MX1 write-through) -- deferred to
-                # phase 2b. A symlink here is a file->link flip (QX1)
-                # and falls to the phase-2a file arm, which drops the
-                # link entry instead of writing through it.
-                pass
-            else:
-                # Snapshot-plain regular restore -- deferred to the
-                # phase-2a file arm (a plain entry can be another
-                # link's middle hop, so it lands after ALL entries
-                # and before ANY write-through).
-                pass
-        except OSError as restore_exc:
-            if prior is None and prior_link is None:
-                # Removal-only arm: a failed unlink leaves the run's
-                # file in place -- nothing was removed, so absence is
-                # impossible and the old text stays accurate.
-                console.print(
-                    "[yellow]Warning:[/yellow] prior "
-                    f"{label} could not be restored "
-                    f"({path}: {restore_exc}); the shard keeps this run's "
-                    "file beside the prior stream"
-                )
-            else:
-                # RX3: entry surgery unlinks before it relinks, so a
-                # failed relink leaves the entry ABSENT -- "keeps
-                # this run's file" would be false.
-                console.print(
-                    "[yellow]Warning:[/yellow] prior "
-                    f"{label} entry could not be restored "
-                    f"({path}: {restore_exc}); the entry may be absent "
-                    "beside the prior stream"
-                )
+    # LX2/MX3: snapshot the output-dir triple BEFORE the first write
+    # (039: mechanics in pkcs11_check.core._report_rollback; the donor
+    # pair order summary/coverage/provisioning is preserved verbatim).
+    def _none_warn(message: str) -> None:
+        console.print(f"[yellow]Warning:[/yellow] {message}")
 
-    # SX1: identities AND realpaths phase 2a already restored --
-    # phase 2b skips a write-through to any of them (the same
-    # snapshot bytes 2a just wrote, so rewriting the target could
-    # only mix them on a fault after the first byte). Populated on
-    # success only: a failed 2a restore
-    # leaves no record, so 2b still repairs through the link.
-    # Keyed on file identity (st_dev, st_ino) -- TX2: bind mounts
-    # alias one file under two strings, so a string-only set misses
-    # and the original fault-after-truncation destroys the prior
-    # bytes again -- PLUS the realpath strings: UX2 -- zero-inode
-    # filesystems (SSHFS without use_ino, some FUSE) alias
-    # DISTINCT files under (st_dev, 0), so an identity-only set
-    # over-skips a required write. Skip iff a NONZERO identity
-    # matches or the realpath string matches.
-    _restored_identities: set[tuple[int, int]] = set()
-    _restored_realpaths: set[str] = set()
+    _prior_shard = PriorShardRollback(
+        [
+            (unified_path, "summary"),
+            (coverage_path, "coverage"),
+            (provisioning_path, "provisioning"),
+        ],
+        on_warning=_none_warn,
+    )
 
-    def _restore_prior_file(path: Path, label: str) -> None:
-        # RX1 phase 2a: plain-file contents via temp-file + rename for
-        # snapshot-plain paths (a QX1 file->link flip drops the link
-        # entry first -- unlink never follows, so the stranger target
-        # is never touched). Runs after ALL entries are recreated and
-        # before ANY write-through: a plain entry can be another
-        # link's middle hop, so it must exist first. Staged
-        # restrictive with the recorded prior mode carried over before
-        # the replace (NX3: DX4 stamper precedent -- restoring 0600
-        # bytes at the process umask would widen evidence the
-        # operator kept private). No-op for link/absent snapshots and
-        # for hardlinked entries (phase 2b). Never raises: a failed
-        # restore warns loudly and never masks the error it runs
-        # under.
-        prior = _prior_bytes[path]
-        prior_link = _prior_links[path]
-        prior_mode = _prior_modes[path]
-        if prior is None or prior_link is not None:
-            return
-        if _path_is_linked(path) and not path.is_symlink():
-            return
-        try:
-            if path.is_symlink():
-                path.unlink(missing_ok=True)
-            tmp_path = path.with_name(f"{path.name}.tmp-{os.getpid()}-{mint_filename_nonce()}")
-            try:
-                # Created restrictive BEFORE any byte lands (NX3):
-                # write_bytes would stage the prior report under
-                # the process umask (0644 with umask 022),
-                # readable to other local users -- and the
-                # replace would then publish it at that wider
-                # mode. os.chmod is the win32-safe spelling
-                # already in use.
-                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    handle = os.fdopen(fd, "wb")
-                except BaseException:
-                    os.close(fd)
-                    raise
-                with handle:
-                    handle.write(prior)
-                if prior_mode is not None:
-                    # The rename swaps the file for a new one:
-                    # carry the recorded prior mode over first so
-                    # the restored file keeps it (a chmod failure
-                    # ABORTS the restore -- the except below
-                    # unlinks the staging file and the outer
-                    # handler warns (RX3 text): never prior bytes
-                    # at the wrong mode.
-                    os.chmod(tmp_path, prior_mode)
-                os.replace(tmp_path, path)
-                # SX1: record the restored target identity AND its
-                # realpath string (never raises: a stat/resolve
-                # fault simply leaves no record, so 2b writes
-                # through as before). UX2: zero-inode filesystems
-                # report st_ino == 0 for EVERY file, so the
-                # identity alone cannot tell restored targets from
-                # strangers there -- the string arm below keeps
-                # those distinct paths separate.
-                try:
-                    _restored_stat = os.stat(path)
-                except OSError:
-                    pass
-                else:
-                    _restored_identities.add((_restored_stat.st_dev, _restored_stat.st_ino))
-                try:
-                    _restored_realpaths.add(os.path.realpath(path))
-                except OSError:
-                    pass
-            except OSError:
-                try:
-                    tmp_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-        except OSError as restore_exc:
-            # RX3: a missing or flip-dropped entry stays absent when
-            # the replace fails, so "keeps this run's file" would be
-            # false -- the entry may be absent.
-            console.print(
-                "[yellow]Warning:[/yellow] prior "
-                f"{label} could not be restored "
-                f"({path}: {restore_exc}); the entry may be absent "
-                "beside the prior stream"
-            )
-
-    def _write_back_prior(
-        path: Path, prior: bytes, prior_mode: int | None, resolve_from: Path
-    ) -> None:
-        # 039 S1: size-preserving write-back for link/hardlink
-        # restores. The truncating write opened then wrote, so a fault
-        # between the open and the completed write left a torn target;
-        # the r+b write-back never truncates, so a before-first-byte
-        # fault leaves the on-disk bytes intact and a partial fault
-        # preserves the size (prior[:k] + disk[k:]). The guarantee is
-        # intact-before-first-byte + preserved size + link survival --
-        # not torn-free restoration in general. A FileNotFoundError
-        # from the r+b open is today's TX2-create shape: resolve the
-        # recorded spelling STRICTLY first (never a through-link
-        # open, never non-strict realpath -- both reintroduce the PX1
-        # collapse class); a provable target takes the atomic-create
-        # fallback (stage 0600 + chmod to the snapshot-recorded mode +
-        # replace), while an unprovable target (None or a resolution
-        # fault) re-raises the ORIGINAL open fault so the caller's
-        # warn fires with nothing created and nothing touched. May
-        # raise OSError (the caller warns); closes every handle
-        # before raising (Windows handle rule).
-        try:
-            handle = path.open("r+b")
-        except FileNotFoundError:
-            try:
-                strict_target = _strict_created_target(resolve_from)
-            except OSError:
-                strict_target = None
-            if strict_target is None:
-                raise
-            staging = strict_target.with_name(
-                f"{strict_target.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
-            )
-            try:
-                fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    staging_handle = os.fdopen(fd, "wb")
-                except BaseException:
-                    os.close(fd)
-                    raise
-                with staging_handle:
-                    staging_handle.write(prior)
-                if prior_mode is not None:
-                    os.chmod(staging, prior_mode)
-                os.replace(staging, strict_target)
-            except OSError:
-                try:
-                    staging.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            return
-        with handle:
-            handle.write(prior)
-            handle.truncate(len(prior))
-            handle.flush()
-            os.fsync(handle.fileno())
-
-    def _restore_prior_through(path: Path, label: str) -> None:
-        # RX1 phase 2b: write-throughs ONLY, after every entry and
-        # every plain file is back. A live link restores by writing
-        # through (MX1: same write-through semantics as the run's
-        # writers, so the link target/sibling holds the prior bytes
-        # too -- atomicity not required on that arm) -- but ONLY when
-        # the entry still is the recorded link resolving to a live
-        # target: otherwise the write would CREATE a regular file at
-        # the process umask (the RX1 hole) or clobber a stranger
-        # entry, so the contents are skipped loudly instead. SX1: a
-        # target phase 2a already restored is skipped silently (same
-        # snapshot bytes -- a second write-back could only mix them
-        # on a fault); the compare is file identity
-        # (TX2: a nonzero (st_dev, st_ino) match) OR the realpath
-        # string (UX2: a zero inode proves nothing on SSHFS/FUSE
-        # mounts, so zero-ino targets match by string only).
-        # Hardlinked entries (MX1) write through as before. No-op for
-        # plain/absent snapshots. Never raises.
-        prior = _prior_bytes[path]
-        if prior is None:
-            return
-        prior_link = _prior_links[path]
-        prior_mode = _prior_modes[path]
-        try:
-            if prior_link is not None:
-                # The S1 fallback resolves the RECORDED link string
-                # relative to the link's directory (NX1 spelling, not
-                # the live entry -- phase 1 already restored it, but
-                # the record is the stable input).
-                _link_spelling = Path(prior_link)
-                _resolve_input = (
-                    _link_spelling if _link_spelling.is_absolute() else path.parent / _link_spelling
-                )
-                try:
-                    _current_link: str | None = os.readlink(path)
-                except OSError:
-                    _current_link = None
-                if _current_link != prior_link or not path.exists():
-                    console.print(
-                        "[yellow]Warning:[/yellow] prior "
-                        f"{label} contents were not restored through the link "
-                        f"({path} does not resolve to the recorded target); "
-                        "the entry may be absent beside the prior stream"
-                    )
-                else:
-                    try:
-                        _through_stat = os.stat(path)
-                    except OSError:
-                        # TX2: unproven target -- write anyway (the
-                        # link may have gone dangling since the
-                        # exists check above, and NX1 says the write
-                        # then CREATES the target with the prior
-                        # bytes; the S1 write-back takes the
-                        # strict-resolved atomic-create fallback on
-                        # that shape).
-                        _write_back_prior(path, prior, prior_mode, _resolve_input)
-                    else:
-                        # UX2: skip on a NONZERO identity match (TX2
-                        # bind-mount alias) or a realpath-string
-                        # match (the same path 2a restored). A zero
-                        # inode proves nothing -- SSHFS/FUSE report
-                        # 0 for every file -- so zero-ino targets
-                        # with differing strings write through (as
-                        # before the TX2 change); an empty string
-                        # (resolve fault) never matches.
-                        try:
-                            _through_real = os.path.realpath(path)
-                        except OSError:
-                            _through_real = ""
-                        _through_identity = (
-                            _through_stat.st_dev,
-                            _through_stat.st_ino,
-                        )
-                        if not (
-                            (
-                                _through_stat.st_ino != 0
-                                and _through_identity in _restored_identities
-                            )
-                            or (_through_real != "" and _through_real in _restored_realpaths)
-                        ):
-                            _write_back_prior(path, prior, prior_mode, _resolve_input)
-            elif _path_is_linked(path) and not path.is_symlink():
-                # Hardlinked entries (MX1): the spelling resolves to
-                # itself, so the fallback creates in place when the
-                # name vanished (today's create intent, preserved).
-                _write_back_prior(path, prior, prior_mode, path)
-        except OSError as restore_exc:
-            console.print(
-                "[yellow]Warning:[/yellow] prior "
-                f"{label} could not be restored "
-                f"({path}: {restore_exc}); the shard keeps this run's "
-                "file beside the prior stream"
-            )
-
-    def _rollback_prior_shard() -> None:
-        # RX1: the three passes above run in order over the shard
-        # triple (same per-pass order as the old sequential restore:
-        # summary, coverage, provisioning) -- entries, then plain
-        # files, then write-throughs -- so no write-through ever
-        # lands on an incomplete chain.
-        for _restore_pass in (
-            _restore_prior_entry,
-            _restore_prior_file,
-            _restore_prior_through,
-        ):
-            _restore_pass(unified_path, "summary")
-            _restore_pass(coverage_path, "coverage")
-            _restore_pass(provisioning_path, "provisioning")
-
+    # 039 non-admitted internals (SDD record + this comment; no contract
+    # text, no tests left red): D1 -- a TORN pre-summary sibling write
+    # here is NOT rolled back (MX3 wraps the summary + stream replace
+    # only); repairing the donor's own guarantee is a follow-up tranche
+    # (donor behavior change outside the Task 1 file scope + the
+    # never-reworked MX3-semantics rule). D2 -- a DENIED sibling write
+    # lands nothing (already satisfied). X1 -- gate refusals land no
+    # siblings, so post-sibling faults cannot fire there (existing
+    # refusal pins cover them). X2 -- staged-commit cells are
+    # inapplicable on both revisions (staged-commit not admitted).
     if coverage_data:
         coverage_path.write_text(json.dumps(coverage_data, indent=2) + "\n", encoding="utf-8")
     else:
@@ -2856,7 +2377,7 @@ def _assemble_json_artifacts_from_jsonl(
         # denied summary write rolls the output-dir artifacts back to
         # the same snapshot as a failed replace (same loud exit) --
         # not just the loader-visible triple.
-        _rollback_prior_shard()
+        _prior_shard.rollback()
         raise
 
     # KX3: the summary is durable, so the new stream may replace the
@@ -2891,7 +2412,7 @@ def _assemble_json_artifacts_from_jsonl(
         try:
             jsonl_p.replace(report_path)
         except OSError:
-            _rollback_prior_shard()
+            _prior_shard.rollback()
             try:
                 jsonl_p.unlink(missing_ok=True)
             except OSError:
@@ -3912,6 +3433,26 @@ def test_command(
                 # B1: retain before writing: the merged report folds counters
                 # from the appended JSONL.
                 retain_outcome: tuple[bool, bytes] = (True, b"")
+                # 039: snapshot (stream + summary) BEFORE retention
+                # mutates the stream. After the prior_refused gate
+                # (above); none on the refused path (ER1) or in
+                # non-JSON modes (the writer publishes nothing there).
+                _early_pairs: list[tuple[Path, str]] = []
+                if not prior_refused and output == "json":
+                    _early_pairs.append((_early_jsonl_path(output_file), "stream"))
+                    _early_pairs.append(
+                        (Path(output_file or "pkcs11-check-results.json"), "summary")
+                    )
+                _early_prior = (
+                    PriorShardRollback(
+                        _early_pairs,
+                        on_warning=lambda message: console.print(
+                            f"[yellow]Warning:[/yellow] {message}"
+                        ),
+                    )
+                    if _early_pairs
+                    else None
+                )
                 if not prior_refused:
                     retain_outcome = _retain_early_failure_evidence(
                         output=output,
@@ -3950,6 +3491,7 @@ def test_command(
                     # JX3/KX1: commit (and drop the none stale sidecar)
                     # at summary save, before secondaries.
                     on_summary_saved=_on_summary_saved,
+                    rollback=_early_prior,
                 )
                 if written is not None and not prior_refused:
                     # HX1: the canonical summary now carries the incoming
@@ -4057,6 +3599,26 @@ def test_command(
                 )
                 login_refused_tail: bytes | None = None
                 login_retain_outcome: tuple[bool, bytes] = (True, b"")
+                # 039: snapshot (stream + summary) BEFORE retention
+                # mutates the stream. After the prior_refused gate
+                # (above); none on the refused path (ER1) or in
+                # non-JSON modes (the writer publishes nothing there).
+                _login_pairs: list[tuple[Path, str]] = []
+                if not prior_refused and output == "json":
+                    _login_pairs.append((_early_jsonl_path(output_file), "stream"))
+                    _login_pairs.append(
+                        (Path(output_file or "pkcs11-check-results.json"), "summary")
+                    )
+                _login_prior = (
+                    PriorShardRollback(
+                        _login_pairs,
+                        on_warning=lambda message: console.print(
+                            f"[yellow]Warning:[/yellow] {message}"
+                        ),
+                    )
+                    if _login_pairs
+                    else None
+                )
                 if prior_refused:
                     login_refused_tail = _quarantine_refused_evidence(
                         preflight_evidence_path,
@@ -4102,6 +3664,7 @@ def test_command(
                     # JX3/KX1: commit (and drop the none stale sidecar)
                     # at summary save, before secondaries.
                     on_summary_saved=_on_summary_saved,
+                    rollback=_login_prior,
                 )
                 if login_written is not None and not prior_refused:
                     # HX1: committed, same rule as the manifest-crash path.
@@ -4476,29 +4039,15 @@ def test_command(
                 # The run id was seeded once before preflight and rides the same
                 # bridge, so resume rounds stay attributable.
                 os.environ[ISOLATION_ENV] = isolation
-                # IX1: committed-by-replacement, checked in the finally
-                # around the runner call: the runner finalizes
-                # results.json in its OWN finally and then re-raises,
-                # so "the runner returned" is not the commit signal --
-                # the replaced output is. Fresh runs check existence
-                # (both resets guarantee prior absence); resumes
-                # compare a pre-run (mtime_ns, ino) snapshot, so an
-                # exception that left the prior summary untouched (a
-                # pure refusal) still restores.
-                results_pre_identity: tuple[int, int] | None = None
-                results_pre_unknown = False
-                if resume and report_config is not None and report_config.output_format == "json":
-                    try:
-                        pre_stat = report_config.output_path.stat()
-                    except FileNotFoundError:
-                        pass
-                    except OSError:
-                        # Unstatable is not unchanged: a replaced
-                        # output below still commits (never delete on
-                        # unknown).
-                        results_pre_unknown = True
-                    else:
-                        results_pre_identity = (pre_stat.st_mtime_ns, pre_stat.st_ino)
+                # 039: the runner commit signal is explicit (two
+                # channels, IX1 shape): the runner fires
+                # on_summary_saved once the canonical summary is
+                # durable, and raises PublicationError (from the
+                # fault) after rolling a failed publication back.
+                # Commit == "callback fired" on fresh and resume runs
+                # alike -- the (mtime, ino) inference and the fresh
+                # exists-check are removed (both false-committed on
+                # mutating-but-failed publications).
                 try:
                     exit_code = run_isolated_pytest_units(
                         selection_plan.units,
@@ -4518,35 +4067,25 @@ def test_command(
                         provenance=run_provenance,
                         recovery_config=recovery_config,
                         counters_barrier_plan=counters_barrier_plan,
+                        # JX3: commit at summary save (the runner fires
+                        # at each durable-summary point, before its
+                        # secondaries).
+                        on_summary_saved=(
+                            _commit_selection_manifest
+                            if canonical_selection_path is not None
+                            else None
+                        ),
                         **runner_kwargs,
                     )
-                finally:
-                    if report_config is not None and report_config.output_format == "json":
-                        if not resume:
-                            # HX1: the runner replaced the canonical
-                            # summary, so the new manifest belongs.
-                            # Text/JUnit runs replace nothing
-                            # (restore); a missing output means the
-                            # runner returned without reporting (its
-                            # own fresh reset refused: restore too).
-                            if report_config.output_path.exists():
-                                selection_manifest_committed = True
-                        else:
-                            try:
-                                post_stat = report_config.output_path.stat()
-                            except OSError:
-                                pass
-                            else:
-                                post_identity = (
-                                    post_stat.st_mtime_ns,
-                                    post_stat.st_ino,
-                                )
-                                if (
-                                    results_pre_unknown
-                                    or results_pre_identity is None
-                                    or post_identity != results_pre_identity
-                                ):
-                                    selection_manifest_committed = True
+                except PublicationError as exc:
+                    # The runner rolled the publication back (evidence
+                    # on the carrier: arm + restored identities); the
+                    # manifest stays uncommitted (the outer finally
+                    # restores) -- the committed flag stands exactly as
+                    # the callback left it and is NEVER re-derived here.
+                    # The ORIGINAL fault re-raises so per-site routing
+                    # is preserved exactly (X-ROUT).
+                    raise exc.fault
                 _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
