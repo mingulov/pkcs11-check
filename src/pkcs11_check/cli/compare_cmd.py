@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
@@ -50,35 +50,81 @@ def compare_coverage_command(
         raise typer.Exit(code=1)
 
 
+def _die_json(code: int, detail: object) -> NoReturn:
+    """Emit the adopted error envelope on stdout, then exit with `code`.
+
+    Byte-identical to the ``output == "json"`` arm of
+    ``pkcs11_check.cli.evidence_cmd._die`` (``{"status": "error", "errors":
+    [...]}`` via ``typer.echo``); inlined here rather than imported so this
+    module keeps its existing dependency shape (``compare_coverage_command``
+    likewise inlines its format error instead of importing ``_check_output``).
+    A test pins the two byte-identical for the same detail.
+    """
+    typer.echo(json.dumps({"status": "error", "errors": [str(detail)]}, indent=2))
+    raise typer.Exit(code=code)
+
+
 def compare_results_command(
     baseline: Path = typer.Argument(..., help="Baseline results.json"),
     current: Path = typer.Argument(..., help="Current results.json"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Show per-target detail"),
     no_fail: bool = typer.Option(False, "--no-fail", help="Report but exit 0 even on regression"),
+    output: str = typer.Option("text", "--output", help="Output: text|json"),
 ) -> None:
     """Compare two pkcs11-check results.json files and report regressions."""
-    from pkcs11_check.core.compare_results import compare_results, load_results, render_text
+    from pkcs11_check.core.compare_results import (
+        compare_results,
+        load_results,
+        load_results_extras,
+        render_json,
+        render_text,
+    )
+
+    if output not in ("text", "json"):
+        console.print(f"[red]Error:[/red] Unknown output format: {output!r}")
+        raise typer.Exit(code=2)
 
     for path in (baseline, current):
         if not path.exists():
+            if output == "json":
+                _die_json(2, f"{path} not found")
             console.print(f"[red]Error:[/red] {path} not found")
             raise typer.Exit(code=2)
     try:
         base_map, base_summary = load_results(baseline)
         curr_map, curr_summary = load_results(current)
+        comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
+        if output == "json":
+            typer.echo(
+                render_json(
+                    comparison,
+                    base_map=base_map,
+                    curr_map=curr_map,
+                    base_side=load_results_extras(baseline),
+                    curr_side=load_results_extras(current),
+                )
+            )
+        else:
+            console.print(
+                render_text(
+                    comparison,
+                    baseline_name=baseline.name,
+                    current_name=current.name,
+                    verbose=verbose,
+                )
+            )
     except json.JSONDecodeError as exc:
+        if output == "json":
+            _die_json(2, f"invalid results JSON: {exc}")
         console.print(f"[red]Error:[/red] invalid results JSON: {exc}")
         raise typer.Exit(code=2) from exc
-
-    comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
-    console.print(
-        render_text(
-            comparison,
-            baseline_name=baseline.name,
-            current_name=current.name,
-            verbose=verbose,
-        )
-    )
+    except Exception as exc:
+        # Structurally-invalid-but-parseable payloads: text mode re-raises the
+        # original fault so bytes + channel + code stay identical to before;
+        # JSON mode carries the adopted envelope with the preserved exit 1.
+        if output == "json":
+            _die_json(1, str(exc))
+        raise
 
     if comparison.has_regressions and not no_fail:
         raise typer.Exit(code=1)

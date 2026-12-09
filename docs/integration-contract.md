@@ -388,6 +388,60 @@ state buckets from artifact directories or coverage/results JSON files. Add
 `--fail-on-loss` for CI-style gates that should exit 1 when the candidate loses
 a baseline state for the same provider.
 
+### Results comparison
+`pkcs11-check compare-results BASELINE CURRENT` compares two `results.json`
+files (per-target status crossings + summary-count deltas). Add `--output json`
+for the machine-readable verdict consumed by CI integrations (default `text`,
+whose rendering is byte-stable). `--verbose` affects text only; the JSON shape
+is fixed.
+
+JSON report (stdout; exit 0 when clean, 1 on regressions unless `--no-fail`):
+- `verdict`: `regressions` iff the full comparator policy fires (code
+  new-failures -- including skip->fail and newly-appearing failures -- lost
+  previously-passing coverage, failure-count increase, crash/timeout-count
+  increase, unknown statuses), else `no-regressions`.
+- `new_failures`: targets that passed in the baseline and fail now (`failed` |
+  `crashed` | `timeout`). EXCLUDES skip->fail and newly-appearing failures --
+  both still fire the verdict. Consumers MUST branch on `verdict` (+ exit
+  code), NEVER on list emptiness: a `regressions` verdict CAN coexist with an
+  empty `new_failures` (skip->fail, unknown-only, and count-only regressions).
+- `fixed`: targets that failed in the baseline and pass now.
+- `lost`: EVERY baseline-present/current-absent target, whatever its status was
+  (a vanished unknown ALSO appears in `unknown_statuses` -- presence fact vs
+  status fact).
+- `added`: EVERY baseline-absent/current-present target, whatever its status.
+- `counts`: `{metric: {baseline, current, delta}}` for `total | passed | failed
+  | crash | skipped` (failures fold `failed+error+crashed+timeout`; `crash` is
+  `crashed+timeout`; a missing `total` falls back to the target count).
+- `incomplete`: whether EITHER side was incomplete (timeout, crash limit,
+  unverified completion, summary flags), re-derived per side via the same
+  helper the writers use; `incomplete_by_side` carries the per-side booleans.
+- `tool_version`: `{baseline, current}` from `provenance.framework.version` per
+  side, null when unrecorded (legacy payloads, and mixed-provenance merges
+  which carry no single version by design).
+- `unknown_statuses`: `[{target, status}]`; fail-closed: any unknown forces a
+  `regressions` verdict, is listed (never silent), and never crashes.
+  EXCEPTION: the current-only literal `"absent"` status is a pre-existing
+  comparator quirk (equality short-circuit) and is NOT listed here; it surfaces
+  ONLY in `added` + `transitions` (no dedicated marker field).
+- `transitions`: `{target: {baseline, current}}` for every target whose
+  presence or status differs, with null marking the absent side -- presence is
+  structurally distinct from the status STRING `"absent"`.
+
+Exit codes: 1 on regressions (unless `--no-fail`), 0 when clean; 2 on usage
+errors (missing input file, malformed JSON, invalid `--output` value); 1 on
+structurally-invalid-but-parseable payloads. Report and errors go to stdout in
+both modes, EXCEPT structural-invalid in text mode, which keeps the historical
+traceback on stderr (stdout empty). In JSON mode every error is the adopted
+error envelope `{"status": "error", "errors": [...]}` on stdout with the exit
+preserved; an invalid `--output` value always reports human text (the mode is
+unknown, so json cannot be honored). Lifecycle-ID tolerance is out of scope
+here (owned by the 0.3.11 lifecycle item); unknown statuses of any shape follow
+the never-crash-never-silent rule above.
+
+Compatibility: additive-only per the Stability commitment below -- new keys may
+be added but existing keys keep their meaning.
+
 ### Provenance
 Each run records what was tested (provider module file identity, crypto
 backend, downloaded vector data) and by which test client (framework version,

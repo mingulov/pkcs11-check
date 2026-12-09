@@ -20,10 +20,13 @@ Ported verbatim from scripts/compare-results.py with these targeted hardening ch
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
+
+from pkcs11_check.core.run_metrics import run_is_incomplete
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
 
@@ -80,6 +83,52 @@ def load_results(path: Path) -> tuple[dict[str, str], dict[str, int]]:
     raw_summary: dict[str, Any] = data.get("summary", {})
     summary: dict[str, int] = {k: int(v) for k, v in raw_summary.items()}
     return target_map, summary
+
+
+@dataclass(frozen=True)
+class ResultsSideInfo:
+    """One input file's JSON-only fields: incompleteness + recorded tool version."""
+
+    incomplete: bool
+    tool_version: str | None
+
+
+def _extract_tool_version(data: Mapping[str, Any]) -> str | None:
+    """Read ``provenance.framework.version``; None when unrecorded or malformed.
+
+    Legacy payloads carry no provenance and mixed-provenance merges carry no
+    single version BY DESIGN (the merge refused attribution) -- both read
+    None. A malformed blob (non-mapping hops, non-string version) also reads
+    None: ``load_results`` compares such files fine, so failing here would
+    make JSON mode error where text mode succeeds.
+    """
+    provenance = data.get("provenance")
+    if not isinstance(provenance, Mapping):
+        return None
+    framework = provenance.get("framework")
+    if not isinstance(framework, Mapping):
+        return None
+    version = framework.get("version")
+    return version if isinstance(version, str) else None
+
+
+def load_results_extras(path: Path) -> ResultsSideInfo:
+    """Load one file's JSON-only side fields (a second read beside ``load_results``).
+
+    Kept separate so the text path -- including its error behavior -- stays
+    untouched. Incompleteness re-derives the published flag via the same
+    helper the writers use. Raises the same structural faults as
+    ``load_results`` when the re-read bytes are corrupt (the CLI maps them
+    per mode). Non-structural drift between the two reads is silently
+    absorbed; compared artifacts are static in practice.
+    """
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    units: list[dict[str, Any]] = data.get("units", [])
+    raw_summary: dict[str, Any] = data.get("summary", {})
+    return ResultsSideInfo(
+        incomplete=run_is_incomplete(raw_summary, units),
+        tool_version=_extract_tool_version(data),
+    )
 
 
 @dataclass(frozen=True)
@@ -334,3 +383,70 @@ def render_text(
         p("\nRESULT: NO REGRESSIONS")
 
     return buf.getvalue()
+
+
+def render_json(
+    cmp: ResultsComparison,
+    *,
+    base_map: dict[str, str],
+    curr_map: dict[str, str],
+    base_side: ResultsSideInfo,
+    curr_side: ResultsSideInfo,
+) -> str:
+    """Render the machine-readable comparison report as a JSON string.
+
+    Field populations follow the issue text as locked by the 039 Task-0
+    admission (see ``docs/integration-contract.md`` "Results comparison",
+    which owns the schema): ``new_failures``/``fixed``/``lost``/``added``
+    are the issue populations, NOT renames of the code buckets -- a
+    ``regressions`` verdict CAN coexist with an empty ``new_failures``
+    (skip->fail, unknown-only, count-only), so consumers MUST branch on
+    ``verdict`` (+ exit code), never on list emptiness. ``transitions``
+    extends the code transition keys with the added/lost sets: the
+    current-only literal-``"absent"`` status is invisible to the code
+    buckets (equality short-circuit) yet must surface here with a null
+    baseline, structurally distinct from the status STRING ``"absent"``.
+    """
+    common = sorted(set(base_map) & set(curr_map))
+    new_failures = [
+        target
+        for target in common
+        if status_class(base_map[target]) == "pass" and status_class(curr_map[target]) == "failure"
+    ]
+    fixed = [
+        target
+        for target in common
+        if status_class(base_map[target]) == "failure" and status_class(curr_map[target]) == "pass"
+    ]
+    lost = sorted(set(base_map) - set(curr_map))
+    added = sorted(set(curr_map) - set(base_map))
+    counts = {
+        metric: {"baseline": base, "current": curr, "delta": curr - base}
+        for metric, (base, curr) in cmp.summary.items()
+    }
+    transitions = {
+        target: {"baseline": base_map.get(target), "current": curr_map.get(target)}
+        for target in sorted(set(cmp.transitions) | set(added) | set(lost))
+    }
+    payload = {
+        "verdict": "regressions" if cmp.has_regressions else "no-regressions",
+        "new_failures": new_failures,
+        "fixed": fixed,
+        "lost": lost,
+        "added": added,
+        "counts": counts,
+        "incomplete": base_side.incomplete or curr_side.incomplete,
+        "incomplete_by_side": {
+            "baseline": base_side.incomplete,
+            "current": curr_side.incomplete,
+        },
+        "tool_version": {
+            "baseline": base_side.tool_version,
+            "current": curr_side.tool_version,
+        },
+        "unknown_statuses": [
+            {"target": target, "status": status} for target, status in cmp.unknown_statuses
+        ],
+        "transitions": transitions,
+    }
+    return json.dumps(payload, indent=2)

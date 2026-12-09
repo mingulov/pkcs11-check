@@ -176,11 +176,15 @@ Compare two full result sets (per-target status crossings + summary-count deltas
 uv run pkcs11-check compare-results baseline/results.json current/results.json
 uv run pkcs11-check compare-results base.json curr.json -v        # per-target detail
 uv run pkcs11-check compare-results base.json curr.json --no-fail # report without failing
+uv run pkcs11-check compare-results base.json curr.json --output json # machine-readable verdict
 ```
 
 `compare-results` exits 1 when the candidate regresses (new failures, lost coverage of a
 previously-exercised target, an increase in the failure or crash/timeout count, or an
 unrecognized unit status) - use it for release sign-off and before trusting a refactor.
+`--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
+codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
+comparison"); `--verbose` affects text only.
 
 For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff them with
 `compare-results` and `compare-coverage` - see [docker-examples.md](docker-examples.md).
