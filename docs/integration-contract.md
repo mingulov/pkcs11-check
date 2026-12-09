@@ -176,11 +176,15 @@ the evidence through resume and merge, which exit `1` the same way.
   ordered report stream and its occurrence is unproven. Readers must treat
   `"unknown"` as metric-ineligible (visible but never associated); rows without
   the key are legacy (pre-D7) and read under the historical latest-wins rule.
-  Outer rows (null parent) never carry the key and reconcile by full content.
+  Outer rows (null parent) never carry the key and reconcile by full content
+  minus the volatile attempt number.
 - Executions whose owner has no test result are restored explicitly instead of
   dropped: a qualified owner without a result gains a zero-count unit under its
-  key (same unit schema, no testcase outcome), while ownerless rows land in the
-  `<collection>` unit. Such units carry `"incomplete": true` exactly when an
+  key (same unit schema, no testcase outcome), while collection-bound
+  ownerless rows land in the `<collection>` unit. Executions with blank,
+  null, or non-string parents stay discarded in nested grouping, as do
+  probe-role and malformed outer rows -- that residual discard is
+  intentional. Such units carry `"incomplete": true` exactly when an
   execution is unexplained, evaluated per row: ownerless rows are always
   evaluated, headed rows only when their owner file has no result, and a row is
   explained when its parent names any recorded test of that unit (there is no
@@ -344,6 +348,159 @@ to stderr and retained in `shards.warnings` of the merged `results.json`.
 state buckets from artifact directories or coverage/results JSON files. Add
 `--fail-on-loss` for CI-style gates that should exit 1 when the candidate loses
 a baseline state for the same provider.
+
+### Provenance
+Each run records what was tested (provider module file identity, crypto
+backend, downloaded vector data) and by which test client (framework version,
+platform, preflight environment). The record has two parts: a top-level
+`contract_version` string on `results.json`, and a `provenance` block with the
+facts below. Each piece has one producer: the assembler builds the
+`provenance` block from collected inputs; the CLI collects the module metadata
+payload (bounded crash-isolated child) and the preflight environment and
+passes both in; `fetch-data` writes the `versions.json` receipts the assembler
+reads; the operator asserts the build-file blocks; the report writers emit
+`contract_version` top-level (omitting `provenance` when empty); merge agrees
+and stamps or omits the version and applies the merge rules below.
+
+`contract_version` is a major-only string, currently `"1"`; payloads that
+predate the stamp carry no key and read as legacy. It lives top-level because
+it governs the whole run while `provenance` vanishes when empty. Producers
+never emit the string `"legacy"` -- it is a merge-internal normalization
+spelling only (see the version-stamp gate below).
+
+- `platform` describes the client: `system`, `machine` (known aliases folded
+  to one spelling, anything else lowercased pass-through), `os` (distribution
+  ID + version ID), `python` (implementation + version), `libc` (positive
+  detection only -- glibc via confstr, musl via ldd, else omitted), and the
+  ABI scalars `byteorder` / `pointer_bits` / `ck_ulong_bits`.
+- `module.file` is `{basename, size_bytes, sha256}`. The module directory is
+  never recorded (paths leak customer names); the digest is recorded only
+  after a complete verified read (regular file, byte budget, stat-before/after
+  identity), otherwise the file block is omitted (the `module` block itself
+  can persist via the reported keys below).
+- `module` also carries four module-reported executor facts --
+  `manufacturer_id`, `library_description`, `library_version`,
+  `cryptoki_version` -- collected by a bounded crash-isolated metadata child.
+  They are recorded as observed opaque strings (versions compare by equality,
+  never ordered), are non-contractual, and may be stripped by a publisher. A
+  refused/unreadable field omits its key; CK strings arrive sanitized
+  (blank/NUL padding stripped, strict UTF-8, blank/invalid/controls omitted,
+  leading spaces + case kept) and `CK_VERSION` renders `"major.minor"` decimal
+  with no patch inference.
+- `test_data[]` keeps the manifest pin fields and adds `fetched` receipts
+  (`repo` / `commit` / `archive_sha256` / `fetched_at`, plus the recorded
+  extraction `include_sha256` when the receipt stamps it) from the active
+  `versions.json`; the receipt object is published only when all four pin
+  fields are non-blank strings. `present` tells whether the extracted
+  directory exists (a directory check, so a squatting file reads absent).
+  The extraction selection rides in two slots: the expected
+  `test_data[].include_sha256`, always emitted (`""` means no selection was
+  declared, and that empty string is a known value, never unknown), and the
+  recorded `test_data[].fetched.include_sha256`, present only when the
+  receipt stamps it. `framework` is `{version, dirty, source}` with `source`
+  one of `env` (explicit `$PKCS11_CHECK_FRAMEWORK_VERSION` pin),
+  `git-describe`, or `package`; `environment` carries preflight facts only
+  (`interface` from capability discovery, `slots` and `mechanisms` as
+  counts) -- the assembler only places or omits the block.
+- The build file (`$PKCS11_CHECK_BUILD_PROVENANCE` first, else
+  `/etc/pkcs11-check/build-provenance.json`) carries operator-asserted
+  `provider` / `crypto_backend` / `extra` blocks, landed at
+  `provenance.provider` / `provenance.crypto_backend` / `provenance.extra`
+  (`extra` only when a non-empty object). Values are type-checked only,
+  never truth-checked; URLs must be credential-free (userinfo is rejected
+  loudly and never recorded).
+- No reserved slot/token keys are emitted by this release; the
+  classification below is written for 0.4.0, when any such detail would be
+  module-reported, non-contractual, and strippable. Instance identity
+  (serials, labels, slot descriptions, hostnames) is omitted; a consented
+  operator label can ride in `provenance.extra`. Endpoints,
+  credentials-adjacent material, and config contents are never recorded.
+
+Missing-value rules start from the source: an absent source yields an
+absent key -- never null, never a guess. A present-but-incomplete source is
+different: a recognized data package whose manifest entry lacks `repo` /
+`commit` / `archive_sha256` still emits those keys as JSON `null`. So three
+wire shapes stay distinct: an omitted block (no source at all), a `null` pin
+field (recognized package, missing pin), and an absent optional receipt field
+(such as a receipt that never stamped `include_sha256`). A merged block claims
+an identity fact only on unanimous support; anything else is unknown (a
+dropped key, or the some-missing marker below) -- while disagreeing known
+blocks reject the merge outright instead of merging.
+
+A pin that disagrees with its receipt is a stale cache, with one qualification:
+whole-receipt comparison and per-field freshness are separate checks. A
+repo-only disagreement still shows in provenance while the source state stays
+current when the recorded commit and both digests agree. Separately, in the
+merge selection-identity check only, an empty extraction-selection digest is a
+known "no selection" value rather than unknown (fetch freshness still compares
+digests directly -- an empty recorded digest against a pinned one reads stale).
+
+Merge rules (merge-time behavior, distinct from assembly-time rules above):
+
+- Version-stamp gate: an absent key, explicit `null`, or `""` on a real shard
+  all count as legacy votes, and the literal string `"legacy"` casts a legacy
+  vote too; any other nonempty string disagrees with the legacy vote, while
+  unanimous non-legacy strings agree with each other. More than one distinct
+  vote raises and the merge is rejected, as does any other non-string value.
+  The two synthetic shapes abstain before the stamp is read (the
+  evidence-less missing-shard payload and JSONL salvage reconstructions --
+  an exhaustive list); the final merge omits the stamp when no non-legacy
+  version is agreed.
+- Agreement is all-or-nothing on known blocks: when every shard carrying
+  provenance agrees (compared by the comparison key -- the normalized
+  identity with `fetched_at`, selection digests, and optional leaves
+  stripped), merge emits the merged block below. When known blocks disagree
+  -- base identity (including `present`), optional leaves, or selection
+  values (version-vote disagreement rejects at the prior stamp gate) --
+  merge raises and the merge is rejected; disagreement never silently picks
+  a winner.
+- The `status: mixed` marker covers only the some-missing case: the shards
+  carrying provenance agree, but at least one merged payload carries no
+  provenance at all (neither synthetic shape carries one). The
+  merged block is then `{status: mixed, reason, shards_with_provenance,
+  shards_without_provenance, known_provenance}`, with `known_provenance` the
+  first known block verbatim in shard payload order, including any timestamp
+  unanimity would have dropped. Readers must treat `status: mixed` as
+  unattributed diagnosis, never as identity. When no shard carries
+  provenance, the merged block is omitted.
+- `fetched_at` merges only on unanimity: merge compares fetch identity
+  ignoring `fetched_at` (stripped from the comparison key), and a merged
+  receipt carries it only when every voting shard carries the same value,
+  otherwise it is dropped. Clocks, durations, fetch times, and other volatile
+  run facts are informational only and never merge-gated; `fetched_at` is the
+  one volatile fact that lives inside provenance.
+- A first-known-block copy plus enrichment produces the merged block:
+  enrichment fills absent keys only, so an explicit `null` in the first known
+  block (first in shard payload order) is preserved in the output. Whether
+  that null voted during agreement depends on the slot: on the two
+  `include_sha256` slots a null casts no vote (see below), while on the
+  optional module/libc leaves every present value including `null` votes, so
+  a first-`null` leaf against a valued leaf raises instead of merging.
+- Optional keys compare under an enclosing-object rule: leaves are stripped
+  but parents retained, so an absent `module` block disagrees with a module
+  block holding only an optional observation (which compares as
+  `"module": {}`). Two different present values raise and the merge is
+  rejected.
+- The `include_sha256` selection identity is checked in two steps. First the
+  base comparison retains the presence of the whole `fetched` object: a shard
+  lacking it does not merge with one carrying it, regardless of digest value.
+  Then, only after base equality, the selection check collects one vote per
+  shard in separate expected and recorded sets: each shard contributes its
+  value only when it is a string, so a present `null` or non-string supplies
+  no known identity, while two differing known strings raise and the merge is
+  rejected. That null-casts-no-vote rule covers the two `include_sha256`
+  slots only; the optional module/libc leaf gate counts every present value
+  including `null`.
+- `present` and `fetched` are produced independently: a missing directory can
+  coexist with a retained receipt, and a present directory can lack a receipt
+  whose four fields all qualify. In particular a legacy artifact (squatting
+  file reading `present: true` under the old existence predicate) refuses to
+  merge with a current producer reading `present: false` under the directory
+  predicate -- the predicate changed, and merge treats that as a real
+  identity difference (the merge raises). A source can also be current
+  (directory + commit + matching digests) while its published `fetched`
+  object is absent, because emission requires all four receipt fields to be
+  non-blank strings.
 
 ## Reusable Python building blocks
 

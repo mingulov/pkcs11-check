@@ -85,6 +85,16 @@ uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
 ```
 
+Fetching skips a source that is already current: the check compares receipt
+identity -- extracted-directory presence plus the recorded commit, archive
+digest, and extraction-selection digest -- not directory contents, so pass
+`--force` to re-fetch. An older receipt without the selection key still reads
+current when the manifest has no selection (both read empty); note that an
+omitted `include` list and an explicit empty list both extract unfiltered, but
+the old keyless receipt is current only for the omitted shape. The fast path
+reads the receipt twice around the directory check without a lock; the locked
+path checks once.
+
 ## Disabled-tests file
 
 A disabled-tests file deselects specific test node-ids from a run - use it to skip
