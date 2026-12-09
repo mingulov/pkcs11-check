@@ -2608,11 +2608,14 @@ def test_two_sessions_keep_distinct_execution_records(tmp_path) -> None:
     # fixed point.
     assert len(_build_detail_from_report_records(repub).get("executions", [])) == 2
     assert len(_hydrate_process_observations([], out)) == 2
-    out2 = tmp_path / "republished.jsonl"
+    # Tier-2 R4: distinct path + pre-capture -- comparing a file with
+    # itself after an in-place overwrite cannot fail (false green).
+    first = out.read_text(encoding="utf-8")
+    out2 = tmp_path / "republished-again.jsonl"
     _write_report_jsonl_from_record_sources(
         state, units=["a.py"], inline_records_by_unit={"a.py": repub}, output_path=out2
     )
-    assert out2.read_text(encoding="utf-8") == out.read_text(encoding="utf-8")
+    assert out2.read_text(encoding="utf-8") == first
 
 
 def _salvage_payload(records, tmp_path, name="case") -> dict:
