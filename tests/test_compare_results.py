@@ -1,9 +1,20 @@
 import json
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
+import pytest
+from typer import Exit
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core._report_records import (
+    _build_detail_from_report_records,
+    _isolated_unit_report,
+    proved_zero_detail,
+    unprovable_count_detail,
+)
 from pkcs11_check.core.compare_results import (
     ResultsComparison,
     compare_results,
@@ -12,6 +23,7 @@ from pkcs11_check.core.compare_results import (
     status_class,
 )
 from pkcs11_check.core.file_runner import UNIT_STATUS_PRIORITY
+from tests._plain_cli_runner import PlainCliRunner
 
 
 def test_status_class_known_unit_statuses() -> None:
@@ -238,3 +250,960 @@ def test_compare_still_detects_a_real_status_change(tmp_path: Path) -> None:
     cmp = compare_results(base_map, base_summary, curr_map, curr_summary)
     assert cmp.new_failures == ["test_a.py"]
     assert cmp.has_regressions is True
+
+
+# ---------------------------------------------------------------------------
+# Task 4 (#139): compare-results --output json
+# ---------------------------------------------------------------------------
+
+_plain_runner = PlainCliRunner()
+
+
+def _write_doc(
+    path: Path,
+    units: list[dict[str, Any]],
+    summary: dict[str, Any],
+    provenance: dict[str, Any] | None = None,
+    extra_top: dict[str, Any] | None = None,
+) -> None:
+    doc: dict[str, Any] = {"units": units, "summary": summary}
+    if provenance is not None:
+        doc["provenance"] = provenance
+    if extra_top is not None:
+        doc.update(extra_top)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _u(target: str, status: str, **extra: Any) -> dict[str, Any]:
+    return {"target": target, "status": status, **extra}
+
+
+def _render_pair(base_path: Path, curr_path: Path) -> tuple[dict[str, Any], ResultsComparison]:
+    """Two files -> (parsed JSON payload, comparison), sans argument parsing.
+
+    The schema REDs below route through here so each fails pre-fix on its
+    absent FIELD, never on the missing CLI option.
+    """
+    from pkcs11_check.core.compare_results import load_results_extras, render_json
+
+    base_map, base_summary = load_results(base_path)
+    curr_map, curr_summary = load_results(curr_path)
+    comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
+    payload = json.loads(
+        render_json(
+            comparison,
+            base_map=base_map,
+            curr_map=curr_map,
+            base_side=load_results_extras(base_path),
+            curr_side=load_results_extras(curr_path),
+        )
+    )
+    assert isinstance(payload, dict)
+    return payload, comparison
+
+
+def _emit_producer_file(path: Path, detail: dict[str, Any]) -> dict[str, Any]:
+    """Real producer chain (Task-0 P4 admission-bound form): detail -> writer -> file."""
+    from pkcs11_check.core._report_writers import write_isolated_json_report
+    from pkcs11_check.core.file_runner import FileRunResult, FileRunState
+
+    unit = "test_demo.py"
+    state = FileRunState(
+        units=[unit], fingerprint="", results=[FileRunResult(unit, "empty", 0, 0.1)]
+    )
+    return write_isolated_json_report(path, state, per_unit_details={unit: detail})
+
+
+def test_cli_output_json_option_is_recognized(tmp_path: Path) -> None:
+    # CLI RED-first: pre-fix this fails with "No such option: --output" (exit 2).
+    # It proves ONLY that the option exists; every schema field is pinned
+    # independently of argument parsing below.
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "no-regressions"
+
+
+def test_json_verdict_follows_full_comparator_policy(tmp_path: Path) -> None:
+    reg_base = tmp_path / "rb.json"
+    reg_curr = tmp_path / "rc.json"
+    _write(reg_base, [("a.py", "passed")], {"passed": 1})
+    _write(reg_curr, [("a.py", "failed")], {"failed": 1})
+    payload, comparison = _render_pair(reg_base, reg_curr)
+    assert comparison.has_regressions is True
+    assert payload["verdict"] == "regressions"
+
+    ok_base = tmp_path / "ob.json"
+    ok_curr = tmp_path / "oc.json"
+    _write(ok_base, [("a.py", "passed")], {"passed": 1})
+    _write(ok_curr, [("a.py", "passed")], {"passed": 1})
+    payload, comparison = _render_pair(ok_base, ok_curr)
+    assert comparison.has_regressions is False
+    assert payload["verdict"] == "no-regressions"
+
+
+def test_json_new_failures_is_pass_to_failure_class_only(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(
+        base,
+        [
+            ("f.py", "passed"),
+            ("g.py", "passed"),
+            ("h.py", "passed"),
+            ("s.py", "empty"),
+            ("u.py", "passed"),
+        ],
+        {"passed": 4, "skipped": 1},
+    )
+    _write(
+        curr,
+        [
+            ("f.py", "failed"),
+            ("g.py", "crashed"),
+            ("h.py", "timeout"),
+            ("s.py", "failed"),
+            ("n.py", "failed"),
+            ("u.py", "passed"),
+        ],
+        {"passed": 1, "failed": 4},
+    )
+    payload, comparison = _render_pair(base, curr)
+    assert payload["new_failures"] == ["f.py", "g.py", "h.py"]
+    # skip->fail + newly-appearing failures are EXCLUDED from the JSON list ...
+    assert "s.py" not in payload["new_failures"]
+    assert "n.py" not in payload["new_failures"]
+    # ... while still firing the verdict via the full comparator policy.
+    assert set(comparison.new_failures) == {"f.py", "g.py", "h.py", "s.py", "n.py"}
+    assert payload["verdict"] == "regressions"
+
+
+def test_json_fixed_is_failure_class_to_pass(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(
+        base,
+        [("a.py", "failed"), ("b.py", "crashed"), ("c.py", "timeout"), ("d.py", "empty")],
+        {"failed": 1, "crashed": 1, "timeout": 1, "skipped": 1},
+    )
+    _write(
+        curr,
+        [("a.py", "passed"), ("b.py", "passed"), ("c.py", "passed"), ("d.py", "passed")],
+        {"passed": 4},
+    )
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["fixed"] == ["a.py", "b.py", "c.py"]
+    assert "d.py" not in payload["fixed"]  # skipped->pass is not a fix
+    assert payload["verdict"] == "no-regressions"
+
+
+def test_json_lost_covers_every_vanished_target(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(
+        base,
+        [
+            ("p.py", "passed"),
+            ("q.py", "failed"),
+            ("r.py", "empty"),
+            ("s.py", "weird"),
+            ("k.py", "passed"),
+        ],
+        {"passed": 2, "failed": 1, "skipped": 1, "total": 5},
+    )
+    _write(curr, [("k.py", "passed")], {"passed": 1, "total": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["lost"] == ["p.py", "q.py", "r.py", "s.py"]
+    # A vanished unknown lands in BOTH lists (presence fact vs status fact).
+    assert {"target": "s.py", "status": "weird"} in payload["unknown_statuses"]
+    assert payload["verdict"] == "regressions"
+
+
+def test_json_added_covers_every_new_target(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("k.py", "passed")], {"passed": 1, "total": 1})
+    _write(
+        curr,
+        [
+            ("k.py", "passed"),
+            ("p.py", "passed"),
+            ("q.py", "failed"),
+            ("r.py", "empty"),
+            ("s.py", "weird"),
+            ("t.py", "absent"),
+        ],
+        {"passed": 2, "failed": 1, "skipped": 1, "total": 6},
+    )
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["added"] == ["p.py", "q.py", "r.py", "s.py", "t.py"]
+    assert {"target": "s.py", "status": "weird"} in payload["unknown_statuses"]
+    assert all(entry["target"] != "t.py" for entry in payload["unknown_statuses"])
+    assert payload["verdict"] == "regressions"
+
+
+def test_json_counts_carry_pairs_and_deltas(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(
+        base,
+        [("a.py", "passed")],
+        {
+            "passed": 3,
+            "failed": 1,
+            "error": 2,
+            "crashed": 1,
+            "timeout": 1,
+            "skipped": 4,
+            "total": 10,
+        },
+    )
+    _write(
+        curr,
+        [("a.py", "passed")],
+        {
+            "passed": 5,
+            "failed": 0,
+            "error": 0,
+            "crashed": 2,
+            "timeout": 0,
+            "skipped": 1,
+            "total": 9,
+        },
+    )
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["counts"] == {
+        "total": {"baseline": 10, "current": 9, "delta": -1},
+        "passed": {"baseline": 3, "current": 5, "delta": 2},
+        "failed": {"baseline": 5, "current": 2, "delta": -3},
+        "crash": {"baseline": 2, "current": 2, "delta": 0},
+        "skipped": {"baseline": 4, "current": 1, "delta": -3},
+    }
+
+    # Missing totals fall back to the target count (the code :198-199 rule).
+    base2 = tmp_path / "b2.json"
+    curr2 = tmp_path / "c2.json"
+    _write(base2, [("a.py", "passed"), ("b.py", "passed")], {"passed": 2})
+    _write(curr2, [("a.py", "passed")], {"passed": 1})
+    payload2, _comparison2 = _render_pair(base2, curr2)
+    assert payload2["counts"]["total"] == {"baseline": 2, "current": 1, "delta": -1}
+
+
+def test_json_incomplete_ors_either_side_with_by_side_detail(tmp_path: Path) -> None:
+    clean_units = [_u("a.py", "passed")]
+    clean_summary: dict[str, Any] = {"passed": 1, "total": 1}
+    clean = tmp_path / "clean.json"
+    _write_doc(clean, clean_units, dict(clean_summary))
+
+    flag = tmp_path / "flag.json"
+    _write_doc(flag, clean_units, {**clean_summary, "incomplete": True})
+    payload, _comparison = _render_pair(flag, clean)
+    assert payload["incomplete"] is True
+    assert payload["incomplete_by_side"] == {"baseline": True, "current": False}
+
+    timeout_side = tmp_path / "timeout.json"
+    _write_doc(timeout_side, [_u("a.py", "timeout")], {"timeout": 1, "total": 1})
+    payload, _comparison = _render_pair(clean, timeout_side)
+    assert payload["incomplete"] is True
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": True}
+
+    unit_flag = tmp_path / "unitflag.json"
+    _write_doc(unit_flag, [_u("a.py", "passed", incomplete=True)], dict(clean_summary))
+    payload, _comparison = _render_pair(unit_flag, clean)
+    assert payload["incomplete"] is True
+    assert payload["incomplete_by_side"] == {"baseline": True, "current": False}
+
+    clean2 = tmp_path / "clean2.json"
+    _write_doc(clean2, clean_units, dict(clean_summary))
+    payload, _comparison = _render_pair(clean, clean2)
+    assert payload["incomplete"] is False
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": False}
+
+
+def test_json_incomplete_static_skip_producer_is_not_incomplete(tmp_path: Path) -> None:
+    # Admission-bound PRODUCER form (Task-0 P4 verbatim): a proved static skip
+    # is CORRECTLY not incomplete -- the lock's "covers proved-zero" negative.
+    reason = "CKM_FAKE_MECH not supported by module"
+    recs = [_isolated_unit_report("test_demo.py", 0, reason=reason, skipped=3)]
+    detail = _build_detail_from_report_records(recs)
+    assert detail is not None
+    skip_file = tmp_path / "skip.json"
+    published = _emit_producer_file(skip_file, detail)
+    assert published["units"][0]["status"] == "empty"
+    assert "incomplete" not in published["units"][0]
+    assert published["summary"].get("incomplete") is False
+
+    skip_file2 = tmp_path / "skip2.json"
+    published2 = _emit_producer_file(skip_file2, detail)
+    payload, _comparison = _render_pair(skip_file, skip_file2)
+    assert payload["incomplete"] is False
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": False}
+    # The lock rule re-derives the published flag via the same helper.
+    assert payload["incomplete_by_side"]["baseline"] == bool(published["summary"].get("incomplete"))
+    assert payload["incomplete_by_side"]["current"] == bool(published2["summary"].get("incomplete"))
+
+
+def test_json_incomplete_marker_refusal_producer_is_incomplete(tmp_path: Path) -> None:
+    # Admission-bound PRODUCER form (Task-0 P4 verbatim): an unprovable static-skip
+    # count refuses the marker and fails the unit as incomplete + harness-error.
+    reason = "CKM_FAKE_MECH not supported by module"
+    recs = [_isolated_unit_report("test_demo.py", 0, reason=reason, skipped=3)]
+    skip_detail = _build_detail_from_report_records(recs)
+    assert skip_detail is not None
+    skip_file = tmp_path / "skip.json"
+    skip_published = _emit_producer_file(skip_file, skip_detail)
+
+    refuse_detail = unprovable_count_detail("test_demo.py", "unprovable-missing-count")
+    refuse_file = tmp_path / "refuse.json"
+    refuse_published = _emit_producer_file(refuse_file, refuse_detail)
+    assert refuse_published["units"][0]["status"] == "failed"
+    assert refuse_published["units"][0].get("incomplete") is True
+    assert refuse_published["summary"].get("incomplete") is True
+
+    payload, _comparison = _render_pair(skip_file, refuse_file)
+    assert payload["incomplete"] is True
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": True}
+    assert payload["incomplete_by_side"]["baseline"] == bool(
+        skip_published["summary"].get("incomplete")
+    )
+    assert payload["incomplete_by_side"]["current"] == bool(
+        refuse_published["summary"].get("incomplete")
+    )
+
+
+def test_json_incomplete_producer_zero_and_unverified_forms(tmp_path: Path) -> None:
+    # The remaining Task-0 P4 producer forms, verbatim.
+    zero_file = tmp_path / "zero.json"
+    zero_published = _emit_producer_file(
+        zero_file, proved_zero_detail("no runnable tests after filtering")
+    )
+    assert zero_published["units"][0]["status"] == "empty"
+    assert zero_published["summary"].get("incomplete") is False
+
+    unver_file = tmp_path / "unver.json"
+    unver_published = _emit_producer_file(
+        unver_file, {"counts": {"passed": 1}, "tests": [], "incomplete": True}
+    )
+    assert unver_published["summary"].get("incomplete") is True
+
+    payload, _comparison = _render_pair(zero_file, unver_file)
+    assert payload["incomplete"] is True
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": True}
+    assert payload["incomplete_by_side"]["baseline"] == bool(
+        zero_published["summary"].get("incomplete")
+    )
+    assert payload["incomplete_by_side"]["current"] == bool(
+        unver_published["summary"].get("incomplete")
+    )
+
+
+def test_json_tool_version_per_side_nullable(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write_doc(
+        base,
+        [_u("a.py", "passed")],
+        {"passed": 1},
+        provenance={"framework": {"version": "v0.3.8-test", "dirty": False, "source": "test"}},
+    )
+    _write_doc(curr, [_u("a.py", "passed")], {"passed": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["tool_version"] == {"baseline": "v0.3.8-test", "current": None}
+
+    # Mixed-provenance payloads carry no single version BY DESIGN (the merge
+    # refused attribution), so they read null like legacy payloads.
+    mixed = tmp_path / "mixed.json"
+    _write_doc(
+        mixed,
+        [_u("a.py", "passed")],
+        {"passed": 1},
+        extra_top={"known_provenance": {"shards": 2}},
+    )
+    legacy = tmp_path / "legacy.json"
+    _write_doc(legacy, [_u("a.py", "passed")], {"passed": 1})
+    payload, _comparison = _render_pair(mixed, legacy)
+    assert payload["tool_version"] == {"baseline": None, "current": None}
+
+
+def test_json_tool_version_malformed_provenance_reads_null(tmp_path: Path) -> None:
+    # Tolerance pin: a malformed provenance blob must not fail the comparison
+    # (text mode compares these files fine -- JSON must not diverge).
+    from pkcs11_check.core.compare_results import load_results_extras
+
+    cases: list[Any] = [
+        "junk-string",
+        42,
+        {"framework": "not-a-mapping"},
+        {"framework": {"version": 42}},
+        {"framework": {}},
+    ]
+    for index, provenance in enumerate(cases):
+        path = tmp_path / f"mal{index}.json"
+        doc: dict[str, Any] = {
+            "units": [_u("a.py", "passed")],
+            "summary": {"passed": 1},
+            "provenance": provenance,
+        }
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        # The text path's loader succeeds on these files -- JSON must not diverge.
+        assert load_results(path)[0] == {"a.py": "passed"}
+        extras = load_results_extras(path)
+        assert extras.tool_version is None
+        assert extras.incomplete is False
+
+
+def test_json_sentinel_surfaces_in_added_and_transitions_only(tmp_path: Path) -> None:
+    # Current-only literal "absent": the pre-existing equality short-circuit
+    # hides it from the code buckets; JSON surfaces it ONLY via added +
+    # transitions (no dedicated marker field), with a no-regressions verdict.
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1, "total": 1})
+    _write(curr, [("a.py", "passed"), ("t.py", "absent")], {"passed": 1, "total": 2})
+    payload, comparison = _render_pair(base, curr)
+    assert comparison.has_regressions is False
+    assert payload["verdict"] == "no-regressions"
+    assert payload["added"] == ["t.py"]
+    assert payload["transitions"]["t.py"] == {"baseline": None, "current": "absent"}
+    assert payload["unknown_statuses"] == []
+    assert payload["new_failures"] == []
+
+    # Baseline-only mirror: lost + transitions, same verdict.
+    base2 = tmp_path / "b2.json"
+    curr2 = tmp_path / "c2.json"
+    _write(base2, [("a.py", "passed"), ("t.py", "absent")], {"passed": 1, "total": 2})
+    _write(curr2, [("a.py", "passed")], {"passed": 1, "total": 1})
+    payload2, comparison2 = _render_pair(base2, curr2)
+    assert comparison2.has_regressions is False
+    assert payload2["verdict"] == "no-regressions"
+    assert payload2["lost"] == ["t.py"]
+    assert payload2["transitions"]["t.py"] == {"baseline": "absent", "current": None}
+    assert payload2["unknown_statuses"] == []
+
+
+def test_json_identical_unknowns_listed_and_regress(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "weird")], {"total": 1})
+    _write(curr, [("a.py", "weird")], {"total": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["unknown_statuses"] == [{"target": "a.py", "status": "weird"}]
+    assert payload["verdict"] == "regressions"
+    # Unchanged on both sides: not a transition (surfaced via unknown_statuses).
+    assert "a.py" not in payload["transitions"]
+
+
+def test_json_repeated_target_last_row_wins(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "passed"), ("a.py", "failed")], {"failed": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["new_failures"] == ["a.py"]
+    assert payload["verdict"] == "regressions"
+
+
+def test_json_same_tail_targets_key_distinctly(tmp_path: Path) -> None:
+    # Task-0 probe shape: normalization does not collide these two, so an
+    # identical pair compares clean with no added/lost crossings.
+    units = [("test_search.py", "passed"), ("x509/test_search.py", "passed")]
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, units, {"passed": 2})
+    _write(curr, units, {"passed": 2})
+    payload, comparison = _render_pair(base, curr)
+    assert comparison.has_regressions is False
+    assert payload["verdict"] == "no-regressions"
+    assert payload["added"] == []
+    assert payload["lost"] == []
+    assert payload["new_failures"] == []
+
+
+def test_json_regressions_coexist_with_empty_new_failures(tmp_path: Path) -> None:
+    # Concern-4 pin: a supported regression CAN coexist with an empty JSON
+    # new_failures -- consumers MUST branch on verdict (+ exit code), never on
+    # list emptiness.
+    skip_base = tmp_path / "sb.json"
+    skip_curr = tmp_path / "sc.json"
+    _write(skip_base, [("a.py", "passed"), ("s.py", "empty")], {"passed": 1, "skipped": 1})
+    _write(skip_curr, [("a.py", "passed"), ("s.py", "failed")], {"passed": 1, "failed": 1})
+    payload, comparison = _render_pair(skip_base, skip_curr)
+    assert comparison.new_failures == ["s.py"]  # the code bucket still fires
+    assert payload["new_failures"] == []
+    assert payload["verdict"] == "regressions"
+
+    unk_base = tmp_path / "ub.json"
+    unk_curr = tmp_path / "uc.json"
+    _write(unk_base, [("a.py", "passed")], {"passed": 1, "total": 1})
+    _write(unk_curr, [("a.py", "passed"), ("u.py", "odd")], {"passed": 1, "total": 2})
+    payload, _comparison = _render_pair(unk_base, unk_curr)
+    assert payload["new_failures"] == []
+    assert payload["verdict"] == "regressions"
+
+    count_base = tmp_path / "cb.json"
+    count_curr = tmp_path / "cc.json"
+    _write(count_base, [("a.py", "failed")], {"failed": 3, "total": 1})
+    _write(count_curr, [("a.py", "failed")], {"failed": 50, "total": 1})
+    payload, _comparison = _render_pair(count_base, count_curr)
+    assert payload["new_failures"] == []
+    assert payload["verdict"] == "regressions"
+
+
+def test_json_transitions_null_marks_the_absent_side(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed"), ("b.py", "passed")], {"passed": 2})
+    _write(curr, [("a.py", "failed"), ("c.py", "passed")], {"passed": 1, "failed": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["transitions"] == {
+        "a.py": {"baseline": "passed", "current": "failed"},
+        "b.py": {"baseline": "passed", "current": None},
+        "c.py": {"baseline": None, "current": "passed"},
+    }
+
+
+def test_json_unknown_statuses_keep_code_pair_order(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "one")], {"total": 1})
+    _write(curr, [("a.py", "two")], {"total": 1})
+    payload, _comparison = _render_pair(base, curr)
+    assert payload["unknown_statuses"] == [
+        {"target": "a.py", "status": "one"},
+        {"target": "a.py", "status": "two"},
+    ]
+    assert payload["verdict"] == "regressions"
+
+
+def test_cli_json_exit_0_clean(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["verdict"] == "no-regressions"
+
+
+def test_cli_json_exit_1_on_regression(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "crashed")], {"crashed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 1, result.output
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "regressions"
+    assert payload["new_failures"] == ["a.py"]
+
+
+def test_cli_json_exit_1_on_ordinary_unknown(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "weird")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 1, result.output
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["verdict"] == "regressions"
+
+
+def test_cli_json_no_fail_reports_regressions_with_exit_0(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "crashed")], {"crashed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json", "--no-fail"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert json.loads(result.stdout)["verdict"] == "regressions"
+
+
+def test_cli_json_missing_file_reports_envelope_on_stdout(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.json"
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(missing), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.stderr == ""
+    expected = {"status": "error", "errors": [f"{missing} not found"]}
+    assert json.loads(result.stdout) == expected
+    # Byte-exact envelope (indent + trailing newline), not just parsed shape.
+    assert result.stdout == json.dumps(expected, indent=2) + "\n"
+
+
+def test_cli_json_malformed_reports_envelope_on_stdout(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nope", encoding="utf-8")
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    try:
+        json.loads("{nope")
+        raise AssertionError("fixture must be malformed")
+    except json.JSONDecodeError as exc:
+        detail = f"invalid results JSON: {exc}"
+    result = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr), "--output", "json"])
+    assert result.exit_code == 2, result.output
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {"status": "error", "errors": [detail]}
+
+
+def _write_structural(path: Path, kind: str) -> None:
+    if kind == "bad-summary-value":  # Task-0 P11: ValueError, exit 1 today
+        path.write_text(json.dumps({"summary": {"total": "NaN"}, "units": []}), encoding="utf-8")
+    elif kind == "units-dict":  # Task-0 P11: AttributeError, exit 1 today
+        path.write_text(json.dumps({"summary": {}, "units": {"a.py": "passed"}}), encoding="utf-8")
+    elif kind == "units-null":  # TypeError twin of the same class
+        path.write_text(json.dumps({"summary": {}, "units": None}), encoding="utf-8")
+    else:  # pragma: no cover - test helper misuse
+        raise AssertionError(f"unknown structural kind: {kind}")
+
+
+def test_cli_json_structural_invalid_reports_envelope_with_exit_1(
+    tmp_path: Path,
+) -> None:
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    expected_types = {
+        "bad-summary-value": ValueError,
+        "units-dict": AttributeError,
+        "units-null": TypeError,
+    }
+    for kind, expected_type in expected_types.items():
+        bad = tmp_path / f"{kind}.json"
+        _write_structural(bad, kind)
+        try:
+            load_results(bad)
+            raise AssertionError(f"{kind} must raise")
+        except Exception as exc:  # pinning the live fault, whatever its type
+            assert type(exc) is expected_type
+            detail = str(exc)
+        result = _plain_runner.invoke(
+            app, ["compare-results", str(bad), str(curr), "--output", "json"]
+        )
+        assert result.exit_code == 1, (kind, result.output)
+        assert result.stderr == "", kind
+        # The envelope carries the ORIGINAL fault text (no invented taxonomy).
+        assert json.loads(result.stdout) == {"status": "error", "errors": [detail]}, kind
+
+
+def test_cli_text_structural_reraises_the_original_fault(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): structural-invalid keeps today's exact
+    # bytes + channel + code in text mode -- the new catch re-raises.
+    # (CliRunner stores the exception instead of rendering its traceback;
+    # the traceback OBJECT is pinned here and the real stderr bytes in the
+    # subprocess test below.)
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    expected_types = {
+        "bad-summary-value": ValueError,
+        "units-dict": AttributeError,
+        "units-null": TypeError,
+    }
+    for kind, expected_type in expected_types.items():
+        bad = tmp_path / f"{kind}.json"
+        _write_structural(bad, kind)
+        result = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr)])
+        assert result.exit_code == 1, (kind, result.output)
+        assert type(result.exception) is expected_type, kind
+        assert result.exception.__traceback__ is not None, kind
+        assert result.stdout == "", kind
+
+
+def test_cli_text_structural_subprocess_keeps_traceback_on_stderr(
+    tmp_path: Path,
+) -> None:
+    # CONTROL (green pre-fix): TRUE bytes+channel+code pin -- a real process
+    # renders the re-raised fault's traceback on stderr with stdout empty.
+    # A real subprocess is required: in-process runners never render it.
+    bad = tmp_path / "bad-summary-value.json"
+    _write_structural(bad, "bad-summary-value")
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pkcs11_check.cli.app import main; main()",
+            "compare-results",
+            str(bad),
+            str(curr),
+        ],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 1, proc.stderr.decode("utf-8", "replace")
+    assert proc.stdout == b""
+    # The real CLI renders a Rich traceback (not the stdlib header); the stable
+    # contract is the channel + code + the original fault's last line.
+    assert b"ValueError: invalid literal for int() with base 10: 'NaN'" in proc.stderr
+
+
+def test_cli_text_missing_and_malformed_stay_usage_errors(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): usage errors stay exit 2 with human text on stdout.
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    missing = _plain_runner.invoke(app, ["compare-results", str(tmp_path / "nope.json"), str(curr)])
+    assert missing.exit_code == 2, missing.output
+    # Rich wraps the long tmp path mid-line, so pin wrap-safe fragments.
+    assert "Error:" in missing.stdout
+    assert "nope.json" in missing.stdout
+    assert missing.stderr == ""
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{nope", encoding="utf-8")
+    malformed = _plain_runner.invoke(app, ["compare-results", str(bad), str(curr)])
+    assert malformed.exit_code == 2, malformed.output
+    assert "invalid results JSON:" in malformed.stdout
+    assert malformed.stderr == ""
+
+
+def test_cli_invalid_output_value_is_a_human_usage_error(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1})
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "yaml"]
+    )
+    assert result.exit_code == 2, result.output
+    # Mode unknown: human text (the mode cannot honor json), stdout channel.
+    assert result.stdout == "Error: Unknown output format: 'yaml'\n"
+    assert result.stderr == ""
+
+    # The flag is validated before the operands: an invalid value wins over a
+    # missing file (both are exit 2; the message names the order).
+    missing_first = _plain_runner.invoke(
+        app,
+        ["compare-results", str(tmp_path / "nope.json"), str(curr), "--output", "yaml"],
+    )
+    assert missing_first.exit_code == 2, missing_first.output
+    assert missing_first.stdout == "Error: Unknown output format: 'yaml'\n"
+
+
+def test_cli_json_sentinel_is_no_regressions_with_exit_0(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed")], {"passed": 1, "total": 1})
+    _write(curr, [("a.py", "passed"), ("t.py", "absent")], {"passed": 1, "total": 2})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    payload = json.loads(result.stdout)
+    assert payload["verdict"] == "no-regressions"
+    assert payload["added"] == ["t.py"]
+    assert payload["transitions"]["t.py"] == {"baseline": None, "current": "absent"}
+
+
+def test_cli_json_ignores_verbose_with_fixed_shape(tmp_path: Path) -> None:
+    base = tmp_path / "b.json"
+    curr = tmp_path / "c.json"
+    _write(base, [("a.py", "passed"), ("b.py", "passed")], {"passed": 2})
+    _write(curr, [("a.py", "failed"), ("c.py", "passed")], {"passed": 1, "failed": 1})
+    plain = _plain_runner.invoke(app, ["compare-results", str(base), str(curr), "--output", "json"])
+    verbose = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json", "-v"]
+    )
+    assert plain.exit_code == 1, plain.output
+    assert verbose.exit_code == 1, verbose.output
+    assert verbose.stdout == plain.stdout
+    assert json.loads(verbose.stdout)["verdict"] == "regressions"
+
+
+def test_json_envelope_is_byte_identical_to_die(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The adopted envelope (evidence_cmd._die's json arm) is taken verbatim:
+    # for the same detail the CLI emits byte-identical output. If either side
+    # drifts, this fails loudly.
+    from pkcs11_check.cli.evidence_cmd import _die
+
+    missing = tmp_path / "nope.json"
+    curr = tmp_path / "c.json"
+    _write(curr, [("a.py", "passed")], {"passed": 1})
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(missing), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 2, result.output
+
+    detail = f"{missing} not found"
+    with pytest.raises(Exit) as excinfo:
+        _die("json", 2, "Error", detail)
+    assert excinfo.value.exit_code == 2
+    assert result.stdout == capsys.readouterr().out
+
+
+# Pre-change goldens (captured on the unmodified tree; every rendered line is
+# under 80 columns so no pin depends on Rich width detection).
+_G1_DEFAULT_GOLDEN = (
+    "=== Result Comparison ===\n"
+    "Baseline: g1-base.json\n"
+    "Current:  g1-curr.json\n"
+    "\n"
+    "Summary:\n"
+    "  Total tests: 4 -> 4 (+0)\n"
+    "  Passed:      3 -> 2 (-1)\n"
+    "  Failed:      1 -> 1 (+0)\n"
+    "  Crashed+TO:  0 -> 0 (+0)\n"
+    "  Skipped:     0 -> 1 (+1)\n"
+    "\n"
+    "NEW FAILURES (1):\n"
+    "  REGRESSION: a.py: passed -> failed\n"
+    "\n"
+    "LOST COVERAGE (1 previously-exercised target(s) now absent):\n"
+    "  REGRESSION: b.py: passed -> absent\n"
+    "\n"
+    "NEW PASSES (1):\n"
+    "  FIXED: d.py: failed -> passed\n"
+    "\n"
+    "NEW SKIPS (1):\n"
+    "  e.py: passed -> empty\n"
+    "\n"
+    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s))\n"
+    "\n"
+)
+
+_G1_VERBOSE_GOLDEN = (
+    "=== Result Comparison ===\n"
+    "Baseline: g1-base.json\n"
+    "Current:  g1-curr.json\n"
+    "\n"
+    "Summary:\n"
+    "  Total tests: 4 -> 4 (+0)\n"
+    "  Passed:      3 -> 2 (-1)\n"
+    "  Failed:      1 -> 1 (+0)\n"
+    "  Crashed+TO:  0 -> 0 (+0)\n"
+    "  Skipped:     0 -> 1 (+1)\n"
+    "\n"
+    "NEW FAILURES (1):\n"
+    "  REGRESSION: a.py: passed -> failed\n"
+    "\n"
+    "LOST COVERAGE (1 previously-exercised target(s) now absent):\n"
+    "  REGRESSION: b.py: passed -> absent\n"
+    "\n"
+    "NEW PASSES (1):\n"
+    "  FIXED: d.py: failed -> passed\n"
+    "\n"
+    "NEW SKIPS (1):\n"
+    "  e.py: passed -> empty\n"
+    "\n"
+    "OTHER CHANGES (1):\n"
+    "  c.py: absent -> passed\n"
+    "\n"
+    "RESULT: REGRESSIONS DETECTED (1 new failure(s), 1 lost-coverage target(s))\n"
+    "\n"
+)
+
+_G2_UNKNOWN_GOLDEN = (
+    "=== Result Comparison ===\n"
+    "Baseline: g2-base.json\n"
+    "Current:  g2-curr.json\n"
+    "\n"
+    "Summary:\n"
+    "  Total tests: 2 -> 2 (+0)\n"
+    "  Passed:      1 -> 1 (+0)\n"
+    "  Failed:      0 -> 0 (+0)\n"
+    "  Crashed+TO:  0 -> 0 (+0)\n"
+    "  Skipped:     0 -> 0 (+0)\n"
+    "\n"
+    "UNKNOWN STATUSES (1):\n"
+    "  h.py: weird\n"
+    "\n"
+    "RESULT: REGRESSIONS DETECTED (1 unknown status(es))\n"
+    "\n"
+)
+
+_G3_SENTINEL_GOLDEN = (
+    "=== Result Comparison ===\n"
+    "Baseline: g3-base.json\n"
+    "Current:  g3-curr.json\n"
+    "\n"
+    "Summary:\n"
+    "  Total tests: 1 -> 2 (+1)\n"
+    "  Passed:      1 -> 1 (+0)\n"
+    "  Failed:      0 -> 0 (+0)\n"
+    "  Crashed+TO:  0 -> 0 (+0)\n"
+    "  Skipped:     0 -> 0 (+0)\n"
+    "\n"
+    "RESULT: NO REGRESSIONS\n"
+    "\n"
+)
+
+
+def _write_g1_pair(tmp_path: Path) -> tuple[Path, Path]:
+    base = tmp_path / "g1-base.json"
+    curr = tmp_path / "g1-curr.json"
+    _write(
+        base,
+        [("a.py", "passed"), ("b.py", "passed"), ("d.py", "failed"), ("e.py", "passed")],
+        {"passed": 3, "failed": 1, "total": 4},
+    )
+    _write(
+        curr,
+        [("a.py", "failed"), ("c.py", "passed"), ("d.py", "passed"), ("e.py", "empty")],
+        {"passed": 2, "failed": 1, "skipped": 1, "total": 4},
+    )
+    return base, curr
+
+
+def test_cli_text_g1_default_byte_identical(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
+    base, curr = _write_g1_pair(tmp_path)
+    result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr)])
+    assert result.exit_code == 1, result.output
+    assert result.stderr == ""
+    assert result.stdout == _G1_DEFAULT_GOLDEN
+
+
+def test_cli_text_g1_verbose_byte_identical(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
+    base, curr = _write_g1_pair(tmp_path)
+    result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr), "-v"])
+    assert result.exit_code == 1, result.output
+    assert result.stderr == ""
+    assert result.stdout == _G1_VERBOSE_GOLDEN
+
+
+def test_cli_text_g2_unknown_byte_identical(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): the golden was captured on the unmodified tree.
+    base = tmp_path / "g2-base.json"
+    curr = tmp_path / "g2-curr.json"
+    _write(base, [("a.py", "passed"), ("h.py", "weird")], {"passed": 1, "total": 2})
+    _write(curr, [("a.py", "passed"), ("h.py", "weird")], {"passed": 1, "total": 2})
+    result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr)])
+    assert result.exit_code == 1, result.output
+    assert result.stderr == ""
+    assert result.stdout == _G2_UNKNOWN_GOLDEN
+
+
+def test_cli_text_g3_sentinel_byte_identical(tmp_path: Path) -> None:
+    # CONTROL (green pre-fix): sentinel text stays NO REGRESSIONS + exit 0.
+    base = tmp_path / "g3-base.json"
+    curr = tmp_path / "g3-curr.json"
+    _write(base, [("a.py", "passed")], {"passed": 1, "total": 1})
+    _write(curr, [("a.py", "passed"), ("t.py", "absent")], {"passed": 1, "total": 2})
+    result = _plain_runner.invoke(app, ["compare-results", str(base), str(curr)])
+    assert result.exit_code == 0, result.output
+    assert result.stderr == ""
+    assert result.stdout == _G3_SENTINEL_GOLDEN
