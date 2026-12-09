@@ -11622,7 +11622,9 @@ def test_file_skip_counts_collected_tests_as_skipped(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _fake_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return [
             f"{test_file}::test_a",
             f"{test_file}::test_b",
@@ -11703,7 +11705,9 @@ def test_file_skip_refusal_is_counted_harness_error(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _refusing_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         raise AmbiguousCollectionError(
             "collection count unprovable for targets=['x']: raw=1 pre=1 final=0"
         )
@@ -11772,7 +11776,9 @@ def test_file_skip_collection_failure_is_counted_harness_error(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _failing_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _failing_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         raise ValueError("pytest collection failed with exit code 4.")
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _failing_collect)
@@ -11813,7 +11819,9 @@ def test_file_skip_proved_zero_skips_nothing_loudly(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _empty_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return []
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
@@ -11921,7 +11929,9 @@ def test_nodeid_unit_with_missing_required_mechanism_is_skipped_before_pytest(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _fake_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return [nodeid]
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _fake_collect)
@@ -11984,7 +11994,9 @@ def test_file_skip_for_any_missing_required_mechanism_counts_collected_tests(
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"ML_DSA"})
     monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
 
-    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _fake_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return [
             f"{test_file}::test_a",
             f"{test_file}::test_b",
@@ -12032,7 +12044,9 @@ def test_file_skip_counts_survive_report_jsonl_merge(
 
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: {"AES_CBC"})
 
-    def _fake_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _fake_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return [
             f"{skipped_file}::test_a",
             f"{skipped_file}::test_b",
@@ -13119,7 +13133,9 @@ def test_synthetic_file_skip_propagates_typed_refusal(
     """A typed collection refusal propagates (never substituted)."""
     from pkcs11_check.core.nodeids import AmbiguousCollectionError
 
-    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _refusing_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         raise AmbiguousCollectionError("count unprovable for targets=['x.py']")
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _refusing_collect)
@@ -13132,7 +13148,9 @@ def test_synthetic_file_skip_propagates_collection_failure(
 ) -> None:
     """A plain collection failure propagates too (count equally unknown)."""
 
-    def _failing_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _failing_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         raise ValueError("pytest collection failed with exit code 4.")
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _failing_collect)
@@ -13145,7 +13163,9 @@ def test_synthetic_file_skip_empty_is_proved_zero(
 ) -> None:
     """An empty (proved-zero) collection skips 0 -- no invented skip."""
 
-    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _empty_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return []
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)
@@ -13161,7 +13181,9 @@ def test_synthetic_file_skip_counts_known_ids(
 ) -> None:
     """A known collection counts its ids (success control)."""
 
-    def _known_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _known_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return ["x.py::test_a", "x.py::test_b"]
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _known_collect)
@@ -13331,7 +13353,9 @@ def _fresh_refusal_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
     state_file = tmp_path / "state.json"
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _refusing_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _refusing_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         raise AmbiguousCollectionError("collection count unprovable: raw=1 pre=1")
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _refusing_collect)
@@ -13403,7 +13427,9 @@ def test_reconstruction_proved_zero_stays_green(
     state_file = tmp_path / "state.json"
     monkeypatch.setattr(file_runner_mod, "_load_available_mechanisms", lambda _args: [])
 
-    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _empty_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return []
 
     monkeypatch.setattr(file_runner_mod, "collect_pytest_nodeids", _empty_collect)
@@ -13720,7 +13746,9 @@ def test_proved_zero_fresh_matches_rebuilt_constructor(
 ) -> None:
     """Fresh and rebuilt proved-zero share one constructor (tier-1 F7)."""
 
-    def _empty_collect(targets, pytest_args, *, env=None, worker_effective=False):
+    def _empty_collect(
+        targets, pytest_args, *, env=None, worker_effective=False, require_parseable=False
+    ):
         return []
 
     monkeypatch.setattr(unit_details_mod, "collect_pytest_nodeids", _empty_collect)

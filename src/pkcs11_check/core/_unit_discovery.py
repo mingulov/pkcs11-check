@@ -451,6 +451,7 @@ def collect_pytest_nodeids(
     *,
     env: Mapping[str, str] | None = None,
     worker_effective: bool = False,
+    require_parseable: bool = False,
 ) -> list[str]:
     """Collect pytest nodeids for the requested targets (structured).
 
@@ -475,7 +476,7 @@ def collect_pytest_nodeids(
     if not completion.completed:
         raise AmbiguousCollectionError(_unknown_count_message(completion, targets))
     pairs = [(item.nodeid, item.file_path) for item in items]
-    return repair_or_refuse_nodeids(pairs, targets)
+    return repair_or_refuse_nodeids(pairs, targets, require_parseable=require_parseable)
 
 
 def _unknown_count_message(completion: CollectionCompletion, targets: list[str]) -> str:

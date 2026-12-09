@@ -2602,6 +2602,17 @@ def test_two_sessions_keep_distinct_execution_records(tmp_path) -> None:
         if record.get("$report_type") == "ProcessReport" and record.get("target") == "a.py"
     ]
     assert len(repub_outers) == 2
+    # Tier-2 R3: the round trip is lossless -- canonical attempts
+    # distinguish the rows on replay (a probe that drops them is not
+    # a published shape), hydrate keeps both, and republish is a
+    # fixed point.
+    assert len(_build_detail_from_report_records(repub).get("executions", [])) == 2
+    assert len(_hydrate_process_observations([], out)) == 2
+    out2 = tmp_path / "republished.jsonl"
+    _write_report_jsonl_from_record_sources(
+        state, units=["a.py"], inline_records_by_unit={"a.py": repub}, output_path=out2
+    )
+    assert out2.read_text(encoding="utf-8") == out.read_text(encoding="utf-8")
 
 
 def _salvage_payload(records, tmp_path, name="case") -> dict:

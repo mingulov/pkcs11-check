@@ -70,6 +70,10 @@ also select a different headline record with the same overall outcome.
 
 ### Known limitations
 
+- Child crash/timeout counts read lower than 0.3.7 when one failed
+  test ran several probes: rows whose occurrence cannot be proven
+  stay visible but out of the counts until outcome linkage lands
+  (deliberate; guessing was worse).
 - No complete provider round has been run for this release; results
   against your module may differ from the SoftHSM2-based testing.
 - A same-provider resume interrupted before completion can stamp

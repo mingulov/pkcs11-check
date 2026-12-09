@@ -83,7 +83,7 @@ def enumerate_nodeids(
         interface=interface,
         slot=slot,
     )
-    nodeids = set(collect_pytest_nodeids(collect_targets, args))
+    nodeids = set(collect_pytest_nodeids(collect_targets, args, require_parseable=True))
     if not include_disabled:
         disabled, _ = resolve_disabled_nodeids(
             disabled_tests_file=SelectionConfig().disabled_tests_file,
