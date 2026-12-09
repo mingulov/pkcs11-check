@@ -646,6 +646,13 @@ def _strict_created_target(link_path: Path) -> Path | None:
                 rest = list(target.parts) + rest[index + 1 :]
             index = 0
             continue
+        # 039 S1: a traversed non-final component must be a directory
+        # AFTER symlink expansion -- a regular-file ancestor followed
+        # by ".." resolved here where the kernel returns ENOTDIR, so
+        # the fallback would authorize a replace the write could never
+        # reach (the final component may still be the missing target).
+        if index != len(rest) - 1 and not stat.S_ISDIR(mode):
+            return None
         resolved.append(component)
         index += 1
     return Path(anchor, *resolved)
@@ -2543,9 +2550,9 @@ def _assemble_json_artifacts_from_jsonl(
 
     # SX1: identities AND realpaths phase 2a already restored --
     # phase 2b skips a write-through to any of them (the same
-    # snapshot bytes 2a just wrote, so reopening the target
-    # truncating could only destroy them on a fault after
-    # truncation). Populated on success only: a failed 2a restore
+    # snapshot bytes 2a just wrote, so rewriting the target could
+    # only mix them on a fault after the first byte). Populated on
+    # success only: a failed 2a restore
     # leaves no record, so 2b still repairs through the link.
     # Keyed on file identity (st_dev, st_ino) -- TX2: bind mounts
     # alias one file under two strings, so a string-only set misses
@@ -2644,6 +2651,64 @@ def _assemble_json_artifacts_from_jsonl(
                 "beside the prior stream"
             )
 
+    def _write_back_prior(
+        path: Path, prior: bytes, prior_mode: int | None, resolve_from: Path
+    ) -> None:
+        # 039 S1: size-preserving write-back for link/hardlink
+        # restores. The truncating write opened then wrote, so a fault
+        # between the open and the completed write left a torn target;
+        # the r+b write-back never truncates, so a before-first-byte
+        # fault leaves the on-disk bytes intact and a partial fault
+        # preserves the size (prior[:k] + disk[k:]). The guarantee is
+        # intact-before-first-byte + preserved size + link survival --
+        # not torn-free restoration in general. A FileNotFoundError
+        # from the r+b open is today's TX2-create shape: resolve the
+        # recorded spelling STRICTLY first (never a through-link
+        # open, never non-strict realpath -- both reintroduce the PX1
+        # collapse class); a provable target takes the atomic-create
+        # fallback (stage 0600 + chmod to the snapshot-recorded mode +
+        # replace), while an unprovable target (None or a resolution
+        # fault) re-raises the ORIGINAL open fault so the caller's
+        # warn fires with nothing created and nothing touched. May
+        # raise OSError (the caller warns); closes every handle
+        # before raising (Windows handle rule).
+        try:
+            handle = path.open("r+b")
+        except FileNotFoundError:
+            try:
+                strict_target = _strict_created_target(resolve_from)
+            except OSError:
+                strict_target = None
+            if strict_target is None:
+                raise
+            staging = strict_target.with_name(
+                f"{strict_target.name}.tmp-{os.getpid()}-{mint_filename_nonce()}"
+            )
+            try:
+                fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                try:
+                    staging_handle = os.fdopen(fd, "wb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with staging_handle:
+                    staging_handle.write(prior)
+                if prior_mode is not None:
+                    os.chmod(staging, prior_mode)
+                os.replace(staging, strict_target)
+            except OSError:
+                try:
+                    staging.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            return
+        with handle:
+            handle.write(prior)
+            handle.truncate(len(prior))
+            handle.flush()
+            os.fsync(handle.fileno())
+
     def _restore_prior_through(path: Path, label: str) -> None:
         # RX1 phase 2b: write-throughs ONLY, after every entry and
         # every plain file is back. A live link restores by writing
@@ -2655,8 +2720,8 @@ def _assemble_json_artifacts_from_jsonl(
         # the process umask (the RX1 hole) or clobber a stranger
         # entry, so the contents are skipped loudly instead. SX1: a
         # target phase 2a already restored is skipped silently (same
-        # snapshot bytes -- a second truncating open could only
-        # destroy them on a fault); the compare is file identity
+        # snapshot bytes -- a second write-back could only mix them
+        # on a fault); the compare is file identity
         # (TX2: a nonzero (st_dev, st_ino) match) OR the realpath
         # string (UX2: a zero inode proves nothing on SSHFS/FUSE
         # mounts, so zero-ino targets match by string only).
@@ -2666,8 +2731,17 @@ def _assemble_json_artifacts_from_jsonl(
         if prior is None:
             return
         prior_link = _prior_links[path]
+        prior_mode = _prior_modes[path]
         try:
             if prior_link is not None:
+                # The S1 fallback resolves the RECORDED link string
+                # relative to the link's directory (NX1 spelling, not
+                # the live entry -- phase 1 already restored it, but
+                # the record is the stable input).
+                _link_spelling = Path(prior_link)
+                _resolve_input = (
+                    _link_spelling if _link_spelling.is_absolute() else path.parent / _link_spelling
+                )
                 try:
                     _current_link: str | None = os.readlink(path)
                 except OSError:
@@ -2687,9 +2761,10 @@ def _assemble_json_artifacts_from_jsonl(
                         # link may have gone dangling since the
                         # exists check above, and NX1 says the write
                         # then CREATES the target with the prior
-                        # bytes; pre-fix behavior on resolution
-                        # fault).
-                        path.write_bytes(prior)
+                        # bytes; the S1 write-back takes the
+                        # strict-resolved atomic-create fallback on
+                        # that shape).
+                        _write_back_prior(path, prior, prior_mode, _resolve_input)
                     else:
                         # UX2: skip on a NONZERO identity match (TX2
                         # bind-mount alias) or a realpath-string
@@ -2714,9 +2789,12 @@ def _assemble_json_artifacts_from_jsonl(
                             )
                             or (_through_real != "" and _through_real in _restored_realpaths)
                         ):
-                            path.write_bytes(prior)
+                            _write_back_prior(path, prior, prior_mode, _resolve_input)
             elif _path_is_linked(path) and not path.is_symlink():
-                path.write_bytes(prior)
+                # Hardlinked entries (MX1): the spelling resolves to
+                # itself, so the fallback creates in place when the
+                # name vanished (today's create intent, preserved).
+                _write_back_prior(path, prior, prior_mode, path)
         except OSError as restore_exc:
             console.print(
                 "[yellow]Warning:[/yellow] prior "

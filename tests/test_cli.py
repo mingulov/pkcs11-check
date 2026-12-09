@@ -10950,6 +10950,50 @@ def test_strict_created_target_missing_parent_is_unreachable(tmp_path: Path) -> 
     assert test_cmd._strict_created_target(link) == tmp_path / "notes.json"
 
 
+def test_strict_created_target_file_ancestor_is_unreachable(tmp_path: Path) -> None:
+    """A regular-file ancestor with ".." after it resolves to None (039 S1 pin).
+
+    ``results.json -> sub/../notes.json`` with ``sub`` a regular file:
+    the kernel faults ENOTDIR on any traversal through it, but the
+    strict resolver appended the non-directory component and let the
+    ``..`` pop it, resolving to the live ``notes.json`` -- authorizing
+    an atomic-create fallback the write could never reach. The S1
+    fallback resolves strictly first and refuses on None, so every
+    traversed non-final component must be a directory after symlink
+    expansion. The symlink-to-file variant pins the check's
+    post-expansion placement; the absent/dir/single-hop cells pin the
+    unchanged arms.
+    """
+    link = tmp_path / "results.json"
+    target = os.path.join("sub", "..", "notes.json")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert os.readlink(link) == target
+    notes = tmp_path / "notes.json"
+    notes.write_bytes(b'{"operator": "new"}\n')
+    (tmp_path / "blocker").write_bytes(b"BLOCKER")
+    (tmp_path / "flink").symlink_to("blocker")
+    (tmp_path / "sub").write_bytes(b"RACE-WINNER")
+    # THE RED: the file-ancestor spelling must refuse (None); pre-fix
+    # it resolves to the live notes.json.
+    assert test_cmd._strict_created_target(link) is None
+    link2 = tmp_path / "results2.json"
+    link2.symlink_to(os.path.join("flink", "..", "notes.json"))
+    assert test_cmd._strict_created_target(link2) is None
+    # No-change controls: an absent parent still refuses, a directory
+    # parent still resolves, a single-hop dangling link still names
+    # the creatable final path.
+    (tmp_path / "sub").unlink()
+    assert test_cmd._strict_created_target(link) is None
+    (tmp_path / "sub").mkdir()
+    assert test_cmd._strict_created_target(link) == notes
+    (tmp_path / "ok.json").symlink_to("real.json")
+    assert test_cmd._strict_created_target(tmp_path / "ok.json") == tmp_path / "real.json"
+    assert notes.read_bytes() == b'{"operator": "new"}\n'
+
+
 def test_relink_absence_assert_survives_rich_wrapping() -> None:
     """The relink warning wraps mid-phrase on narrow terminals (W2 pin).
 
@@ -11058,6 +11102,93 @@ def test_missing_parent_probe_leaves_no_residue(tmp_path: Path) -> None:
     assert not os.path.lexists(tmp_path / "r1-probe-link.json")
     assert not os.path.lexists(tmp_path / "r1-notes.json")
     assert not os.path.lexists(tmp_path / "r1-missing")
+
+
+def _missing_parent_rb_open_faults(tmp_path: Path) -> bool:
+    """Whether an r+b open through a missing-parent ``..`` link faults here (R2 probe).
+
+    PX1-sibling probe for the file-ancestor refusal control: POSIX
+    resolves component-wise, so ``Path.open("r+b")`` through
+    ``r2-missing/../r2-notes.json`` with ``r2-missing`` absent faults
+    ENOENT -- the premise the control needs (the restore open must
+    raise FileNotFoundError for the fallback to engage). Where the
+    platform collapses ``..`` lexically instead, the same open lands
+    on the planted notes file and succeeds, so the premise does not
+    hold there. Skips ONLY on that observed collapse-and-success,
+    never on ``os.name``; leaves no residue either way (r+b never
+    creates, and the probe unlinks its own entries).
+    """
+    probe = tmp_path / "r2-probe-link.json"
+    notes = tmp_path / "r2-notes.json"
+    notes.write_bytes(b"probe")
+    try:
+        probe.symlink_to(os.path.join("r2-missing", "..", "r2-notes.json"))
+    except OSError:
+        # Link creation itself unavailable: proceed so the test's own
+        # symlink arm reports the skip for its own paths.
+        notes.unlink(missing_ok=True)
+        return True
+    try:
+        probe.open("r+b").close()
+    except OSError:
+        return True
+    finally:
+        probe.unlink(missing_ok=True)
+        notes.unlink(missing_ok=True)
+    # The platform collapsed onto the planted notes file and opened
+    # it: the FileNotFoundError premise does not hold here.
+    return False
+
+
+def test_missing_parent_rb_probe_simulated_fault_reports_true(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An FNF r+b open (the POSIX shape) keeps the refusal test live (R2 pin)."""
+    real_open = Path.open
+
+    def _faulting_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "r2-probe-link.json":
+            raise FileNotFoundError(2, "simulated missing parent", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _faulting_open)
+
+    assert _missing_parent_rb_open_faults(tmp_path) is True
+    assert not os.path.lexists(tmp_path / "r2-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r2-notes.json")
+    assert not os.path.lexists(tmp_path / "r2-missing")
+
+
+def test_missing_parent_rb_probe_simulated_resolve_reports_false(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A succeeding r+b open (lexical collapse) skips the test (R2 pin)."""
+    real_open = Path.open
+
+    class _Dummy:
+        def close(self) -> None:
+            return None
+
+    def _resolving_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "r2-probe-link.json":
+            return _Dummy()
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _resolving_open)
+
+    assert _missing_parent_rb_open_faults(tmp_path) is False
+    assert not os.path.lexists(tmp_path / "r2-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r2-notes.json")
+    assert not os.path.lexists(tmp_path / "r2-missing")
+
+
+def test_missing_parent_rb_probe_leaves_no_residue(tmp_path: Path) -> None:
+    """The real-platform probe answers either way but litters nothing (R2 pin)."""
+    _missing_parent_rb_open_faults(tmp_path)
+
+    assert not os.path.lexists(tmp_path / "r2-probe-link.json")
+    assert not os.path.lexists(tmp_path / "r2-notes.json")
+    assert not os.path.lexists(tmp_path / "r2-missing")
 
 
 def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
@@ -11197,6 +11328,752 @@ def test_cli_none_failed_summary_write_keeps_unreachable_link_targets(
     ]
     assert any("test_alpha" in nodeid for nodeid in nodeids)
     assert all("test_beta" not in nodeid for nodeid in nodeids)
+
+
+def test_cli_none_denied_summary_write_restores_symlinked_summary_after_torn_write_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A torn write-through rollback keeps the linked summary byte-identical (039 S1).
+
+    The phase-2b restore wrote through live links with truncating
+    ``write_bytes``: a fault between the open and the completed write
+    left a torn target (a 5-byte prefix here). The repair is a
+    size-preserving write-back (``r+b`` write + truncate + fsync):
+    nothing is truncated, so a before-first-byte fault leaves the
+    on-disk bytes intact and a partial fault preserves the size, with
+    the warning + loud exit in all cases. The guarantee is
+    intact-before-first-byte + preserved size + link survival -- not
+    torn-free restoration in general (a partial fault over bytes that
+    differ from the prior still mixes).
+
+    Fixture-bound oracle: the denied-publication stub raises before
+    ANY summary write, so the restore observes the prior bytes and
+    the outcome is byte-identical prior. Two sub-runs on fresh
+    fixtures: a one-shot fault (the mechanism pin -- the truncating
+    path yields the 5-byte prefix and FAILS it) and a persistent
+    fault on every restore open (the load-bearing anti-green arm: a
+    retry-same-truncating-write repair would still yield prefix-only
+    under it).
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    real_open = Path.open
+
+    def _subrun(shard_name: str, *, persistent: bool) -> None:
+        shard = tmp_path / shard_name
+        _plant_prior_batch_shard(shard, manifest_a)
+        prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+        (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+        summary = shard / "results.json"
+        prior = summary.read_bytes()
+        assert len(prior) > 5
+        real_target = shard / "real-results.json"
+        summary.rename(real_target)
+        try:
+            summary.symlink_to("real-results.json")
+        except OSError:
+            pytest.skip("symlinks unavailable")
+        (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+        module = tmp_path / "dummy.so"
+        module.write_bytes(b"provider-bytes")
+        state_file = shard / "state.json"
+
+        armed = {"on": False}
+        fired = {"open": 0}
+
+        def scoped_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            mode = args[0] if args else kwargs.get("mode", "")
+            if (
+                armed["on"]
+                and self == summary
+                and ("w" in str(mode) or "+" in str(mode))
+                and (persistent or fired["open"] == 0)
+            ):
+                fired["open"] += 1
+                handle = real_open(self, *args, **kwargs)
+                try:
+                    handle.write(prior[:5])
+                    handle.flush()
+                finally:
+                    handle.close()  # Windows handle rule: close before raising
+                raise OSError("injected torn write-through")
+            return real_open(self, *args, **kwargs)
+
+        def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+            del args, kwargs
+            armed["on"] = True
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "open", scoped_open)
+        monkeypatch.setattr(
+            "pkcs11_check.cli.test_cmd.pytest.main",
+            _passing_pytest_main("test_demo.py::test_beta"),
+        )
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, PermissionError)
+        assert fired["open"] >= 1
+        assert real_target.read_bytes() == prior
+        assert len(real_target.read_bytes()) == len(prior)
+        assert summary.is_symlink()
+        assert "could not be restored" in result.output
+
+    _subrun("shard-one-shot", persistent=False)
+    _subrun("shard-persistent", persistent=True)
+
+
+def test_cli_none_denied_summary_write_restores_hardlinked_summary_after_torn_write_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A torn write-through rollback keeps the hardlinked summary byte-identical (039 S2).
+
+    Same defect and repair as the symlink arm: the truncating
+    write-through tore the shared inode (both names read the prefix),
+    while the size-preserving write-back leaves the prior bytes on
+    every name of the inode. Same fixture-bound oracle (byte-identical
+    prior on both names, preserved size), same one-shot + persistent
+    sub-runs, same warning + loud exit.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    real_open = Path.open
+
+    def _subrun(shard_name: str, *, persistent: bool) -> None:
+        shard = tmp_path / shard_name
+        _plant_prior_batch_shard(shard, manifest_a)
+        prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+        (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+        summary = shard / "results.json"
+        prior = summary.read_bytes()
+        assert len(prior) > 5
+        alias = shard / "alias-results.json"
+        try:
+            os.link(summary, alias)
+        except OSError:
+            pytest.skip("hardlinks unavailable")
+        (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+        module = tmp_path / "dummy.so"
+        module.write_bytes(b"provider-bytes")
+        state_file = shard / "state.json"
+
+        armed = {"on": False}
+        fired = {"open": 0}
+
+        def scoped_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            mode = args[0] if args else kwargs.get("mode", "")
+            if (
+                armed["on"]
+                and self == summary
+                and ("w" in str(mode) or "+" in str(mode))
+                and (persistent or fired["open"] == 0)
+            ):
+                fired["open"] += 1
+                handle = real_open(self, *args, **kwargs)
+                try:
+                    handle.write(prior[:5])
+                    handle.flush()
+                finally:
+                    handle.close()  # Windows handle rule: close before raising
+                raise OSError("injected torn write-through")
+            return real_open(self, *args, **kwargs)
+
+        def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+            del args, kwargs
+            armed["on"] = True
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "open", scoped_open)
+        monkeypatch.setattr(
+            "pkcs11_check.cli.test_cmd.pytest.main",
+            _passing_pytest_main("test_demo.py::test_beta"),
+        )
+        monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+        monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, PermissionError)
+        assert fired["open"] >= 1
+        assert summary.read_bytes() == prior
+        assert alias.read_bytes() == prior
+        assert len(summary.read_bytes()) == len(prior)
+        assert "could not be restored" in result.output
+
+    _subrun("shard-one-shot", persistent=False)
+    _subrun("shard-persistent", persistent=True)
+
+
+def test_cli_none_denied_summary_write_restores_symlinked_summary_after_stat_fault_torn_write_through(  # noqa: E501
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A torn TX2 write-through rollback keeps the linked summary byte-identical (039 S3).
+
+    The stat-fault fallback arm (the ``os.stat`` fault branch beside
+    the skip-checked write-through): the same truncating defect tore
+    the target there, and the same size-preserving write-back repairs
+    it. The TOCTOU window is driven deterministically -- an armed
+    ``Path.exists`` fake (the pre-check half) plus a follow-mode
+    ``os.stat`` fault (the stat half) -- so the stat fault firing
+    exactly once proves the restore wrote through this site. The
+    ``follow_symlinks`` discriminator is load-bearing on 3.12/3.13
+    (an unfiltered patch makes ``is_symlink`` raise the injected
+    fault there) and harmless on 3.14. Same fixture-bound oracle as
+    S1 (byte-identical prior, preserved size, link intact) with the
+    warning + loud exit.
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+    (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+    summary = shard / "results.json"
+    prior = summary.read_bytes()
+    assert len(prior) > 5
+    real_target = shard / "real-results.json"
+    summary.rename(real_target)
+    try:
+        summary.symlink_to("real-results.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    real_open = Path.open
+    real_stat = os.stat
+    real_exists = Path.exists
+    armed = {"on": False}
+    fired = {"open": 0, "stat": 0}
+
+    def scoped_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if (
+            armed["on"]
+            and self == summary
+            and ("w" in str(mode) or "+" in str(mode))
+            and fired["open"] == 0
+        ):
+            fired["open"] += 1
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write(prior[:5])
+                handle.flush()
+            finally:
+                handle.close()  # Windows handle rule: close before raising
+            raise OSError("injected TX2 torn write-through")
+        return real_open(self, *args, **kwargs)
+
+    def scoped_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        # Fault ONLY the follow-mode os.stat at the through-stat site:
+        # the follow_symlinks discriminator keeps is_symlink working
+        # on 3.12/3.13 (load-bearing there, harmless on 3.14).
+        if (
+            armed["on"]
+            and os.fspath(path) == os.fspath(summary)
+            and kwargs.get("follow_symlinks", True) is not False
+        ):
+            fired["stat"] += 1
+            raise OSError("injected TX2 stat fault")
+        return real_stat(path, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "open", scoped_open)
+    monkeypatch.setattr(os, "stat", scoped_stat)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert fired["stat"] == 1
+    assert fired["open"] == 1
+    assert real_target.read_bytes() == prior
+    assert len(real_target.read_bytes()) == len(prior)
+    assert summary.is_symlink()
+    assert "could not be restored" in result.output
+
+
+def test_cli_none_denied_summary_write_recreates_missing_symlink_target_after_stat_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied summary write recreates a missing link target in place (039 create pin).
+
+    Missing-target create-semantics CONTROL on both revisions: the
+    link is live at snapshot (prior bytes read through it), the
+    target vanishes while armed, and the stat-fault arm reaches the
+    restore write -- which creates the full prior at the
+    strict-resolved target with NO restore warning (the old arm
+    creates it through the dangling link; the repaired arm takes the
+    strict-resolved-target atomic-create fallback). Portable: no mode
+    assertions (morally the create half of the mode tests below).
+    """
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+    (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+    summary = shard / "results.json"
+    prior = summary.read_bytes()
+    assert len(prior) > 5
+    real_target = shard / "real-results.json"
+    summary.rename(real_target)
+    try:
+        summary.symlink_to("real-results.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    real_stat = os.stat
+    real_exists = Path.exists
+    armed = {"on": False}
+    fired = {"stat": 0}
+
+    def scoped_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            armed["on"]
+            and os.fspath(path) == os.fspath(summary)
+            and kwargs.get("follow_symlinks", True) is not False
+        ):
+            fired["stat"] += 1
+            raise OSError("injected TX2 stat fault")
+        return real_stat(path, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        real_target.unlink()
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "stat", scoped_stat)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert fired["stat"] == 1
+    assert summary.is_symlink()
+    assert test_cmd._strict_created_target(summary) == real_target
+    assert real_target.read_bytes() == prior
+    assert summary.read_bytes() == prior
+    assert "could not be restored" not in result.output
+
+
+def test_cli_none_denied_summary_write_refuses_missing_parent_target_after_stat_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied summary write refuses an unresolvable link target (039 refusal pin).
+
+    Strict-refusal CONTROL (missing-parent arm) on both revisions:
+    the link is live at snapshot, its parent vanishes while armed
+    and the collapse victim holds distinct operator-new bytes -- the
+    restore open faults, the fallback strictly resolves None (a
+    non-strict realpath fallback would collapse onto the live
+    notes.json and clobber operator-new with stale prior), so the
+    restore warns + refuses: operator bytes intact, nothing created
+    anywhere, loud exit. The old arm faults ENOENT through the
+    dangling link into the same warning. Skipped where the platform
+    resolves missing-parent ".." links instead of faulting (same
+    signed cause as PX1).
+    """
+    if not _missing_parent_write_faults(tmp_path):
+        pytest.skip(
+            "platform resolves missing-parent '..' links instead of faulting "
+            "(the restore open succeeds, so the refusal premise does not hold)"
+        )
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    summary = shard / "results.json"
+    link_target = os.path.join("missing", "..", "notes.json")
+    (shard / "missing").mkdir()
+    notes = shard / "notes.json"
+    notes.write_bytes(b'{"operator": "notes-at-snapshot"}\n')
+    summary.unlink()
+    try:
+        summary.symlink_to(link_target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert os.readlink(summary) == link_target
+    prior = summary.read_bytes()
+    assert len(prior) > 0
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    operator_new = b'{"operator": "notes-new"}\n'
+    assert operator_new != prior
+    real_open = Path.open
+    real_exists = Path.exists
+    armed = {"on": False}
+    fired = {"open": 0}
+
+    def recording_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self == summary and ("w" in str(mode) or "+" in str(mode)):
+            fired["open"] += 1
+        return real_open(self, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        (shard / "missing").rmdir()
+        notes.write_bytes(operator_new)
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    before_names = {p.name for p in shard.iterdir()}
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert fired["open"] >= 1
+    assert "could not be restored" in result.output
+    assert notes.read_bytes() == operator_new
+    assert not os.path.lexists(shard / "missing")
+    assert summary.is_symlink()
+    assert os.readlink(summary) == link_target
+    added = {p.name for p in shard.iterdir()} - before_names
+    assert all(name.endswith(".lock") for name in added)
+    assert list(shard.glob("*.tmp-*")) == []
+
+
+def test_cli_none_denied_summary_write_refuses_file_ancestor_target_after_stat_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A denied summary write refuses a file-ancestor link target (039 refusal pin).
+
+    Strict-refusal CONTROL (file-ancestor arm): the link is live at
+    snapshot, its parent dir vanishes while armed (so the restore
+    open raises the real FileNotFoundError) and the collapse victim
+    holds distinct operator-new bytes -- then the race-timed wrapper
+    plants a regular-file ancestor before re-raising the ORIGINAL
+    error, producing the bound race state (missing at open, a file
+    before fallback resolution). The repaired fallback strictly
+    resolves None via the directory check and refuses; a
+    directory-check-less strict repair would resolve the live
+    notes.json and replace it with stale prior (and this FAILS it),
+    as would a non-strict realpath repair. The old arm faults ENOENT
+    into the same warning. Skipped ONLY where the platform collapses
+    the ".." spelling and the r+b open succeeds (narrow R2 probe).
+    """
+    if not _missing_parent_rb_open_faults(tmp_path):
+        pytest.skip(
+            "platform collapses missing-parent '..' links instead of faulting "
+            "the r+b open (the FileNotFoundError premise does not hold)"
+        )
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    summary = shard / "results.json"
+    link_target = os.path.join("sub", "..", "notes.json")
+    (shard / "sub").mkdir()
+    notes = shard / "notes.json"
+    notes.write_bytes(b'{"operator": "notes-at-snapshot"}\n')
+    summary.unlink()
+    try:
+        summary.symlink_to(link_target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert os.readlink(summary) == link_target
+    prior = summary.read_bytes()
+    assert len(prior) > 0
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    operator_new = b'{"operator": "notes-new"}\n'
+    assert operator_new != prior
+    real_open = Path.open
+    real_exists = Path.exists
+    armed = {"on": False}
+    events: list[str] = []
+
+    def race_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if (
+            armed["on"]
+            and self == summary
+            and ("w" in str(mode) or "+" in str(mode))
+            and not events
+        ):
+            try:
+                handle = real_open(self, *args, **kwargs)
+            except FileNotFoundError:
+                events.append("saw-FNF")
+                (shard / "sub").write_bytes(b"RACE-WINNER")
+                events.append("planted-file")
+                raise
+            events.append("real-open-succeeded")
+            return handle
+        return real_open(self, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        (shard / "sub").rmdir()
+        notes.write_bytes(operator_new)
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "open", race_open)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    before_names = {p.name for p in shard.iterdir()}
+    result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert events == ["saw-FNF", "planted-file"]
+    assert "could not be restored" in result.output
+    assert notes.read_bytes() == operator_new
+    planted = shard / "sub"
+    assert planted.is_file() and not planted.is_symlink()
+    assert planted.read_bytes() == b"RACE-WINNER"
+    assert summary.is_symlink()
+    assert os.readlink(summary) == link_target
+    added = {p.name for p in shard.iterdir()} - before_names
+    assert all(name.endswith(".lock") for name in added)
+    assert list(shard.glob("*.tmp-*")) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_cli_none_denied_summary_write_recreated_target_keeps_umask_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recreated link target at 0644 stays 0644 (039 no-widening pin).
+
+    CONTROL on both revisions: the prior target file is 0644 at
+    umask 022, the target vanishes while armed, and the restore
+    recreates it -- the old arm at the process umask, the repaired
+    arm by carrying the snapshot-recorded mode over the 0600
+    staging. Both land 0644: the repair neither widens nor narrows
+    the default.
+    """
+    import stat
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+    (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+    summary = shard / "results.json"
+    prior = summary.read_bytes()
+    assert len(prior) > 5
+    real_target = shard / "real-results.json"
+    summary.rename(real_target)
+    try:
+        summary.symlink_to("real-results.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    os.chmod(real_target, 0o644)
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    real_stat = os.stat
+    real_exists = Path.exists
+    armed = {"on": False}
+    fired = {"stat": 0}
+
+    def scoped_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            armed["on"]
+            and os.fspath(path) == os.fspath(summary)
+            and kwargs.get("follow_symlinks", True) is not False
+        ):
+            fired["stat"] += 1
+            raise OSError("injected TX2 stat fault")
+        return real_stat(path, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        real_target.unlink()
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "stat", scoped_stat)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    old_umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+    finally:
+        os.umask(old_umask)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert fired["stat"] == 1
+    assert summary.is_symlink()
+    assert test_cmd._strict_created_target(summary) == real_target
+    assert real_target.read_bytes() == prior
+    assert summary.read_bytes() == prior
+    assert stat.S_IMODE(os.stat(real_target).st_mode) == 0o644
+    assert "could not be restored" not in result.output
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits only")
+def test_cli_none_denied_summary_write_recreated_target_carries_recorded_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recreated link target keeps its recorded 0600 mode (039 mode-carry RED).
+
+    The old create arm publishes the prior bytes at the process
+    umask (0644 here); the repaired fallback stages restrictive and
+    carries the snapshot-recorded mode over before the replace, so
+    a 0600 target comes back 0600. Pre-fix this creates 0644 and
+    FAILS the mode assert.
+    """
+    import stat
+
+    manifest_a = _write_single_case_manifest(
+        tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
+    )
+    shard = tmp_path / "shard"
+    _plant_prior_batch_shard(shard, manifest_a)
+    prior_doc = {"summary": {"total": 1, "passed": 1, "old_tag": True}, "units": []}
+    (shard / "results.json").write_text(json.dumps(prior_doc) + "\n", encoding="utf-8")
+    summary = shard / "results.json"
+    prior = summary.read_bytes()
+    assert len(prior) > 5
+    real_target = shard / "real-results.json"
+    summary.rename(real_target)
+    try:
+        summary.symlink_to("real-results.json")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    os.chmod(real_target, 0o600)
+    (shard / "report.jsonl").write_bytes(b'{"$report_type": "SessionStart"}\n')
+    module = tmp_path / "dummy.so"
+    module.write_bytes(b"provider-bytes")
+    state_file = shard / "state.json"
+
+    real_stat = os.stat
+    real_exists = Path.exists
+    armed = {"on": False}
+    fired = {"stat": 0}
+
+    def scoped_stat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            armed["on"]
+            and os.fspath(path) == os.fspath(summary)
+            and kwargs.get("follow_symlinks", True) is not False
+        ):
+            fired["stat"] += 1
+            raise OSError("injected TX2 stat fault")
+        return real_stat(path, *args, **kwargs)
+
+    def scoped_exists(self: Path) -> bool:
+        if armed["on"] and self == summary:
+            return True
+        return real_exists(self)
+
+    def _denied_summary(*args: object, **kwargs: object) -> dict[str, object]:
+        del args, kwargs
+        armed["on"] = True
+        real_target.unlink()
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(os, "stat", scoped_stat)
+    monkeypatch.setattr(Path, "exists", scoped_exists)
+    monkeypatch.setattr(
+        "pkcs11_check.cli.test_cmd.pytest.main",
+        _passing_pytest_main("test_demo.py::test_beta"),
+    )
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _ok_preflight)
+    monkeypatch.setattr(test_cmd, "postprocess_jsonl_to_unified", _denied_summary)
+    old_umask = os.umask(0o022)
+    try:
+        result = runner.invoke(app, _fresh_none_shard_argv(module, shard, state_file))
+    finally:
+        os.umask(old_umask)
+
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, PermissionError)
+    assert fired["stat"] == 1
+    assert summary.is_symlink()
+    assert test_cmd._strict_created_target(summary) == real_target
+    assert real_target.read_bytes() == prior
+    assert summary.read_bytes() == prior
+    assert stat.S_IMODE(os.stat(real_target).st_mode) == 0o600
+    assert "could not be restored" not in result.output
 
 
 def test_cli_none_failed_stream_replace_restores_flipped_chain_links(
@@ -11513,8 +12390,8 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
     ever holds the prior bytes (pre-fix, the coverage write-through
     created a regular provisioning.json at the process umask while the
     provisioning link was still absent -- readable until the next
-    restore removed the copy). A watching write_bytes fails the test
-    on any such interim exposure; the tail asserts exact pre-run
+    restore removed the copy). Watching write/open seams fail the
+    test on any such interim exposure; the tail asserts exact pre-run
     state including modes.
     """
     import stat
@@ -11557,9 +12434,9 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
 
     exposures: list[str] = []
     orig_write_bytes = Path.write_bytes
+    real_open = Path.open
 
-    def _watching_write_bytes(self: Path, data: bytes) -> int:
-        written = orig_write_bytes(self, data)
+    def _scan_exposures() -> None:
         for entry in shard.iterdir():
             if entry.is_symlink():
                 continue
@@ -11570,9 +12447,51 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
                         exposures.append(f"{entry.name} at {oct(mode)}")
             except OSError:
                 pass
+
+    def _watching_write_bytes(self: Path, data: bytes) -> int:
+        written = orig_write_bytes(self, data)
+        _scan_exposures()
         return written
 
+    class _WatchingHandle:
+        """A file-handle proxy scanning for exposures on close (RX1).
+
+        The write-back restores through r+b handles, so the scan
+        rides the handle close -- after the bytes land -- instead of
+        the open call.
+        """
+
+        def __init__(self, wrapped: Any) -> None:
+            self._wrapped = wrapped
+
+        def __enter__(self) -> Any:
+            self._wrapped.__enter__()
+            return self
+
+        def __exit__(self, *exc: object) -> bool:
+            try:
+                return bool(self._wrapped.__exit__(*exc))
+            finally:
+                _scan_exposures()
+
+        def close(self) -> None:
+            try:
+                self._wrapped.close()
+            finally:
+                _scan_exposures()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._wrapped, name)
+
+    def _watching_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        handle = real_open(self, *args, **kwargs)
+        mode = args[0] if args else kwargs.get("mode", "")
+        if "w" in str(mode) or "+" in str(mode):
+            return _WatchingHandle(handle)
+        return handle
+
     monkeypatch.setattr(Path, "write_bytes", _watching_write_bytes)
+    monkeypatch.setattr(Path, "open", _watching_open)
     orig_replace = Path.replace
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
@@ -11610,16 +12529,16 @@ def test_cli_none_failed_stream_replace_keeps_chained_bytes_private(
 def test_cli_none_failed_stream_replace_skips_restored_write_through(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An LX2 rollback never re-truncates a file it already restored (SX1).
+    """An LX2 rollback never re-opens a file it already restored (SX1).
 
     coverage.json -> provisioning.json (a REGULAR file): phase 2a
     atomically restores provisioning.json, so a phase-2b
     write-through through the coverage link would re-open the SAME
-    file in truncating mode to write the same bytes again -- a fault
-    after truncation then empties both paths beside the prior stream
-    (pre-fix). Phase 2b skips targets phase 2a already restored
-    (bytes identical by construction), so a coverage write that
-    truncates-then-fails still leaves the prior bytes intact.
+    file to write the same bytes again -- a fault after the open
+    then mixes both paths beside the prior stream (pre-fix). Phase
+    2b skips targets phase 2a already restored (bytes identical by
+    construction), so a coverage write that faults-after-open still
+    leaves the prior bytes intact.
     """
     manifest_a = _write_single_case_manifest(
         tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
@@ -11654,22 +12573,31 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through(
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
 
-    orig_write_bytes = Path.write_bytes
+    real_open = Path.open
+    armed = {"on": False}
 
-    def _truncate_then_fail(self: Path, data: bytes) -> int:
-        if self.name == "coverage.json":
-            # A fault AFTER truncation: the open already emptied
-            # the target before the write failed.
-            fd = os.open(self, os.O_WRONLY | os.O_TRUNC)
-            os.close(fd)
-            raise OSError("fault after truncation")
-        return orig_write_bytes(self, data)
+    def _fault_after_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self.name == "coverage.json" and ("w" in str(mode) or "+" in str(mode)):
+            # A fault AFTER the open: the skipped write-back must
+            # never reach even the open (the S1 analog of the old
+            # truncate-then-fail -- the r+b open truncates nothing,
+            # so the canary write is what a broken skip would land).
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write(b"SX1!")
+                handle.flush()
+            finally:
+                handle.close()  # Windows handle rule: close before raising
+            raise OSError("fault after open")
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", _truncate_then_fail)
+    monkeypatch.setattr(Path, "open", _fault_after_open)
     orig_replace = Path.replace
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
         if self.name.startswith("pkcs11-check-jsonl-"):
+            armed["on"] = True
             raise PermissionError("denied")
         orig_replace(self, target)
 
@@ -11699,15 +12627,15 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
 
     Bind mounts alias one file under two realpath strings, so the
     SX1 realpath-keyed restored set misses and phase 2b re-opens
-    an already-restored file truncating. TX2 keys the set on file
-    identity (st_dev, st_ino) instead. No mounts are needed to pin
-    it: coverage.json -> h2.json, and h2.json is hardlinked to the
+    an already-restored file. TX2 keys the set on file identity
+    (st_dev, st_ino) instead. No mounts are needed to pin it:
+    coverage.json -> h2.json, and h2.json is hardlinked to the
     FRESH provisioning.json inode right after phase 2a commits it
     (an os.replace hook -- the inode does not exist before the
     restore, and a static hardlink would make 2a skip provisioning
     as MX1-linked). Same identity, different realpath strings:
-    pre-fix 2b writes through and the truncating fault fires;
-    post-fix 2b proves the identity already restored and skips.
+    pre-fix 2b writes through and the fault fires; post-fix 2b
+    proves the identity already restored and skips.
     The no-write flag is the red/green signal (provisioning's own
     2b hardlink arm rewrites the same bytes after a RED write, so
     bytes alone cannot distinguish); bytes + alias asserts guard
@@ -11758,21 +12686,29 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
     module.write_bytes(b"provider-bytes")
     state_file = shard / "state.json"
 
-    orig_write_bytes = Path.write_bytes
+    real_open = Path.open
+    armed = {"on": False}
     write_attempted = False
 
-    def _truncate_then_fail(self: Path, data: bytes) -> int:
+    def _fault_after_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         nonlocal write_attempted
-        if self.name == "coverage.json":
-            # A fault AFTER truncation: the open already emptied
-            # the target before the write failed.
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self.name == "coverage.json" and ("w" in str(mode) or "+" in str(mode)):
+            # A fault AFTER the open: the skipped write-back must
+            # never reach even the open (the S1 analog of the old
+            # truncate-then-fail -- the r+b open truncates nothing,
+            # so the canary write is what a broken skip would land).
             write_attempted = True
-            fd = os.open(self, os.O_WRONLY | os.O_TRUNC)
-            os.close(fd)
-            raise OSError("fault after truncation")
-        return orig_write_bytes(self, data)
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write(b"TX2!")
+                handle.flush()
+            finally:
+                handle.close()  # Windows handle rule: close before raising
+            raise OSError("fault after open")
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", _truncate_then_fail)
+    monkeypatch.setattr(Path, "open", _fault_after_open)
     orig_os_replace = os.replace
     aliased = False
 
@@ -11789,6 +12725,7 @@ def test_cli_none_failed_stream_replace_skips_restored_write_through_by_identity
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
         if self.name.startswith("pkcs11-check-jsonl-"):
+            armed["on"] = True
             raise PermissionError("denied")
         orig_replace(self, target)
 
@@ -11924,20 +12861,23 @@ def test_cli_none_failed_stream_replace_zero_ino_distinct_paths_write_through(
     zero_ino_names = frozenset({"provisioning.json", "coverage.json", "h2.json"})
     monkeypatch.setattr(os, "stat", _zero_ino_os_stat(shard, zero_ino_names))
 
-    orig_write_bytes = Path.write_bytes
+    real_open = Path.open
+    armed = {"on": False}
     write_attempted = False
 
-    def _record_coverage_write(self: Path, data: bytes) -> int:
+    def _record_coverage_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         nonlocal write_attempted
-        if self.name == "coverage.json":
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self.name == "coverage.json" and ("w" in str(mode) or "+" in str(mode)):
             write_attempted = True
-        return orig_write_bytes(self, data)
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", _record_coverage_write)
+    monkeypatch.setattr(Path, "open", _record_coverage_open)
     orig_replace = Path.replace
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
         if self.name.startswith("pkcs11-check-jsonl-"):
+            armed["on"] = True
             raise PermissionError("denied")
         orig_replace(self, target)
 
@@ -11973,11 +12913,11 @@ def test_cli_none_failed_stream_replace_zero_ino_same_path_skips(
     unusable: coverage.json -> provisioning.json (the SAME file 2a
     just restored) must skip its 2b write-through even though both
     sides stat (st_dev, 0) -- the realpath strings match, so the
-    truncating re-open never happens. SX1 shape (denied stream
-    replace + truncate-then-fail on coverage.json) under the
-    zero-ino stat wrapper. Passes before and after the fix
-    (pre-fix the zero identity also matches); its teeth are
-    against a future change that drops the string arm.
+    re-open never happens. SX1 shape (denied stream replace +
+    fault-after-open on coverage.json) under the zero-ino stat
+    wrapper. Passes before and after the fix (pre-fix the zero
+    identity also matches); its teeth are against a future change
+    that drops the string arm.
     """
     manifest_a = _write_single_case_manifest(
         tmp_path, "manifest-a.json", "test_encrypt.py::test_alpha"
@@ -12014,25 +12954,34 @@ def test_cli_none_failed_stream_replace_zero_ino_same_path_skips(
     zero_ino_names = frozenset({"provisioning.json", "coverage.json"})
     monkeypatch.setattr(os, "stat", _zero_ino_os_stat(shard, zero_ino_names))
 
-    orig_write_bytes = Path.write_bytes
+    real_open = Path.open
+    armed = {"on": False}
     write_attempted = False
 
-    def _truncate_then_fail(self: Path, data: bytes) -> int:
+    def _fault_after_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         nonlocal write_attempted
-        if self.name == "coverage.json":
-            # A fault AFTER truncation: the open already emptied
-            # the target before the write failed.
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self.name == "coverage.json" and ("w" in str(mode) or "+" in str(mode)):
+            # A fault AFTER the open: the skipped write-back must
+            # never reach even the open (the S1 analog of the old
+            # truncate-then-fail -- the r+b open truncates nothing,
+            # so the canary write is what a broken skip would land).
             write_attempted = True
-            fd = os.open(self, os.O_WRONLY | os.O_TRUNC)
-            os.close(fd)
-            raise OSError("fault after truncation")
-        return orig_write_bytes(self, data)
+            handle = real_open(self, *args, **kwargs)
+            try:
+                handle.write(b"UX2!")
+                handle.flush()
+            finally:
+                handle.close()  # Windows handle rule: close before raising
+            raise OSError("fault after open")
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", _truncate_then_fail)
+    monkeypatch.setattr(Path, "open", _fault_after_open)
     orig_replace = Path.replace
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
         if self.name.startswith("pkcs11-check-jsonl-"):
+            armed["on"] = True
             raise PermissionError("denied")
         orig_replace(self, target)
 
@@ -12122,16 +13071,18 @@ def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
     zero_ino_names = frozenset({"provisioning.json", "coverage.json", "h2.json"})
     monkeypatch.setattr(os, "stat", _zero_ino_os_stat(shard, zero_ino_names))
 
-    orig_write_bytes = Path.write_bytes
+    real_open = Path.open
+    armed = {"on": False}
     write_attempted = False
 
-    def _record_coverage_write(self: Path, data: bytes) -> int:
+    def _record_coverage_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         nonlocal write_attempted
-        if self.name == "coverage.json":
+        mode = args[0] if args else kwargs.get("mode", "")
+        if armed["on"] and self.name == "coverage.json" and ("w" in str(mode) or "+" in str(mode)):
             write_attempted = True
-        return orig_write_bytes(self, data)
+        return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", _record_coverage_write)
+    monkeypatch.setattr(Path, "open", _record_coverage_open)
     orig_os_replace = os.replace
     aliased = False
 
@@ -12148,6 +13099,7 @@ def test_cli_none_failed_stream_replace_zero_ino_aliased_paths_write_through(
 
     def _denied_stream_replace(self: Path, target: Path) -> None:
         if self.name.startswith("pkcs11-check-jsonl-"):
+            armed["on"] = True
             raise PermissionError("denied")
         orig_replace(self, target)
 
