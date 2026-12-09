@@ -84,7 +84,9 @@ def repair_or_refuse_nodeids(pairs: list[tuple[str, str]], targets: list[str]) -
     normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
     if _is_single_file_repair(targets):
         head = normalize_nodeid(targets[0].split("::", 1)[0])
-        return [_repair_single(nodeid, head) for nodeid, _file_path in normalized]
+        repaired = [_repair_single(nodeid, head) for nodeid, _file_path in normalized]
+        _refuse_unparseable_repairs(repaired, owner=targets[0].split("::", 1)[0])
+        return repaired
     if _needs_fan_out_or_refusal(normalized):
         if _has_dir_target(targets):
             return _fan_out_by_file(normalized, targets)
@@ -97,6 +99,26 @@ def _is_single_file_repair(targets: list[str]) -> bool:
         return False
     sole_file = targets[0].split("::", 1)[0]
     return bool(sole_file) and Path(sole_file).is_file()
+
+
+def _refuse_unparseable_repairs(repaired: list[str], *, owner: str) -> None:
+    """Refuse repaired ids pytest's selector parser cannot take back.
+
+    The parser partitions ``[`` before ``::``, so a bracket in the file
+    part (a target living under a bracketed ancestor) is unparseable --
+    parametrized tails (brackets after ``::``) are fine. Emitting such
+    an id would crash downstream selection; fail typed instead (Task-0
+    A#2: the admitted spelling must pass the real parser or refuse).
+    """
+    for repaired_id in repaired:
+        head = repaired_id.partition("::")[0]
+        if "[" in head:
+            raise AmbiguousCollectionError(
+                f"repaired node-id {repaired_id!r} names a file under a "
+                f"bracketed ancestor, which pytest's selector parser "
+                f"rejects (`[` partitions before `::`); refusing to emit "
+                f"an unusable id (owner: {owner})"
+            )
 
 
 def _repair_single(nodeid: str, head: str) -> str:
@@ -148,6 +170,8 @@ def _fan_out_by_file(pairs: list[tuple[str, str]], targets: list[str]) -> list[s
     """
     roots = _repair_roots(targets)
     repaired = [(_repair_head(nodeid, file_path, roots), file_path) for nodeid, file_path in pairs]
+    for repaired_id, file_path in repaired:
+        _refuse_unparseable_repairs([repaired_id], owner=file_path)
     owners = _owners_by_key(repaired, "id")
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:

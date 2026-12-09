@@ -13855,6 +13855,36 @@ def test_synthetic_file_skip_counts_repo_ini_selection(
     assert detail["counts"]["skipped"] == 1
 
 
+def test_synthetic_file_skip_honors_flag_conditional_deselect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tier-2 R2: the count child carries the worker's unit-child flag.
+
+    A -p plugin that deselects only when the flag is set must affect
+    the count exactly as it affects the worker (count 1, reconciled
+    through the deselect mechanism -- not silently 2, not a refusal).
+    """
+    _two_test_file(tmp_path)
+    (tmp_path / "flagplugin.py").write_text(
+        "import os\n"
+        "def pytest_collection_modifyitems(items, config):\n"
+        '    if os.environ.get("PKCS11_CHECK_UNIT_CHILD") != "1":\n'
+        "        return\n"
+        "    kept = [i for i in items if i.name != 'test_drop']\n"
+        "    dropped = [i for i in items if i.name == 'test_drop']\n"
+        "    if dropped:\n"
+        "        config.hook.pytest_deselected(items=dropped)\n"
+        "    items[:] = kept\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    env = _count_env()
+    env["PYTEST_ADDOPTS"] = "-p flagplugin"
+    env["PYTHONPATH"] = str(tmp_path) + os.pathsep + env.get("PYTHONPATH", "")
+    detail = unit_details_mod._synthetic_file_skip_detail("test_demo.py", "r", [], env)
+    assert detail["counts"]["skipped"] == 1
+
+
 def test_synthetic_file_skip_refuses_repo_ini_mutating_plugin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

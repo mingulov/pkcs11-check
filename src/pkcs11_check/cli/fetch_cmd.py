@@ -309,7 +309,8 @@ def _replace_versions_receipt(staging_path: Path, receipt_path: Path) -> None:
                 continue
             break
     print(
-        f"warning: {receipt_path} refuses rename-over-existing; "
+        f"warning: {receipt_path} refuses rename-over-existing "
+        "(often a Windows lock held by a concurrent reader); "
         "writing directly (a torn write stays possible here)",
         file=sys.stderr,
     )

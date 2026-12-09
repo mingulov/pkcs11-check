@@ -1687,8 +1687,53 @@ def test_raw_log_recovery_abstains_without_linkage(tmp_path: Path) -> None:
 
     timeout = {"outcome": "failed", "row": _timeout_row("a.py::test_x")}
     success = {"outcome": "passed", "row": _ok_row("a.py::test_x")}
-    assert compute_child_subprocess_counts(history(timeout, success)) == (0, 0)
-    assert compute_child_subprocess_counts(history(success, timeout)) == (0, 0)
+    for units in (history(timeout, success), history(success, timeout)):
+        assert compute_child_subprocess_counts(units) == (0, 0)
+        # Derivation still proven: every salvaged row carries its D7 key.
+        rows = [row for unit in units for row in unit.get("executions", [])]
+        assert len(rows) == 2
+        assert all(
+            isinstance(row.get("occurrence_id"), str)
+            and row["occurrence_id"].startswith("a.py::test_x#")
+            for row in rows
+        )
+
+
+def test_single_call_multi_probe_abstains_without_linkage(tmp_path: Path) -> None:
+    """Tier-2 R2 F1 residual, pinned honestly: one failed call, two probes.
+
+    Both rows attach to the single failed call, so occurrence slots
+    cannot separate them from a passed-then-failed ghost -- metrics
+    abstain (silence) with the rows retained and keyed, in both the
+    timeout and the signal-crash variants. Full closure needs the
+    outcome-linkage schema change.
+    """
+    from pkcs11_check.core.run_metrics import compute_child_subprocess_counts
+
+    crash = dict(_crash_row("a.py::test_x"))
+    for probe_row in (
+        _timeout_row("a.py::test_x"),
+        crash,
+    ):
+        units = _salvage_units(
+            [
+                {"$report_type": "SessionStart"},
+                _attached_call(
+                    "a.py::test_x",
+                    "failed",
+                    [_ok_row("a.py::test_x"), dict(probe_row)],
+                ),
+                {"$report_type": "SessionFinish", "exitstatus": 1},
+            ],
+            tmp_path,
+        )
+        assert compute_child_subprocess_counts(units) == (0, 0)
+        rows = [row for unit in units for row in unit.get("executions", [])]
+        assert len(rows) == 2
+        assert {row.get("occurrence_id") for row in rows} == {
+            "a.py::test_x#0",
+            "a.py::test_x#1",
+        }
 
 
 # --- slice 3c2: merge evidence-only carve-out ---
@@ -2549,6 +2594,14 @@ def test_two_sessions_keep_distinct_execution_records(tmp_path) -> None:
             and record.get("attempt") == 0
             for record in segment
         ), "each session segment keeps its framing marker"
+    # Tier-2 R2: the legacy source-history recovery keeps both outer
+    # process reports too (its dedup is likewise session-scoped).
+    repub_outers = [
+        record
+        for record in repub
+        if record.get("$report_type") == "ProcessReport" and record.get("target") == "a.py"
+    ]
+    assert len(repub_outers) == 2
 
 
 def _salvage_payload(records, tmp_path, name="case") -> dict:
