@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.3.9] - 2026-12-09
+
+Rollback release. A failed report write no longer leaves a mix of old
+and new results: interrupted restores keep their size and links, failed
+writes roll the shard back to its pre-run bytes, and round comparison
+gains a machine-readable JSON report.
+
+### Fixed
+
+- Interrupted restores keep their size and links: when the tool restores
+  a previous summary through a symlink or hardlink, the write-back no
+  longer truncates the target first, so a failure before the first byte
+  leaves the file untouched, a partial write keeps the file's size, and
+  the link entry survives. Bytes already written at the moment of
+  failure can still mix old and new content, and every such failure
+  stays loud (warning plus non-zero exit). Restoring onto a vanished
+  target recreates the file with the recorded permissions; a target
+  whose location cannot be proven safe is refused with a warning
+  instead of being created.
+- Failed report writes roll back instead of mixing: when a summary, raw
+  event stream, coverage, or provisioning write fails on an isolated
+  run (fresh or resumed), a collection-failure report, or an
+  early-failure report, the whole shard is restored to its exact
+  pre-run bytes and the run exits non-zero through the usual routing.
+  JUnit output keeps the previous behavior on runner faults.
+- `compare-results` gains `--output json` for machine-readable round
+  comparison (the default text rendering is unchanged): the JSON report
+  carries the overall verdict plus new failures, fixed, lost, and added
+  targets, per-metric count deltas, per-side incompleteness and tool
+  versions, and every target whose presence or status differs. Unknown
+  statuses fail closed -- listed, verdict set, never crashing.
+
+### Known limitations
+
+- Child crash/timeout counts can read lower than 0.3.7 when one failed
+  test ran several probes: rows whose occurrence the rule cannot bind
+  stay visible but out of the counts until outcome linkage lands
+  (deliberate; guessing was worse).
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  follow-up recorded).
+
 ## [0.3.8] - 2026-12-09
 
 Correctness-patch release. Test and file identities stay truthful
