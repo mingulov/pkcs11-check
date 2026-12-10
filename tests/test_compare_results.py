@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -24,6 +25,13 @@ from pkcs11_check.core.compare_results import (
 )
 from pkcs11_check.core.file_runner import UNIT_STATUS_PRIORITY
 from tests._plain_cli_runner import PlainCliRunner
+
+# Strip ANSI CSI sequences so colorized stderr still exposes the plain fault line.
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_RE.sub("", text)
 
 
 def test_status_class_known_unit_statuses() -> None:
@@ -955,7 +963,9 @@ def test_cli_text_structural_subprocess_keeps_traceback_on_stderr(
     assert proc.stdout == b""
     # The real CLI renders a Rich traceback (not the stdlib header); the stable
     # contract is the channel + code + the original fault's last line.
-    assert b"ValueError: invalid literal for int() with base 10: 'NaN'" in proc.stderr
+    # Runners may export FORCE_COLOR, so strip ANSI before pinning the plain line.
+    stderr = _strip_ansi(proc.stderr.decode("utf-8", "replace"))
+    assert "ValueError: invalid literal for int() with base 10: 'NaN'" in stderr
 
 
 def test_cli_text_missing_and_malformed_stay_usage_errors(tmp_path: Path) -> None:
