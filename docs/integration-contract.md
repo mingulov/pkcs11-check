@@ -344,12 +344,16 @@ Runner-side rollback engages only for JSON output: with
 mode; the early-failure arm rolls back JSON runs (it publishes
 nothing otherwise).
 `quality.json` and JUnit render after the summary commits, so their
-failures never un-commit it. On isolated runs the CLI then splices
-preflight counter evidence into `report.jsonl` and, on JSON runs,
-refreshes the summary's `call_counters`; a failure there warns, keeps
-the run's exit
-code, and may leave a partial append or a partially rewritten summary
-(outside the boundary). Execution state (`state.json`, per-unit
+failures never un-commit it. On isolated JSON runs where the runner
+returns with a JSONL path, the CLI then splices preflight counter
+evidence into `report.jsonl` and refreshes the summary's
+`call_counters`; a write or update failure there warns, keeps the
+run's exit code, and may leave a partial append or a partially
+rewritten summary (outside the boundary). Evidence that cannot be
+read is skipped silently with the exit code unchanged. The
+collection-failure arm never reaches that step, and isolated JUnit
+runs carry no JSONL path, so neither splices anything.
+Execution state (`state.json`, per-unit
 report caches) is outside the boundary: a failed publication still
 persists completed units, and the next resume republishes from that
 state without re-executing them. When `report.jsonl` is also the

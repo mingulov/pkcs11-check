@@ -404,8 +404,9 @@ def splice_preflight_evidence(jsonl_path: Path, evidence_path: Path) -> int:
     """Append retained preflight scopes to a run JSONL; return scopes appended.
 
     A no-op returning 0 when either file is missing or the evidence is
-    blank (no report was written, or the census never engaged). Raises
-    ``OSError`` on I/O failure -- the caller warns, never fails the run.
+    blank (no report was written, or the census never engaged). Returns
+    0 when the evidence cannot be read; raises ``OSError`` on JSONL
+    write failure -- the caller warns, never fails the run.
     """
     if not jsonl_path.exists():
         return 0

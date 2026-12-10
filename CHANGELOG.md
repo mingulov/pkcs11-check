@@ -31,7 +31,9 @@ machine-readable JSON report.
   (unless the write-back itself fails: that failure warns and exits
   non-zero, but bytes may then differ). Best-effort counter updates
   applied after the summary is published only warn and keep the run's
-  exit code. On an early-failure report, a failed summary write
+  exit code: a write or update failure warns, while evidence that
+  cannot be read is skipped silently with the exit code unchanged.
+  On an early-failure report, a failed summary write
   restores the prior stream and summary, subject to the same write-back
   caveat. JUnit output keeps the previous behavior on runner faults.
 - `compare-results` gains `--output json` for machine-readable round
