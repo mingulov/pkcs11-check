@@ -15,6 +15,7 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE,
     CK_BBOOL,
+    CKA_ALWAYS_SENSITIVE,
     CKA_EXTRACTABLE,
     CKA_NEVER_EXTRACTABLE,
     CKA_SENSITIVE,
@@ -652,3 +653,175 @@ def test_explicit_false_wire_control(pytester: pytest.Pytester) -> None:
     assert "Explicit-false unwrap result CKA_EXTRACTABLE readback" in call["wasxfail"]
     entries = dict(call["user_properties"])["pkcs11_classification"]
     assert len(entries) == 2
+
+
+# --- Omitted-extractable op-empty severity order ---------------------------
+#
+# The operational-wrap verdicts rest on complete op evidence gathered before
+# any yield, so the empty-blob failure fires before the missing-readback
+# yield; only the refused yield stays after the raise.
+
+
+def _run_omitted_extractable_op_with_missing_sensitive(
+    monkeypatch: pytest.MonkeyPatch, op_outcome: str
+) -> None:
+    _mock_unwrap_common(monkeypatch)
+    monkeypatch.setattr(
+        target,
+        "read_attributes",
+        lambda *_a, **_k: {
+            CKA_EXTRACTABLE: True,
+            CKA_ALWAYS_SENSITIVE: False,
+            CKA_NEVER_EXTRACTABLE: False,
+        },
+    )
+    monkeypatch.setattr(
+        target,
+        "_operational_wrap",
+        lambda *_a, **_k: (op_outcome, int(CKR_OK)),
+    )
+    target.TestUnwrapOmittedExtractableDefault().test_omitted_extractable_defaults_true_and_wrappable(
+        _session(int(CKR_OK))
+    )
+
+
+def test_omitted_extractable_empty_op_fails_despite_missing_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Severity-first: clean empty-op evidence fails before the missing-flag yield."""
+    with pytest.raises(Failed, match="empty blob"):
+        _run_omitted_extractable_op_with_missing_sensitive(monkeypatch, "empty")
+    records = C.get_records()
+    assert [r.reason for r in records] == ["not_operational", "wrong_result"]
+    assert records[0].label == "Omitted-extractable unwrap result CKA_SENSITIVE readback"
+    assert records[1].summary == "Operational wrap claimed success with an empty blob"
+
+
+def test_omitted_extractable_ok_op_still_yields_on_missing_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control: with no empty-op failure, the missing flag still yields."""
+    with pytest.raises(XFailed, match="attribute unavailable"):
+        _run_omitted_extractable_op_with_missing_sensitive(monkeypatch, "ok")
+
+
+def _run_omitted_extractable_op_with_malformed_sensitive(
+    monkeypatch: pytest.MonkeyPatch, op_outcome: str
+) -> None:
+    _mock_unwrap_common(monkeypatch)
+    monkeypatch.setattr(
+        target,
+        "read_attributes",
+        lambda *_a, **_k: {
+            CKA_EXTRACTABLE: True,
+            CKA_ALWAYS_SENSITIVE: False,
+            CKA_NEVER_EXTRACTABLE: False,
+            CKA_SENSITIVE: b"\x01\x00\x00\x00",
+        },
+    )
+    monkeypatch.setattr(
+        target,
+        "_operational_wrap",
+        lambda *_a, **_k: (op_outcome, int(CKR_OK)),
+    )
+    target.TestUnwrapOmittedExtractableDefault().test_omitted_extractable_defaults_true_and_wrappable(
+        _session(int(CKR_OK))
+    )
+
+
+def test_omitted_extractable_empty_op_fails_despite_malformed_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Severity-first: clean empty-op evidence fails before the malformed-flag yield."""
+    with pytest.raises(Failed, match="empty blob"):
+        _run_omitted_extractable_op_with_malformed_sensitive(monkeypatch, "empty")
+    records = C.get_records()
+    assert [r.reason for r in records] == ["wrong_result"]
+    assert records[0].label == "C_WrapKey:omitted-extractable-operational-wrap"
+    assert records[0].summary == "Operational wrap claimed success with an empty blob"
+
+
+def test_omitted_extractable_ok_op_still_yields_on_malformed_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control: with no empty-op failure, the malformed flag still yields."""
+    with pytest.raises(XFailed, match="Non-boolean"):
+        _run_omitted_extractable_op_with_malformed_sensitive(monkeypatch, "ok")
+
+
+def _marked_sensitive_unwrap_readback() -> dict[int, Any]:
+    """Real-read 4-flag result with CKA_SENSITIVE marked (R4-5).
+
+    The mark is produced by the REAL ``read_attributes`` (paired
+    silence + silent single re-reads), never hand-built: a marked
+    bool omits fail-closed, so the mapping holds the three clean
+    flags while CKA_SENSITIVE rides the ``unproved_delivery``
+    channel only.
+    """
+    from pkcs11_check.raw.recipes import read_attributes as _real_read
+
+    order = [CKA_EXTRACTABLE, CKA_ALWAYS_SENSITIVE, CKA_NEVER_EXTRACTABLE, CKA_SENSITIVE]
+    writes = {
+        int(CKA_EXTRACTABLE): b"\x01",
+        int(CKA_ALWAYS_SENSITIVE): b"\x00",
+        int(CKA_NEVER_EXTRACTABLE): b"\x00",
+    }
+    bool_size = ctypes.sizeof(CK_BBOOL)
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 4:
+            for index, attr in enumerate(order):
+                if tmpl[0].pValue is not None and int(attr) in writes:
+                    ctypes.memmove(tmpl[index].pValue, writes[int(attr)], 1)
+                tmpl[index].ulValueLen = bool_size
+            return int(CKR_OK)
+        assert int(count) == 1
+        assert int(tmpl[0].type) == int(CKA_SENSITIVE)
+        tmpl[0].ulValueLen = bool_size
+        return int(CKR_OK)
+
+    result = _real_read(SimpleNamespace(C_GetAttributeValue=_get), 1, 1, order)
+    assert int(CKA_SENSITIVE) in {int(at) for at in result.unproved_delivery}
+    assert CKA_SENSITIVE not in result
+    assert result[CKA_EXTRACTABLE] is True
+    return result
+
+
+def _run_omitted_extractable_op_with_marked_sensitive(
+    monkeypatch: pytest.MonkeyPatch, op_outcome: str
+) -> None:
+    _mock_unwrap_common(monkeypatch)
+    result = _marked_sensitive_unwrap_readback()
+    monkeypatch.setattr(target, "read_attributes", lambda *_a, **_k: result)
+    monkeypatch.setattr(
+        target,
+        "_operational_wrap",
+        lambda *_a, **_k: (op_outcome, int(CKR_OK)),
+    )
+    target.TestUnwrapOmittedExtractableDefault().test_omitted_extractable_defaults_true_and_wrappable(
+        _session(int(CKR_OK))
+    )
+
+
+def test_omitted_extractable_empty_op_fails_despite_marked_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Severity-first, marked shape: empty-op fails before the marked-flag yield."""
+    with pytest.raises(Failed, match="empty blob"):
+        _run_omitted_extractable_op_with_marked_sensitive(monkeypatch, "empty")
+    records = C.get_records()
+    assert [r.reason for r in records] == ["not_operational", "wrong_result"]
+    assert records[0].label == "Omitted-extractable unwrap result CKA_SENSITIVE readback"
+    assert (records[0].detail or {}).get("unproved_delivery") is True
+    assert records[1].summary == "Operational wrap claimed success with an empty blob"
+
+
+def test_omitted_extractable_ok_op_still_yields_on_marked_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control, marked shape: with no empty-op failure, the marked flag yields."""
+    with pytest.raises(XFailed, match="attribute value unproved"):
+        _run_omitted_extractable_op_with_marked_sensitive(monkeypatch, "ok")
+    records = C.get_records()
+    assert [r.reason for r in records] == ["not_operational"]
+    assert (records[0].detail or {}).get("unproved_delivery") is True

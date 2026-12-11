@@ -53,7 +53,9 @@ from pkcs11_check.testcases.conftest import (
 pytestmark = pytest.mark.security
 
 
-def _required_flag(attrs: Mapping[Any, Any], attr: int, *, label: str) -> Any:
+def _required_flag(
+    attrs: Mapping[Any, Any], attr: int, *, label: str, strict_delivery: bool = False
+) -> Any:
     return attr_or_record(
         attrs,
         attr,
@@ -61,6 +63,7 @@ def _required_flag(attrs: Mapping[Any, Any], attr: int, *, label: str) -> Any:
         label=label,
         reason="honest_deviation",
         kind="metadata",
+        strict_delivery=strict_delivery,
     )
 
 
@@ -428,11 +431,13 @@ class TestAlwaysSensitive:
                 attrs,
                 CKA_SENSITIVE,
                 label="CKA_SENSITIVE:generated-sensitive",
+                strict_delivery=True,
             )
             always_sensitive = _required_flag(
                 attrs,
                 CKA_ALWAYS_SENSITIVE,
                 label="CKA_ALWAYS_SENSITIVE:generated-sensitive",
+                strict_delivery=True,
             )
             _assert_required_flag(
                 sensitive,
@@ -466,11 +471,13 @@ class TestAlwaysSensitive:
                 attrs,
                 CKA_SENSITIVE,
                 label="CKA_SENSITIVE:generated-non-sensitive",
+                strict_delivery=True,
             )
             always_sensitive = _required_flag(
                 attrs,
                 CKA_ALWAYS_SENSITIVE,
                 label="CKA_ALWAYS_SENSITIVE:generated-non-sensitive",
+                strict_delivery=True,
             )
             _assert_required_flag(
                 sensitive,

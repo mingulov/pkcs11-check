@@ -343,6 +343,7 @@ class TestDefaultStripIsPermitted:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 sensitive_after: Any
                 if sensitive_after_raw is MISSING_ATTRIBUTE:
@@ -356,6 +357,7 @@ class TestDefaultStripIsPermitted:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 extractable_after: Any
                 if extractable_after_raw is MISSING_ATTRIBUTE:
@@ -380,6 +382,7 @@ class TestDefaultStripIsPermitted:
                     kind="metadata",
                     inherit_mechanism=False,
                     sensitive_is_conformant=True,
+                    strict_delivery=True,
                 )
                 value: Any
                 if value_raw is MISSING_ATTRIBUTE:
@@ -1011,6 +1014,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 extractable: Any
                 if extractable_raw is MISSING_ATTRIBUTE:
@@ -1024,6 +1028,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 always: Any
                 if always_raw is MISSING_ATTRIBUTE:
@@ -1037,6 +1042,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 never: Any
                 if never_raw is MISSING_ATTRIBUTE:
@@ -1050,6 +1056,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 sensitive: Any
                 if sensitive_raw is MISSING_ATTRIBUTE:
@@ -1130,6 +1137,21 @@ class TestUnwrapOmittedExtractableDefault:
                     malformed.append(f"CKA_NEVER_EXTRACTABLE={_readback_repr(never_raw)}")
                 if sensitive_raw is not MISSING_ATTRIBUTE and type(sensitive) is not bool:
                     malformed.append(f"CKA_SENSITIVE={_readback_repr(sensitive_raw)}")
+                # Severity-first: the empty-blob verdict rests on complete
+                # operational evidence gathered before any yield, so it fails
+                # before the malformed and missing-readback yields below. The
+                # refused yield stays after the raise: a clean refusal stands
+                # without the flags, and only the fail-strength block moves.
+                if op_outcome == "empty":
+                    classify(
+                        "wrong_result",
+                        kind="metadata",
+                        label="C_WrapKey:omitted-extractable-operational-wrap",
+                        operation="C_WrapKey",
+                        mechanism="CKM_AES_KEY_WRAP",
+                        inherit_mechanism=False,
+                        summary="Operational wrap claimed success with an empty blob",
+                    )
                 if malformed:
                     classify(
                         "honest_deviation",
@@ -1160,16 +1182,6 @@ class TestUnwrapOmittedExtractableDefault:
                             "Operational wrap of the extractable-by-default result "
                             f"refused cleanly: {ckr_name(op_rv)}"
                         ),
-                    )
-                if op_outcome == "empty":
-                    classify(
-                        "wrong_result",
-                        kind="metadata",
-                        label="C_WrapKey:omitted-extractable-operational-wrap",
-                        operation="C_WrapKey",
-                        mechanism="CKM_AES_KEY_WRAP",
-                        inherit_mechanism=False,
-                        summary="Operational wrap claimed success with an empty blob",
                     )
             finally:
                 destroy_quietly(rs.raw, rs.sh, unwrapped_h)
@@ -1243,6 +1255,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 extractable: Any
                 if extractable_raw is MISSING_ATTRIBUTE:
@@ -1256,6 +1269,7 @@ class TestUnwrapOmittedExtractableDefault:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 sensitive: Any
                 if sensitive_raw is MISSING_ATTRIBUTE:

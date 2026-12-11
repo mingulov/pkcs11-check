@@ -719,6 +719,7 @@ def _assert_explicit_lifetime_attrs(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     token_raw = attr_or_record(
         attrs,
@@ -727,8 +728,22 @@ def _assert_explicit_lifetime_attrs(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if private_raw is MISSING_ATTRIBUTE or token_raw is MISSING_ATTRIBUTE:
+        # Severity-first: a mismatch proven by a CLEAN sibling fails
+        # before the unreadable premise yields (a missing value can
+        # neither match nor mismatch honestly, so only clean values
+        # compare here).
+        clean_contradicted = (
+            private_raw is not MISSING_ATTRIBUTE and private_raw is not want_private
+        ) or (token_raw is not MISSING_ATTRIBUTE and token_raw is not want_token)
+        if clean_contradicted:
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=True,
+                label=f"{label} honors requested CKA_PRIVATE/CKA_TOKEN at creation",
+            )
         xfail_as(
             "not_operational",
             kind="metadata",
@@ -855,6 +870,7 @@ def _assert_reacquired_token_handle_usable(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     label_raw = attr_or_record(
         attrs,
@@ -863,6 +879,7 @@ def _assert_reacquired_token_handle_usable(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if class_raw is MISSING_ATTRIBUTE or label_raw is MISSING_ATTRIBUTE:
         classify_lifecycle_effect(

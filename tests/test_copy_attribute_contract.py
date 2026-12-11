@@ -3286,11 +3286,57 @@ def test_qc3b_reauth_copy_post_undefined_refusal_fails() -> None:
 
 def test_qc3b_reauth_copy_flag_read_device_error_is_unproved() -> None:
     """I12: a refused post-accept flag read is an unproved xfail with the RV preserved."""
-    fake = _CopyFake(copy_mode="ignore", get_attr_script=[None, None, None, None, _DEVICE_ERROR])
+    from cryptography.hazmat.primitives import serialization
+
+    # D-resolve determinism: the premise [MODULUS, EXPONENT]
+    # multi-read resolves (+4 calls) whenever the fake's random modulus
+    # coincides with the pattern fill at any byte (~63% of keys),
+    # shifting the scripted DEVICE_ERROR onto the resolve's own query
+    # (premise void) instead of the post-accept flag read. Pin the fake
+    # to this fixed key, whose modulus is fill-coincident at bytes 120
+    # and 144 (the admitted resolve always fires) and
+    # alternate-fill-clean (the resolve retry fully proves, T1b clean
+    # decode), and pad the script +4 so DEVICE_ERROR still lands on the
+    # intended post-accept read. The key is genuine, so the control
+    # signature still verifies against the read-back modulus.
+    _pinned_rsa_pem = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEogIBAAKCAQEA4ZT7Mm2HdaewEhlLfU76oGDSVToubbalwPUqAPARc1Zhhud/\n"
+        "zJ/dK/amnzwHAO5gHPVaOinYVRCqyvcmkv6wMhxuEvnGNXjI0OHfQwXxQWgsaMF4\n"
+        "0m2BL9Rq2qDKcbcFuKIse9uFBygMaMJTR+Au9C8v2wn2tNW8Hev2haNdkQVIcQZG\n"
+        "teBlLmpKNT01buTsNZ+MREhiGjGFGcQ1co8sEklVnou6b0E0P/DobZAvdG14heuH\n"
+        "1T9uDcArWku0QQqJjnLBO+EidMMfijijToxZhgdHrHrFwUlPSgZ9bJpRU6uwWs3U\n"
+        "5MdlxxjKBJ1lXROMLHbkVbU8FyScR+SoIYAYdwIDAQABAoIBAB40rEQu3WYYO5/Y\n"
+        "yj5vvmiOPmvSHBhtzhkd2u+ANd37UZjWU8sLFvsFjn8g8xEhWjZWdiv2oXSWhEAk\n"
+        "QwKI3v/+xZB96JgNYdpyfEpFt+3ZrKSkT3Dh39wPNfWrdSAv8TCtaoZ1OQVhy/OV\n"
+        "HcCwmKjyzpYmaeYB/qwFBiAT5Xn++ixicBzXgOShwchK6ncy8AHnXeVqq9xBRYu8\n"
+        "p7t9L1MhNXssfvpLaTHKqEOXLiwVPCveWu2XD/WrnI/iWr386GSiqXhjX0J8pr4V\n"
+        "9sakGCrrtnBoG1LNuowx4njS2orKY0XsX+FfeaZmmVw2M0SCWjG2OrQwB8l12Ys1\n"
+        "Q+lKLSECgYEA+9OnAOZMzvQB9gnzzzRx05EZunhPAyM0tndvcgIW1HuqyCLIJblm\n"
+        "Iy05+JOP5PmUksYk3caOlEOe7zKDQVz3V+ZNqW6Z7XDypE19p/w5yq0DM01/mX3k\n"
+        "vpcPCFRW7XS7IMRjykEXb3etx8N0yWWubUmYk/8ErBibQF5+sfjjHqECgYEA5VH8\n"
+        "9nRaFOszab2My0M7tPsQxa6cQpFgjW8kivU4Yz9+7UYHk6MZ7tVto+yDMXUD+i5h\n"
+        "oe8+WUPVd9s1ZysXE8xCJTR6qZOE1NUem8tchp7olsRWnu1KLvINpwvEoGYYoH+R\n"
+        "cbn6pGJI/IrUwStY2QvXyB8u0feiJABrsL3xWBcCgYBy+sFevMhHGcwnbYXfjp+G\n"
+        "LNMle7b/xLxVr5S35lJMNCbW+GKQLuV+nDDC2YUy0+3NUiEVDYqeEX3o0xRw7KSW\n"
+        "grXk7XXkntR6xlLgN16ftn0mmHTxPTUK/GfFstR52PlzzZeOikfMAkXbVtfk+MM6\n"
+        "bQb4U9DrTtTcAAky82On4QKBgBpneFMATqb99euE8cMtuKA8EFBSrJdVmeJvG6wM\n"
+        "VDPJSdoUKCctrny7gmZPg0Ocj5qs4Hz+yRUKJHgqe1mnsn6LFEqoYj9IRxEigOW7\n"
+        "Yqn1fh5t+PNPqy0AneXQCxHU75z7U0ne+icXUgQSEDE1xoMnQ+889+0hMEAo9D1j\n"
+        "gXh9AoGAAnLpu+119IunKH8cvI3qGkaIqWO+J8Ig8d9ZHsn0oNYHUq7azaRwDMR/\n"
+        "9/uBIF1lRnAdLB/GqG9b4DmeKjM+ul4r1armBlva0+WnlVbw63qqv9g3Kty2Zgfu\n"
+        "+VJGIoXdBABZAlcjOF3lW2OABxtWPlyPjSJXR/7QW8ExgG7ofxk=\n"
+        "-----END RSA PRIVATE KEY-----\n"
+    )
+    fake = _CopyFake(copy_mode="ignore", get_attr_script=[None] * 8 + [_DEVICE_ERROR])
+    fake._rsa_key = serialization.load_pem_private_key(  # pre-seed: fixed coincident key
+        _pinned_rsa_pem.encode("ascii"), password=None
+    )
     assert_xfails(_qc3b, "copy", "always_authenticate", _reauth_rs(fake))
     record = _assert_xfail_record("honest_deviation")
     assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
     assert (record.detail or {}).get("readback_rv") == "CKR_DEVICE_ERROR", record.detail
+    assert fake.get_attr_calls == 9, fake.get_attr_calls
 
 
 def test_qc3b_reauth_copy_wrong_length_flag_is_unproved() -> None:

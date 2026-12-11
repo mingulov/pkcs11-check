@@ -193,6 +193,7 @@ def _read_rsa_pubkey_numbers_or_xfail(rs: Any, pub: int) -> tuple[int, int]:
         label="X9.31 oracle CKA_MODULUS",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     e_bytes = attr_or_record(
         attrs,
@@ -200,6 +201,7 @@ def _read_rsa_pubkey_numbers_or_xfail(rs: Any, pub: int) -> tuple[int, int]:
         label="X9.31 oracle CKA_PUBLIC_EXPONENT",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if (
         n_bytes is MISSING_ATTRIBUTE

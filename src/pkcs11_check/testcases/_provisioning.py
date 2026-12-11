@@ -1007,6 +1007,7 @@ def _configured_rsa_pub_der(rs: Any, priv_handle: int, label: str | None) -> byt
             label="configured RSA CKA_MODULUS",
             reason="not_operational",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         e_bytes = attr_or_record(
             attrs,
@@ -1014,6 +1015,7 @@ def _configured_rsa_pub_der(rs: Any, priv_handle: int, label: str | None) -> byt
             label="configured RSA CKA_PUBLIC_EXPONENT",
             reason="not_operational",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         return _rsa_public_der(n_bytes, e_bytes)
 
@@ -1243,6 +1245,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
                             label="bootstrap RSA CKA_MODULUS",
                             reason="not_operational",
                             inherit_mechanism=False,
+                            strict_delivery=True,
                         )
                         e_bytes = attr_or_record(
                             attrs,
@@ -1250,6 +1253,7 @@ def _build_bootstrap_wrap_context(rs: Any, cfg: Any, owned: list[int]) -> WrapCo
                             label="bootstrap RSA CKA_PUBLIC_EXPONENT",
                             reason="not_operational",
                             inherit_mechanism=False,
+                            strict_delivery=True,
                         )
                         der = _rsa_public_der(n_bytes, e_bytes)
                 finally:

@@ -193,9 +193,14 @@ def read_required_attributes(
     # A child probe has no ambient mechanism to inherit (no set_mechanism in
     # _probes), so the record stays explicitly mechanism-free like the other
     # approved callers rather than inheriting whatever a parent left behind.
+    # Multi reads are strict so an unproved delivery surfaces
+    # verdict-visible; single reads keep the lenient contract.
+    strict = len(requested) > 1
     results: list[Any] = []
     for attribute in requested:
-        result = attr_or_record(attrs, attribute, label=context, inherit_mechanism=False)
+        result = attr_or_record(
+            attrs, attribute, label=context, inherit_mechanism=False, strict_delivery=strict
+        )
         if result is MISSING_ATTRIBUTE:
             emit_missing_attribute(attribute, protocol=protocol, context=context)
             results.append(MISSING_ATTRIBUTE)

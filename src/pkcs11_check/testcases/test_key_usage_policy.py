@@ -572,6 +572,7 @@ class TestCapabilityReadback:
                     reason="honest_deviation",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 record = _record_bool_readback(
                     value,
@@ -613,6 +614,7 @@ class TestCapabilityReadback:
                     reason="honest_deviation",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 record = _record_bool_readback(
                     value,
@@ -637,6 +639,7 @@ class TestCapabilityReadback:
                     reason="honest_deviation",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 record = _record_bool_readback(
                     value,

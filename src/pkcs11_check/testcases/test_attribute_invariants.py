@@ -663,6 +663,7 @@ class TestDerivedAttributeInvariants:
                     "(producer_mechanism=CKM_AES_KEY_GEN)"
                 ),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             never_extractable = attr_or_record(
                 attrs,
@@ -672,6 +673,7 @@ class TestDerivedAttributeInvariants:
                     "(producer_mechanism=CKM_AES_KEY_GEN)"
                 ),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if extractable is MISSING_ATTRIBUTE:
                 if never_extractable is not MISSING_ATTRIBUTE:
@@ -784,6 +786,7 @@ class TestDerivedAttributeInvariants:
                 CKA_LOCAL,
                 label=("CKA_LOCAL:generated-key-origin (producer_mechanism=CKM_AES_KEY_GEN)"),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             mechanism = attr_or_record(
                 attrs,
@@ -793,6 +796,7 @@ class TestDerivedAttributeInvariants:
                     "(producer_mechanism=CKM_AES_KEY_GEN)"
                 ),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             _classify_generated_key_origin_invariant(
                 local_present=local is not MISSING_ATTRIBUTE,
@@ -819,6 +823,7 @@ class TestDerivedAttributeInvariants:
                     "CKA_SENSITIVE:always-sensitive-invariant (producer_mechanism=CKM_AES_KEY_GEN)"
                 ),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             always_sensitive = attr_or_record(
                 attrs,
@@ -828,6 +833,7 @@ class TestDerivedAttributeInvariants:
                     "(producer_mechanism=CKM_AES_KEY_GEN)"
                 ),
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if sensitive is MISSING_ATTRIBUTE:
                 if always_sensitive is not MISSING_ATTRIBUTE:
@@ -935,6 +941,8 @@ class TestContradictoryCreationFaithfulness:
                 return
 
             # Module accepted the creation.  Verify faithful readback.
+            # Multi reads are strict so an unproved delivery surfaces
+            # verdict-visible; single reads keep the lenient contract.
             readback = read_attributes(rs.raw, rs.sh, key, check_attrs)
             actual_values: list[tuple[Any, Any]] = []
             for attr in check_attrs:
@@ -943,6 +951,7 @@ class TestContradictoryCreationFaithfulness:
                     attr,
                     label=f"{label}:attribute {attr!r} (producer_mechanism=CKM_AES_KEY_GEN)",
                     inherit_mechanism=False,
+                    strict_delivery=len(check_attrs) > 1,
                 )
                 if actual is MISSING_ATTRIBUTE:
                     continue

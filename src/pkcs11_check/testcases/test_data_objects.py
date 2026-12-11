@@ -65,8 +65,12 @@ def _unique_label(prefix: str = "data") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
 
 
-def _read_str(attrs: dict[int, Any], key: int, *, label: str) -> Any:
-    """Read a string attribute (read_attributes returns str for RFC2279 attrs)."""
+def _read_str(attrs: dict[int, Any], key: int, *, label: str, strict_delivery: bool = False) -> Any:
+    """Read a string attribute (read_attributes returns str for RFC2279 attrs).
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
     v = attr_or_record(
         attrs,
         key,
@@ -74,6 +78,7 @@ def _read_str(attrs: dict[int, Any], key: int, *, label: str) -> Any:
         label=label,
         reason="not_operational",
         kind="metadata",
+        strict_delivery=strict_delivery,
     )
     if v is MISSING_ATTRIBUTE:
         return MISSING_ATTRIBUTE
@@ -322,11 +327,13 @@ class TestDataObjectReadValue:
                 attrs,
                 CKA_LABEL,
                 label="CKA_LABEL:data-object-readback",
+                strict_delivery=True,
             )
             read_application = _read_str(
                 attrs,
                 CKA_APPLICATION,
                 label="CKA_APPLICATION:data-object-readback",
+                strict_delivery=True,
             )
             if read_label is not MISSING_ATTRIBUTE:
                 assert read_label == label

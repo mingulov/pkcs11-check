@@ -118,11 +118,22 @@ def _read_attr_or_record(
     *,
     label: str,
     attrs: Mapping[Any, Any] | None = None,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Read one provider attribute while preserving an unavailable-value record."""
+    """Read one provider attribute while preserving an unavailable-value record.
+
+    Callers passing a pre-read multi ``attrs`` mapping pass
+    ``strict_delivery=True`` so an unproved delivery surfaces
+    verdict-visible; the internal single read stays lenient.
+    """
     values = attrs if attrs is not None else read_attributes(raw, sh, handle, [attr])
     return attr_or_record(
-        values, attr, inherit_mechanism=False, label=label, reason="not_operational"
+        values,
+        attr,
+        inherit_mechanism=False,
+        label=label,
+        reason="not_operational",
+        strict_delivery=strict_delivery,
     )
 
 
@@ -373,6 +384,7 @@ def _read_x942_params(
         CKA_PRIME,
         label="CKM_X9_42_DH_PARAMETER_GEN:CKA_PRIME readback",
         attrs=attrs,
+        strict_delivery=True,
     )
     base = _read_attr_or_record(
         raw,
@@ -381,6 +393,7 @@ def _read_x942_params(
         CKA_BASE,
         label="CKM_X9_42_DH_PARAMETER_GEN:CKA_BASE readback",
         attrs=attrs,
+        strict_delivery=True,
     )
     subprime = _read_attr_or_record(
         raw,
@@ -389,6 +402,7 @@ def _read_x942_params(
         CKA_SUBPRIME,
         label="CKM_X9_42_DH_PARAMETER_GEN:CKA_SUBPRIME readback",
         attrs=attrs,
+        strict_delivery=True,
     )
     prime_bits = _read_attr_or_record(
         raw,
@@ -397,6 +411,7 @@ def _read_x942_params(
         CKA_PRIME_BITS,
         label="CKM_X9_42_DH_PARAMETER_GEN:CKA_PRIME_BITS readback",
         attrs=attrs,
+        strict_delivery=True,
     )
     subprime_bits = _read_attr_or_record(
         raw,
@@ -405,6 +420,7 @@ def _read_x942_params(
         CKA_SUBPRIME_BITS,
         label="CKM_X9_42_DH_PARAMETER_GEN:CKA_SUBPRIME_BITS readback",
         attrs=attrs,
+        strict_delivery=True,
     )
 
     return prime, base, subprime, prime_bits, subprime_bits

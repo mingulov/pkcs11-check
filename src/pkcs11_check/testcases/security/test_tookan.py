@@ -999,6 +999,7 @@ class TestKeyTypeConfusionOnUnwrap:
                     reason="not_operational",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 value_len_raw = attr_or_record(
                     result_attrs,
@@ -1007,6 +1008,7 @@ class TestKeyTypeConfusionOnUnwrap:
                     reason="not_operational",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 value_raw = attr_or_record(
                     result_attrs,
@@ -1015,6 +1017,7 @@ class TestKeyTypeConfusionOnUnwrap:
                     reason="not_operational",
                     kind="metadata",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 type_is_des3 = key_type_raw is not MISSING_ATTRIBUTE and key_type_raw == CKK_DES3
                 value_len: int | None = None

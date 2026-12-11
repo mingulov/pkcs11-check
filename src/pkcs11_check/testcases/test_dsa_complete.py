@@ -18,7 +18,14 @@ from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, raise_for_record, record_as, xfail_as
+from pkcs11_check.classification import (
+    classify,
+    fail_as,
+    get_records,
+    raise_for_record,
+    record_as,
+    xfail_as,
+)
 from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import (
     PackedMechanism,
@@ -95,7 +102,12 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    delivery_unproved,
+    refusal_for,
+)
 from pkcs11_check.testcases._copy_mutability import (
     COPY_FORBIDDEN_REFUSE_RVS,
     _record_rv_validity,
@@ -438,6 +450,7 @@ def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[b
         label="DSA parameter gen: CKA_PRIME readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     subprime = attr_or_record(
         attrs,
@@ -445,6 +458,7 @@ def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[b
         label="DSA parameter gen: CKA_SUBPRIME readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     prime_bits = attr_or_record(
         attrs,
@@ -452,6 +466,7 @@ def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[b
         label="DSA parameter gen: CKA_PRIME_BITS readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     subprime_bits = attr_or_record(
         attrs,
@@ -459,6 +474,7 @@ def _assert_generated_dsa_pq_attrs(raw: Any, sh: int, dp_handle: int) -> tuple[b
         label="DSA parameter gen: CKA_SUBPRIME_BITS readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
 
     if prime_bits is not MISSING_ATTRIBUTE:
@@ -581,6 +597,7 @@ def _gen_dsa_keypair_from_params(
         label="DSA keypair from domain params: CKA_PRIME readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     subprime = attr_or_record(
         dp_attrs,
@@ -588,6 +605,7 @@ def _gen_dsa_keypair_from_params(
         label="DSA keypair from domain params: CKA_SUBPRIME readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     base = attr_or_record(
         dp_attrs,
@@ -595,6 +613,7 @@ def _gen_dsa_keypair_from_params(
         label="DSA keypair from domain params: CKA_BASE readback",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     # Check every value that was actually returned before an omitted sibling
     # short-circuits dependent key-pair generation.  This keeps malformed
@@ -1685,11 +1704,20 @@ class TestDSABoundedWidth:
             (CKA_BASE, _FIXED_DSA_G),
             (CKA_VALUE, _FIXED_DSA_Y),
         )
-        # Validate EVERY present attribute BEFORE terminating for omissions: a
-        # missing attribute must not hide a contradiction in a returned
-        # sibling. Mismatch failures carry the missing-attribute evidence
-        # alongside so the omission is not lost either.
-        mismatched = [t for t, exp in expected if t in attrs and attrs[t] != exp]
+        # Proven evidence precedes uncertainty handling: unproved bytes
+        # can neither match nor mismatch honestly, so only CLEAN values
+        # compare to the fixed vectors -- but that comparison runs FIRST,
+        # before marked/missing resolution, so an unreadable attribute
+        # can never downgrade a proven contradiction to an xfail.
+        # Mismatch failures carry the marked/missing evidence alongside
+        # so neither is lost.
+        unproved = [t for t, _exp in expected if delivery_unproved(attrs, t)]
+        unproved_evidence = [{"name": str(t), "id": int(t)} for t in unproved]
+        mismatched = [
+            t
+            for t, exp in expected
+            if t in attrs and not delivery_unproved(attrs, t) and attrs[t] != exp
+        ]
         missing = [t for t, _exp in expected if t not in attrs]
         missing_evidence = [{"name": str(t), "id": int(t)} for t in missing]
         for attr_type in mismatched[:-1]:
@@ -1703,6 +1731,7 @@ class TestDSABoundedWidth:
                 detail={
                     "attribute": {"name": str(attr_type), "id": int(attr_type)},
                     "missing_attributes": missing_evidence,
+                    "unproved_attributes": unproved_evidence,
                 },
             )
         if mismatched:
@@ -1717,6 +1746,48 @@ class TestDSABoundedWidth:
                 detail={
                     "attribute": {"name": str(attr_type), "id": int(attr_type)},
                     "missing_attributes": missing_evidence,
+                    "unproved_attributes": unproved_evidence,
+                },
+            )
+        for leak_type, _leak_exp in expected:
+            leak_refusal = refusal_for(attrs, leak_type)
+            if leak_refusal is not None and leak_refusal.leaked_len is not None:
+                # Concrete refusal-with-data beats the mark yield
+                # below (R4-1): the module answered a refusal CKR yet
+                # real bytes are proven -- a self-contradiction that
+                # must fail, never yield not_operational alongside a
+                # marked peer. The leak records through the standard
+                # attr_or_record shape (identical to routing the same
+                # result there -- policy kind is the leak arm's own),
+                # and the terminal raises on that same record: no
+                # second record, no invented evidence.
+                before = len(get_records())
+                attr_or_record(
+                    attrs,
+                    leak_type,
+                    label="CKM_DSA fixed-vector import coherence",
+                    reason="not_operational",
+                    kind="policy",
+                    inherit_mechanism=False,
+                    strict_delivery=True,
+                )
+                fresh = get_records()[before:]
+                assert len(fresh) == 1, f"leak grade recorded {len(fresh)} records"
+                raise_for_record(fresh[0])
+        if unproved:
+            xfail_as(
+                "not_operational",
+                kind="metadata",
+                label="CKM_DSA fixed-vector import coherence",
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                summary=(
+                    "Fixed DSA public-key attribute delivery unproved "
+                    "for the import-coherence check"
+                ),
+                detail={
+                    "unproved_delivery": True,
+                    "attributes": [{"name": str(t), "id": int(t)} for t in unproved],
                 },
             )
         if missing:

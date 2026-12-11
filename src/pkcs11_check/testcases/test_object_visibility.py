@@ -302,6 +302,7 @@ class TestTokenObjectPersistence:
                 CKA_LABEL,
                 label="CKO_DATA:CKA_LABEL preserved across sessions",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if attr_label is not MISSING_ATTRIBUTE:
                 assert_correct(
@@ -318,6 +319,7 @@ class TestTokenObjectPersistence:
                 label="CKO_DATA:CKA_VALUE preserved across sessions",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if attr_value is not MISSING_ATTRIBUTE:
                 assert_correct(

@@ -167,8 +167,13 @@ def _check_expected_attributes(
     *,
     expected: tuple[tuple[int, Any, str], ...],
     mechanism: str,
+    strict_delivery: bool = False,
 ) -> list[classification.Classification]:
-    """Check each requested value independently and defer every finding."""
+    """Check each requested value independently and defer every finding.
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
     hard: list[classification.Classification] = []
     for attr, expected_value, label in expected:
         record_count = len(classification.get_records())
@@ -179,6 +184,7 @@ def _check_expected_attributes(
             reason="not_operational",
             kind="metadata",
             inherit_mechanism=False,
+            strict_delivery=strict_delivery,
         )
         if value is MISSING_ATTRIBUTE:
             hard.extend(classification.get_records()[record_count:])
@@ -463,7 +469,9 @@ def _read_expected_attributes(
                 mechanism=mechanism,
             )
         ]
-    return _check_expected_attributes(attrs, expected=expected, mechanism=mechanism)
+    return _check_expected_attributes(
+        attrs, expected=expected, mechanism=mechanism, strict_delivery=len(attr_types) > 1
+    )
 
 
 def _try_verify(

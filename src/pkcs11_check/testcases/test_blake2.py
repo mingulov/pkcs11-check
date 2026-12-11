@@ -280,8 +280,13 @@ def _read_attribute(
     *,
     label: str,
     mechanism: str,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Read one provider attribute while retaining unavailable-value evidence."""
+    """Read one provider attribute while retaining unavailable-value evidence.
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
     return attr_or_record(
         attrs,
         attr,
@@ -289,6 +294,7 @@ def _read_attribute(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=strict_delivery,
     )
 
 
@@ -1033,6 +1039,7 @@ class TestBlake2bKeyed:
                 CKA_KEY_TYPE,
                 label=f"{mechanism_name}:CKA_KEY_TYPE readback",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             mismatch = _check_attribute(
                 key_type,
@@ -1049,6 +1056,7 @@ class TestBlake2bKeyed:
                 CKA_VALUE,
                 label=f"{mechanism_name}:CKA_VALUE readback",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             value_mismatch = _check_bytes_attribute(
                 key_value,
@@ -1246,6 +1254,7 @@ class TestBlake2bKeyed:
                 CKA_KEY_TYPE,
                 label=f"{mechanism_name}:CKA_KEY_TYPE readback (default template)",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             mismatch = _check_attribute(
                 key_type,
@@ -1261,6 +1270,7 @@ class TestBlake2bKeyed:
                 CKA_VALUE,
                 label=f"{mechanism_name}:CKA_VALUE readback (default template)",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             expected = hashlib.blake2b(_BLAKE2B_TEST_KEY, digest_size=case.digest_len).digest()
             mismatch = _check_bytes_attribute(
@@ -1319,6 +1329,7 @@ class TestBlake2bKeyed:
                 CKA_KEY_TYPE,
                 label=f"{mechanism_name}:CKA_KEY_TYPE readback (length-only template)",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             mismatch = _check_attribute(
                 key_type,
@@ -1334,6 +1345,7 @@ class TestBlake2bKeyed:
                 CKA_VALUE,
                 label=f"{mechanism_name}:CKA_VALUE readback (length-only template)",
                 mechanism=mechanism_name,
+                strict_delivery=True,
             )
             mismatch = _check_bytes_attribute(
                 value,

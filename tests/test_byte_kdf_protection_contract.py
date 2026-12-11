@@ -891,12 +891,23 @@ def test_weakened_source_report_xfails_premise_unprovable() -> None:
 
 
 def test_hidden_source_flags_xfail_premise_unprovable() -> None:
-    """Unreadable source flags void the seal premise."""
+    """Unreadable source flags void the seal premise.
+
+    Severity-first order: both seal observations record before the
+    first-unreadable yield (the EXTRACTABLE readback is no longer
+    suppressed by the SENSITIVE yield). Collect-then-judge order:
+    BOTH hidden sources read (3 records each -- the second source's
+    evidence is no longer suppressed by the first source's yield)
+    and the first source's terminal still explains the outcome.
+    """
     fake = _ByteKdfFake(source_mode="hide")
     assert_xfails(_basekey, _rs(fake), "sensitive_only", "matching", "both")
     records = C.get_records()
-    assert [record.reason for record in records] == ["not_operational", "not_operational"]
-    assert records[1].outcome == "xfail"
+    assert [record.reason for record in records] == ["not_operational"] * 6
+    assert records[2].outcome == "xfail"
+    assert "SENSITIVE unreadable" in (records[2].summary or "")
+    assert records[5].outcome == "xfail"
+    assert "SENSITIVE unreadable" in (records[5].summary or "")
 
 
 def test_unsealed_import_refusal_xfails_setup() -> None:
@@ -1756,17 +1767,22 @@ def test_source_histories_omitted_without_ckr_fails_metadata() -> None:
 
     CKR_OK plus CK_UNAVAILABLE_INFORMATION with no refusal is an omission,
     not a clean operational refusal: the history premise is unprovable
-    through hiding (judgment (c)). The fail is immediate: the NEVER
-    readback never runs.
+    through hiding (judgment (c)). Severity-first order: every history
+    observation records (the NEVER readback runs too) before the
+    ALWAYS omission FAIL fires ahead of any seal yield.
     """
     fake = _ByteKdfFake(source_omit_histories=True)
     _run_must_fail(_single, _rs(fake), _SINGLE_MECHS[0], "both", "matching")
     records = C.get_records()
-    assert [record.reason for record in records] == ["not_operational", "self_contradiction"]
-    assert [record.outcome for record in records] == ["xfail", "fail"]
-    assert records[1].kind == "metadata"
-    assert "omitted" in records[1].summary.lower()
-    assert "ALWAYS_SENSITIVE" in records[1].summary
+    assert [record.reason for record in records] == [
+        "not_operational",
+        "not_operational",
+        "self_contradiction",
+    ]
+    assert [record.outcome for record in records] == ["xfail", "xfail", "fail"]
+    assert records[2].kind == "metadata"
+    assert "omitted" in records[2].summary.lower()
+    assert "ALWAYS_SENSITIVE" in records[2].summary
 
 
 def test_omitted_second_source_history_fails_metadata() -> None:

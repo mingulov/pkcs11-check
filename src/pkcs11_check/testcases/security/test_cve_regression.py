@@ -380,6 +380,7 @@ class TestTookanUnwrapAttrs:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 extractable_after: Any
                 if extractable_after_raw is MISSING_ATTRIBUTE:
@@ -393,6 +394,7 @@ class TestTookanUnwrapAttrs:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 sensitive_after: Any
                 if sensitive_after_raw is MISSING_ATTRIBUTE:
@@ -488,6 +490,7 @@ class TestTookanUnwrapAttrs:
                 reason="honest_deviation",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             source_extractable_raw = attr_or_record(
                 source_attrs,
@@ -496,6 +499,7 @@ class TestTookanUnwrapAttrs:
                 reason="honest_deviation",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             try:
                 wrapped = wrap_key_recipe(
@@ -559,6 +563,7 @@ class TestTookanUnwrapAttrs:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 sensitive_after: Any
                 if sensitive_after_raw is MISSING_ATTRIBUTE:
@@ -572,6 +577,7 @@ class TestTookanUnwrapAttrs:
                     reason="not_operational",
                     kind="policy",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 extractable_after: Any
                 if extractable_after_raw is MISSING_ATTRIBUTE:
@@ -596,6 +602,7 @@ class TestTookanUnwrapAttrs:
                     kind="metadata",
                     inherit_mechanism=False,
                     sensitive_is_conformant=True,
+                    strict_delivery=True,
                 )
                 value: Any
                 if value_raw is MISSING_ATTRIBUTE:

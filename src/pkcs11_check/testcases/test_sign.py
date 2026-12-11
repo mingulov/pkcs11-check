@@ -504,6 +504,7 @@ class TestDSASignature:
                 label="CKA_PRIME:DSA-domain-parameters",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             subprime = attr_or_record(
                 params,
@@ -511,6 +512,7 @@ class TestDSASignature:
                 label="CKA_SUBPRIME:DSA-domain-parameters",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             base = attr_or_record(
                 params,
@@ -518,6 +520,7 @@ class TestDSASignature:
                 label="CKA_BASE:DSA-domain-parameters",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if (
                 prime is MISSING_ATTRIBUTE

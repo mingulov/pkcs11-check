@@ -16,6 +16,7 @@ from ctypes import byref
 from typing import Any, NamedTuple, NoReturn
 
 import pytest
+from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.classification import (
     Classification,
@@ -1103,17 +1104,8 @@ def _read_source_premise(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
-    if sensitive is MISSING_ATTRIBUTE:
-        xfail_as(
-            "not_operational",
-            label=f"{label}: source seal premise ({seal})",
-            operation="C_GetAttributeValue",
-            mechanism=None,
-            inherit_mechanism=False,
-            spec_ref=_READ_SPEC,
-            summary=f"{label}: source SENSITIVE unreadable; premise unprovable",
-        )
     extractable = attr_or_record(
         attrs,
         CKA_EXTRACTABLE,
@@ -1121,37 +1113,13 @@ def _read_source_premise(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
-    if extractable is MISSING_ATTRIBUTE:
-        xfail_as(
-            "not_operational",
-            label=f"{label}: source seal premise ({seal})",
-            operation="C_GetAttributeValue",
-            mechanism=None,
-            inherit_mechanism=False,
-            spec_ref=_READ_SPEC,
-            summary=f"{label}: source EXTRACTABLE unreadable; premise unprovable",
-        )
-    requested = _SEAL_FLAG_PAIRS[seal]
-    if (
-        type(sensitive) is not bool
-        or type(extractable) is not bool
-        or (sensitive, extractable) != requested
-    ):
-        xfail_as(
-            "not_operational",
-            label=f"{label}: source seal premise ({seal})",
-            operation="C_GetAttributeValue",
-            mechanism=None,
-            inherit_mechanism=False,
-            spec_ref=_READ_SPEC,
-            summary=(
-                f"{label}: source reports {sensitive!r}/{extractable!r}, "
-                f"requested {requested[0]!r}/{requested[1]!r}; premise unprovable"
-            ),
-            detail={"requested": list(requested), "mechanism": mechanism},
-        )
-    assert type(sensitive) is bool and type(extractable) is bool
+    # Severity-first: all four fetches run (recording every side's
+    # evidence) and the history omission/undefined FAILs below -- which
+    # need only the refusals channel, never the seal values -- fire
+    # BEFORE any unreadable-seal yield, so a marked seal flag never
+    # hides a history contradiction.
     always_raw = attr_or_record(
         attrs,
         CKA_ALWAYS_SENSITIVE,
@@ -1159,6 +1127,16 @@ def _read_source_premise(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    never_raw = attr_or_record(
+        attrs,
+        CKA_NEVER_EXTRACTABLE,
+        label=f"{label}: source history readback ({seal})",
+        reason="not_operational",
+        kind="metadata",
+        inherit_mechanism=False,
+        strict_delivery=True,
     )
     if always_raw is MISSING_ATTRIBUTE:
         refusal_rv = refusal_rv_for(attrs, CKA_ALWAYS_SENSITIVE)
@@ -1197,14 +1175,6 @@ def _read_source_premise(
         # unavailable while its sibling is still observed (S8). Rebind the
         # routed sentinel so the shape logic below sees a handled value.
         always_raw = MISSING_ATTRIBUTE
-    never_raw = attr_or_record(
-        attrs,
-        CKA_NEVER_EXTRACTABLE,
-        label=f"{label}: source history readback ({seal})",
-        reason="not_operational",
-        kind="metadata",
-        inherit_mechanism=False,
-    )
     if never_raw is MISSING_ATTRIBUTE:
         refusal_rv = refusal_rv_for(attrs, CKA_NEVER_EXTRACTABLE)
         if refusal_rv is None:
@@ -1239,9 +1209,52 @@ def _read_source_premise(
             )
         # A defined clean refusal: the attr_or_record record above already
         # carries the not_operational evidence, so this component goes
-        # unavailable while its sibling stays observed (S8). Rebind the
+        # unavailable while its sibling is still observed (S8). Rebind the
         # routed sentinel so the shape logic below sees a handled value.
         never_raw = MISSING_ATTRIBUTE
+    if sensitive is MISSING_ATTRIBUTE:
+        xfail_as(
+            "not_operational",
+            label=f"{label}: source seal premise ({seal})",
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_READ_SPEC,
+            summary=f"{label}: source SENSITIVE unreadable; premise unprovable",
+        )
+    if extractable is MISSING_ATTRIBUTE:
+        xfail_as(
+            "not_operational",
+            label=f"{label}: source seal premise ({seal})",
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_READ_SPEC,
+            summary=f"{label}: source EXTRACTABLE unreadable; premise unprovable",
+        )
+    requested = _SEAL_FLAG_PAIRS[seal]
+    if (
+        type(sensitive) is not bool
+        or type(extractable) is not bool
+        or (sensitive, extractable) != requested
+    ):
+        xfail_as(
+            "not_operational",
+            label=f"{label}: source seal premise ({seal})",
+            operation="C_GetAttributeValue",
+            mechanism=None,
+            inherit_mechanism=False,
+            spec_ref=_READ_SPEC,
+            summary=(
+                f"{label}: source reports {sensitive!r}/{extractable!r}, "
+                f"requested {requested[0]!r}/{requested[1]!r}; premise unprovable"
+            ),
+            detail={"requested": list(requested), "mechanism": mechanism},
+        )
+    assert type(sensitive) is bool and type(extractable) is bool
+    # History fetches and omission/undefined FAILs ran above, before any
+    # seal yield (severity-first); only the cross-flag comparison and the
+    # malformed-history records remain here.
     if (always_raw is True and sensitive is not True) or (
         never_raw is True and extractable is not False
     ):
@@ -1398,6 +1411,7 @@ def _verify_child_flags(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if sensitive is MISSING_ATTRIBUTE:
         return None, record_as(
@@ -1417,6 +1431,7 @@ def _verify_child_flags(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if extractable is MISSING_ATTRIBUTE:
         return None, record_as(
@@ -1579,6 +1594,7 @@ def _verify_child_histories(
         reason="honest_deviation",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     never = attr_or_record(
         attrs,
@@ -1587,6 +1603,7 @@ def _verify_child_histories(
         reason="honest_deviation",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     omitted: list[Classification] = []
     if always is MISSING_ATTRIBUTE:
@@ -2576,10 +2593,44 @@ def _run_protection_case(
                     mechanism="CKM_GENERIC_SECRET_KEY_GEN",
                     summary=f"{label}: sealed-source setup refused; premise unprovable",
                 )
-        premises = [
-            _read_source_premise(rs, handle, seal=source_seal, label=label, mechanism=mechanism)
-            for handle, source_seal in zip(sources, source_seals, strict=True)
-        ]
+        # Collect-then-judge over the already-created batch (Devin-F1):
+        # every source premise is independent evidence, so a terminal
+        # in one source must not abort the batch before a sibling
+        # source's contradiction is even read. Each source reads
+        # exactly as standalone (every observation stays on the
+        # wire); only its terminal -- the verdict it reached, always
+        # the last record before its raise -- joins the deferred
+        # judging, and the strongest terminal wins (the file's own
+        # _run_success_checks model: record all, raise strongest).
+        # Judging runs before any expectation or derive, which never
+        # sees incomplete premises. A fail-strength observation
+        # buried under an xfail terminal still fails the report via
+        # the plugin's recorded-fail promotion, exactly as
+        # single-source reads behave today.
+        premises: list[_SourcePremise] = []
+        deferred: list[Classification] = []
+        first_outcome: Failed | XFailed | None = None
+        for handle, source_seal in zip(sources, source_seals, strict=True):
+            before = len(get_records())
+            try:
+                premises.append(
+                    _read_source_premise(
+                        rs, handle, seal=source_seal, label=label, mechanism=mechanism
+                    )
+                )
+            except (Failed, XFailed) as exc:
+                fresh = get_records()[before:]
+                if fresh:
+                    deferred.append(fresh[-1])
+                if first_outcome is None:
+                    first_outcome = exc
+        if first_outcome is not None:
+            raise_strongest(deferred)
+            # A terminal always records, so the raise above ends the
+            # test; re-raise the original outcome only as a
+            # fail-closed backstop that keeps incomplete premises
+            # from ever reaching the derive below.
+            raise first_outcome
         expected_sensitive = any(premise.sensitive for premise in premises)
         expected_extractable = all(premise.extractable for premise in premises)
         child_attrs: dict[int, Any] = {
@@ -3640,6 +3691,7 @@ def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     extractable = attr_or_record(
         read,
@@ -3648,6 +3700,7 @@ def _assert_recovery_sealed_or_skip(rs: Any, handle: int, *, label: str) -> None
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if (
         sensitive is MISSING_ATTRIBUTE

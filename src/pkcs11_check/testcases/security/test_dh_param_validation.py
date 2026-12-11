@@ -290,6 +290,7 @@ class TestDHDomainParameterValidation:
             reason="not_operational",
             kind="metadata",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if (
             base_back is not MISSING_ATTRIBUTE
@@ -312,6 +313,7 @@ class TestDHDomainParameterValidation:
             reason="not_operational",
             kind="metadata",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if peer_value is MISSING_ATTRIBUTE:
             return

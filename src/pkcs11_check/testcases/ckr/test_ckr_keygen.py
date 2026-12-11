@@ -131,6 +131,7 @@ class TestGenerateKeyErrors:
                 label=f"{name}:generate-key-null-template:CKA_CLASS",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if actual_class is not MISSING_ATTRIBUTE:
                 assert_correct(
@@ -147,6 +148,7 @@ class TestGenerateKeyErrors:
                 label=f"{name}:generate-key-null-template:CKA_KEY_TYPE",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if actual_key_type is not MISSING_ATTRIBUTE:
                 assert_correct(

@@ -23,6 +23,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
 )
+from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases.conftest import xfail_if_known_ckr
 
 _RSA_PUBLIC_ATTRS = (CKA_MODULUS, CKA_PUBLIC_EXPONENT)
@@ -60,6 +61,23 @@ def _rsa_int_attr(
             inherit_mechanism=False,
             detail={"attribute": {"name": _attr_name(attr), "id": int(attr)}},
             summary=f"{label}: missing RSA {kind} attribute {_attr_name(attr)}",
+        )
+
+    # Unproved bytes must never become key material: a present value the
+    # read did not establish is unusable, exactly like a missing one.
+    if delivery_unproved(attrs, attr):
+        kind = "private" if private else "public"
+        xfail_as(
+            "not_operational",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            detail={
+                "attribute": {"name": _attr_name(attr), "id": int(attr)},
+                "unproved_delivery": True,
+            },
+            summary=f"{label}: unproved RSA {kind} attribute {_attr_name(attr)} delivery",
         )
 
     value = attrs[attr]

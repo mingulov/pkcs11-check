@@ -380,6 +380,7 @@ def _read_hkdf_data_output(rs: Any, handle: int, label: str) -> Any:
         kind="metadata",
         mechanism=None,
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     value = attr_or_record(
         attrs,
@@ -389,6 +390,7 @@ def _read_hkdf_data_output(rs: Any, handle: int, label: str) -> Any:
         kind="metadata",
         mechanism=None,
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     malformed: list[Any] = []
     if object_class is not MISSING_ATTRIBUTE and (
@@ -583,6 +585,7 @@ class TestHKDFKeyGen:
                 inherit_mechanism=False,
                 label="CKM_HKDF_KEY_GEN:CKA_KEY_TYPE readback",
                 reason="honest_deviation",
+                strict_delivery=True,
             )
             derive = attr_or_record(
                 attrs,
@@ -590,6 +593,7 @@ class TestHKDFKeyGen:
                 inherit_mechanism=False,
                 label="CKM_HKDF_KEY_GEN:CKA_DERIVE readback",
                 reason="honest_deviation",
+                strict_delivery=True,
             )
             value = attr_or_record(
                 attrs,
@@ -597,6 +601,7 @@ class TestHKDFKeyGen:
                 inherit_mechanism=False,
                 label="CKM_HKDF_KEY_GEN:CKA_VALUE readback",
                 reason="not_operational",
+                strict_delivery=True,
             )
             checks: list[tuple[Any, Any, str, str]] = []
             if actual_key_type is not MISSING_ATTRIBUTE:

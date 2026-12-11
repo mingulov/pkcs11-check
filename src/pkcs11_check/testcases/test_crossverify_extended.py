@@ -364,6 +364,7 @@ def _gen_readable_rsa_or_xfail(rs: Any, bits: int, *, label: str) -> tuple[int, 
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         extractable = attr_or_record(
             read,
@@ -372,6 +373,7 @@ def _gen_readable_rsa_or_xfail(rs: Any, bits: int, *, label: str) -> tuple[int, 
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if (
             sensitive is MISSING_ATTRIBUTE

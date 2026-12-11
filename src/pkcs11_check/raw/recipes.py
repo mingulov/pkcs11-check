@@ -1257,11 +1257,13 @@ class AttrRefusal:
 
     ``paired_ckr`` is set only when a paired-only leak proof lands on a
     single-call record: ``ckr`` then names the single re-read's own CKR
-    while ``paired_ckr`` names the paired call's aggregate RV, so the
-    leak record names both calls instead of blaming the single one
-    for bytes it never wrote (F3). ``None`` everywhere else -- in
-    particular on aggregate records, where ``ckr`` already is the
-    paired call's RV, and on single reads, which never re-read.
+    while ``paired_ckr`` names the paired DATA call's own RV (rv2 --
+    CKR_OK after paired success, else the data call's own refusal
+    code) -- never the size-query RV -- so the leak record names both
+    calls instead of blaming the single one for bytes it never wrote
+    (F3, R4-2). ``None`` everywhere else -- in particular on aggregate
+    records, where ``ckr`` already is the paired call's RV, and on
+    single reads, which never re-read.
 
     Whether a given refusal is *conformant* (the attribute may legitimately
     be sensitive, e.g. a private-key component) or a *defect* (refused an
@@ -1292,7 +1294,8 @@ class AttrReadResult(dict[int, Any]):
     which the CK_UNAVAILABLE_INFORMATION sentinel was observed but no refusal
     CKR was -- CKR_OK with no value delivered. ``unproved_delivery`` holds
     attribute types whose read claimed success over an untouched fill
-    pattern (R11-2): delivery unproved, never a value and never silent.
+    pattern (R11-2): delivery unproved; bools omit fail-closed, while
+    non-bool values may decode with the mark; never silent.
     An attribute type absent from the mapping and all channels is a plain
     absence with nothing observed for it at all -- callers must never
     invent a CKR for that case.
@@ -1338,7 +1341,7 @@ def _is_template_like(at: int) -> bool:
     return bool(int(at) & int(CKF_ARRAY_ATTRIBUTE))
 
 
-#: Fill pattern prefilling single-attribute read buffers (R11-2). Position
+#: Fill pattern prefilling filled flat-attribute read buffers (R11-2). Position
 #: dependent with period 256 (dividing the 64 KiB chunk size, so every
 #: chunk is phase-aligned): untouched allocation is exactly the pattern,
 #: while any genuine value -- even sixteen ``0xA5`` bytes -- differs from
@@ -1365,7 +1368,7 @@ def _changed_byte_count(buf: Any, size: int, *, alternate: bool = False) -> int:
     Chunked raw reads: bounded space regardless of buffer size (no
     snapshot, no full copy, no int list). The range clamps to the
     allocation; a lower bound, since fill-matching bytes are invisible.
-    Call only for filled single-attribute buffers, with the matching
+    Call only for filled flat-attribute buffers, with the matching
     ``alternate`` selection.
     """
     block = _PATTERN_BLOCK_ALT if alternate else _PATTERN_BLOCK
@@ -1396,15 +1399,22 @@ def _digest_range(buf: Any, size: int) -> bytes:
     return digest.digest()
 
 
-def _nonzero_byte_count(buf: Any, size: int) -> int:
-    """Bytes in ``buf[0:size]`` that are non-zero (R3-1 paired-leak proof).
+def _nonzero_byte_count(
+    buf: Any, size: int, *, alternate: bool = False, filled: bool = False
+) -> int:
+    """Bytes in ``buf[0:size]`` proving the module wrote (paired-leak proof).
 
-    Multi-attribute buffers are zero-filled (never pattern-filled), so a
-    non-zero byte proves the module wrote -- a lower bound on changed
-    bytes, since fill-matching bytes are invisible. Chunked raw reads:
-    bounded space regardless of buffer size. Call only for zero-filled
-    multi-attribute buffers, with a clamped size.
+    For pattern-filled buffers (``filled``, flat attributes) this counts
+    bytes differing from that buffer's own position-dependent fill -- the
+    SOME-write proof; for zero-filled buffers (template-like attributes,
+    never filled) it counts non-zero bytes, as before. Either way a
+    lower bound on changed bytes, since fill-matching bytes are
+    invisible. Chunked raw reads: bounded space regardless of buffer
+    size. Call with the recorded fill decision, never a re-derived one,
+    and with a clamped size.
     """
+    if filled:
+        return _changed_byte_count(buf, size, alternate=alternate)
     bound = min(size, len(buf))
     base = ctypes.addressof(buf)
     nonzero = 0
@@ -1425,6 +1435,7 @@ def _merge_single_reread(
     first_capacity: int,
     paired_proof: int,
     aggregate_ckr: int,
+    paired_data_rv: int,
     raw_bool: bool,
 ) -> None:
     """Resolve one paired attribute with a single re-read (R3-1).
@@ -1432,7 +1443,7 @@ def _merge_single_reread(
     Called only for a bounded finite length under an aggregate refusal
     no sibling attributed via the sentinel. The single re-read
     pattern-fills, so it proves per-attribute writes -- including
-    genuine zeros -- that the paired zero-fill cannot distinguish from
+    genuine zeros -- that the paired fill cannot distinguish from
     untouched fill. Termination is structural: the re-read is a
     single-attribute call, and the re-read arm requires a multi-attribute
     one, so a re-read never re-triggers (recursion depth at most one);
@@ -1478,17 +1489,19 @@ def _merge_single_reread(
       (never surfaced), and the re-read's unavailable/unproved marks
       propagate for evidence.
 
-    Paired-only leak: non-zero first-call bytes anywhere in the
-    allocation prove the module wrote on the paired call (zero-fill
-    cannot produce them, at any reported length), so when the
+    Paired-only leak: paired-call bytes differing from the fill
+    anywhere in the allocation prove the module wrote (untouched
+    fill cannot produce them, at any reported length), so when the
     attribute withholds they fill ``leaked_len`` -- loud by
     construction, since a set ``leaked_len`` renders as
     self-contradiction downstream. A leak the re-read proved itself
     (pattern fill) is kept instead: the attributed call's own proof
     wins. When the paired proof lands on a single-call record, the
-    paired CKR rides alongside as ``paired_ckr`` (F3): the record's
-    own CKR names the single re-read, so the leak names both calls
-    instead of blaming the single one for bytes it never wrote. On
+    paired DATA call's RV rides alongside as ``paired_ckr`` (F3,
+    R4-2): the record's own CKR names the single re-read, so the
+    leak names both calls instead of blaming the single one for
+    bytes it never wrote. The aggregate CKR -- which keeps the
+    size-query fallback for refusal routing -- never rides here. On
     an aggregate record the CKR already is the paired call's, so no
     second CKR is stored. Raises from the re-read (unexpected CKR,
     success-claimed overrun) propagate -- fail loud, as for any read.
@@ -1533,9 +1546,12 @@ def _merge_single_reread(
             capacity=refusal.capacity,
             # F3: on a single-call record (capacity-less) the paired
             # proof's CKR differs in provenance from the record's own,
-            # so both ride the record. On an aggregate record the CKR
-            # already is the paired call's.
-            paired_ckr=aggregate_ckr if refusal.capacity is None else refusal.paired_ckr,
+            # so both ride the record. The paired CKR is the DATA
+            # call's own RV (R4-2) -- never the aggregate CKR, whose
+            # size-query fallback would misattribute a query-only
+            # refusal to bytes the data call wrote. On an aggregate
+            # record the CKR already is the paired call's.
+            paired_ckr=paired_data_rv if refusal.capacity is None else refusal.paired_ckr,
         )
     result.refusals[at] = refusal
     if at in single.unavailable_without_ckr:
@@ -1547,6 +1563,112 @@ def _merge_single_reread(
         # nonzero decoded above, proven flat decoded earlier. Nothing
         # proven either way, so the aggregate withhold keeps the mark.
         result.unproved_delivery.add(at)
+
+
+def _merge_success_reread(
+    result: AttrReadResult,
+    raw: RawPKCS11,
+    session: int,
+    handle: int,
+    at: int,
+    *,
+    paired_proof: int,
+    paired_ckr: int,
+    raw_bool: bool,
+) -> None:
+    """Resolve one paired attribute with a single re-read (success context).
+
+    Called only for a flat peer the paired call left unproven -- some or
+    all bytes still match the pattern fill -- on a call whose outcome
+    for this peer was success (CKR_OK, or an aggregate refusal a
+    sibling attributed via the sentinel). Unlike the aggregate-refusal
+    merge above there is no aggregate CKR here and none is ever
+    invented: the re-read ALWAYS verifies delivery, and this merge
+    defers to its verdict. Termination is structural, as above: the
+    re-read is a single-attribute call and this arm requires a
+    multi-attribute one, so a re-read never re-triggers.
+
+    Success-context merge, per peer, by re-read outcome:
+
+    - clean (present, no refusal, no sentinel, no mark): the re-read
+      value decodes, whatever type or width. A digest-stable retry
+      under complementary fills is proven genuine -- identical bytes
+      under both fills, every byte written in at least one attempt --
+      mirroring the single-read byte-stable arm exactly (R-10a
+      amendment); stability is the predicate, and no
+      fully-proven-attempt requirement survives here.
+    - marked (unstable, shrunk, or otherwise unproved): the re-read
+      value decodes for non-bool types with the unproved mark; bools
+      omit by TYPE, regardless of width (flags fail closed -- the
+      single call's own omission is width-gated to CK_BBOOL size, so
+      a present marked value may still be bool-typed).
+    - refusal (an actually observed CKR): withholds with the single
+      call's own record (a lone call's CKR is unambiguous), plus the
+      paired proof when the single record carries no leak of its own
+      (paired bytes attach only from the paired observation, never
+      invented; the paired DATA call's own RV rides as
+      ``paired_ckr`` -- CKR_OK on paired success, else the data
+      call's own refusal code, never the size-query RV (R4-2) -- so
+      the record names both calls instead of blaming the re-read for
+      bytes it never wrote). The retry contradicts the first-read
+      success, so the mark rides with the record, keeping that
+      success visible.
+    - sentinel with CKR_OK: omits with the sentinel channel set plus
+      the mark (success-then-sentinel contradicts the first read).
+    - valid-empty (size 0) on first observation, with no positive
+      baseline and no retry in its history: silent ``b''`` (claims no
+      bytes). Marked or unstable results take precedence: a re-read
+      that shrinks to zero, disagrees, or carries a mark resolves
+      marked, never silent.
+    - success-claimed overrun: the re-read raises, unchanged.
+
+    Raises from the re-read (unexpected CKR, overrun) propagate -- fail
+    loud, as for any read.
+    """
+    single = read_attributes(raw, session, handle, [at], raw_bool=raw_bool, verify_delivery=True)
+    refusal = single.refusals.get(at)
+    if refusal is not None:
+        if refusal.leaked_len is None and paired_proof:
+            refusal = AttrRefusal(
+                ckr=refusal.ckr,
+                leaked_len=paired_proof,
+                malformed=refusal.malformed,
+                reported_len=refusal.reported_len,
+                capacity=refusal.capacity,
+                # Codex-2 (F3 channel): the paired proof lands on a
+                # single-call record, so the paired call's own RV rides
+                # alongside -- the classifier then names both calls
+                # instead of claiming the refusing re-read wrote bytes
+                # proven in the paired buffer.
+                paired_ckr=paired_ckr,
+            )
+        result.refusals[at] = refusal
+        result.unproved_delivery.add(at)
+        return
+    if at in single.unavailable_without_ckr:
+        result.unavailable_without_ckr.add(at)
+        result.unproved_delivery.add(at)
+        return
+    if at in single.unproved_delivery:
+        # Unstable, shrunk, or otherwise unproved: the single call's
+        # bool omission is width-gated (CK_BBOOL size only), so a
+        # present value may still be bool-typed -- omit by type,
+        # never copy a marked bool at any width. A present non-bool
+        # value decodes with the mark; an absent one stays omitted.
+        if at in single and ATTR_VALUE_TYPES.get(at, "bytes") != "bool":
+            result[at] = single[at]
+        result.unproved_delivery.add(at)
+        return
+    if at not in single:
+        # Unreached on current single-read machinery (a clean result
+        # omits only through the refusal, sentinel, or marked arms,
+        # all handled above): fail closed -- omit with the mark
+        # rather than a silent absence.
+        result.unproved_delivery.add(at)
+        return
+    # Clean re-read: decode as the single-read byte-stable arm decoded
+    # it (R-10a amendment). First-observation size 0 lands here too.
+    result[at] = single[at]
 
 
 def read_attributes(
@@ -1579,16 +1701,18 @@ def read_attributes(
     undifferentiated omission. A plain absence with no CKR observed for that
     attribute carries no ``refusals`` entry.
 
-    Single-attribute buffers prefill with a position-dependent pattern
+    Flat-attribute buffers prefill with a position-dependent pattern
     (R11-2): refusal-with-data claims are proven by changed bytes, and a
-    success whose returned range matches the pattern omits the key onto
-    the ``unproved_delivery`` channel (delivery unproved -- never a
-    value, never silent). Genuine values always differ from the pattern
-    somewhere, so they still decode. Never hand fill bytes back as data.
-    Template-like attributes (nested ``CK_ATTRIBUTE`` storage, fw#113)
-    are excepted: they keep zero-fill, and the changed-byte comparison
-    plus the delivery retry are skipped for them -- with no fill there
-    is no baseline to prove anything against.
+    success whose returned range matches the pattern lands on the
+    ``unproved_delivery`` channel -- delivery unproved, never silent.
+    Bools additionally omit (flags fail closed); other types decode
+    with the mark riding for strict callers. Genuine values always
+    differ from the pattern somewhere, so they still decode. Never hand
+    fill bytes back as data. Template-like attributes (nested
+    ``CK_ATTRIBUTE`` storage, fw#113) are excepted: they keep
+    zero-fill, and the changed-byte comparison plus the delivery retry
+    are skipped for them -- with no fill there is no baseline to prove
+    anything against.
 
     With ``verify_delivery``, a success the fill cannot fully prove --
     some bytes match the fill, or all of them do (R12-3, R13-2) -- retries
@@ -1599,9 +1723,9 @@ def read_attributes(
     re-triggers, and it releases the first attempt's buffers before
     allocating its own (R13-3); anything but a length- and content-stable
     retry stays marked, and a retry refusal after a first-read success
-    stays marked too (R13-1). ``_alternate_fill`` and ``_baseline`` are
-    internal retry machinery, not caller knobs. Opt in at callers whose
-    verdicts must not rest on partially proven bytes.
+    stays marked too (R13-1). ``_alternate_fill`` and ``_baseline``
+    are internal retry machinery, not caller knobs. Opt in at callers
+    whose verdicts must not rest on partially proven bytes.
 
     A multi-attribute read refused with no sentinel anywhere in the call
     (R3-1) re-reads each bounded finite-length attribute singly --
@@ -1611,15 +1735,27 @@ def read_attributes(
     call is the authoritative per-attribute observation), a re-read
     refusal withholds with its own attributed record, and anything
     unproven keeps the aggregate refusal with its bounded evidence.
-    Non-zero paired bytes anywhere in the allocation on a withheld
-    attribute record a paired-only leak (zero-fill cannot produce
-    them, at any reported length). Template-like re-read successes
-    decode when the zero-filled buffer holds nonzero bytes (which
-    prove the module wrote), with the unproved mark riding for
-    strict callers; all-zero re-reads withhold with the mark. The
-    re-read never re-triggers, releases the paired buffers before
-    allocating its own, and runs only on failure paths, so
-    conformant reads pay nothing.
+    Fill-differing paired bytes anywhere in the allocation on a
+    withheld attribute record a paired-only leak (the pattern fill
+    cannot produce them, at any reported length); template-like peers
+    keep the zero-fill reading (non-zero bytes prove the write).
+    Template-like re-read successes decode when the zero-filled buffer
+    holds nonzero bytes (which prove the module wrote), with the
+    unproved mark riding for strict callers; all-zero re-reads
+    withhold with the mark. The re-read never re-triggers, releases
+    the paired buffers before allocating its own, and runs only on
+    failure paths, so conformant reads pay nothing.
+
+    A multi-attribute peer left unproven on a call whose outcome for it
+    was success (CKR_OK, or an aggregate refusal a sibling attributed
+    via the sentinel) resolves the same way: the peer alone re-reads
+    singly with delivery always verified, and merges in success
+    context -- a clean re-read decodes (digest-stable retries prove
+    genuine, mirroring the single-read byte-stable arm), anything less
+    marks (never silent zeros), and refusal/sentinel rows keep the
+    first-read success visible via the mark without inventing any CKR.
+    Fully proven peers decode with no re-read; template-like peers
+    keep zero-fill and never resolve.
 
     Returns `dict[int, Any]`-shaped values (not a precise union) because
     callers typically know the expected attribute type and call
@@ -1657,20 +1793,17 @@ def read_attributes(
         tmpl[i].pValue = ctypes.addressof(buf)
         tmpl[i].ulValueLen = size
         buffers.append(buf)
-        # R11-2: pattern-fill single-attribute buffers so untouched
+        # R11-2: pattern-fill flat-attribute buffers so untouched
         # allocation is exactly the pattern while any genuine value --
         # even FALSE/zero bytes or sixteen 0xA5 bytes -- differs from it
         # somewhere. No snapshot is stored: comparisons run against the
-        # known pattern in bounded chunks. Multi-attribute reads keep
-        # today's zero-fill: under an aggregate refusal no sibling
-        # attributed via the sentinel, each bounded finite length is
-        # re-read singly and merged fail-closed (R3-1 arm below) --
-        # proven values decode, anything unproven keeps the aggregate
-        # CKR recorded explicitly unattributed, so per-attribute cause
-        # stays unguessed by design. Template-like attributes are never
+        # known pattern in bounded chunks. Multi-attribute peers fill
+        # exactly like single reads, so per-peer fill comparison can
+        # prove delivery (or resolve the peer singly below) instead of
+        # decoding silent zeros. Template-like attributes are never
         # filled: their buffer IS the nested CK_ATTRIBUTE array, so fill
         # bytes would pose as inner pointers (fw#113).
-        filled = count == 1 and size > 0 and not _is_template_like(at)
+        filled = size > 0 and not _is_template_like(at)
         filled_flags.append(filled)
         if filled:
             _fill_pattern(buf, size, alternate=_alternate_fill)
@@ -1698,10 +1831,20 @@ def read_attributes(
     result = AttrReadResult()
     # R4-3: single re-reads pending resolution -- one (attribute,
     # paired report length, paired capacity, whole-capacity paired
-    # proof, aggregate CKR) per entry, all bounded ints, never buffer
-    # refs. The re-read phase runs after the loop releases every
-    # paired buffer.
-    _reread_pending: list[tuple[int, int, int, int, int]] = []
+    # proof, aggregate CKR, paired data-call RV) per entry, all
+    # bounded ints, never buffer refs. The re-read phase runs after
+    # the loop releases every paired buffer. The aggregate CKR keeps
+    # the size-query fallback for refusal routing; the data-call RV
+    # rides the paired byte count for write provenance (R4-2).
+    _reread_pending: list[tuple[int, int, int, int, int, int]] = []
+    # Success-context peers pending resolution -- one (attribute,
+    # whole-capacity paired proof, paired data-call RV) per entry,
+    # bounded ints only, same release-before-resolve discipline as
+    # above. The paired RV is the DATA call's own RV (rv2) -- CKR_OK
+    # on paired success, else the data call's own refusal code -- so
+    # the merge's paired_ckr names the call that wrote the bytes; the
+    # size-query CKR never rides here (R4-2 provenance).
+    _d_pending: list[tuple[int, int, int]] = []
     for i, at in enumerate(attr_types):
         size = tmpl[i].ulValueLen
         buf = buffers[i]
@@ -1735,9 +1878,13 @@ def read_attributes(
             # record a refusal when one was actually observed on this call.
             if _observed_refusal_ckr is not None:
                 # R8-1: a write proven by changed bytes counts even when the
-                # module hid behind the sentinel afterwards.
+                # module hid behind the sentinel afterwards. Single reads
+                # only: the sentinel peer of a multi-attribute call takes
+                # the refusal path as before (per-peer fill proofs apply
+                # to non-sentinel peers), so its record shape is unchanged.
                 result.refusals[at] = AttrRefusal(
-                    ckr=_observed_refusal_ckr, leaked_len=changed_all or None
+                    ckr=_observed_refusal_ckr,
+                    leaked_len=(changed_all or None) if count == 1 else None,
                 )
             else:
                 # F20: the sentinel was observed but the calls returned CKR_OK --
@@ -1808,8 +1955,8 @@ def read_attributes(
             # sibling attributed via the sentinel cannot be attributed
             # without guessing -- and neither blanket rule is correct:
             # withholding hides genuinely written values security oracles
-            # need to fail on, while decoding mistakes harness zero-fill
-            # for provider data. So each such attribute is recorded for
+            # need to fail on, while decoding mistakes harness fill for
+            # provider data. So each such attribute is recorded for
             # a single re-read after the loop (pattern fill proves the
             # write, including genuine zeros): its paired proof is
             # pre-scanned at whole capacity (R4-1) into a bounded count,
@@ -1819,22 +1966,55 @@ def read_attributes(
             # and anything unproven keeps the aggregate refusal -- which
             # stays explicitly aggregate (see AttrRefusal.capacity): no
             # per-attribute cause is guessed. Peers of a
-            # sentinel-explained refusal keep decoding below per the
-            # module's own attribution signal, including zero-valued
-            # ones: a FALSE flag is not fabrication, and zero-fill
-            # cannot distinguish it from untouched fill, so withholding
-            # it would trade the hole for systematic false-malformed
-            # noise on routine reads. Residual: a module that sentinels
-            # one attribute yet retains an unwritten finite length for
-            # another still decodes zeros -- per-attribute write proofs
-            # for multi reads (pattern fill) remain 0.4.0 design input.
+            # sentinel-explained refusal resolve per peer below: a
+            # written FALSE differs from the pattern fill, so it proves
+            # itself and decodes with no re-read, while an unwritten
+            # peer resolves singly and marks -- per-attribute write
+            # proofs for multi reads, no residual.
             _reread_pending.append(
                 (
                     at,
                     size,
                     len(buf),
-                    _nonzero_byte_count(buf, len(buf)),
+                    _nonzero_byte_count(
+                        buf, len(buf), alternate=_alternate_fill, filled=filled_flags[i]
+                    ),
                     int(_observed_refusal_ckr),
+                    int(rv2),
+                )
+            )
+            continue
+        if (
+            count != 1
+            and buf is not None
+            and not _is_unavailable_length(size)
+            and filled_flags[i]
+            and size > 0
+            and _changed_byte_count(buf, size, alternate=_alternate_fill) < size
+        ):
+            # Success-context resolve: this flat peer is unproven (some
+            # or all bytes still match the pattern fill) on a call
+            # whose outcome for it was success -- CKR_OK, or an
+            # aggregate refusal a sibling attributed via the sentinel
+            # (unattributed aggregate peers took the R3-1 arm above).
+            # Record it for a single resolving re-read after the loop;
+            # its paired proof is the pre-scanned whole-capacity count
+            # (R4-1), all paired buffers release first, and only then
+            # each re-read runs and merges in success context (proven
+            # decodes, anything less marks, no CKR ever invented).
+            # Fully proven peers decode below with no re-read;
+            # template-like and size-0 peers never reach here (their
+            # recorded fill decision is False).
+            _d_pending.append(
+                (
+                    at,
+                    changed_all,
+                    # R4-2: the data call's own RV (rv2) rides the
+                    # paired byte count -- always. The observed CKR's
+                    # size-query fallback stays out: it exists for
+                    # refusal routing, and here it would attribute a
+                    # query-only refusal to bytes the data call wrote.
+                    int(rv2),
                 )
             )
             continue
@@ -1931,7 +2111,7 @@ def read_attributes(
         else:
             # 'bytes' or any unrecognized type
             result[at] = raw_bytes
-    if _reread_pending:
+    if _reread_pending or _d_pending:
         # R4-3: two-phase lifetime -- the paired buffers release BEFORE
         # the first single re-read allocates its own (the R13-3
         # discipline): the template holds only addresses, and every
@@ -1941,7 +2121,14 @@ def read_attributes(
         # pending entry carries only bounded ints (no buffer refs), so
         # nothing aliases the freed buffers.
         del buf, buffers, tmpl
-        for _at, _first_size, _first_capacity, _paired_proof, _aggregate_ckr in _reread_pending:
+        for (
+            _at,
+            _first_size,
+            _first_capacity,
+            _paired_proof,
+            _aggregate_ckr,
+            _paired_data_rv,
+        ) in _reread_pending:
             _merge_single_reread(
                 result,
                 raw,
@@ -1952,6 +2139,18 @@ def read_attributes(
                 first_capacity=_first_capacity,
                 paired_proof=_paired_proof,
                 aggregate_ckr=_aggregate_ckr,
+                paired_data_rv=_paired_data_rv,
+                raw_bool=raw_bool,
+            )
+        for _at, _paired_proof, _paired_ckr in _d_pending:
+            _merge_success_reread(
+                result,
+                raw,
+                session,
+                handle,
+                _at,
+                paired_proof=_paired_proof,
+                paired_ckr=_paired_ckr,
                 raw_bool=raw_bool,
             )
     return result
@@ -2162,7 +2361,10 @@ def partition_proved_new(
     or completion of a complementary public/private pair anchored by an
     independently proved half and sharing strong material with it
     (CKA_ID equality is not pairing evidence: PKCS#11 does not enforce
-    its association or uniqueness). Class/type alone never proves. A clean
+    its association or uniqueness; a half whose readable label
+    contradicts its own compatible attempt template vetoes completion
+    unless the shared material is cryptographically identifying).
+    Class/type alone never proves. A clean
     correlation-read refusal leaves the handle unproved; an undefined
     read RV propagates so it keeps its failure classification. Anything
     unproved must be left alive by the caller.
@@ -2210,17 +2412,31 @@ def partition_proved_new(
             read_attrs.append(attr)
     proved: list[int] = []
     unproved: list[int] = []
-    infos: dict[int, tuple[tuple[int, int] | None, bool | None, bool, dict[int, Any]]] = {}
+    infos: dict[
+        int, tuple[tuple[int, int] | None, bool | None, bool, dict[int, Any], dict[int, Any]]
+    ] = {}
     for handle in delta:
         try:
-            attrs = read_attributes(raw, session, handle, read_attrs)
+            attrs: dict[int, Any] = read_attributes(raw, session, handle, read_attrs)
         except CkrAssertionError as exc:
             if is_standard_ckr(exc.rv) or is_vendor_defined_ckr(exc.rv):
-                infos[handle] = (None, None, False, {})
+                infos[handle] = (None, None, False, {}, {})
                 unproved.append(handle)
                 continue
             raise
+        # Marked values are excluded from positive proof only: a marked
+        # value can never prove ownership, but a marked value that
+        # differs from every expected value is still a contradiction
+        # and keeps the handle unproved (safe: the caller leaves it
+        # alive instead of judging it a leak and destroying a
+        # possibly-foreign object). The filtered view feeds proof
+        # below; contradictions read the unfiltered result.
+        marked = getattr(attrs, "unproved_delivery", None) or set()
+        unfiltered: dict[int, Any] = dict(attrs)
+        if marked:
+            attrs = {key: value for key, value in attrs.items() if key not in marked}
         label = _proof_label_bytes(attrs.get(int(CKA_LABEL)))
+        full_label = _proof_label_bytes(unfiltered.get(int(CKA_LABEL)))
         token = _proof_bool(attrs.get(int(CKA_TOKEN)))
         obj_class = _proof_ulong(attrs.get(int(CKA_CLASS)))
         key_type = _proof_ulong(attrs.get(int(CKA_KEY_TYPE)))
@@ -2230,15 +2446,16 @@ def partition_proved_new(
 
         def _material_contradicted(spec_material: dict[int, set[Any]]) -> bool:
             return any(
-                attr in attrs
+                attr in unfiltered
                 and not any(
-                    _proof_material_equal(expected, attrs[attr]) for expected in expected_values
+                    _proof_material_equal(expected, unfiltered[attr])
+                    for expected in expected_values
                 )
                 for attr, expected_values in spec_material.items()
             )
 
         any_contradiction = any(_material_contradicted(spec[3]) for spec in specs)
-        infos[handle] = (actual_identity, token, any_contradiction, attrs)
+        infos[handle] = (actual_identity, token, any_contradiction, attrs, unfiltered)
         if any_contradiction:
             unproved.append(handle)
             continue
@@ -2271,15 +2488,18 @@ def partition_proved_new(
                 return True
             if crypto_strong:
                 return True
-            if spec_label is not None and label is not None and label != spec_label:
+            if spec_label is not None and full_label is not None and full_label != spec_label:
                 # G3: a readable label contradicting the attempt vetoes the
                 # weak error-output+identity path below (a foreign object can
                 # share the identity and land in the output slot), and likewise
                 # a reusable-value (CKA_VALUE) strong match (G3-codex: data
                 # objects and fixture constants reuse public values, so the
-                # value alone is not identifying). An unreadable label (None)
-                # is not a contradiction: the fallback still covers refused
-                # creations that cannot be read back.
+                # value alone is not identifying). The veto reads the
+                # UNFILTERED label: a marked value that differs is still a
+                # contradiction and keeps the handle unproved (only the
+                # positive match above stays filtered). An unreadable label
+                # (None) is not a contradiction: the fallback still covers
+                # refused creations that cannot be read back.
                 return False
             if strong_hits:
                 return True
@@ -2296,24 +2516,80 @@ def partition_proved_new(
         # Pair completion only extends an independently proved half to a
         # complementary mate that is cryptographically paired with it:
         # a shared readable strong material value (e.g. the RSA modulus
-        # or EC point present on both halves). A whole foreign pair, or
-        # a foreign mate beside a proved anchor, stays unproved/alive.
+        # or EC point present on both halves), and no half carrying a
+        # readable label that contradicts its OWN compatible attempt
+        # template (unfiltered, so a marked foreign or cross label
+        # still vetoes) unless the shared material is
+        # cryptographically identifying. A whole foreign pair, or a
+        # foreign mate beside a proved anchor, stays unproved/alive.
         pair_ids = [infos[handle][0] for handle in delta]
         first_attrs, second_attrs = (infos[handle][3] for handle in delta)
+        first_full, second_full = (infos[handle][4] for handle in delta)
 
         shared_strong = False
+        crypto_strong_shared = False
         strong_contradiction = False
         for attr in _PROOF_STRONG_MATERIAL_ATTRS:
-            if attr not in first_attrs or attr not in second_attrs:
-                continue
-            if _proof_material_equal(first_attrs[attr], second_attrs[attr]):
-                if _proof_nonempty_material(first_attrs[attr]) and _proof_nonempty_material(
-                    second_attrs[attr]
-                ):
-                    shared_strong = True
-            else:
-                strong_contradiction = True
+            # Pairing evidence stays filtered (a marked value never
+            # proves pairing); pairing contradictions read unfiltered
+            # (a marked value that differs still blocks completion).
+            if attr in first_attrs and attr in second_attrs:
+                if _proof_material_equal(first_attrs[attr], second_attrs[attr]):
+                    if _proof_nonempty_material(first_attrs[attr]) and _proof_nonempty_material(
+                        second_attrs[attr]
+                    ):
+                        shared_strong = True
+                        if attr in _PROOF_CRYPTO_STRONG_MATERIAL_ATTRS:
+                            crypto_strong_shared = True
+            if attr in first_full and attr in second_full:
+                if not _proof_material_equal(first_full[attr], second_full[attr]):
+                    strong_contradiction = True
         paired = not strong_contradiction and shared_strong
+        # Codex-1: a half whose readable label contradicts the attempt
+        # vetoes weak completion (a foreign mate can share the
+        # identity and a reusable CKA_VALUE). The veto reads the
+        # UNFILTERED labels, marked or not; only shared
+        # cryptographically identifying material (modulus/EC point,
+        # never a reusable value) overrides it. An unreadable label
+        # (None) is not a contradiction, and with no attempted label
+        # there is nothing to contradict.
+        # R4-3: each half vetoes against ITS OWN compatible attempt
+        # template (matched by class/key-type identity), not the
+        # combined spec-label set -- a mate carrying the OTHER half's
+        # label (in the union, contradicting its own template) still
+        # vetoes. An unreadable half identity keeps the union
+        # reading (every spec is compatible); when no compatible
+        # template carries a label there is nothing attributable to
+        # contradict, so that half does not veto.
+        spec_labels = {spec[0] for spec in specs if spec[0] is not None}
+        first_label = _proof_label_bytes(first_full.get(int(CKA_LABEL)))
+        second_label = _proof_label_bytes(second_full.get(int(CKA_LABEL)))
+
+        def _half_label_vetoes(
+            half_label: bytes | None, half_identity: tuple[int, int] | None
+        ) -> bool:
+            if half_label is None:
+                return False
+            own_labels = {
+                spec_label
+                for spec_label, _token, spec_identity, _material in specs
+                if spec_label is not None
+                and (
+                    spec_identity is None or half_identity is None or spec_identity == half_identity
+                )
+            }
+            if not own_labels:
+                return False
+            return half_label not in own_labels
+
+        label_veto = (
+            bool(spec_labels)
+            and not crypto_strong_shared
+            and (
+                _half_label_vetoes(first_label, pair_ids[0])
+                or _half_label_vetoes(second_label, pair_ids[1])
+            )
+        )
         spec_tokens = {spec[1] for spec in specs if spec[1] is not None}
         pair_token_ok = all(
             (infos[handle][1] in spec_tokens) if spec_tokens else (infos[handle][1] is False)
@@ -2321,6 +2597,7 @@ def partition_proved_new(
         )
         if (
             paired
+            and not label_veto
             and pair_token_ok
             and all(identity is not None for identity in pair_ids)
             and {identity[0] for identity in pair_ids if identity is not None}

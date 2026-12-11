@@ -150,6 +150,7 @@ class TestSessionObjects:
                 label="CKA_KEY_TYPE:session AES key",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             obj_class = attr_or_record(
                 attrs,
@@ -157,6 +158,7 @@ class TestSessionObjects:
                 label="CKA_CLASS:session AES key",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if key_type is not MISSING_ATTRIBUTE:
                 assert key_type == CKK_AES
@@ -271,6 +273,7 @@ class TestKeyPairAttributes:
                 label="CKA_CLASS:RSA-public",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             priv_class = attr_or_record(
                 priv_attrs,
@@ -278,6 +281,7 @@ class TestKeyPairAttributes:
                 label="CKA_CLASS:RSA-private",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             pub_key_type = attr_or_record(
                 pub_attrs,
@@ -285,6 +289,7 @@ class TestKeyPairAttributes:
                 label="CKA_KEY_TYPE:RSA-public",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             priv_key_type = attr_or_record(
                 priv_attrs,
@@ -292,6 +297,7 @@ class TestKeyPairAttributes:
                 label="CKA_KEY_TYPE:RSA-private",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if pub_class is not MISSING_ATTRIBUTE:
                 assert pub_class == CKO_PUBLIC_KEY
@@ -428,6 +434,7 @@ class TestKeyImportExport:
                 label="CKA_MODULUS:RSA-public for import",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             exponent = attr_or_record(
                 attrs,
@@ -435,6 +442,7 @@ class TestKeyImportExport:
                 label="CKA_PUBLIC_EXPONENT:RSA-public for import",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if modulus is MISSING_ATTRIBUTE or exponent is MISSING_ATTRIBUTE:
                 return
@@ -502,6 +510,7 @@ class TestKeyImportExport:
                 label="CKA_MODULUS:RSA-public for signature import",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             orig_exponent = attr_or_record(
                 orig_attrs,
@@ -509,6 +518,7 @@ class TestKeyImportExport:
                 label="CKA_PUBLIC_EXPONENT:RSA-public for signature import",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if orig_modulus is MISSING_ATTRIBUTE or orig_exponent is MISSING_ATTRIBUTE:
                 return
