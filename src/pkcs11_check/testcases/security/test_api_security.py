@@ -412,6 +412,7 @@ class TestSensitiveExtraction:
                 reason="not_operational",
                 kind="policy",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             sensitive_value: Any
             if sensitive_raw is MISSING_ATTRIBUTE:
@@ -425,6 +426,7 @@ class TestSensitiveExtraction:
                 reason="not_operational",
                 kind="policy",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             extractable_value: Any
             if extractable_raw is MISSING_ATTRIBUTE:
@@ -756,6 +758,7 @@ class TestKeyUsageRestrictions:
                 reason="not_operational",
                 kind="policy",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             # Each attribute is an independent check on the same key: a missing
             # CKA_DECRYPT readback must not suppress the CKA_ENCRYPT check below.
@@ -768,6 +771,7 @@ class TestKeyUsageRestrictions:
                 reason="not_operational",
                 kind="policy",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if encrypt_value is not MISSING_ATTRIBUTE:
                 assert encrypt_value is False
@@ -1173,6 +1177,7 @@ def _check_reauth_premise(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     exponent = attr_or_record(
         pub_attrs,
@@ -1181,6 +1186,7 @@ def _check_reauth_premise(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if modulus is MISSING_ATTRIBUTE or exponent is MISSING_ATTRIBUTE:
         xfail_as(
@@ -2268,6 +2274,7 @@ def _verify_always_auth_accept(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         exponent = attr_or_record(
             pub_attrs,
@@ -2276,6 +2283,7 @@ def _verify_always_auth_accept(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if modulus is MISSING_ATTRIBUTE or exponent is MISSING_ATTRIBUTE:
             xfail_as(
@@ -2484,6 +2492,7 @@ def _verify_sensitive_accept(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     value = attr_or_record(
         attrs,
@@ -2493,6 +2502,7 @@ def _verify_sensitive_accept(
         kind="policy",
         inherit_mechanism=False,
         sensitive_is_conformant=True,
+        strict_delivery=True,
     )
     if flag is MISSING_ATTRIBUTE:
         flag_bool: bool | None = None

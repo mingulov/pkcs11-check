@@ -34,14 +34,14 @@ from tests._readback_census import CensusDigest, census_tree
 _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases"
 
 _PINNED = CensusDigest(
-    total=2459,
-    candidate_total=1933,
+    total=2464,
+    candidate_total=1938,
     file_total=261,
     statuses=(
         ("explicit_mechanism_grouping", 782),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 526),
-        ("safe_mechanism_free_readback", 305),
+        ("safe_mechanism_free_readback", 310),
         ("unresolved", 788),
         ("unsafe_inherited_readback", 0),
     ),
@@ -49,19 +49,19 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_grouping", 2102),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1701),
-        ("safe_mechanism_free_readback", 3322),
-        ("unresolved", 2524),
+        ("safe_mechanism_free_readback", 3360),
+        ("unresolved", 2526),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="9d6f0ac9de8bb525c6d512d8ef489371722debbd5129ccdb0973bba71ae5313d",
-    candidate_digest="3b8d5d55765494e297fd3ac0f9309a5200bcb5f22f5a4a94861b0e8dc216b8d4",
+    digest="ecfc4047d27fa9e0cb2b484f701bb045677abacb98a578cf57e5b10423425db0",
+    candidate_digest="8c5ea467104ab37fc08ba8ab75f81e31d346e08ffbab2b04f7534b4297f09357",
     direct_emitter_census=(
         ("assert_correct", 283),
         ("classify", 595),
-        ("fail_as", 488),
+        ("fail_as", 489),
         ("record_as", 483),
-        ("xfail_as", 399),
+        ("xfail_as", 403),
     ),
 )
 

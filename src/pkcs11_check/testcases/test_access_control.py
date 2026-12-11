@@ -548,18 +548,21 @@ class TestCopyObject:
                     CKA_LABEL,
                     inherit_mechanism=False,
                     label="C_CopyObject:CKA_LABEL on copy",
+                    strict_delivery=True,
                 )
                 copy_type = attr_or_record(
                     copy_attrs,
                     CKA_KEY_TYPE,
                     inherit_mechanism=False,
                     label="C_CopyObject:CKA_KEY_TYPE on copy",
+                    strict_delivery=True,
                 )
                 copy_len = attr_or_record(
                     copy_attrs,
                     CKA_VALUE_LEN,
                     inherit_mechanism=False,
                     label="C_CopyObject:CKA_VALUE_LEN on copy",
+                    strict_delivery=True,
                 )
                 orig_attrs = read_attributes(
                     rs.raw,
@@ -572,12 +575,14 @@ class TestCopyObject:
                     CKA_KEY_TYPE,
                     inherit_mechanism=False,
                     label="C_CopyObject:CKA_KEY_TYPE on source",
+                    strict_delivery=True,
                 )
                 orig_len = attr_or_record(
                     orig_attrs,
                     CKA_VALUE_LEN,
                     inherit_mechanism=False,
                     label="C_CopyObject:CKA_VALUE_LEN on source",
+                    strict_delivery=True,
                 )
                 if copy_label is not MISSING_ATTRIBUTE:
                     assert_correct(
@@ -628,6 +633,7 @@ class TestCopyObject:
                 label="CKA_COPYABLE:copy-extractable-key",
                 reason="not_operational",
                 kind="policy",
+                strict_delivery=True,
             )
             extractable = attr_or_record(
                 attrs,
@@ -636,6 +642,7 @@ class TestCopyObject:
                 label="CKA_EXTRACTABLE:copy-extractable-key",
                 reason="not_operational",
                 kind="policy",
+                strict_delivery=True,
             )
             if extractable is not MISSING_ATTRIBUTE:
                 extractable_value = _require_access_bool(
@@ -803,12 +810,14 @@ class TestCopyObject:
                 CKA_COPYABLE,
                 inherit_mechanism=False,
                 label="CKA_COPYABLE:session-object-copy",
+                strict_delivery=True,
             )
             token = attr_or_record(
                 attrs,
                 CKA_TOKEN,
                 inherit_mechanism=False,
                 label="CKA_TOKEN:session-object-copy",
+                strict_delivery=True,
             )
             if token is not MISSING_ATTRIBUTE:
                 token_value = _require_access_bool(token, "CKA_TOKEN:session-object-copy")
@@ -884,12 +893,14 @@ class TestCopyObject:
                 CKA_COPYABLE,
                 inherit_mechanism=False,
                 label="CKA_COPYABLE:token-object-copy",
+                strict_delivery=True,
             )
             token = attr_or_record(
                 attrs,
                 CKA_TOKEN,
                 inherit_mechanism=False,
                 label="CKA_TOKEN:token-object-copy",
+                strict_delivery=True,
             )
             if token is not MISSING_ATTRIBUTE:
                 token_value = _require_access_bool(token, "CKA_TOKEN:token-object-copy")

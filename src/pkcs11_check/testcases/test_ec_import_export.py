@@ -157,6 +157,7 @@ def _read_export_attributes(
         label=f"{label}:CKA_EC_POINT",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     params = attr_or_record(
         attrs,
@@ -164,6 +165,7 @@ def _read_export_attributes(
         label=f"{label}:CKA_EC_PARAMS",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     records = C.get_records()[before:]
     _record_attribute_shape(

@@ -179,10 +179,14 @@ def attr_or_record(
     refusal = _refusal_for(attrs, attr)
 
     if refusal is not None and refusal.leaked_len is not None:
-        # Self-contradiction: the module answered a refusal CKR for this attribute
-        # but still wrote real bytes into the template -- a finding regardless of
-        # whether this attribute could legitimately be sensitive. Bounded length
-        # only; the bytes themselves are never carried into the record.
+        # Self-contradiction: the module answered a refusal CKR yet real
+        # bytes are proven -- either written under that refusal (plain
+        # arm below, the only refusal-with-data claim) or proven in
+        # the paired buffer under the named paired call (F3 /
+        # aggregate arms, which distribute the attribution). A finding
+        # regardless of whether this attribute could legitimately be
+        # sensitive. Bounded length only; the bytes themselves are
+        # never carried into the record.
         # R14-2: concrete refusal evidence beats the delivery mark (a
         # refusing retry that also wrote stays a hard finding, never a
         # mark-deviation xfail); the mark rides on the record when set.

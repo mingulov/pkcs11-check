@@ -152,7 +152,11 @@ def _required_attribute(
     consumer_operation: str = "C_GetAttributeValue",
     consumer_mechanism: str | None = None,
 ) -> Any:
-    """Return a required attribute and retain missing-readback provenance."""
+    """Return a required attribute and retain missing-readback provenance.
+
+    Every caller reads multiple attributes, so this is strict: an
+    unproved delivery surfaces verdict-visible, never as a value.
+    """
     value = attr_or_record(
         attrs,
         attr,
@@ -160,6 +164,7 @@ def _required_attribute(
         reason="not_operational",
         mechanism=None,
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if value is not MISSING_ATTRIBUTE:
         return value

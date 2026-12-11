@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
     CKR_BUFFER_TOO_SMALL,
     CKR_OK,
 )
+from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases._rsa_rejection import (
     V15Assessment,
     V15Attempt,
@@ -268,6 +269,29 @@ def _read_rsa_public_numbers_or_xfail(
             ),
             detail={"attribute": {"name": "CKA_PUBLIC_EXPONENT", "id": int(CKA_PUBLIC_EXPONENT)}},
         )
+    # An unproved delivery is unusable input for oracle construction,
+    # exactly like an absent attribute: the oracle must never be built
+    # from bytes the read did not establish.
+    for _attr, _name in (
+        (CKA_MODULUS, "CKA_MODULUS"),
+        (CKA_PUBLIC_EXPONENT, "CKA_PUBLIC_EXPONENT"),
+    ):
+        if delivery_unproved(attrs, _attr):
+            xfail_as(
+                "not_operational",
+                kind="crypto",
+                label="RSA public-number readback",
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                summary=(
+                    "unusable RSA public modulus/exponent: "
+                    f"{_name} delivery unproved (value read but not established)"
+                ),
+                detail={
+                    "attribute": {"name": _name, "id": int(_attr)},
+                    "unproved_delivery": True,
+                },
+            )
     n_bytes = attrs[CKA_MODULUS]
     e_bytes = attrs[CKA_PUBLIC_EXPONENT]
 

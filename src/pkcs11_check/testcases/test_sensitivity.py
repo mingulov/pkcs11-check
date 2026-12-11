@@ -3504,6 +3504,7 @@ def _check_matrix_seal_claim(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if flag_attr == int(CKA_SENSITIVE):
             value = flag_value
@@ -4741,6 +4742,7 @@ def _assert_sealed_flags_or_skip(rs: Any, handle: int, *, label: str) -> None:
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     extractable = attr_or_record(
         read,
@@ -4749,6 +4751,7 @@ def _assert_sealed_flags_or_skip(rs: Any, handle: int, *, label: str) -> None:
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if (
         sensitive is MISSING_ATTRIBUTE

@@ -38,6 +38,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_OPERATION_NOT_VALIDATED,
 )
+from pkcs11_check.testcases._attribute_values import delivery_unproved
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
 from pkcs11_check.testcases.conftest import import_secret_key_negotiated
 from pkcs11_check.testcases.test_mech_derive import _mech_block_cbc_encrypt_data
@@ -82,8 +83,17 @@ def _kat_attribute_failure(
     summary: str,
     reason: str = "wrong_result",
     kind: str = "metadata",
+    unproved_delivery: bool = False,
 ) -> NoReturn:
     """Fail a strict KAT readback without attributing C_GetAttributeValue to a mechanism."""
+    detail: dict[str, Any] = {
+        "attribute": {"id": int(attribute)},
+        "consumer_mechanism": mechanism_name,
+        "producer_operation": "C_DeriveKey",
+        "producer_mechanism": mechanism_name,
+    }
+    if unproved_delivery:
+        detail["unproved_delivery"] = True
     C.fail_as(
         reason,
         kind=kind,
@@ -95,12 +105,7 @@ def _kat_attribute_failure(
         actual=actual,
         spec_ref="PKCS#11 v3.2 · C_GetAttributeValue",
         summary=summary,
-        detail={
-            "attribute": {"id": int(attribute)},
-            "consumer_mechanism": mechanism_name,
-            "producer_operation": "C_DeriveKey",
-            "producer_mechanism": mechanism_name,
-        },
+        detail=detail,
     )
 
 
@@ -112,6 +117,22 @@ def _validate_kat_derived_attributes(
     mechanism_name: str,
 ) -> None:
     """Require every strict KAT output attribute and validate its exact shape/value."""
+    # Unproved bytes can neither match nor mismatch honestly: fail loud
+    # BEFORE any shape/value comparison, so an unstable read never
+    # becomes a false KAT failure (or a false KAT pass).
+    for attribute in (CKA_CLASS, CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_VALUE):
+        if delivery_unproved(attrs, attribute):
+            _kat_attribute_failure(
+                attribute=attribute,
+                mechanism_name=mechanism_name,
+                expected={"delivery": "proved"},
+                actual={"delivery": "unproved", "unproved_delivery": True},
+                summary=(
+                    f"{mechanism_name}: derived attribute {attribute} delivery "
+                    "unproved; KAT comparison is not honest on unproved bytes"
+                ),
+                unproved_delivery=True,
+            )
     expected_scalars = {
         CKA_CLASS: CKO_SECRET_KEY,
         CKA_KEY_TYPE: CKK_GENERIC_SECRET,

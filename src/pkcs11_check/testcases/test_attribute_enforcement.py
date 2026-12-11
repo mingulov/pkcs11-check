@@ -96,9 +96,21 @@ def _attribute_value(
     attr: int,
     *,
     label: str,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Return an attribute while retaining an omitted provider value as evidence."""
-    return attr_or_record(attrs, attr, inherit_mechanism=False, label=label, kind="metadata")
+    """Return an attribute while retaining an omitted provider value as evidence.
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
+    return attr_or_record(
+        attrs,
+        attr,
+        inherit_mechanism=False,
+        label=label,
+        kind="metadata",
+        strict_delivery=strict_delivery,
+    )
 
 
 def _record_malformed_attribute(
@@ -1866,11 +1878,13 @@ class TestDateAttributes:
                 attrs,
                 CKA_START_DATE,
                 label="CKA_START_DATE readback after C_GenerateKey",
+                strict_delivery=True,
             )
             ed = _attribute_value(
                 attrs,
                 CKA_END_DATE,
                 label="CKA_END_DATE readback after C_GenerateKey",
+                strict_delivery=True,
             )
             hard_results: list[classification.Classification] = []
             if sd is not MISSING_ATTRIBUTE:

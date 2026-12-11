@@ -36,7 +36,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as
+from pkcs11_check.classification import classify, fail_as, xfail_as
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_rsa_keypair,
@@ -59,7 +59,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, delivery_unproved
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors
@@ -83,7 +83,12 @@ _RSA_KEYGEN_CAPABILITY_CKRS = (
 
 
 def _require_rsa_keygen_attribute(
-    attrs: dict[int, Any], attr_id: int, vec_id: str, name: str
+    attrs: dict[int, Any],
+    attr_id: int,
+    vec_id: str,
+    name: str,
+    *,
+    skipped_detail: dict[str, Any] | None = None,
 ) -> Any:
     """Return a generated RSA public-key attribute, or hard-fail its absence.
 
@@ -91,7 +96,29 @@ def _require_rsa_keygen_attribute(
     attribute query, yet omits a required attribute from the readback, is
     self-contradicting: this is a metadata ``wrong_result`` failure, not
     missing evidence -- it must never be downgraded to an xfail.
+
+    A present-but-unproved delivery is different evidence: the bytes
+    exist but the read did not establish them, so they must neither be
+    used nor condemned as omitted. That shape notes an honest-deviation
+    xfail instead.
+
+    ``skipped_detail`` carries sibling marks the caller skipped over
+    (DSA-style retained evidence); ``None`` keeps omission records
+    byte-identical to the unmarked path.
     """
+    if delivery_unproved(attrs, attr_id):
+        xfail_as(
+            "honest_deviation",
+            kind="metadata",
+            label=f"{vec_id}:{name}",
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            summary=f"{vec_id}: generated RSA public key {name} delivery unproved",
+            detail={
+                "attribute": {"name": name, "id": int(attr_id)},
+                "unproved_delivery": True,
+            },
+        )
     if attr_id in attrs:
         return attrs[attr_id]
     fail_as(
@@ -101,6 +128,7 @@ def _require_rsa_keygen_attribute(
         operation="C_GetAttributeValue",
         inherit_mechanism=False,
         summary=f"{vec_id}: generated RSA public key omitted required {name}",
+        detail=skipped_detail or None,
     )
 
 
@@ -199,9 +227,42 @@ class TestRsaKeyGen:
                 rs.raw, rs.sh, pub_key, [CKA_MODULUS_BITS, CKA_MODULUS, CKA_PUBLIC_EXPONENT]
             )
 
-            actual_bits = _require_rsa_keygen_attribute(
-                attrs, CKA_MODULUS_BITS, vec_id, "CKA_MODULUS_BITS"
+            # Severity-first: every check below that can run on clean
+            # evidence runs BEFORE any unproved-delivery yield, so a
+            # marked attr never hides a sibling failure. Marked attrs
+            # read as MISSING here (their checks skip); the first
+            # marked attr in attempt order yields after all clean
+            # checks pass.
+            bits_marked = delivery_unproved(attrs, CKA_MODULUS_BITS)
+            mod_marked = delivery_unproved(attrs, CKA_MODULUS)
+            exp_marked = delivery_unproved(attrs, CKA_PUBLIC_EXPONENT)
+            # DSA-style retained evidence: every clean check below runs
+            # with these attrs skipped, so each failure carries the
+            # skipped marks in its detail (absent entirely when nothing
+            # was skipped, keeping clean-path records byte-identical).
+            skipped_unproved = [
+                {"name": name, "id": int(attr_id)}
+                for attr_id, name, marked in (
+                    (CKA_MODULUS_BITS, "CKA_MODULUS_BITS", bits_marked),
+                    (CKA_MODULUS, "CKA_MODULUS", mod_marked),
+                    (CKA_PUBLIC_EXPONENT, "CKA_PUBLIC_EXPONENT", exp_marked),
+                )
+                if marked
+            ]
+            skipped_detail: dict[str, Any] = (
+                {"unproved_attributes": skipped_unproved} if skipped_unproved else {}
             )
+
+            if bits_marked:
+                actual_bits = MISSING_ATTRIBUTE
+            else:
+                actual_bits = _require_rsa_keygen_attribute(
+                    attrs,
+                    CKA_MODULUS_BITS,
+                    vec_id,
+                    "CKA_MODULUS_BITS",
+                    skipped_detail=skipped_detail,
+                )
             if actual_bits is not MISSING_ATTRIBUTE:
                 if isinstance(actual_bits, bool) or not isinstance(actual_bits, int):
                     fail_as(
@@ -213,6 +274,7 @@ class TestRsaKeyGen:
                         expected="int",
                         actual=type(actual_bits).__name__,
                         summary=f"{vec_id}: CKA_MODULUS_BITS has malformed readback",
+                        detail=skipped_detail or None,
                     )
                 if actual_bits != modulo:
                     fail_as(
@@ -226,9 +288,15 @@ class TestRsaKeyGen:
                         summary=(
                             f"{vec_id}: Modulus size mismatch: expected {modulo}, got {actual_bits}"
                         ),
+                        detail=skipped_detail or None,
                     )
 
-            modulus = _require_rsa_keygen_attribute(attrs, CKA_MODULUS, vec_id, "CKA_MODULUS")
+            if mod_marked:
+                modulus = MISSING_ATTRIBUTE
+            else:
+                modulus = _require_rsa_keygen_attribute(
+                    attrs, CKA_MODULUS, vec_id, "CKA_MODULUS", skipped_detail=skipped_detail
+                )
             if modulus is not MISSING_ATTRIBUTE and (not isinstance(modulus, bytes) or not modulus):
                 fail_as(
                     "wrong_result",
@@ -239,11 +307,19 @@ class TestRsaKeyGen:
                     expected="non-empty bytes",
                     actual=type(modulus).__name__,
                     summary=f"{vec_id}: CKA_MODULUS has malformed readback",
+                    detail=skipped_detail or None,
                 )
 
-            exp_val = _require_rsa_keygen_attribute(
-                attrs, CKA_PUBLIC_EXPONENT, vec_id, "CKA_PUBLIC_EXPONENT"
-            )
+            if exp_marked:
+                exp_val = MISSING_ATTRIBUTE
+            else:
+                exp_val = _require_rsa_keygen_attribute(
+                    attrs,
+                    CKA_PUBLIC_EXPONENT,
+                    vec_id,
+                    "CKA_PUBLIC_EXPONENT",
+                    skipped_detail=skipped_detail,
+                )
             if exp_val is not MISSING_ATTRIBUTE:
                 if isinstance(exp_val, bytes) and exp_val:
                     actual_exp = int.from_bytes(exp_val, "big")
@@ -259,6 +335,7 @@ class TestRsaKeyGen:
                         expected="non-empty bytes or int",
                         actual=type(exp_val).__name__,
                         summary=f"{vec_id}: CKA_PUBLIC_EXPONENT has malformed readback",
+                        detail=skipped_detail or None,
                     )
 
                 # Public exponent should be odd and > 2 (FIPS 186-4/5 requirement).
@@ -272,6 +349,7 @@ class TestRsaKeyGen:
                         expected="odd integer",
                         actual=actual_exp,
                         summary=f"{vec_id}: Public exponent must be odd",
+                        detail=skipped_detail or None,
                     )
                 if actual_exp <= 2:
                     fail_as(
@@ -283,6 +361,7 @@ class TestRsaKeyGen:
                         expected="> 2",
                         actual=actual_exp,
                         summary=f"{vec_id}: Public exponent must be > 2",
+                        detail=skipped_detail or None,
                     )
                 if actual_exp >= (1 << 256):
                     fail_as(
@@ -294,7 +373,20 @@ class TestRsaKeyGen:
                         expected="< 2**256",
                         actual=actual_exp,
                         summary=f"{vec_id}: Public exponent unreasonably large",
+                        detail=skipped_detail or None,
                     )
+
+            # All clean checks passed: yield on the first marked attr in
+            # attempt order (each _require call below yields, since its
+            # attr is marked -- the omission path is unreachable here).
+            if bits_marked:
+                _require_rsa_keygen_attribute(attrs, CKA_MODULUS_BITS, vec_id, "CKA_MODULUS_BITS")
+            elif mod_marked:
+                _require_rsa_keygen_attribute(attrs, CKA_MODULUS, vec_id, "CKA_MODULUS")
+            elif exp_marked:
+                _require_rsa_keygen_attribute(
+                    attrs, CKA_PUBLIC_EXPONENT, vec_id, "CKA_PUBLIC_EXPONENT"
+                )
 
         except AssertionError as exc:
             if is_known_error(exc, _RSA_KEYGEN_CAPABILITY_CKRS):

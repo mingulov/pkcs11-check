@@ -640,7 +640,11 @@ def _read_hkdf_data_attribute(
     *,
     label: str,
 ) -> Any:
-    """Read HKDF_DATA metadata and attach producer/consumer detail if absent."""
+    """Read HKDF_DATA metadata and attach producer/consumer detail if absent.
+
+    The sole caller reads multiple attributes, so this is strict: an
+    unproved delivery surfaces verdict-visible, never as a value.
+    """
     value = attr_or_record(
         attrs,
         attr,
@@ -649,6 +653,7 @@ def _read_hkdf_data_attribute(
         kind="metadata",
         mechanism=None,
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if value is MISSING_ATTRIBUTE:
         records = C.get_records()

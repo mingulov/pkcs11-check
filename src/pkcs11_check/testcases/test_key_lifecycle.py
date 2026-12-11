@@ -116,6 +116,7 @@ class TestRSAKeyLifecycle:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             exponent = attr_or_record(
                 attrs,
@@ -124,6 +125,7 @@ class TestRSAKeyLifecycle:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if modulus is MISSING_ATTRIBUTE or exponent is MISSING_ATTRIBUTE:
                 # Missing evidence disables only the dependent import/verify
@@ -345,6 +347,7 @@ class TestECKeyLifecycle:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             ec_params = attr_or_record(
                 attrs,
@@ -353,6 +356,7 @@ class TestECKeyLifecycle:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if ec_point is MISSING_ATTRIBUTE or ec_params is MISSING_ATTRIBUTE:
                 # Missing evidence disables only the dependent import/verify

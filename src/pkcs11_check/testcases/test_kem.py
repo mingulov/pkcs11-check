@@ -129,8 +129,14 @@ def _read_attr_or_record(
     label: str,
     mechanism: str,
     attrs: Mapping[Any, Any] | None = None,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Read one provider attribute while preserving unavailable-value evidence."""
+    """Read one provider attribute while preserving unavailable-value evidence.
+
+    Callers passing a pre-read multi ``attrs`` mapping pass
+    ``strict_delivery=True`` so an unproved delivery surfaces
+    verdict-visible; the internal single read stays lenient.
+    """
     values = attrs if attrs is not None else read_attributes(raw, sh, handle, [attr])
     return attr_or_record(
         values,
@@ -138,6 +144,7 @@ def _read_attr_or_record(
         label=f"{label} (producer_mechanism={mechanism})",
         reason="not_operational",
         inherit_mechanism=False,
+        strict_delivery=strict_delivery,
     )
 
 
@@ -1369,6 +1376,7 @@ class TestMLKEMDecapsulation:
                 label="CKM_ML_KEM:decapsulated CKA_EXTRACTABLE readback",
                 mechanism="CKM_ML_KEM",
                 attrs=attrs,
+                strict_delivery=True,
             )
             sensitive = _read_attr_or_record(
                 rs.raw,
@@ -1378,6 +1386,7 @@ class TestMLKEMDecapsulation:
                 label="CKM_ML_KEM:decapsulated CKA_SENSITIVE readback",
                 mechanism="CKM_ML_KEM",
                 attrs=attrs,
+                strict_delivery=True,
             )
             mismatch = _check_equal_attribute(
                 extractable,

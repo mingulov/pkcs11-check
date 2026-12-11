@@ -382,8 +382,13 @@ def _present_readback_or_record(
     attr: int,
     *,
     label: str,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Read one entry while retaining a structured omission finding."""
+    """Read one entry while retaining a structured omission finding.
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
     return attr_or_record(
         attrs,
         attr,
@@ -391,6 +396,7 @@ def _present_readback_or_record(
         label=label,
         kind="metadata",
         mechanism=None,
+        strict_delivery=strict_delivery,
     )
 
 
@@ -933,6 +939,7 @@ class TestSetAttributeAtomicity:
                     baseline_attrs,
                     CKA_LABEL,
                     label="C_SetAttributeValue mixed template baseline label",
+                    strict_delivery=True,
                 )
                 if baseline_read
                 else MISSING_ATTRIBUTE
@@ -942,6 +949,7 @@ class TestSetAttributeAtomicity:
                     baseline_attrs,
                     CKA_CLASS,
                     label="C_SetAttributeValue mixed template baseline class",
+                    strict_delivery=True,
                 )
                 if baseline_read
                 else MISSING_ATTRIBUTE
@@ -1009,6 +1017,7 @@ class TestSetAttributeAtomicity:
                     post_attrs,
                     CKA_LABEL,
                     label="C_SetAttributeValue mixed template post-call label",
+                    strict_delivery=True,
                 )
                 if post_read
                 else MISSING_ATTRIBUTE
@@ -1018,6 +1027,7 @@ class TestSetAttributeAtomicity:
                     post_attrs,
                     CKA_CLASS,
                     label="C_SetAttributeValue mixed template post-call class",
+                    strict_delivery=True,
                 )
                 if post_read
                 else MISSING_ATTRIBUTE

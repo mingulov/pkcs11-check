@@ -420,6 +420,7 @@ class TestCertificateExtractFields:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             issuer = attr_or_record(
                 attrs,
@@ -428,6 +429,7 @@ class TestCertificateExtractFields:
                 reason="not_operational",
                 kind="metadata",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if subject is not MISSING_ATTRIBUTE and issuer is not MISSING_ATTRIBUTE:
                 assert_correct(

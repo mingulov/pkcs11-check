@@ -394,6 +394,7 @@ class TestKeyExport:
                 label="CKA_MODULUS:RSA-public",
                 reason="not_operational",
                 kind="metadata",
+                strict_delivery=True,
             )
             exponent = attr_or_record(
                 attrs,
@@ -402,6 +403,7 @@ class TestKeyExport:
                 label="CKA_PUBLIC_EXPONENT:RSA-public",
                 reason="not_operational",
                 kind="metadata",
+                strict_delivery=True,
             )
             if modulus is not MISSING_ATTRIBUTE and (
                 modulus.__class__ is not bytes or modulus.__len__() != 256
@@ -475,6 +477,7 @@ class TestKeyCopy:
                 label="CKA_LABEL:copied-AES",
                 reason="not_operational",
                 kind="metadata",
+                strict_delivery=True,
             )
             key_type = attr_or_record(
                 attrs,
@@ -483,6 +486,7 @@ class TestKeyCopy:
                 label="CKA_KEY_TYPE:copied-AES",
                 reason="not_operational",
                 kind="metadata",
+                strict_delivery=True,
             )
             first_mismatch: C.Classification | None = None
             if label_value is not MISSING_ATTRIBUTE and label_value not in (b"copy", "copy"):
@@ -764,6 +768,7 @@ def _check_copy_identity_override(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     attr_name = "CKA_KEY_TYPE" if override_attr == int(CKA_KEY_TYPE) else "CKA_CLASS"
     if identity is not MISSING_ATTRIBUTE:
@@ -979,15 +984,24 @@ def _read_rsa_components_or_xfail(rs: Any, key: int, *, label: str) -> dict[str,
             ),
         )
     components: dict[str, bytes] = {}
+    # The read above is always multi-attribute, so this is strict: a
+    # sealed fixture must never re-import unproved bytes. Severity-first:
+    # every component is fetched (recording its own evidence, including
+    # refusal-with-data contradictions) BEFORE the first-unusable yield,
+    # so a marked early component never suppresses a sibling finding.
+    fetched: dict[str, Any] = {}
     for name, attr in wanted.items():
-        value = attr_or_record(
+        fetched[name] = attr_or_record(
             read,
             attr,
             label=f"{label}: component {name} readback",
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
+    for name in wanted:
+        value = fetched[name]
         if value is MISSING_ATTRIBUTE or not isinstance(value, bytes) or not value:
             xfail_as(
                 "not_operational",

@@ -224,6 +224,7 @@ class TestHwFeatureCounter:
                     label="CKA_RESET_ON_INIT:monotonic-counter",
                     reason="honest_deviation",
                     kind="metadata",
+                    strict_delivery=True,
                 )
                 attr_or_record(
                     attrs,
@@ -232,6 +233,7 @@ class TestHwFeatureCounter:
                     label="CKA_HAS_RESET:monotonic-counter",
                     reason="honest_deviation",
                     kind="metadata",
+                    strict_delivery=True,
                 )
             except CkrAssertionError as exc:
                 reject_or_classify(

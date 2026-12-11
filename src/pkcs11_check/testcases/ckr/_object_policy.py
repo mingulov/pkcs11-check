@@ -1484,6 +1484,7 @@ def _assert_no_labeled_objects(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         token = attr_or_record(
             read,
@@ -1492,6 +1493,7 @@ def _assert_no_labeled_objects(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         obj_class = attr_or_record(
             read,
@@ -1500,6 +1502,7 @@ def _assert_no_labeled_objects(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         key_type = attr_or_record(
             read,
@@ -1508,6 +1511,7 @@ def _assert_no_labeled_objects(
             reason="not_operational",
             kind="policy",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if (
             claimed is MISSING_ATTRIBUTE
@@ -3916,6 +3920,7 @@ def _inspect_identity(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     key_type = attr_or_record(
         attrs,
@@ -3924,6 +3929,7 @@ def _inspect_identity(
         reason="not_operational",
         kind="policy",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
     if obj_class is MISSING_ATTRIBUTE or key_type is MISSING_ATTRIBUTE:
         xfail_as(

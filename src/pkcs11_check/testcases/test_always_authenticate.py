@@ -1552,8 +1552,10 @@ def _qc10b_verify_rsa_signature(
     """Independently verify an RSA signature against token-read public material.
 
     Passes silently on a valid signature. A wrong-length or invalid
-    signature fails; unreadable public material xfails unproved (single
-    record); malformed material or an undefined read RV fails.
+    signature fails; unreadable public material xfails unproved (each
+    unreadable side records, the first missing raises); malformed
+    material or an undefined read RV fails. A clean side violating its
+    shape fails before any unreadable yield.
     """
     if len(sig) != _QC10B_RSA_BYTES:
         fail_as(
@@ -1597,25 +1599,66 @@ def _qc10b_verify_rsa_signature(
         label=f"{label} CKA_MODULUS readback",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=True,
     )
-    if modulus is MISSING_ATTRIBUTE:
-        record = classification.get_records()[-1]
+    # A missing fetch records exactly one observation; capture it now --
+    # the sibling fetch below would otherwise become get_records()[-1].
+    modulus_record = classification.get_records()[-1] if modulus is MISSING_ATTRIBUTE else None
+    exponent = attr_or_record(
+        attrs,
+        CKA_PUBLIC_EXPONENT,
+        label=f"{label} CKA_PUBLIC_EXPONENT readback",
+        kind="metadata",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    exponent_record = classification.get_records()[-1] if exponent is MISSING_ATTRIBUTE else None
+    if modulus is MISSING_ATTRIBUTE or exponent is MISSING_ATTRIBUTE:
+        # Severity-first: a CLEAN value violating its shape constraint
+        # is proven malformed even when its sibling is unreadable; only
+        # the RSA build and verification below genuinely require both.
+        if _qc10b_rsa_shape_broken(modulus, exponent):
+            if modulus is MISSING_ATTRIBUTE:
+                modulus_type = "MISSING"
+            else:
+                modulus_type = type(modulus).__name__
+            if exponent is MISSING_ATTRIBUTE:
+                exponent_type = "MISSING"
+            else:
+                exponent_type = type(exponent).__name__
+            fail_as(
+                "wrong_result",
+                kind="metadata",
+                label=label,
+                operation="C_GetAttributeValue",
+                inherit_mechanism=False,
+                detail={
+                    "actual_modulus_type": modulus_type,
+                    "actual_exponent_type": exponent_type,
+                },
+                summary=f"{label}: public-key readback is malformed",
+            )
+        record = modulus_record if modulus_record is not None else exponent_record
+        assert record is not None  # one side is missing on this path
         record.detail = {**(record.detail or {}), "disposition": "unreadable-value"}
         classification.raise_for_record(record)
     else:
-        exponent = attr_or_record(
-            attrs,
-            CKA_PUBLIC_EXPONENT,
-            label=f"{label} CKA_PUBLIC_EXPONENT readback",
-            kind="metadata",
-            inherit_mechanism=False,
-        )
-        if exponent is MISSING_ATTRIBUTE:
-            record = classification.get_records()[-1]
-            record.detail = {**(record.detail or {}), "disposition": "unreadable-value"}
-            classification.raise_for_record(record)
-        else:
-            _qc10b_check_rsa_signature(label, operation, mechanism, msg, sig, modulus, exponent)
+        _qc10b_check_rsa_signature(label, operation, mechanism, msg, sig, modulus, exponent)
+
+
+def _qc10b_rsa_shape_broken(modulus: Any, exponent: Any) -> bool:
+    """Whether a CLEAN value violates its RSA shape constraint.
+
+    Each side is judged only when present: a MISSING side is
+    unreadable, never malformed, so it never counts here.
+    """
+    if modulus is not MISSING_ATTRIBUTE and (
+        not isinstance(modulus, bytes) or len(modulus) != _QC10B_RSA_BYTES
+    ):
+        return True
+    return exponent is not MISSING_ATTRIBUTE and (
+        not isinstance(exponent, bytes) or not 0 < len(exponent) <= 8
+    )
 
 
 def _qc10b_check_rsa_signature(
@@ -1628,12 +1671,7 @@ def _qc10b_check_rsa_signature(
     exponent: Any,
 ) -> None:
     """Malformed-shape check plus independent verification of an RSA signature."""
-    if (
-        not isinstance(modulus, bytes)
-        or len(modulus) != _QC10B_RSA_BYTES
-        or not isinstance(exponent, bytes)
-        or not 0 < len(exponent) <= 8
-    ):
+    if _qc10b_rsa_shape_broken(modulus, exponent):
         fail_as(
             "wrong_result",
             kind="metadata",

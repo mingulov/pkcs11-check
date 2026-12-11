@@ -36,7 +36,7 @@ import pytest
 from _pytest.outcomes import Failed, XFailed
 
 from pkcs11_check.classification import get_records
-from pkcs11_check.raw.recipes import AttrRefusal, read_attributes
+from pkcs11_check.raw.recipes import AttrRefusal, OutputLengthOverrunError, read_attributes
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
@@ -47,6 +47,7 @@ from pkcs11_check.raw.types_std import (
     CKA_PRIVATE_EXPONENT,
     CKA_SENSITIVE,
     CKA_VALUE,
+    CKA_VALUE_LEN,
     CKA_WRAP_TEMPLATE,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -55,6 +56,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
+    delivery_unproved,
     require_bool_attr,
     require_ulong_attr,
 )
@@ -1147,12 +1149,11 @@ def test_paired_read_preserves_zero_valued_peer_of_sentinel_explained_refusal() 
 
     The sentinel attributes the aggregate refusal to CKA_VALUE, so the
     CKA_EXTRACTABLE peer decodes per the module's own attribution signal --
-    including a written FALSE (``b"\\x00"``): a FALSE flag is not
-    fabrication, and zero-fill cannot distinguish it from untouched fill,
-    so withholding it would trade the hole for systematic false-malformed
-    noise on routine reads. (Residual: an UNWRITTEN zero peer of a
-    sentinel refusal shares this shape and still decodes -- per-attribute
-    write proofs for multi reads remain 0.4.0 design input.)
+    including a written FALSE (``b"\\x00"``): a FALSE flag differs from
+    the pattern fill, so it proves itself and decodes with no re-read.
+    An UNWRITTEN peer instead resolves singly and marks (see the
+    sentinel-explained resolve test below), closing the silent-zeros
+    hole without false-malformed noise on routine reads.
     """
 
     def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
@@ -1248,10 +1249,11 @@ def test_reread_withholds_unwritten_params_under_unattributed_refusal() -> None:
 def test_paired_only_leak_records_self_contradiction_when_reread_refuses() -> None:
     """Paired-written bytes with refused re-reads are a loud leak, not a quiet xfail.
 
-    Zero-fill cannot produce non-zero bytes, so the value's paired bytes
-    prove a write even though both single re-reads refuse without
-    writing. The write is recorded as a self-contradiction (fail
-    outcome); the untouched label stays a proportionate malformed xfail.
+    Only a module write can produce bytes differing from the pattern
+    fill, so the value's paired bytes prove a write even though both
+    single re-reads refuse without writing. The write is recorded as a
+    self-contradiction (fail outcome); the untouched label stays a
+    proportionate malformed xfail.
     """
     secret = b"sek!"
 
@@ -1539,7 +1541,7 @@ def test_reread_paired_shrink_to_zero_still_records_leak() -> None:
 
     The paired call writes the secret, then shrinks both lengths to
     zero under its refusal; the single re-reads refuse cleanly. The
-    proof scans the whole zero-filled allocation, not the resized
+    proof scans the whole pattern-filled allocation, not the resized
     report length, so the write records a loud self-contradiction.
     """
     secret = b"sek!"
@@ -1784,3 +1786,1896 @@ def test_reread_releases_paired_buffers_before_realloc(
         gc.enable()
     assert dict(result) == {}
     assert max_live == 2
+
+
+# ---------------------------------------------------------------------------
+# read_attributes: multi-read delivery proof (success-context merge)
+# ---------------------------------------------------------------------------
+#
+# Flat multi-attribute buffers prefill with the same position-dependent
+# pattern as single reads. A peer no attempt fully proves resolves through
+# a single verify_delivery re-read of that peer only; the merge decodes a
+# clean re-read -- digest-stable retries prove genuine, mirroring the
+# single-read byte-stable arm -- marks anything less (never silent zeros),
+# and keeps first-read success visible via the mark on refusal/sentinel
+# rows without inventing any CKR. Template-like peers keep zero-fill and
+# never resolve. Single-read behavior is byte-identical (controls below).
+
+
+def _phase(tmpl: Any) -> str:
+    return "query" if tmpl[0].pValue is None else "data"
+
+
+def test_multi_read_silent_peer_resolves_marked_with_reread_value() -> None:
+    """A silent peer beside a written one resolves marked with the signed re-read value.
+
+    The committed counterpart of the Task-0 turn-green control: [CKA_VALUE
+    size 4, CKA_LABEL size 6], CKR_OK. LABEL is genuinely written; VALUE is
+    silent, so only VALUE re-reads singly (query + data + verify-retry
+    query + data -- the retry fires because the re-read stays unproven),
+    and resolves MARKED carrying the re-read value while LABEL stays
+    clean. Pins value + all three channels + the exact call sequence.
+    """
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            phase = _phase(tmpl)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            phase = _phase(tmpl)
+            tmpl[0].ulValueLen = 4
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, int(CKR_OK)))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"ZYXW"
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    assert result[CKA_LABEL] == "READY!"
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert calls == [
+        (2, "query", 0),
+        (2, "data", 0),
+        (1, "query", 0),
+        (1, "data", 0),
+        (1, "query", 0),
+        (1, "data", 0),
+    ]
+
+
+def test_multi_read_proven_peers_never_resolve() -> None:
+    """Fully proven peers decode clean with no re-read (query + data only)."""
+    calls: list[tuple[int, str]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert count == 2
+        phase = _phase(tmpl)
+        if phase == "query":
+            tmpl[0].ulValueLen = 4
+            tmpl[1].ulValueLen = 6
+        else:
+            ctypes.memmove(tmpl[0].pValue, b"ABCD", 4)
+            ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"ABCD"
+    assert result[CKA_LABEL] == "READY!"
+    assert dict(result.refusals) == {}
+    assert set(result.unproved_delivery) == set()
+    assert set(result.unavailable_without_ckr) == set()
+    assert calls == [(2, "query"), (2, "data")]
+
+
+def test_multi_read_proven_reread_decodes_clean_superseding_silence() -> None:
+    """A first-attempt fully-proven re-read decodes clean: freshest proven wins.
+
+    The paired call left VALUE silent; the single re-read genuinely
+    writes the full value on its first attempt, so no retry fires and the
+    peer decodes clean with no mark.
+    """
+    calls: list[tuple[int, str]] = []
+    singles = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal singles
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            singles += 1
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"DATA", 4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"DATA"
+    assert result[CKA_LABEL] == "READY!"
+    assert set(result.unproved_delivery) == set()
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert singles == 2, "proven first attempt: query + data, no retry"
+    assert calls == [(2, "query"), (2, "data"), (1, "query"), (1, "data")]
+
+
+def test_multi_read_complementary_partial_stable_reread_decodes_clean() -> None:
+    """Digest-stable complementary partials decode clean (R-10a amendment):
+    neither attempt delivered the complete value, but the stable digest
+    proves every byte was written in at least one attempt -- for any
+    non-fill-aware writer the composite IS the value, mirroring the
+    single-read byte-stable arm exactly. Only a fill-knowing writer
+    could craft per-attempt bytes, and that adversary is out of model.
+    The single-read stable-digest decode stays byte-identical."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                single_datas += 1
+                if single_datas == 1:
+                    ctypes.memmove(tmpl[0].pValue, b"\x5a\x59", 2)
+                else:
+                    ctypes.memmove(tmpl[0].pValue + 2, b"\xa7\xa8", 2)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"\x5a\x59\xa7\xa8"
+    assert set(result.unproved_delivery) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert single_datas == 2
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+def test_multi_read_single_coincident_reread_decodes_clean() -> None:
+    """A retry that fully proves plus digest-stability decodes clean: the
+    coincident fill bytes are proven genuine, not an unwritten tail."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                single_datas += 1
+                if single_datas == 1:
+                    ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                else:
+                    ctypes.memmove(tmpl[0].pValue, b"AB\xa7\xa8", 4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"AB\xa7\xa8"
+    assert set(result.unproved_delivery) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert single_datas == 2
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+def test_multi_read_double_coincident_stable_reread_decodes_clean() -> None:
+    """Digest-stable retry under complementary fills decodes clean (R-10a
+    amendment): identical bytes under both fills are proven genuine --
+    every byte was written in at least one attempt -- mirroring the
+    single-read byte-stable arm exactly. Marks are reserved for
+    unstable/sentinel/refusal results and marked singles."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                single_datas += 1
+                ctypes.memmove(tmpl[0].pValue, b"\xa5\xa6\x58\x57", 4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"\xa5\xa6\x58\x57"
+    assert set(result.unproved_delivery) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert single_datas == 2
+
+
+def test_multi_read_unstable_reread_resolves_marked() -> None:
+    """A fully-changed but digest-unstable retry still marks: disagreement
+    is doubt, matching the single-read contract."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                single_datas += 1
+                if single_datas == 1:
+                    ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                else:
+                    ctypes.memmove(tmpl[0].pValue, b"WXYZ", 4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"WXYZ"
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert single_datas == 2
+
+
+def test_multi_read_reread_refusal_withholds_marked_with_attributed_record() -> None:
+    """A refusing re-read after first-read success withholds marked: the
+    retry contradicts the first read, so the single call's own attributed
+    record rides with the mark keeping the first-read success visible. No
+    CKR is invented; the paired call wrote nothing here, so no paired
+    proof (and no paired CKR) attaches."""
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            phase = _phase(tmpl)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            rv = int(CKR_OK)
+        elif count == 1:
+            phase = _phase(tmpl)
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_TYPE_INVALID)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in result
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    assert set(result.unavailable_without_ckr) == set()
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_TYPE_INVALID)
+    assert refusal.malformed is True
+    assert refusal.leaked_len is None
+    assert refusal.reported_len == 4
+    assert refusal.capacity is None
+    assert refusal.paired_ckr is None
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [
+        (2, "query", int(CKR_OK)),
+        (2, "data", int(CKR_OK)),
+        (1, "query", int(CKR_ATTRIBUTE_TYPE_INVALID)),
+        (1, "data", int(CKR_ATTRIBUTE_TYPE_INVALID)),
+    ]
+
+
+def test_multi_read_partial_paired_write_attaches_proof_on_refusing_reread() -> None:
+    """Paired proof attaches only from the paired observation: a partial
+    paired write plus a cleanly refusing re-read records the observed
+    paired bytes as the leak, with the paired call's own RV (CKR_OK on
+    paired success) riding as provenance so the record never blames the
+    refusing re-read for bytes it never wrote (Codex-2)."""
+    calls: list[tuple[int, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            rv = int(CKR_OK)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in result
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len == 2
+    assert refusal.paired_ckr == int(CKR_OK)
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [
+        (2, int(CKR_OK)),
+        (2, int(CKR_OK)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+    ]
+
+
+def test_success_then_refusal_leak_names_both_calls_not_the_refusal() -> None:
+    """Codex-2: a paired-success leak keeps its contradiction, truthfully told.
+
+    The paired call succeeded and wrote 2 bytes; the resolving
+    re-read refused cleanly. The record stays a loud
+    self-contradiction (success-then-refusal), but it must name
+    BOTH calls (F3 channel with the paired CKR_OK) -- never the
+    refusal-with-data claim that the refusing call wrote the bytes.
+    """
+    calls: list[tuple[int, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            rv = int(CKR_OK)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="paired-success leak",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+    assert ckr_name(int(CKR_ATTRIBUTE_SENSITIVE)) in (record.summary or "")
+    assert ckr_name(int(CKR_OK)) in (record.summary or "")
+    assert "single" in (record.summary or "")
+    assert "paired call" in (record.summary or "")
+    assert "for this attribute" not in (record.summary or "")
+    assert record.detail is not None
+    assert record.detail.get("paired_ckr") == int(CKR_OK)
+
+
+def test_genuine_refusal_write_keeps_refusal_with_data_claim() -> None:
+    """Control: bytes proven written UNDER a refusal keep the plain claim.
+
+    A single call that answers a refusal CKR yet writes real bytes
+    is a genuine refusal-with-data: the record names the refusing
+    call with no paired provenance. Green before and after Codex-2.
+    """
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert count == 1
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = 4
+        else:
+            ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+            tmpl[0].ulValueLen = 4
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE])
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.leaked_len == 2
+    assert refusal.capacity is None
+    assert refusal.paired_ckr is None
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="genuine refusal write",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "self_contradiction"
+    assert record.outcome == "fail"
+    assert "for this attribute" in (record.summary or "")
+
+
+def test_success_merge_threads_paired_data_rv_as_provenance() -> None:
+    """The paired CKR is threaded, not hardcoded: under a
+    sentinel-attributed data-call refusal the success-merge attach
+    rides the data call's RV (not CKR_OK), still naming the call
+    that actually wrote the bytes."""
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = "query" if tmpl[0].pValue is None else "data"
+        if count == 3:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+                tmpl[2].ulValueLen = 8
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                tmpl[0].ulValueLen = 4
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[1].ulValueLen = 6
+                tmpl[2].ulValueLen = int(CK_UNAVAILABLE_INFORMATION)
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL, CKA_VALUE_LEN])
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len == 2
+    assert refusal.capacity is None
+    assert refusal.paired_ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [
+        (3, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (3, "data", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, "data", int(CKR_ATTRIBUTE_SENSITIVE)),
+    ]
+
+
+def test_mixed_rv_paired_proof_names_data_call_rv_not_query_rv() -> None:
+    """R4-2: write-count provenance is the data call's RV, always.
+
+    The size query refused (SENSITIVE) but the data call answered
+    CKR_OK and wrote 2 bytes; the resolving re-read then refused.
+    The leak proof must name the DATA call's CKR_OK for the bytes --
+    never the query RV -- while the query CKR still routes the
+    sentinel sibling's refusal record.
+    """
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = "query" if tmpl[0].pValue is None else "data"
+        if count == 3:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+                tmpl[2].ulValueLen = 8
+                rv = int(CKR_ATTRIBUTE_SENSITIVE)
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                tmpl[0].ulValueLen = 4
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[1].ulValueLen = 6
+                tmpl[2].ulValueLen = int(CK_UNAVAILABLE_INFORMATION)
+                rv = int(CKR_OK)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL, CKA_VALUE_LEN])
+    assert calls == [
+        (3, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (3, "data", int(CKR_OK)),
+        (1, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, "data", int(CKR_ATTRIBUTE_SENSITIVE)),
+    ]
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len == 2
+    assert refusal.capacity is None
+    assert refusal.paired_ckr == int(CKR_OK)
+    assert result[CKA_LABEL] == "READY!"
+    sibling = result.refusals[CKA_VALUE_LEN]
+    assert sibling.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert sibling.leaked_len is None
+
+
+def test_mixed_rv_r31_attach_names_data_call_rv_not_query_rv() -> None:
+    """R4-2 twin: the R3-1 F3 attach carries the data call's RV too.
+
+    Same mixed shape (query SENSITIVE, data OK with 2 written bytes,
+    refusing re-read) without a sentinel sibling, so the peer
+    resolves through the aggregate-refusal merge: the paired proof
+    landing on the re-read's single-call record must still name the
+    DATA call's CKR_OK, never the query RV.
+    """
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = "query" if tmpl[0].pValue is None else "data"
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+                rv = int(CKR_ATTRIBUTE_SENSITIVE)
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                tmpl[0].ulValueLen = 4
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[1].ulValueLen = 6
+                rv = int(CKR_OK)
+        elif count == 1 and int(tmpl[0].type) == int(CKA_VALUE):
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_LABEL)
+            if phase == "query":
+                tmpl[0].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 6
+            rv = int(CKR_OK)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert calls == [
+        (2, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (2, "data", int(CKR_OK)),
+        (1, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, "data", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, "query", int(CKR_OK)),
+        (1, "data", int(CKR_OK)),
+    ]
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len == 2
+    assert refusal.capacity is None
+    assert refusal.paired_ckr == int(CKR_OK)
+    assert result[CKA_LABEL] == "READY!"
+
+
+def test_mixed_rv_r31_aggregate_keeps_query_ckr_for_routing() -> None:
+    """Control (R4-2): the aggregate record keeps the query CKR.
+
+    Same mixed shape, but the re-read proves nothing (silent, so
+    marked): the withhold keeps the aggregate refusal with the
+    query's SENSITIVE -- refusal routing must not lose the only
+    refusal signal -- while carrying no second CKR (the record's
+    own CKR already is the paired call's).
+    """
+    calls: list[tuple[int, str, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = "query" if tmpl[0].pValue is None else "data"
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+                rv = int(CKR_ATTRIBUTE_SENSITIVE)
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                tmpl[0].ulValueLen = 4
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[1].ulValueLen = 6
+                rv = int(CKR_OK)
+        elif count == 1 and int(tmpl[0].type) == int(CKA_VALUE):
+            tmpl[0].ulValueLen = 4
+            rv = int(CKR_OK)
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_LABEL)
+            if phase == "query":
+                tmpl[0].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 6
+            rv = int(CKR_OK)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase, rv))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert calls == [
+        (2, "query", int(CKR_ATTRIBUTE_SENSITIVE)),
+        (2, "data", int(CKR_OK)),
+        (1, "query", int(CKR_OK)),
+        (1, "data", int(CKR_OK)),
+        (1, "query", int(CKR_OK)),
+        (1, "data", int(CKR_OK)),
+        (1, "query", int(CKR_OK)),
+        (1, "data", int(CKR_OK)),
+    ]
+    refusal = result.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len == 2
+    assert refusal.reported_len == 4
+    assert refusal.capacity == 4
+    assert refusal.paired_ckr is None
+    assert CKA_VALUE in result.unproved_delivery
+    assert result[CKA_LABEL] == "READY!"
+
+
+def test_multi_read_reread_sentinel_withholds_marked() -> None:
+    """A re-read ending at the sentinel with CKR_OK omits with the sentinel
+    channel set plus the mark: success-then-sentinel contradicts the
+    first-read success, so it can never read as silent capability
+    absence. No refusal rides (none was observed)."""
+    calls: list[tuple[int, str]] = []
+    singles = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal singles
+        if count == 2:
+            phase = _phase(tmpl)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            # The sentinel keeps pValue None on the data call too, so
+            # single phase here is call order, not the pValue signal.
+            singles += 1
+            phase = "query" if singles == 1 else "data"
+            tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in result
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    assert set(result.unavailable_without_ckr) == {int(CKA_VALUE)}
+    assert dict(result.refusals) == {}
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [(2, "query"), (2, "data"), (1, "query"), (1, "data")]
+
+
+def test_multi_read_valid_empty_peer_stays_silent_without_resolve() -> None:
+    """A size-0 peer claims no bytes, so it decodes silent with no re-read:
+    the size gate excludes it before any proof runs. Control."""
+    calls: list[tuple[int, str]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert count == 2
+        phase = _phase(tmpl)
+        if phase == "query":
+            tmpl[0].ulValueLen = 0
+            tmpl[1].ulValueLen = 6
+        else:
+            ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b""
+    assert set(result.unproved_delivery) == set()
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [(2, "query"), (2, "data")]
+
+
+def test_multi_read_reread_valid_empty_stays_silent() -> None:
+    """A re-read reporting size 0 on first observation (no positive
+    baseline, no retry in its history) resolves silent: it claims no
+    bytes. Only this first-observation shape stays silent; a shrink to
+    zero after a positive baseline stays marked (next test)."""
+    calls: list[tuple[int, str]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 0
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b""
+    assert set(result.unproved_delivery) == set()
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert calls == [(2, "query"), (2, "data"), (1, "query"), (1, "data")]
+
+
+def test_multi_read_retry_shrink_to_zero_resolves_marked() -> None:
+    """Marked and unstable retry results take precedence over valid-empty:
+    a re-read shrinking a positive baseline to zero resolves MARKED,
+    never silent -- the retry contradicts the first read."""
+    calls: list[tuple[int, str]] = []
+    single_queries = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_queries
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                single_queries += 1
+                tmpl[0].ulValueLen = 4 if single_queries == 1 else 0
+            # Data calls stay silent: attempt 1 unproven, retry shrinks.
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b""
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert single_queries == 2
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+def test_multi_read_reread_overrun_raises_typed() -> None:
+    """A success-claimed overrun on the resolving re-read raises loud,
+    exactly as on any read -- never a sliced prefix, never silent."""
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                tmpl[0].ulValueLen = 8
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        return int(CKR_OK)
+
+    with pytest.raises(OutputLengthOverrunError):
+        read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+
+
+def test_multi_read_bool_peer_resolves_to_marked_omission() -> None:
+    """An unproven bool peer omits with the mark (flags fail closed): a
+    fabricated True must never read as enabled, so unlike non-bool
+    peers no value decodes. Even a lenient consumer then records the
+    absence -- verdict-visible -- instead of reading a value."""
+    calls: list[tuple[int, str]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 1
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 1
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_EXTRACTABLE)
+            tmpl[0].ulValueLen = 1
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_LABEL])
+    assert CKA_EXTRACTABLE not in result
+    assert set(result.unproved_delivery) == {int(CKA_EXTRACTABLE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+    value = attr_or_record(
+        result,
+        CKA_EXTRACTABLE,
+        label="bool omission",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert "unavailable" in (record.summary or "")
+
+
+def test_multi_read_bool_shrink_to_zero_resolves_to_marked_omission() -> None:
+    """R2-1/Devin-1: a bool peer whose re-read shrinks to zero omits marked.
+
+    The single re-read returns the zero-length bool PRESENT (its bool
+    omission is width-gated to CK_BBOOL size) with the mark; the D merge
+    must not copy it wholesale -- a marked + bool-typed value never
+    decodes, regardless of width, so a lenient consumer cannot receive
+    a present b'' as a falsy flag."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 1
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"\xa5", 1)
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 1
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_EXTRACTABLE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 1 if single_datas == 0 else 0
+            else:
+                single_datas += 1
+                if single_datas == 1:
+                    ctypes.memmove(tmpl[0].pValue, b"\xa5", 1)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_LABEL])
+    assert CKA_EXTRACTABLE not in result
+    assert set(result.unproved_delivery) == {int(CKA_EXTRACTABLE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert single_datas == 2
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+def test_multi_read_unstable_wrong_width_bool_resolves_to_marked_omission() -> None:
+    """Devin-1: an unstable wrong-width bool peer omits marked (type-only).
+
+    A 2-byte bool whose attempts disagree is PRESENT on the single path
+    (its width gate only omits CK_BBOOL-sized bools) with the mark; the
+    D merge omits it: marked + bool-typed never decodes, whatever the
+    width."""
+    calls: list[tuple[int, str]] = []
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 2
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 2
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_EXTRACTABLE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 2
+            else:
+                single_datas += 1
+                if single_datas == 1:
+                    ctypes.memmove(tmpl[0].pValue, b"\xa5\x00", 2)
+                else:
+                    ctypes.memmove(tmpl[0].pValue, b"\xa6\x00", 2)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_LABEL])
+    assert CKA_EXTRACTABLE not in result
+    assert set(result.unproved_delivery) == {int(CKA_EXTRACTABLE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert result[CKA_LABEL] == "READY!"
+    assert single_datas == 2
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Single-arm-vs-D-merge differential battery (R-10a amendment acceptance)
+# ---------------------------------------------------------------------------
+
+# One scripted single-attribute data attempt:
+# (query_size, written_bytes_or_None, data_rv, data_len_override_or_None).
+_DShapeAttempt = tuple[int, "bytes | None", int, "int | None"]
+
+
+class _DualShapeStub:
+    """One scripted module behavior served to both the single arm and the D arm.
+
+    `paired` (size, written-or-None) scripts the multi-read peer; `attempts`
+    scripts every single-attribute data attempt in order. The single-arm
+    read and the D resolve's re-read each consume the script from their
+    own start (separate indices), so both arms face the identical module.
+    The LABEL peer always reads clean. An overrun of the script fails
+    loud (attempt counts are pinned by construction).
+    """
+
+    def __init__(self, paired: tuple[int, bytes | None], attempts: list[_DShapeAttempt]) -> None:
+        self._paired = paired
+        self._attempts = attempts
+        self._single_index = 0
+        self._resolve_index = 0
+        self.single_calls: list[tuple[int, str]] = []
+        self.multi_calls: list[tuple[int, str]] = []
+
+    def single_get(self, _session: int, _handle: int, tmpl: Any, count: int) -> int:
+        assert int(count) == 1
+        self.single_calls.append((int(count), _phase(tmpl)))
+        if _phase(tmpl) == "query":
+            tmpl[0].ulValueLen = self._attempts[self._single_index][0]
+            return int(CKR_OK)
+        size, written, rv, data_len = self._attempts[self._single_index]
+        self._single_index += 1
+        if written is not None:
+            ctypes.memmove(tmpl[0].pValue, written, len(written))
+        tmpl[0].ulValueLen = size if data_len is None else data_len
+        return int(rv)
+
+    def multi_get(self, _session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = _phase(tmpl)
+        self.multi_calls.append((int(count), phase))
+        if int(count) == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = self._paired[0]
+                tmpl[1].ulValueLen = 6
+            else:
+                size, written = self._paired
+                if written is not None:
+                    ctypes.memmove(tmpl[0].pValue, written, len(written))
+                tmpl[0].ulValueLen = size
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[1].ulValueLen = 6
+            return int(CKR_OK)
+        assert int(count) == 1
+        if phase == "query":
+            tmpl[0].ulValueLen = self._attempts[self._resolve_index][0]
+            return int(CKR_OK)
+        size, written, rv, data_len = self._attempts[self._resolve_index]
+        self._resolve_index += 1
+        if written is not None:
+            ctypes.memmove(tmpl[0].pValue, written, len(written))
+        tmpl[0].ulValueLen = size if data_len is None else data_len
+        return int(rv)
+
+
+_COIN = b"\xa5\xa6\x58\x57"
+
+_D_BATTERY_SHAPES: list[
+    tuple[str, Any, tuple[int, bytes | None], list[_DShapeAttempt], bool, bool, bool]
+] = [
+    # (name, attr, paired, attempts, expect_mark, bool_presence_diverges,
+    #  ruled_mark_divergence). For ruled rows expect_mark is the D-arm
+    #  mark (the single arm stays unmarked by rule).
+    (
+        "stable_full_proof",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"ABCD", int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    (
+        "stable_partial_double_coincident",
+        CKA_VALUE,
+        (4, None),
+        [(4, _COIN, int(CKR_OK), None), (4, _COIN, int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    (
+        "unstable_disagree",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"AB", int(CKR_OK), None), (4, b"WXYZ", int(CKR_OK), None)],
+        True,
+        False,
+        False,
+    ),
+    (
+        "silent_both_attempts",
+        CKA_VALUE,
+        (4, None),
+        [(4, None, int(CKR_OK), None), (4, None, int(CKR_OK), None)],
+        True,
+        False,
+        False,
+    ),
+    (
+        "shrink_to_zero",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"AB", int(CKR_OK), None), (0, None, int(CKR_OK), None)],
+        True,
+        False,
+        False,
+    ),
+    (
+        "stable_bool",
+        CKA_EXTRACTABLE,
+        (1, b"\xa5"),
+        [(1, b"\xa5", int(CKR_OK), None), (1, b"\xa5", int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    (
+        "stable_partial_bool",
+        CKA_EXTRACTABLE,
+        (2, None),
+        [(2, b"\xa5\x59", int(CKR_OK), None), (2, b"\xa5\x59", int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    (
+        "shrink_to_zero_bool",
+        CKA_EXTRACTABLE,
+        (1, b"\xa5"),
+        [(1, b"\xa5", int(CKR_OK), None), (0, None, int(CKR_OK), None)],
+        True,
+        True,
+        False,
+    ),
+    (
+        "unstable_wrong_width_bool",
+        CKA_EXTRACTABLE,
+        (2, None),
+        [(2, b"\xa5\x00", int(CKR_OK), None), (2, b"\xa6\x00", int(CKR_OK), None)],
+        True,
+        True,
+        False,
+    ),
+    (
+        "refusal_after_success",
+        CKA_VALUE,
+        (4, None),
+        [
+            (4, b"AB", int(CKR_OK), None),
+            (4, None, int(CKR_ATTRIBUTE_SENSITIVE), None),
+        ],
+        True,
+        False,
+        False,
+    ),
+    (
+        "sentinel_after_success",
+        CKA_VALUE,
+        (4, None),
+        [
+            (4, b"AB", int(CKR_OK), None),
+            (4, None, int(CKR_OK), int(CK_UNAVAILABLE_INFORMATION)),
+        ],
+        True,
+        False,
+        False,
+    ),
+    (
+        "valid_empty_bypass",
+        CKA_VALUE,
+        (0, None),
+        [(0, None, int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    (
+        "first_attempt_only_partial",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"AB", int(CKR_OK), None), (4, None, int(CKR_OK), None)],
+        True,
+        False,
+        False,
+    ),
+    (
+        "nonzero_length_change",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"AB", int(CKR_OK), None), (6, b"ABCDEF", int(CKR_OK), None)],
+        True,
+        False,
+        False,
+    ),
+    (
+        "first_attempt_refusal",
+        CKA_VALUE,
+        (4, None),
+        [(4, None, int(CKR_ATTRIBUTE_SENSITIVE), None)],
+        True,
+        False,
+        True,
+    ),
+    (
+        "first_attempt_sentinel",
+        CKA_VALUE,
+        (4, None),
+        [(int(CK_UNAVAILABLE_INFORMATION), None, int(CKR_OK), None)],
+        True,
+        False,
+        True,
+    ),
+    (
+        "resolve_reports_zero",
+        CKA_VALUE,
+        (4, None),
+        [(0, None, int(CKR_OK), None)],
+        False,
+        False,
+        False,
+    ),
+    # resolve_overrun flags are unused: the raise branch in the test
+    # body intercepts by name before any stability assertion.
+    (
+        "resolve_overrun",
+        CKA_VALUE,
+        (4, None),
+        [(4, b"ABCD", int(CKR_OK), 5)],
+        False,
+        False,
+        False,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "attr", "paired", "attempts", "expect_mark", "bool_diverges", "ruled_mark_divergence"),
+    _D_BATTERY_SHAPES,
+    ids=[row[0] for row in _D_BATTERY_SHAPES],
+)
+def test_single_arm_vs_d_merge_stability_agreement(
+    name: str,
+    attr: Any,
+    paired: tuple[int, bytes | None],
+    attempts: list[_DShapeAttempt],
+    expect_mark: bool,
+    bool_diverges: bool,
+    ruled_mark_divergence: bool,
+) -> None:
+    """BINDING (R-10a amendment): the D merge agrees with the single-read
+    byte-stable arm on stability for every shape class, except ruled divergences.
+
+    The same scripted module behavior runs through a verified single
+    read and through a multi read whose peer resolves via D. Stability
+    (mark vs clean) must agree; any UNRULED disagreement stops the
+    amendment. Four divergences are RULED (adjudicated, pinned): the
+    two marked-bool rows diverge on PRESENCE (Devin-1 type-only
+    omission in D; single keeps byte identity) while agreeing on the
+    mark, and the two first-attempt rows diverge on the MARK
+    (first-attempt refusal/sentinel: single unmarked, D marked, equal
+    channels). ``valid_empty_bypass`` is a bypass pin, not agreement
+    evidence (the multi never resolves). ``resolve_reports_zero``
+    agrees clean (a first-observation zero on the resolve reads
+    ``b''`` on both arms); ``resolve_overrun`` agrees on the typed
+    N-003 overrun exception instead of a stability mark."""
+    stub = _DualShapeStub(paired, attempts)
+    if name == "resolve_overrun":
+        # Success-claimed overrun on the resolve (5 bytes claimed into
+        # a 4-byte buffer): both arms raise the same typed N-003 error
+        # with identical call traces -- exception agreement, not marks.
+        with pytest.raises(OutputLengthOverrunError) as single_exc:
+            read_attributes(_raw(stub.single_get), 1, 1, [attr], verify_delivery=True)
+        with pytest.raises(OutputLengthOverrunError) as d_exc:
+            read_attributes(_raw(stub.multi_get), 1, 1, [attr, CKA_LABEL])
+        for exc_info in (single_exc, d_exc):
+            assert exc_info.value.call == "C_GetAttributeValue", name
+            assert exc_info.value.capacity == 4, name
+            assert exc_info.value.reported == 5, name
+        assert stub.single_calls == [(1, "query"), (1, "data")], (name, stub.single_calls)
+        assert stub.multi_calls == [
+            (2, "query"),
+            (2, "data"),
+            (1, "query"),
+            (1, "data"),
+        ], (name, stub.multi_calls)
+        return
+    single = read_attributes(_raw(stub.single_get), 1, 1, [attr], verify_delivery=True)
+    resolved = read_attributes(_raw(stub.multi_get), 1, 1, [attr, CKA_LABEL])
+    single_marked = int(attr) in {int(at) for at in single.unproved_delivery}
+    d_marked = int(attr) in {int(at) for at in resolved.unproved_delivery}
+    if ruled_mark_divergence:
+        # Ruled DIVERGENCE (round 2): a first attempt that refuses or
+        # reports the sentinel has no baseline, so the single arm
+        # records the channel unmarked; D's re-read runs inside a
+        # success context, so the same channel carries the mark.
+        # Channels must be equal; only the mark differs.
+        assert single_marked is False, f"{name}: single must stay unmarked"
+        assert d_marked is True, f"{name}: D must mark"
+        assert (attr in single) == (attr in resolved), name
+        assert {int(at): r.ckr for at, r in single.refusals.items()} == {
+            int(at): r.ckr for at, r in resolved.refusals.items()
+        }, name
+        assert {int(at) for at in single.unavailable_without_ckr} == {
+            int(at) for at in resolved.unavailable_without_ckr
+        }, name
+        if name == "first_attempt_sentinel":
+            # The sentinel data call allocates no buffer, so _phase
+            # reads it as a second query: the pin is two single calls
+            # in order (query, then data), same for the D re-read.
+            assert stub.single_calls == [(1, "query"), (1, "query")], (
+                name,
+                stub.single_calls,
+            )
+            assert stub.multi_calls == [
+                (2, "query"),
+                (2, "data"),
+                (1, "query"),
+                (1, "query"),
+            ], (name, stub.multi_calls)
+        else:
+            assert stub.single_calls == [(1, "query"), (1, "data")], (name, stub.single_calls)
+            assert stub.multi_calls == [
+                (2, "query"),
+                (2, "data"),
+                (1, "query"),
+                (1, "data"),
+            ], (name, stub.multi_calls)
+        return
+    assert single_marked == expect_mark, f"{name}: single arm marked={single_marked}"
+    assert d_marked == expect_mark, (
+        f"{name}: STABILITY DISAGREEMENT single_marked={single_marked} d_marked={d_marked}"
+    )
+    assert resolved[CKA_LABEL] == "READY!"
+    if name in ("first_attempt_only_partial", "nonzero_length_change"):
+        assert stub.single_calls == [
+            (1, "query"),
+            (1, "data"),
+            (1, "query"),
+            (1, "data"),
+        ], (name, stub.single_calls)
+        assert stub.multi_calls == [
+            (2, "query"),
+            (2, "data"),
+            (1, "query"),
+            (1, "data"),
+            (1, "query"),
+            (1, "data"),
+        ], (name, stub.multi_calls)
+    if not expect_mark:
+        assert single[attr] == resolved[attr], name
+        assert dict(single.refusals) == {}, name
+        assert dict(resolved.refusals) == {}, name
+        assert set(single.unavailable_without_ckr) == set(), name
+        assert set(resolved.unavailable_without_ckr) == set(), name
+        if name == "valid_empty_bypass":
+            assert stub.multi_calls == [(2, "query"), (2, "data")], stub.multi_calls
+        if name == "resolve_reports_zero":
+            assert stub.single_calls == [(1, "query"), (1, "data")], (
+                name,
+                stub.single_calls,
+            )
+            assert stub.multi_calls == [
+                (2, "query"),
+                (2, "data"),
+                (1, "query"),
+                (1, "data"),
+            ], (name, stub.multi_calls)
+        return
+    if bool_diverges:
+        # Adjudicated Devin-1 divergence: the single arm keeps its
+        # width-gated present value (byte identity); D omits by type.
+        assert attr in single, name
+        assert attr not in resolved, name
+        return
+    assert (attr in single) == (attr in resolved), name
+    if attr in single:
+        assert single[attr] == resolved[attr], name
+    assert {int(at): r.ckr for at, r in single.refusals.items()} == {
+        int(at): r.ckr for at, r in resolved.refusals.items()
+    }, name
+    assert {int(at) for at in single.unavailable_without_ckr} == {
+        int(at) for at in resolved.unavailable_without_ckr
+    }, name
+
+
+def test_multi_read_sentinel_explained_silent_peer_resolves() -> None:
+    """Sentinel-explained calls get per-peer proofs for non-sentinel peers:
+    the sentinel peer takes the refusal path as today, while a silent
+    flat peer resolves marked -- the written-FALSE peer still decodes
+    (control above), but unwritten zeros no longer decode silently."""
+    calls: list[tuple[int, str]] = []
+    paired = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal paired
+        assert count in (1, 2)
+        if count == 2:
+            # The sentinel peer takes no buffer, so tmpl[0].pValue is
+            # None on the data call too: paired phase is call order.
+            paired += 1
+            phase = "query" if paired == 1 else "data"
+            if phase == "query":
+                tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                tmpl[1].ulValueLen = 6
+            else:
+                tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                tmpl[1].ulValueLen = 6
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            assert int(tmpl[0].type) == int(CKA_LABEL)
+            phase = _phase(tmpl)
+            tmpl[0].ulValueLen = 6
+            rv = int(CKR_OK)
+        calls.append((count, phase))
+        return rv
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in result
+    assert result.refusals[CKA_VALUE].ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert result.refusals[CKA_VALUE].leaked_len is None
+    assert CKA_VALUE not in result.unproved_delivery
+    assert result[CKA_LABEL] == "ZYXWVU"
+    assert set(result.unproved_delivery) == {int(CKA_LABEL)}
+    assert set(result.unavailable_without_ckr) == set()
+    assert calls == [
+        (2, "query"),
+        (2, "data"),
+        (1, "query"),
+        (1, "data"),
+        (1, "query"),
+        (1, "data"),
+    ]
+
+
+def test_multi_read_supersede_decodes_reread_without_comparison() -> None:
+    """Keep-supersede without comparison: a partial paired write resolves,
+    and a fully-proven re-read decodes its own bytes clean -- no
+    contradiction is ever claimed from a race between the two calls, so
+    no comparison machinery exists to own or break."""
+    calls: list[tuple[int, str]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        phase = _phase(tmpl)
+        if count == 2:
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"AB", 2)
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            if phase == "query":
+                tmpl[0].ulValueLen = 4
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"WXYZ", 4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        calls.append((count, phase))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert result[CKA_VALUE] == b"WXYZ"
+    assert set(result.unproved_delivery) == set()
+    assert dict(result.refusals) == {}
+    assert set(result.unavailable_without_ckr) == set()
+    assert calls == [(2, "query"), (2, "data"), (1, "query"), (1, "data")]
+
+
+def test_multi_read_reread_passes_raw_bool_through() -> None:
+    """Resolving re-reads honor the caller's raw-bool decoding, exactly as
+    a direct single read would -- the re-read is a transparent
+    per-attribute resolution, not a re-interpretation."""
+    calls: list[tuple[int, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        attrs = [int(tmpl[i].type) for i in range(count)]
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 1
+        elif count == 1:
+            byte = b"\x01" if attrs[0] == int(CKA_EXTRACTABLE) else b"\x00"
+            ctypes.memmove(tmpl[0].pValue, byte, 1)
+        # Paired data call stays silent; singles genuinely write.
+        calls.append((count, int(CKR_OK)))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_EXTRACTABLE, CKA_SENSITIVE], raw_bool=True)
+    assert result[CKA_EXTRACTABLE] == 0x01
+    assert result[CKA_SENSITIVE] == 0x00
+    assert dict(result.refusals) == {}
+    assert set(result.unproved_delivery) == set()
+    assert calls == [(2, 0), (2, 0), (1, 0), (1, 0), (1, 0), (1, 0)]
+
+
+def test_multi_read_releases_paired_buffers_before_realloc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolving re-reads allocate only after the paired buffers release.
+
+    The two paired buffers coexist for the paired call, but every
+    resolving re-read runs after both release -- the resolve phase holds
+    only bounded pre-scanned counts, never paired buffer refs. Three
+    live at once is the double-hold."""
+    import gc
+    import weakref
+
+    from pkcs11_check.raw import recipes as raw_recipes
+
+    live: list[weakref.ReferenceType[Any]] = []
+    max_live = 0
+    orig = raw_recipes._alloc_module_output
+
+    def _tracking(size: int, *, what: str) -> Any:
+        nonlocal max_live
+        buf = orig(size, what=what)
+        live[:] = [ref for ref in live if ref() is not None]
+        live.append(weakref.ref(buf))
+        max_live = max(max_live, len(live))
+        return buf
+
+    monkeypatch.setattr(raw_recipes, "_alloc_module_output", _tracking)
+    n = 1024 * 1024
+
+    def _get(_session: int, _handle: int, attrs: Any, count: int) -> int:
+        if attrs[0].pValue is None:
+            for i in range(count):
+                attrs[i].ulValueLen = n
+        return int(CKR_OK)
+
+    gc.disable()
+    try:
+        result = read_attributes(_raw(_get), 1, 1, [CKA_LABEL, CKA_VALUE])
+    finally:
+        gc.enable()
+    assert set(result.unproved_delivery) == {int(CKA_LABEL), int(CKA_VALUE)}
+    assert max_live == 2
+
+
+def test_reread_pattern_coincident_paired_write_withholds_bare_malformed() -> None:
+    """Fill-coincident paired bytes are invisible to the fill-aware proof:
+    the paired call wrote the 8 pattern bytes, the re-read refuses, and
+    the record withholds bare malformed -- no leak, no paired-CKR
+    attach. One-way soundness survives (any counted byte is a proven
+    write); equivalent detection cannot (any fill has a coincidence
+    blind spot)."""
+    pattern8 = bytes((0xA5 + i) & 0xFF for i in range(8))
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 8
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, pattern8, 8)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        assert count == 1
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = 8 if int(tmpl[0].type) == int(CKA_VALUE) else 6
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in attrs
+    refusal = attrs.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len is None
+    assert refusal.malformed is True
+    assert refusal.reported_len == 8
+    assert refusal.capacity is None
+    assert refusal.paired_ckr is None
+    assert set(attrs.unproved_delivery) == set()
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="coincident paired write",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.outcome == "xfail"
+
+
+def test_reread_fill_coincident_shrink_withholds_bare_malformed() -> None:
+    """A fill-coincident byte hidden by a shrink is still invisible: the
+    whole-capacity scan finds no proof (byte 0 equals the primary fill),
+    so the shrink vanishes with the leak into a bare malformed."""
+    calls: list[tuple[int, int]] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[0].pValue, b"\xa5", 1)
+                tmpl[0].ulValueLen = 1
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        else:
+            assert count == 1
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4 if int(tmpl[0].type) == int(CKA_VALUE) else 6
+            rv = int(CKR_ATTRIBUTE_SENSITIVE)
+        calls.append((count, rv))
+        return rv
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in attrs
+    refusal = attrs.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len is None
+    assert refusal.malformed is True
+    assert refusal.paired_ckr is None
+    assert calls == [
+        (2, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (2, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+        (1, int(CKR_ATTRIBUTE_SENSITIVE)),
+    ]
+
+
+def test_reread_untouched_paired_buffer_withholds_malformed_unchanged() -> None:
+    """Untouched paired buffers withhold malformed with no leak, before
+    and after the fill change: nothing was ever proven, so nothing
+    changes. Control."""
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 8 if int(tmpl[i].type) == int(CKA_VALUE) else 6
+        return int(CKR_ATTRIBUTE_SENSITIVE)
+
+    attrs = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in attrs
+    refusal = attrs.refusals[CKA_VALUE]
+    assert refusal.ckr == int(CKR_ATTRIBUTE_SENSITIVE)
+    assert refusal.leaked_len is None
+    assert refusal.malformed is True
+    assert refusal.reported_len == 8
+    assert refusal.paired_ckr is None
+    assert set(attrs.unproved_delivery) == set()
+
+
+def test_single_read_complementary_partial_composite_decodes_unmarked_control() -> None:
+    """Control: the single-read stable-digest decode is byte-identical --
+    a complementary-partial composite still decodes unmarked there. The
+    multi-read merge agrees (R-10a amendment): digest-stable decodes
+    clean on both arms, never in one path only."""
+    single_datas = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal single_datas
+        assert count == 1
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = 4
+        else:
+            single_datas += 1
+            if single_datas == 1:
+                ctypes.memmove(tmpl[0].pValue, b"\x5a\x59", 2)
+            else:
+                ctypes.memmove(tmpl[0].pValue + 2, b"\xa7\xa8", 2)
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE], verify_delivery=True)
+    assert result[CKA_VALUE] == b"\x5a\x59\xa7\xa8"
+    assert set(result.unproved_delivery) == set()
+    assert dict(result.refusals) == {}
+    assert single_datas == 2
+
+
+def _resolve_marked_pair() -> Any:
+    """Run the [silent VALUE, written LABEL] pair; VALUE resolves marked."""
+    single_sizes: list[int] = []
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+        elif count == 1:
+            assert int(tmpl[0].type) == int(CKA_VALUE)
+            tmpl[0].ulValueLen = 4
+            single_sizes.append(4)
+        else:
+            raise AssertionError(f"unexpected template width count={count}")
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert set(result.unproved_delivery) == {int(CKA_VALUE)}
+    return result
+
+
+def test_marked_multi_value_surfaces_through_strict_consumer() -> None:
+    """A strict consumer translates the resolve mark into a verdict-visible
+    record: the value is withheld as an unproved-delivery deviation,
+    never returned, never silent absence."""
+    result = _resolve_marked_pair()
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="strict resolve mark",
+        reason="honest_deviation",
+        kind="metadata",
+        strict_delivery=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.detail is not None
+    assert record.detail.get("unproved_delivery") is True
+    assert "unproved" in (record.summary or "")
+
+
+def test_marked_multi_value_surfaces_through_production_strict_consumers() -> None:
+    """Every production multi-read consumer translates the resolve mark
+    into a verdict-visible record: the marked value is withheld as an
+    unproved-delivery deviation, never returned silently.
+
+    Each leg below quotes a real migrated production call shape
+    (label/reason/kind/inherit_mechanism as the file passes them, plus
+    the strict leg). The bare-helper lenient shape itself is unchanged
+    -- the single-read lenient contract stays pinned by
+    ``test_attr_or_record_lenient_keeps_today_shape_on_unproved``.
+    """
+    shapes = [
+        # testcases/test_object.py::test_key_attributes_readable
+        ("CKA_KEY_TYPE:session AES key", "metadata"),
+        # testcases/ckr/test_ckr_keygen.py null-template class readback
+        ("AES:generate-key-null-template:CKA_CLASS", "metadata"),
+        # testcases/ckr/_object_policy.py identity readback
+        ("policy: identity readback", "policy"),
+    ]
+    for label, kind in shapes:
+        result = _resolve_marked_pair()
+        value = attr_or_record(
+            result,
+            CKA_VALUE,
+            label=label,
+            reason="not_operational",
+            kind=kind,
+            inherit_mechanism=False,
+            strict_delivery=True,
+        )
+        assert value is MISSING_ATTRIBUTE, label
+        record = get_records()[-1]
+        assert record.reason == "not_operational", label
+        assert record.detail is not None, label
+        assert record.detail.get("unproved_delivery") is True, label
+        assert "unproved" in (record.summary or ""), label
+
+
+def test_marked_multi_value_visible_to_delivery_reader() -> None:
+    """The narrow delivery-state reader sees the resolve mark on the
+    resolved peer and only there: marks stay readable evidence even
+    where lenient consumers take the value."""
+    result = _resolve_marked_pair()
+    assert delivery_unproved(result, CKA_VALUE) is True
+    assert delivery_unproved(result, CKA_LABEL) is False
+
+
+def test_resolve_refusal_row_surfaces_through_lenient_consumer() -> None:
+    """The resolve-refusal row surfaces verdict-visible even leniently: a
+    contradicting retry refusal is concrete refusal evidence, recorded
+    as itself with the mark riding -- never downgraded to absence."""
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            return int(CKR_OK)
+        assert count == 1
+        tmpl[0].ulValueLen = 4
+        return int(CKR_ATTRIBUTE_TYPE_INVALID)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="resolve refusal",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.detail is not None
+    assert record.detail.get("malformed_refusal") is True
+    assert record.detail.get("unproved_delivery") is True
+
+
+def test_resolve_sentinel_row_surfaces_through_lenient_consumer() -> None:
+    """The resolve-sentinel row surfaces verdict-visible even leniently:
+    success-then-sentinel is recorded as an unavailable deviation, so
+    it can never read as silent capability absence."""
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            return int(CKR_OK)
+        assert count == 1
+        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="resolve sentinel",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert "unavailable" in (record.summary or "")

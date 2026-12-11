@@ -183,8 +183,15 @@ def test_template_oversized_length_still_raises() -> None:
         read_attributes(raw, 1, 1, [CKA_WRAP_TEMPLATE])
 
 
-def test_multi_attr_read_with_template_keeps_zero_fill() -> None:
-    """Control: multi-attr reads never fill, templates included (unchanged)."""
+def test_multi_attr_read_template_peer_keeps_zero_fill() -> None:
+    """fw#113: the template peer keeps zero-fill while flat peers pattern-fill.
+
+    Multi-attribute delivery proofs pattern-fill FLAT buffers; the
+    template peer's buffer is still the nested CK_ATTRIBUTE array, so it
+    stays zeros and never resolves. Both peers fully written here, so no
+    re-read fires and nothing marks."""
+    from pkcs11_check.raw.recipes import _PATTERN_BLOCK
+
     seen: list[bytes] = []
 
     def fake(_sh: int, _handle: int, tmpl: Any, count: int) -> int:
@@ -203,8 +210,49 @@ def test_multi_attr_read_with_template_keeps_zero_fill() -> None:
 
     raw = SimpleNamespace(C_GetAttributeValue=fake)
     res = read_attributes(raw, 1, 1, [CKA_VALUE, CKA_WRAP_TEMPLATE])
-    assert seen == [bytes(16), bytes(_NESTED * _ENTRY)]
+    assert seen[0] == bytes(_PATTERN_BLOCK[:16]), "flat multi peer pattern-fills"
+    assert seen[1] == bytes(_NESTED * _ENTRY), "template peer keeps zero-fill"
     assert res[CKA_VALUE] == b"0123456789abcdef"
     assert len(res[CKA_WRAP_TEMPLATE]) == _NESTED * _ENTRY
     assert res.refusals == {}
     assert not res.unproved_delivery
+
+
+def test_multi_attr_read_unwritten_template_peer_never_resolves() -> None:
+    """fw#113: an unwritten template peer neither fills nor resolves.
+
+    The flat VALUE peer is silent, so it resolves marked through the
+    single re-read; the template peer stays zero-filled, takes no
+    re-read (no single call may touch it), skips delivery proofs, and
+    decodes as today -- zeros with no mark and no refusal."""
+    from pkcs11_check.raw.recipes import _PATTERN_BLOCK
+
+    seen: list[bytes] = []
+    singles: list[int] = []
+
+    def fake(_sh: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = _NESTED * _ENTRY
+                return int(CKR_OK)
+            seen.append(ctypes.string_at(int(tmpl[0].pValue), 4))
+            seen.append(ctypes.string_at(int(tmpl[1].pValue), _NESTED * _ENTRY))
+            return int(CKR_OK)
+        assert int(count) == 1
+        singles.append(int(tmpl[0].type))
+        assert int(tmpl[0].type) == int(CKA_VALUE), "only the flat peer re-reads"
+        tmpl[0].ulValueLen = 4
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetAttributeValue=fake)
+    res = read_attributes(raw, 1, 1, [CKA_VALUE, CKA_WRAP_TEMPLATE])
+    assert seen[0] == bytes(_PATTERN_BLOCK[:4]), "flat multi peer pattern-fills"
+    assert seen[1] == bytes(_NESTED * _ENTRY), "template peer keeps zero-fill"
+    assert singles == [int(CKA_VALUE)] * 4, "resolve + verify retry, flat peer only"
+    assert res[CKA_VALUE] == b"ZYXW"
+    assert set(res.unproved_delivery) == {int(CKA_VALUE)}
+    assert res[CKA_WRAP_TEMPLATE] == bytes(_NESTED * _ENTRY)
+    assert CKA_WRAP_TEMPLATE not in res.unproved_delivery
+    assert CKA_WRAP_TEMPLATE not in res.refusals
+    assert CKA_WRAP_TEMPLATE not in res.unavailable_without_ckr

@@ -885,6 +885,7 @@ class TestKeyLifecycle:
                 label="CKA_KEY_TYPE:key-attribute-access",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if key_type is not MISSING_ATTRIBUTE:
                 assert key_type == CKK_AES
@@ -894,6 +895,7 @@ class TestKeyLifecycle:
                 label="CKA_ENCRYPT:key-attribute-access",
                 reason="honest_deviation",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if encrypt_flag is not MISSING_ATTRIBUTE:
                 assert encrypt_flag in (True, False)

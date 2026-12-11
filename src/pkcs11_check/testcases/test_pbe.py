@@ -187,8 +187,13 @@ def _read_attribute(
     *,
     label: str,
     mechanism: str,
+    strict_delivery: bool = False,
 ) -> Any:
-    """Read one provider attribute while retaining structured absence evidence."""
+    """Read one provider attribute while retaining structured absence evidence.
+
+    Multi-read callers pass ``strict_delivery=True`` so an unproved
+    delivery surfaces verdict-visible; single reads stay lenient.
+    """
     return attr_or_record(
         attrs,
         attr,
@@ -196,6 +201,7 @@ def _read_attribute(
         reason="not_operational",
         kind="metadata",
         inherit_mechanism=False,
+        strict_delivery=strict_delivery,
     )
 
 
@@ -1393,12 +1399,14 @@ class TestPKCS5PBKD2:
                 CKA_KEY_TYPE,
                 label="CKM_PKCS5_PBKD2:CKA_KEY_TYPE readback",
                 mechanism="CKM_PKCS5_PBKD2",
+                strict_delivery=True,
             )
             value = _read_attribute(
                 attrs,
                 CKA_VALUE,
                 label="CKM_PKCS5_PBKD2:CKA_VALUE readback",
                 mechanism="CKM_PKCS5_PBKD2",
+                strict_delivery=True,
             )
             if key_type is not MISSING_ATTRIBUTE and key_type != CKK_AES:
                 hard_results.append(

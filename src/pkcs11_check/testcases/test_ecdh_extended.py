@@ -719,6 +719,7 @@ class TestECDH1CofactorDerive:
                 inherit_mechanism=False,
                 label="CKM_ECDH1_COFACTOR_DERIVE:derived CKA_KEY_TYPE readback",
                 reason="not_operational",
+                strict_delivery=True,
             )
             val = attr_or_record(
                 attrs,
@@ -726,6 +727,7 @@ class TestECDH1CofactorDerive:
                 inherit_mechanism=False,
                 label="CKM_ECDH1_COFACTOR_DERIVE:derived CKA_VALUE readback",
                 reason="not_operational",
+                strict_delivery=True,
             )
             _raise_first_derived_error(
                 [
