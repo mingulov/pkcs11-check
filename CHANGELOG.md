@@ -1,5 +1,61 @@
 # Changelog
 
+## [0.3.10] - 2026-12-12
+
+Readback-correctness release. Attribute reads that need several
+attempts now prove the module actually delivered the bytes before
+the value is used: reads that agree report exactly as before, while
+values no read proves delivered are flagged as unproved instead of
+being silently trusted. Reads a provider leaves unavailable without
+an answer are now told apart from plainly missing attributes, and
+the nested-template read policy is settled and documented.
+
+### Fixed
+
+- Multi-attempt attribute reads now prove delivery: each read is
+  checked against what the module demonstrably wrote, and reads that
+  agree across attempts report normally, exactly like single reads.
+  Only values no read shows were written are reported as unproved
+  instead of as trusted bytes, so checks decide on proven values and
+  flag the rest rather than judging bytes the module may never have
+  delivered.
+- A paired attribute read the provider leaves unavailable without an
+  answer is now told apart from a plainly missing attribute: the
+  unavailable read carries an explicit marker in its evidence detail,
+  while genuinely absent attributes keep their plain shape.
+  Summaries and outcomes are unchanged; only the detail distinguishes
+  the two.
+
+### Changed
+
+- The nested-template read policy is settled and documented
+  (`docs/nested-template-readback-policy.md`): discovery passes leave
+  inner pointers empty, and valid caller-owned pointers appear only
+  in value passes. Documentation only; no behavior change.
+
+### Verdict changes
+
+Compared to 0.3.9, verdicts change only where an attribute read
+cannot be proven delivered: such values now surface as unproved
+instead of being silently trusted, so the affected checks report the
+gap instead of deciding on unproved bytes. Reads that agree across
+attempts report exactly as before.
+
+### Known limitations
+
+- Child crash/timeout counts can read lower than 0.3.7 when one failed
+  test ran several probes: rows whose occurrence the rule cannot bind
+  stay visible but out of the counts until outcome linkage lands
+  (deliberate; guessing was worse).
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  follow-up recorded).
+
 ## [0.3.9] - 2026-12-09
 
 Rollback release. A failed report publication no longer leaves a mix
