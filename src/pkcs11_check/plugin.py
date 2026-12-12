@@ -217,6 +217,7 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.test_selection import (
     _disabled_set_matches_file,
+    _entries_without_exact_owner,
     _resolve_candidate_file,
     compute_collection_sha256,
     get_testcases_root,
@@ -780,11 +781,21 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             config.hook.pytest_deselected(items=deselected_items)
         items[:] = selected_items
     elif deselect_nodeids:
+        # Bind each entry to its exact owner across the whole collection
+        # before alias-matching: an entry that exactly names one file must
+        # not also remove a same-named file its head spelling resolves to.
+        # In isolated children the deselect file is already the planner's
+        # per-unit projection, so unowned entries keep alias-matching there.
+        item_forms = [
+            [normalize_nodeid(item.nodeid), normalize_nodeid(item_nodeid(item))] for item in items
+        ]
+        alias_nodeids = _entries_without_exact_owner(deselect_nodeids, item_forms)
         remaining: list[pytest.Item] = []
         deselected: list[pytest.Item] = []
-        for item in items:
-            raw = normalize_nodeid(item.nodeid)
-            if raw in deselect_nodeids or _deselect_matches_identity(deselect_nodeids, item):
+        for item, forms in zip(items, item_forms):
+            if any(form in deselect_nodeids for form in forms) or _deselect_matches_identity(
+                alias_nodeids, item
+            ):
                 deselected.append(item)
             else:
                 remaining.append(item)

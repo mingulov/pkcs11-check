@@ -138,6 +138,12 @@ def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
     runs in the child, so the walked tree must be the child's effective one.
     """
     files = list(_PACKAGE_DIR.rglob("*.py"))
+    # Packaged vector JSONs drive parametrization (e.g. test_kat reads
+    # testcases/data/sha256.json at collection time), so they are collection
+    # inputs too -- the *.py walk alone missed a refreshed bundled corpus.
+    packaged_data = _PACKAGE_DIR / "testcases" / "data"
+    if packaged_data.is_dir():
+        files.extend(p for p in packaged_data.rglob("*.json") if p.is_file())
     if data_dir_override:
         # Child resolves vendor data elsewhere: walk the effective tree (whole
         # dir, layout-agnostic) so content changes there invalidate the cache.
@@ -254,6 +260,24 @@ def _iter_config_flag_files(args: list[str]) -> list[Path]:
     return files
 
 
+def _input_digest_part(path: Path) -> str:
+    """One input file's digest material: content hash for JSON, stat otherwise.
+
+    Vector JSON membership is content-addressed because a reproducible
+    refresh can keep the same size and timestamp with different cases;
+    stat alone would reuse the previous snapshot's node IDs. Other inputs
+    keep the cheap stat identity.
+    """
+    if path.suffix == ".json":
+        digest = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return f"{path}:{digest.hexdigest()}"
+    st = path.stat()
+    return f"{path}:{st.st_mtime_ns}:{st.st_size}"
+
+
 def _collection_inputs_digest(
     targets: list[str],
     pytest_args: list[str],
@@ -275,6 +299,10 @@ def _collection_inputs_digest(
     capability manifest that is missing, malformed, or not ``ok``: such a
     manifest can never drive collection, so neither a stale hit nor a
     doomed child run is acceptable.
+
+    JSON inputs are content-hashed (`_input_digest_part`) so a same-size,
+    same-timestamp corpus refresh invalidates the cache; other inputs keep
+    stat identity.
     """
     try:
         addopts_args = shlex.split(pytest_addopts) if pytest_addopts else []
@@ -296,16 +324,11 @@ def _collection_inputs_digest(
         ]
         stats: list[str] = []
         for path in _iter_input_files(data_dir_override):
-            st = path.stat()
-            stats.append(f"{path}:{st.st_mtime_ns}:{st.st_size}")
+            stats.append(_input_digest_part(path))
         for path in _iter_target_files(targets):
-            resolved = path.resolve()
-            st = resolved.stat()
-            stats.append(f"{resolved}:{st.st_mtime_ns}:{st.st_size}")
+            stats.append(_input_digest_part(path.resolve()))
         for path in _iter_config_flag_files([*pytest_args, *addopts_args]):
-            resolved = path.resolve()
-            st = resolved.stat()
-            stats.append(f"config:{resolved}:{st.st_mtime_ns}:{st.st_size}")
+            stats.append(f"config:{_input_digest_part(path.resolve())}")
         stats.sort()
         parts.extend(stats)
     except OSError:
