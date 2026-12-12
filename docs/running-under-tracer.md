@@ -98,7 +98,7 @@ ASan+UBSan). Rebuild from the pinned tree with:
 PKCS11_CHECK_BUILD_JOBS=8 --build-arg
 OPENCRYPTOKI_COMMIT=cb3c2e0a2cbf380fafb7b17e95e959570c0e184a -t
 ock-asan-pin-probe .`
-(run from the workspace root; the pin mechanism is
+(run from the root of the pinned tree; the pin mechanism is
 `docker/opencryptoki/checkout-opencryptoki.sh`).
 
 Each leg is one fresh container with a fresh token. The framework

@@ -34,7 +34,7 @@ def _category_witnesses(mechanisms: list[int], axis: _Category) -> list[int]:
     Likewise MAC/HMAC and combined hash-then-sign mechanisms witness no
     symmetric or hash category. Mechanisms without a registry entry
     (vendor-defined IDs) witness nothing, so an unknown-only list can
-    never pass on unclassified input.
+    never pass on uncategorised input.
     """
     witnesses: list[int] = []
     for mech in mechanisms:
@@ -55,7 +55,7 @@ def _category_witnesses(mechanisms: list[int], axis: _Category) -> list[int]:
 
 
 def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
-    """Failure text keeping unclassified inventory visible."""
+    """Failure text keeping uncategorised inventory visible."""
     unknown = sum(1 for mech in mechanisms if get_config(mech) is None)
     return (
         f"no {axis} witness in advertised list "
