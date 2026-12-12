@@ -110,15 +110,18 @@ CCTV_DIR = _VENDOR_DIR / "cctv"
 ACVP_DIR = _VENDOR_DIR / "acvp" / "gen-val" / "json-files"
 X509_LIMBO_DIR = _VENDOR_DIR / "x509-limbo"
 
-# Cache for parsed vector JSON, keyed by source mtime+size. The JSON files stay
-# the source of truth; the cache is a regenerable sidecar that avoids re-parsing
-# large vector files in every isolated subprocess.
+# Cache for parsed vector JSON, keyed by a hash of the source bytes. The JSON
+# files stay the source of truth; the cache is a regenerable sidecar that
+# avoids re-parsing large vector files in every isolated subprocess. A content
+# hash (not mtime+size) keys the entry: reproducible packaging can refresh a
+# corpus with identical size and timestamp, and stat alone would then serve
+# the previous snapshot's values.
 # marshal (not pickle) is used deliberately: the cached data is pure JSON
 # (dicts/lists/scalars), and marshal -- unlike pickle -- cannot execute
 # arbitrary code on load. The cache lives in a private, owner-only directory
-# (never /tmp), is versioned + keyed by (mtime, size), and falls back to JSON on
-# any error.
-_VECTOR_CACHE_VERSION = 1
+# (never /tmp), is versioned + keyed by (size, content sha256), and falls back
+# to JSON on any error.
+_VECTOR_CACHE_VERSION = 2
 # marshal format is Python-version specific; key on the interpreter too so an
 # upgrade transparently rebuilds the cache instead of erroring.
 _VECTOR_CACHE_TAG = (_VECTOR_CACHE_VERSION, sys.hexversion)
@@ -152,19 +155,18 @@ def _write_vector_cache(cache: Path, key: tuple[Any, ...], data: Any) -> None:
 
 
 def load_json_cached(path: str | Path) -> Any:
-    """``json.load`` a vector file, backed by a marshal cache keyed by mtime+size.
+    """``json.load`` a vector file, backed by a marshal cache keyed by content.
 
     The returned data is identical to ``json.load``; the cache only avoids the
-    (much slower) JSON re-parse on repeated/isolated runs. Any cache miss,
-    staleness, or corruption transparently falls back to parsing the JSON.
+    (much slower) JSON re-parse on repeated/isolated runs. The source bytes
+    are read once and both hashed (the cache key) and parsed, so a same-size,
+    same-timestamp refresh can never serve the previous snapshot. Any cache
+    miss, staleness, or corruption transparently falls back to the parsed
+    bytes read here.
     """
     source = Path(path)
-    try:
-        st = source.stat()
-    except OSError:
-        with source.open(encoding="utf-8") as f:
-            return json.load(f)
-    key = (*_VECTOR_CACHE_TAG, st.st_mtime_ns, st.st_size)
+    raw = source.read_bytes()
+    key = (*_VECTOR_CACHE_TAG, len(raw), hashlib.sha256(raw).hexdigest())
     cache = _vector_cache_path(source)
     if cache is not None:
         try:
@@ -174,8 +176,7 @@ def load_json_cached(path: str | Path) -> Any:
                 return data
         except (OSError, EOFError, ValueError, TypeError):
             pass  # cold, stale, or corrupt cache -> reparse below
-    with source.open(encoding="utf-8") as f:
-        data = json.load(f)
+    data = json.loads(raw.decode("utf-8"))
     if cache is not None:
         _write_vector_cache(cache, key, data)
     return data

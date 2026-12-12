@@ -149,6 +149,21 @@ def _tail_fallback_index(
     return {testcases_tail(entry) for entry in unmatched}
 
 
+def _entries_without_exact_owner(
+    disabled_nodeids: set[str], form_sets: Iterable[Iterable[str]]
+) -> set[str]:
+    """Baseline entries no collected form exactly owns.
+
+    An entry that exactly matches one collected identity is bound to that
+    owner: the physical-alias fallback must not then also remove a
+    namesake in another file whose head the same spelling resolves to.
+    Only entries with no exact owner may alias-match (the degraded-root
+    spellings the fallback exists for).
+    """
+    seen_forms = {form for forms in form_sets for form in forms}
+    return set(disabled_nodeids) - seen_forms
+
+
 def _forms_match(forms: Iterable[str], disabled_nodeids: set[str], tail_index: set[str]) -> bool:
     """True when equivalent node-id forms hit the baseline, exact-first (GH #128).
 
@@ -182,7 +197,8 @@ def build_disabled_selection_plan(
     pip install, collected ids are absolute site-packages paths, so the documented
     ``src/`` entry form never matches exactly -- reducing both sides to
     ``testcases/...::...`` lets one baseline file work for both layouts. An entry that
-    exactly matched anywhere never tail-matches elsewhere (exact always wins).
+    exactly matched anywhere never tail-matches elsewhere (exact always wins), and the
+    physical-alias fallback below likewise only sees entries no collected form owns.
     ``matched_items`` counts every collected item (test units plus file members,
     including fully excluded files) the baseline removed.
     """
@@ -209,6 +225,7 @@ def build_disabled_selection_plan(
                 {canonical_nodeid} | raw_nodeids_by_unit.get(canonical_nodeid, set())
             )
     tail_index = _tail_fallback_index(tail_form_sets, disabled_nodeids)
+    alias_entries = _entries_without_exact_owner(disabled_nodeids, tail_form_sets)
 
     for unit in units:
         if "::" in unit:
@@ -218,7 +235,7 @@ def build_disabled_selection_plan(
                 disabled_nodeids,
                 tail_index,
             ) or _disabled_set_matches_file(
-                disabled_nodeids,
+                alias_entries,
                 _unit_file_key(unit),
                 canonical_nodeid.partition("::")[2],
             ):
@@ -237,7 +254,7 @@ def build_disabled_selection_plan(
             raw_nodeid
             for raw_nodeid, canonical_nodeid in unit_nodeids
             if _forms_match((raw_nodeid, canonical_nodeid), disabled_nodeids, tail_index)
-            or _disabled_set_matches_file(disabled_nodeids, file_key, raw_nodeid.partition("::")[2])
+            or _disabled_set_matches_file(alias_entries, file_key, raw_nodeid.partition("::")[2])
         }
         matched_items += len(disabled_for_unit)
         if len(disabled_for_unit) == len(unit_nodeids):
@@ -294,9 +311,10 @@ def all_matched_items_disabled(
                     {canonical_nodeid} | raw_by_canonical.get(canonical_nodeid, set())
                 )
     tail_index = _tail_fallback_index(index_sets, normalized)
+    alias_entries = _entries_without_exact_owner(normalized, index_sets)
     return all(
         _forms_match(forms, normalized, tail_index)
-        or _disabled_set_matches_file(normalized, file_key, tail)
+        or _disabled_set_matches_file(alias_entries, file_key, tail)
         for forms, (file_key, tail) in zip(form_sets, identity_keys)
     )
 
@@ -317,8 +335,10 @@ def _collect_report_evidence(
         report_type = str(record.get("$report_type", "TestReport"))
         when = str(record.get("when", ""))
         if report_type == "CollectReport":
+            # Only a failed collector is a candidate error: a passed or
+            # skipped collection is clean collection, not a test error.
             nodeid = str(record.get("nodeid", "")).strip()
-            if nodeid:
+            if nodeid and str(record.get("outcome", "")) == "failed":
                 outcomes[nodeid] = "error"
             continue
         if report_type != "TestReport":
