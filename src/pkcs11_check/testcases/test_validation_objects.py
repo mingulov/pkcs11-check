@@ -14,7 +14,7 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import attr_ulong, template
-from pkcs11_check.raw.recipes import find_objects, read_attributes, set_attributes
+from pkcs11_check.raw.recipes import find_objects_exhaustive, read_attributes, set_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -57,10 +57,14 @@ _KNOWN_AUTHORITY_TYPES = {
 
 
 def _find_validation_objects(raw: Any, sh: int) -> list[int]:
-    """Find CKO_VALIDATION objects, surfacing typed enumeration failures."""
+    """Find CKO_VALIDATION objects, surfacing typed enumeration failures.
+
+    Exhaustive: readers survey every validation record, and a short page does
+    not certify exhaustion (PKCS#11 v3.2, section 5.7.8).
+    """
     try:
         tmpl = template(attr_ulong(CKA_CLASS, CKO_VALIDATION))
-        return find_objects(raw, sh, tmpl)
+        return find_objects_exhaustive(raw, sh, tmpl)
     except CkrAssertionError as exc:
         reject_or_classify(exc, (), label="CKO_VALIDATION enumeration", kind="metadata")
         raise

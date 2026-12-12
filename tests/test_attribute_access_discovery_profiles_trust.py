@@ -50,6 +50,7 @@ from pkcs11_check.testcases import test_profiles as profiles
 from pkcs11_check.testcases import test_search as search
 from pkcs11_check.testcases import test_trust_objects as trust
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE
+from tests._profile_inventory import Inventory
 
 
 @pytest.fixture(autouse=True)
@@ -579,15 +580,17 @@ def test_read_profile_ids_skips_handle_missing_id_and_collects_the_rest(
 ) -> None:
     """``_read_profile_ids`` must not raise on a profile object missing CKA_PROFILE_ID;
     it must record the omission and still return the other profiles' ids."""
-    monkeypatch.setattr(profiles, "find_objects", lambda *_a, **_k: [1, 2])
-    attrs_by_handle = {1: {}, 2: {CKA_PROFILE_ID: int(CKP_BASELINE_PROVIDER)}}
+    raw = Inventory((CKP_EXTENDED_PROVIDER, CKP_BASELINE_PROVIDER))
+    first, second = raw.objects
+    attrs_by_handle = {first: {}, second: {CKA_PROFILE_ID: int(CKP_BASELINE_PROVIDER)}}
     monkeypatch.setattr(
         profiles,
         "read_attributes",
         lambda _raw, _sh, handle, _attrs: attrs_by_handle[handle],
     )
 
-    result = profiles._read_profile_ids(_session())
+    result = profiles._read_profile_ids(_session(raw=raw, sh=7))
+    assert raw.closed == 1
 
     assert result == {int(CKP_BASELINE_PROVIDER)}
     records = C.get_records()

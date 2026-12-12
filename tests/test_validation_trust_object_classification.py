@@ -39,6 +39,13 @@ def _clear_classifications() -> None:
     clear_notes()
 
 
+def _interrupted_search(error: Exception) -> SimpleNamespace:
+    def begin(*_args: object) -> int:
+        raise error
+
+    return SimpleNamespace(C_FindObjectsInit=begin)
+
+
 @pytest.mark.parametrize(
     ("finder", "module"),
     [
@@ -46,54 +53,26 @@ def _clear_classifications() -> None:
         (trust._find_trust_objects, trust),
     ],
 )
-def test_metadata_enumeration_plain_assertion_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-    finder: Any,
-    module: Any,
-) -> None:
-    monkeypatch.setattr(
-        module,
-        "find_objects",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("harness bug")),
-    )
-
+def test_metadata_enumeration_plain_assertion_propagates(finder: Any, module: Any) -> None:
+    raw = _interrupted_search(AssertionError(f"{module.__name__}: harness bug"))
     with pytest.raises(AssertionError, match="harness bug"):
-        finder(_session().raw, 1)
+        finder(raw, 1)
 
 
 @pytest.mark.parametrize(
     "finder",
     [validation._find_validation_objects, trust._find_trust_objects],
 )
-def test_metadata_enumeration_ckr_failure_is_xfail(
-    monkeypatch: pytest.MonkeyPatch,
-    finder: Any,
-) -> None:
-    monkeypatch.setattr(
-        validation if finder is validation._find_validation_objects else trust,
-        "find_objects",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            CkrAssertionError("CKR_FUNCTION_FAILED", int(CKR_FUNCTION_FAILED))
-        ),
-    )
-
+def test_metadata_enumeration_ckr_failure_is_xfail(finder: Any) -> None:
+    raw = _interrupted_search(CkrAssertionError("CKR_FUNCTION_FAILED", int(CKR_FUNCTION_FAILED)))
     with pytest.raises(XFailed):
-        finder(_session().raw, 1)
+        finder(raw, 1)
 
 
-def test_validation_enumeration_undefined_ckr_is_a_finding(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        validation,
-        "find_objects",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            CkrAssertionError("undefined CK_RV", 0x12345678)
-        ),
-    )
-
+def test_validation_enumeration_undefined_ckr_is_a_finding() -> None:
+    raw = _interrupted_search(CkrAssertionError("undefined CK_RV", 0x12345678))
     with pytest.raises(Failed, match="undefined CK_RV"):
-        validation._find_validation_objects(_session().raw, 1)
+        validation._find_validation_objects(raw, 1)
 
 
 @pytest.mark.parametrize("rv", [CKR_ATTRIBUTE_READ_ONLY, CKR_ACTION_PROHIBITED])
