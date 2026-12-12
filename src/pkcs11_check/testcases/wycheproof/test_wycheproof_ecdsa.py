@@ -57,14 +57,26 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # Module-level cache of curves that failed C_CreateObject with a domain/curve error.
 # Avoids thousands of redundant probe calls when a module does not support a curve.
-_UNSUPPORTED_CURVES: set[str] = set()
+# Entries are scoped by the session's discovery epoch (module instance,
+# generation, slot): a verdict from one context must never skip a probe in
+# another, e.g. after the module was reinitialized.
+_UNSUPPORTED_CURVES: set[tuple[Any, str]] = set()
 
-# Per-curve effect-check result: None = curve binding verified coherent; str = defect
-# reason (silent rebind / incoherent object). Checked once per curve per process; a
-# defective curve's vectors skip BEFORE import so a bounded object store is not
-# flooded with broken objects (some modules have bounded object stores that can
-# overflow with CKR_DEVICE_MEMORY).
-_CURVE_BINDING_DEFECTS: dict[str, str | None] = {}
+
+def _curve_scope(rs: Any) -> Any:
+    """Discovery epoch for *rs*, with a stable fallback for bare fakes."""
+    epoch = getattr(rs, "discovery_epoch", None)
+    if epoch is not None:
+        return epoch
+    return (id(getattr(rs, "raw", None)), getattr(rs, "slot_id", None), 0)
+
+
+# Per-(epoch, curve) effect-check result: None = curve binding verified coherent;
+# str = defect reason (silent rebind / incoherent object). Checked once per curve
+# per discovery context; a defective curve's vectors skip BEFORE import so a
+# bounded object store is not flooded with broken objects (some modules have
+# bounded object stores that can overflow with CKR_DEVICE_MEMORY).
+_CURVE_BINDING_DEFECTS: dict[tuple[Any, str], str | None] = {}
 
 _CURVE_UNSUPPORTED_CKRS = (
     CKR_CURVE_NOT_SUPPORTED,
@@ -348,10 +360,11 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
     except (ValueError, KeyError, LookupError):
         pytest.skip(f"No EC params for curve {curve}")
 
-    if curve in _UNSUPPORTED_CURVES:
+    epoch = _curve_scope(rs)
+    if (epoch, curve) in _UNSUPPORTED_CURVES:
         pytest.skip(f"Curve {curve} not supported (cached)")
 
-    if defect := _CURVE_BINDING_DEFECTS.get(curve):
+    if defect := _CURVE_BINDING_DEFECTS.get((epoch, curve)):
         pytest.skip(f"Curve {curve} not honored by module (already reported): {defect}")
 
     # Decode the signature BEFORE importing the key: this path returns/fails
@@ -382,7 +395,10 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS):
             # Genuine capability absence: this specific curve is not supported
             # (CKR_CURVE_NOT_SUPPORTED / CKR_DOMAIN_PARAMS_INVALID). Skip stays.
-            _UNSUPPORTED_CURVES.add(curve)
+            _UNSUPPORTED_CURVES.difference_update(
+                {entry for entry in _UNSUPPORTED_CURVES if entry[0] != epoch}
+            )
+            _UNSUPPORTED_CURVES.add((epoch, curve))
             pytest.skip(f"Cannot import EC key for {curve}: {exc}")
         if isinstance(exc, CkrAssertionError) and is_known_error(
             exc, _EC_PUBLIC_IMPORT_UNSUPPORTED_CKRS
@@ -399,9 +415,9 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
             )
         raise
 
-    if curve not in _CURVE_BINDING_DEFECTS:
+    if (epoch, curve) not in _CURVE_BINDING_DEFECTS:
         defect = ec_public_key_binding_defect(rs, pub_key, ec_params)
-        _CURVE_BINDING_DEFECTS[curve] = defect
+        _CURVE_BINDING_DEFECTS[(epoch, curve)] = defect
         if defect:
             destroy_quietly(rs.raw, rs.sh, pub_key)
             classify(
@@ -414,7 +430,7 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
                     f"honored (lifecycle self-contradiction): {defect}"
                 ),
             )
-    if defect := _CURVE_BINDING_DEFECTS[curve]:
+    if defect := _CURVE_BINDING_DEFECTS[(epoch, curve)]:
         destroy_quietly(rs.raw, rs.sh, pub_key)
         pytest.skip(f"Curve {curve} not honored by module (already reported): {defect}")
 

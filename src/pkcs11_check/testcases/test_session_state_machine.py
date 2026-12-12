@@ -1636,18 +1636,24 @@ class TestSessionCloseEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
-        s2 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s2: int | None = None
         try:
+            s2 = raw_open_session(rs.raw, rs.slot_id, flags)
             _login_user_raw(rs.raw, s1, pin_bytes)
 
-            close_session_quietly(rs.raw, s1)
+            # The close under test is checked: a refused close is a finding,
+            # never a silent pass. Best-effort cleanup stays in finally.
+            expect_rv(rs.raw.C_CloseSession(s1), CKR_OK)
 
-            # s2 should still work
-            rand = generate_random(rs.raw, s2, 8)
-            assert len(rand) == 8  # 64 bits = 8 bytes
+            # s2 should still work. Witness liveness on s2 itself, not via
+            # C_GenerateRandom: a token may honestly have no RNG.
+            info = get_session_info(rs.raw, s2)
+            assert info["slot_id"] == rs.slot_id
         finally:
-            _logout_safe(rs.raw, s2)
-            close_session_quietly(rs.raw, s2)
+            if s2 is not None:
+                _logout_safe(rs.raw, s2)
+                close_session_quietly(rs.raw, s2)
+            close_session_quietly(rs.raw, s1)
 
     def test_close_session_destroys_its_session_objects(
         self, p11_raw_session: Any, p11_config: Any

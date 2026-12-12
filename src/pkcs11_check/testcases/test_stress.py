@@ -42,10 +42,11 @@ from pkcs11_check.raw.recipes import (
     digest_single,
     encrypt_single,
     generate_random,
+    get_session_info,
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_LABEL,
     CKF_RW_SESSION,
@@ -63,12 +64,14 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_SESSION_COUNT,
 )
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     gen_rsa_keypair_or_xfail,
     is_known_error,
+    skip_unless_generate_random_supported,
     skip_unless_mechanism,
     xfail_if_known_ckr,
 )
@@ -246,6 +249,7 @@ class TestRapidOperations:
     def test_rapid_random_1000(self, p11_raw_session: Any) -> None:
         """1000 random generation calls."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         seen: set[bytes] = set()
         for _ in range(1000):
             data = generate_random(rs.raw, rs.sh, 32)
@@ -285,7 +289,11 @@ class TestSessionStress:
         for _i in range(100):
             sh = open_session(rs.raw, rs.slot_id, flags)
             try:
-                generate_random(rs.raw, sh, 64)
+                # Liveness witness on the session itself: a token without an
+                # RNG must still complete open/close cycles. The close under
+                # test is checked; cleanup stays best-effort.
+                get_session_info(rs.raw, sh)
+                expect_rv(rs.raw.C_CloseSession(sh), CKR_OK)
             finally:
                 close_session_quietly(rs.raw, sh)
 

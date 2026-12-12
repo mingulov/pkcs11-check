@@ -393,6 +393,52 @@ _MECHANISM_ID_CACHE: frozenset[int] | None = None
 # subprocess (per-file isolation), which is correct.
 _MECH_INFO_CACHE: dict[tuple[int, int], dict[str, int]] = {}
 
+# Discovery context: mechanism metadata (and any other skip decision derived
+# from it) is valid only for one (module instance, generation, slot) triple.
+# The generation advances on every accepted reinitialization; a new module
+# wrapper is simply a different raw identity. _EPOCH_TOKENS maps each triple
+# to a stable opaque token and keeps a reference to the raw wrapper so its id
+# cannot be recycled while a token for it is outstanding.
+_DISCOVERY_GENERATION = 0
+_DISCOVERY_CONTEXT_TOKEN: int | None = None
+_EPOCH_TOKENS: dict[tuple[int, int, int], tuple[Any, int]] = {}
+_EPOCH_SEQ = 0
+
+
+def discovery_epoch_for(raw: Any, slot_id: int) -> int:
+    """Return the stable discovery epoch token for (raw, generation, slot)."""
+    global _EPOCH_SEQ
+    key = (id(raw), _DISCOVERY_GENERATION, slot_id)
+    entry = _EPOCH_TOKENS.get(key)
+    if entry is None or entry[0] is not raw:
+        _EPOCH_SEQ += 1
+        entry = (raw, _EPOCH_SEQ)
+        _EPOCH_TOKENS[key] = entry
+    return entry[1]
+
+
+def invalidate_discovery_caches() -> None:
+    """Drop all cached discovery metadata after an accepted reinitialization."""
+    global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_GENERATION
+    global _DISCOVERY_CONTEXT_TOKEN
+    _DISCOVERY_GENERATION += 1
+    _MECHANISM_CACHE = None
+    _MECHANISM_ID_CACHE = None
+    _MECH_INFO_CACHE.clear()
+    _DISCOVERY_CONTEXT_TOKEN = None
+
+
+def _sync_discovery_context(raw: Any, slot_id: int) -> int:
+    """Return the current epoch token, clearing caches if the context changed."""
+    global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_CONTEXT_TOKEN
+    token = discovery_epoch_for(raw, slot_id)
+    if token != _DISCOVERY_CONTEXT_TOKEN:
+        _MECHANISM_CACHE = None
+        _MECHANISM_ID_CACHE = None
+        _MECH_INFO_CACHE.clear()
+        _DISCOVERY_CONTEXT_TOKEN = token
+    return token
+
 
 def _get_ckm_aliases(types_std_mod: Any, mech_int: int) -> list[str]:
     """Return alias CKM names for a mechanism value (empty if no aliases)."""
@@ -428,10 +474,13 @@ class RawSession:
         Includes alias names (e.g. 'EC_KEY_PAIR_GEN' for CKM_ECDSA_KEY_PAIR_GEN).
         The result is stored in a module-level cache after the first call so that
         subsequent RawSession instances (one per test function) skip the
-        C_GetMechanismList round-trips entirely.
+        C_GetMechanismList round-trips entirely. The shared cache is scoped to
+        one discovery context (module instance, generation, slot); a session
+        from another context refetches instead of inheriting stale metadata.
         """
         global _MECHANISM_CACHE, _MECHANISM_ID_CACHE
         if self._mechanisms is None:
+            _sync_discovery_context(self.raw, self.slot_id)
             if _MECHANISM_CACHE is not None:
                 self._mechanisms = _MECHANISM_CACHE
                 self._mechanism_ids = _MECHANISM_ID_CACHE
@@ -465,6 +514,18 @@ class RawSession:
                 _MECHANISM_CACHE = self._mechanisms
                 _MECHANISM_ID_CACHE = self._mechanism_ids
         return self._mechanisms
+
+    @property
+    def discovery_epoch(self) -> int:
+        """Opaque token for this session's discovery context.
+
+        Same token for every session of the same module instance, generation
+        and slot; different after an accepted reinitialization, on another
+        slot, or for another module instance. Test-local caches keyed by this
+        token (e.g. unsupported-curve decisions) must not carry a decision
+        from one context into another.
+        """
+        return discovery_epoch_for(self.raw, self.slot_id)
 
     def has_mechanism(self, name: str) -> bool:
         """Check if a mechanism is supported by name (prefix-optional)."""
@@ -504,6 +565,7 @@ class RawSession:
                 # name lookup would wrongly exclude advertised vendor ids.
                 return False
 
+        _sync_discovery_context(self.raw, self.slot_id)
         key = (self.slot_id, mech_int)
         if key not in _MECH_INFO_CACHE:
             from pkcs11_check.raw.recipes import get_mechanism_info

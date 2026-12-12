@@ -1,0 +1,193 @@
+"""Positive RNG measurements must skip clean absence, never pass on host bytes."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from pkcs11_check.classification import get_records
+from pkcs11_check.raw.recipes import generate_random
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKF_RNG,
+    CKF_SEED_RANDOM_REQUIRED,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKR_RANDOM_NO_RNG,
+    CKR_SEED_RANDOM_REQUIRED,
+)
+from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
+from tests.test_input_random_bytes import _ScriptedRaw
+
+GENERATORS = (
+    "test_benchmark.py::test_bench_rng",
+    "test_buffers.py::TestRandomBufferSizes::test_1_byte",
+    "test_buffers.py::TestRandomBufferSizes::test_16_bytes",
+    "test_buffers.py::TestRandomBufferSizes::test_256_bytes",
+    "test_buffers.py::TestRandomBufferSizes::test_4096_bytes",
+    "test_errors.py::TestSessionEdgeCases::test_large_random_generation",
+    "test_errors.py::TestSessionEdgeCases::test_small_random_generation",
+    "test_large_objects.py::TestLargeRandomGeneration::test_generate_100kb_random",
+    "test_large_objects.py::TestLargeRandomGeneration::test_generate_1kb_random_is_unique",
+    "test_stress.py::TestRapidOperations::test_rapid_random_1000",
+)
+QUALITY = "test_rng.py::TestRNGBasic::test_nonzero_small"
+FLAGS = "test_token_flags.py::TestTokenFlags::test_rng_flag_matches_capability"
+
+STUBS = """
+from types import SimpleNamespace
+
+import pytest
+
+from pkcs11_check.raw.types_std import CKR_RANDOM_NO_RNG
+from tests.test_input_random_bytes import _ScriptedRaw
+
+
+@pytest.fixture
+def p11_raw_session():
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
+    return SimpleNamespace(raw=raw, sh=1, slot_id=7)
+
+
+@pytest.fixture
+def p11_session(p11_raw_session):
+    return p11_raw_session
+
+
+@pytest.fixture
+def benchmark():
+    return lambda fn: fn()
+"""
+
+
+@pytest.fixture(scope="module")
+def clean_absence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """Collect the real test nodes including their autouse fixtures, no provider plugin."""
+    base = tmp_path_factory.mktemp("rng-clean-absence")
+    (base / "_offline_rng.py").write_text(STUBS, encoding="utf-8")
+    log = base / "report.jsonl"
+    root = Path(__file__).resolve().parents[1]
+    nodes = (*GENERATORS, QUALITY, FLAGS)
+    prefix = "src/pkcs11_check/testcases/"
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
+    env.update(
+        HOME=str(base),
+        PYTHONPATH=os.pathsep.join(map(str, (base, root, root / "src"))),
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    )
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "-p",
+            "pytest_timeout",
+            "-p",
+            "pytest_reportlog.plugin",
+            "-p",
+            "_offline_rng",
+            "--report-log",
+            str(log),
+            *[prefix + n for n in nodes],
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), proc.stdout + proc.stderr
+    reports = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    results: dict[str, str] = {}
+    for row in reports:
+        if row.get("$report_type") != "TestReport":
+            continue
+        name = row["nodeid"].removeprefix(prefix)
+        if row["when"] != "call" and row["outcome"] == "passed":
+            continue
+        assert name not in results, (name, row)
+        outcome = row["outcome"]
+        if "wasxfail" in row:
+            outcome = "xfail-or-xpass"
+        if outcome == "failed" and "CKR_RANDOM_NO_RNG" not in str(row.get("longrepr", "")):
+            outcome = "other-failure"
+        if outcome == "skipped":
+            reason = row.get("longrepr", "")
+            reason = str(reason[-1] if isinstance(reason, list) and reason else reason).lower()
+            if "rng" not in reason and "generaterandom" not in reason:
+                outcome = "unrelated-skip"
+        results[name] = outcome
+    assert set(results) == set(nodes), proc.stdout + proc.stderr
+    return results
+
+
+@pytest.mark.parametrize("node", GENERATORS)
+def test_direct_rng_measurements_skip_clean_absence(
+    node: str, clean_absence: dict[str, str]
+) -> None:
+    assert clean_absence[node] == "skipped"
+
+
+def test_rng_quality_skips_clean_absence(clean_absence: dict[str, str]) -> None:
+    assert clean_absence[QUALITY] == "skipped"
+
+
+def test_metadata_agrees_even_when_rng_absent(clean_absence: dict[str, str]) -> None:
+    assert clean_absence[FLAGS] == "passed"
+
+
+def test_raw_generation_remains_strict() -> None:
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
+    with pytest.raises(CkrAssertionError, match="CKR_RANDOM_NO_RNG"):
+        generate_random(raw, 1, 16)
+
+
+@pytest.mark.parametrize(
+    ("flags", "refusal"),
+    [
+        (CKF_RNG, CKR_RANDOM_NO_RNG),
+        (CKF_RNG, CKR_FUNCTION_NOT_SUPPORTED),
+        (CKF_RNG | CKF_SEED_RANDOM_REQUIRED, CKR_SEED_RANDOM_REQUIRED),
+    ],
+)
+def test_advertised_refusal_not_erased_as_absent(flags: int, refusal: int) -> None:
+    raw = _ScriptedRaw(flags=int(flags), rng_rv=int(refusal))
+    with pytest.raises(pytest.xfail.Exception):
+        skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    (record,) = get_records()
+    assert record.reason == "not_operational"
+    assert record.operation == "C_GenerateRandom"
+
+
+def test_clean_availability_permits_measurement() -> None:
+    raw = _ScriptedRaw(flags=int(CKF_RNG), rng_rv=int(CKR_OK))
+    skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    assert get_records() == []
+
+
+def test_missing_flag_but_success_still_a_finding() -> None:
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_OK))
+    with pytest.raises(pytest.fail.Exception):
+        skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+    (record,) = get_records()
+    assert record.reason == "self_contradiction"
+
+
+def test_device_error_is_not_clean_absence() -> None:
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_DEVICE_ERROR))
+    with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
+        skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
