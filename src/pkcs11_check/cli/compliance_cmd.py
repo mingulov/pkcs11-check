@@ -23,7 +23,7 @@ def compliance_report_command(
     ),
     output: str = typer.Option("json", "--output", "-o", help="Output format: json|summary"),
     results: Path | None = typer.Option(None, "--results", help="JSON test results file"),
-    slot: int = typer.Option(0, "--slot", "-s", help="Slot index to probe"),
+    slot: int = typer.Option(0, "--slot", "-s", min=0, help="Slot index to probe"),
 ) -> None:
     """Generate machine-readable PKCS#11 compliance report."""
     if not module.exists():

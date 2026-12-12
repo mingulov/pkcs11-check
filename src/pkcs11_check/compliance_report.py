@@ -18,6 +18,8 @@ from pkcs11_check.core.report_log import (
     map_report_record_outcome,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
+from pkcs11_check.core.run_metrics import unit_is_evidence_only
+from pkcs11_check.raw.bootstrap import resolve_slot_id
 
 # _OUTCOME_KEYS is the single canonical outcome vocabulary (core.run_metrics); importing it
 # here (rather than re-listing it) keeps the compliance counts in lockstep with the metrics
@@ -68,6 +70,46 @@ def _outcome_from_pytest_report(outcome: str, wasxfail: Any) -> str:
     if outcome == "skipped" and wasxfail is not None:
         return "xfailed"
     return _outcome_from_status(outcome)
+
+
+def _harness_error_rows(unit: Mapping[str, Any]) -> int:
+    """Count ``tests[]`` rows that are harness diagnostics, not provider tests."""
+    tests = unit.get("tests")
+    if not isinstance(tests, list):
+        return 0
+    return sum(
+        1 for row in tests if isinstance(row, Mapping) and row.get("evidence_type") == "harness"
+    )
+
+
+def _is_proved_zero_file_skip(unit: Mapping[str, Any]) -> bool:
+    """Whether unit evidence proves zero runnable tests were skipped over.
+
+    The writer retains ``file_skip`` plus a zero-valued ``skip_reasons``
+    entry for a proved-zero static skip (zero runnable, none invented).
+    A positive reason count is a counted skip and keeps its credit.
+    """
+    if unit.get("file_skip") is not True:
+        return False
+    reasons = unit.get("skip_reasons")
+    if not isinstance(reasons, Mapping) or not reasons:
+        return False
+    return all(_count_value(value) == 0 for value in reasons.values())
+
+
+def _has_explicit_test_rows(unit: Mapping[str, Any]) -> bool:
+    tests = unit.get("tests")
+    return isinstance(tests, list) and len(tests) > 0
+
+
+def _is_harness_only_unit(unit: Mapping[str, Any]) -> bool:
+    """Whether every explicit row is a harness diagnostic (no provider test)."""
+    if unit.get("harness_error") is not True:
+        return False
+    tests = unit.get("tests")
+    if not isinstance(tests, list) or not tests:
+        return False
+    return all(isinstance(row, Mapping) and row.get("evidence_type") == "harness" for row in tests)
 
 
 def _add_outcome(counts: dict[str, int], outcome: str, amount: int = 1) -> None:
@@ -454,33 +496,73 @@ _FUNCTION_KEYWORDS: dict[str, list[str]] = {
 }
 
 
+_CATALOG_MECHANISM_IDS: dict[str, int] | None = None
+
+
+def _catalog_mechanism_ids() -> dict[str, int]:
+    """Map catalog mechanism names (no ``CKM_`` prefix) to numeric IDs.
+
+    Built from the generated ``types_std`` constants only; the global
+    reverse name map is left untouched, so saved manifests and other
+    consumers keep their existing spelling for aliased IDs.
+    """
+    global _CATALOG_MECHANISM_IDS
+    if _CATALOG_MECHANISM_IDS is None:
+        from pkcs11_check.raw import types_std
+
+        result: dict[str, int] = {}
+        for attr_name in dir(types_std):
+            if attr_name.startswith("CKM_") and attr_name.isupper():
+                value = getattr(types_std, attr_name)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    result[attr_name[4:]] = int(value)
+        _CATALOG_MECHANISM_IDS = result
+    return _CATALOG_MECHANISM_IDS
+
+
 def _collect_mechanisms(module: Any, slot_index: int = 0) -> dict[str, str]:
-    """Probe module for mechanism support against the standard list."""
+    """Probe module for mechanism support against the standard list.
+
+    ``slot_index`` is an ordinal into the token-present slot list,
+    resolved through the shared slot resolver: an unavailable, negative,
+    or out-of-range ordinal marks every mechanism ``ERROR`` instead of
+    wrapping (negative Python indexing) onto another token. Catalog
+    entries match by exact name for name-only adapters and by numeric ID
+    for integer-carrying inventories, so one numeric ID advertised under
+    an alias spelling still credits its catalog row -- and a different
+    numeric ID never implies the base mechanism.
+    """
     result: dict[str, str] = {}
     try:
         slots = module.get_slots(token_present=True)
     except Exception:
         return {m: "ERROR" for m in STANDARD_MECHANISMS}
 
-    if slot_index >= len(slots):
+    try:
+        slot = resolve_slot_id(slots, slot_index)
+    except (ValueError, IndexError):
         return {m: "ERROR" for m in STANDARD_MECHANISMS}
 
-    slot = slots[slot_index]
     try:
         supported = slot.get_mechanisms()
     except Exception:
         return {m: "ERROR" for m in STANDARD_MECHANISMS}
 
     supported_names: set[str] = set()
+    supported_ids: set[int] = set()
     for mech in supported:
+        if isinstance(mech, int) and not isinstance(mech, bool):
+            supported_ids.add(int(mech))
         name = getattr(mech, "name", None)
         if isinstance(name, str):
             supported_names.add(name)
         else:
             supported_names.add(str(mech))
 
+    catalog_ids = _catalog_mechanism_ids()
     for mech_name in STANDARD_MECHANISMS:
-        if mech_name in supported_names:
+        numeric_id = catalog_ids.get(mech_name)
+        if mech_name in supported_names or (numeric_id is not None and numeric_id in supported_ids):
             result[mech_name] = "SUPPORTED"
         else:
             result[mech_name] = "NOT_SUPPORTED"
@@ -509,27 +591,55 @@ def _parse_test_results(
             base_counts = _counts_for_base(counts, base)
             unit_counts = unit.get("counts")
             if isinstance(unit_counts, dict):
-                outcome_total = 0
+                # Classify the unit's evidence before converting any of it
+                # to test outcomes: harness-error rows folded into ``error``
+                # are our own diagnostics, never provider coverage, so they
+                # come back out (other explicit outcomes in the same unit
+                # keep their credit). An ``empty`` disposition invented no
+                # outcome at all, so it must not mint an error either.
+                harness_rows = _harness_error_rows(unit)
+                values: dict[str, int] = {}
                 for key in _OUTCOME_KEYS:
                     value = _count_value(unit_counts.get(key))
+                    if key == "error" and harness_rows:
+                        value = max(value - harness_rows, 0)
+                    values[key] = value
                     base_counts[key] += value
-                    outcome_total += value
+                outcome_total = sum(values.values())
                 explicit_total = max(
                     _count_value(unit_counts.get("tests")),
                     _count_value(unit_counts.get("total")),
                 )
-                status_outcome = _outcome_from_status(str(unit.get("status", "")))
+                status = str(unit.get("status", ""))
+                status_outcome = _outcome_from_status(status)
                 if (
-                    status_outcome in {"crashed", "timeout", "error"}
-                    and _count_value(unit_counts.get(status_outcome)) == 0
+                    status != "empty"
+                    and status_outcome in {"crashed", "timeout", "error"}
+                    and values.get(status_outcome, 0) == 0
+                    and not (status_outcome == "error" and harness_rows)
                 ):
                     base_counts[status_outcome] += 1
                     outcome_total += 1
                 base_counts["tests"] += max(outcome_total, explicit_total)
             else:
+                # No counted outcomes: a bare unit disposition may only
+                # become a test outcome when it is not contradicted by the
+                # unit's own evidence. Proved-zero file skips ran nothing,
+                # ``empty`` dispositions ran nothing, and execution-only
+                # carriers (shared predicate with the merger) carry dropped
+                # -execution evidence, not a passing test. Legacy
+                # status-only evidence without those markers keeps its
+                # historical conversion.
                 status = str(unit.get("status", ""))
-                if status:
-                    _add_outcome(base_counts, _outcome_from_status(status))
+                if not status or status == "empty":
+                    continue
+                if _is_proved_zero_file_skip(unit) and not _has_explicit_test_rows(unit):
+                    continue
+                if unit_is_evidence_only(unit):
+                    continue
+                if _is_harness_only_unit(unit):
+                    continue
+                _add_outcome(base_counts, _outcome_from_status(status))
         return counts
 
     # pytest-json-report format: {"tests": [{"nodeid": "...", "outcome": "..."}]}
@@ -691,7 +801,203 @@ def _compliance_notes_from_results_payload(payload: Mapping[str, Any]) -> list[d
     return notes
 
 
-def _compliance_notes_from_report_jsonl(jsonl_path: Path) -> list[dict[str, str]]:
+class _ArtifactAssociation:
+    """Association between a selected summary and its sibling artifacts.
+
+    A retained ``results.json`` summary may sit next to a later run's
+    fixed-name sidecars (``report.jsonl``, ``coverage.json``). Sibling
+    evidence is therefore only attributed to the selected run when it is
+    demonstrably related to it: a log record's nodeid (or its file) must
+    appear in the summary's own units. Association is membership, not
+    identity proof -- for older reports without embedded bindings it
+    stays unverified -- but demonstrably unrelated evidence is refused
+    instead of silently changing the selected run's verdicts. In a fully
+    accounted single-attempt unit (summary counts exactly tally the
+    unit's recorded logical outcomes, no retry executions, complete
+    run), a single call-phase record contradicting the recorded logical
+    outcome is refused too; retry history, per-file aggregates without a
+    full tally, and incomplete runs keep the historical behaviour.
+    """
+
+    def __init__(
+        self,
+        *,
+        enforce: bool,
+        known_nodeids: frozenset[str],
+        known_files: frozenset[str],
+        logical_outcomes: dict[str, str],
+        call_counts: dict[str, int],
+    ) -> None:
+        self.enforce = enforce
+        self.known_nodeids = known_nodeids
+        self.known_files = known_files
+        self.logical_outcomes = logical_outcomes
+        self.call_counts = call_counts
+
+    def refusal(self, record: Mapping[str, Any]) -> str | None:
+        """Return why a report-log record must not be attributed, or None."""
+        if not self.enforce:
+            return None
+        nodeid = str(record.get("nodeid") or "")
+        file_part = nodeid.split("::")[0] if nodeid else ""
+        if not _path_associated(nodeid, self.known_nodeids) and not _path_associated(
+            file_part, self.known_files
+        ):
+            return "foreign_report_record"
+        if record.get("when") not in (None, "call"):
+            return None
+        expected = self.logical_outcomes.get(nodeid)
+        if expected is None or self.call_counts.get(nodeid, 0) > 1:
+            return None
+        if map_report_record_outcome(record) != expected:
+            return "contradictory_report_record"
+        return None
+
+
+def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
+    """Whether a nodeid/file path matches a recorded one, prefix-tolerantly.
+
+    Writer units carry repo-relative targets while older or synthetic
+    summaries may carry bare filenames; either side may be the longer
+    path. Suffix matching on a ``/`` boundary keeps ``test_digest.py``
+    from matching ``test_ckr_digest.py``.
+    """
+    if not candidate:
+        return False
+    if candidate in knowns:
+        return True
+    for known in knowns:
+        if candidate.endswith("/" + known) or known.endswith("/" + candidate):
+            return True
+    return False
+
+
+def _append_mismatch(mismatches: list[dict[str, str]] | None, kind: str, nodeid: str = "") -> None:
+    if mismatches is None:
+        return
+    for entry in mismatches:
+        if entry.get("kind") == kind and entry.get("nodeid", "") == nodeid:
+            return
+    mismatches.append({"kind": kind, "nodeid": nodeid})
+
+
+def _logical_outcomes_from_units(units: list[Any], *, summary_incomplete: bool) -> dict[str, str]:
+    """Recorded logical outcome per nodeid for fully accounted units only."""
+    if summary_incomplete:
+        return {}
+    candidates: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for unit in units:
+        if not isinstance(unit, Mapping) or unit.get("incomplete") is True:
+            continue
+        counts = unit.get("counts")
+        tests = unit.get("tests")
+        if not isinstance(counts, Mapping) or not isinstance(tests, list) or not tests:
+            continue
+        executions = unit.get("executions")
+        if isinstance(executions, list) and any(
+            isinstance(item, Mapping) and item.get("attempt") not in (0, None)
+            for item in executions
+        ):
+            continue
+        tally: dict[str, int] = {}
+        node_outcomes: dict[str, str] = {}
+        well_formed = True
+        for row in tests:
+            if not isinstance(row, Mapping):
+                well_formed = False
+                break
+            nodeid = row.get("nodeid")
+            outcome = row.get("outcome")
+            if (
+                not isinstance(nodeid, str)
+                or not nodeid
+                or not isinstance(outcome, str)
+                or not outcome
+                or nodeid in node_outcomes
+            ):
+                well_formed = False
+                break
+            mapped = _outcome_from_status(outcome)
+            node_outcomes[nodeid] = mapped
+            tally[mapped] = tally.get(mapped, 0) + 1
+        if not well_formed:
+            continue
+        if any(_count_value(counts.get(key)) != tally.get(key, 0) for key in _OUTCOME_KEYS):
+            continue
+        for nodeid, outcome in node_outcomes.items():
+            if nodeid in candidates:
+                ambiguous.add(nodeid)
+            candidates[nodeid] = outcome
+    for nodeid in ambiguous:
+        candidates.pop(nodeid, None)
+    return candidates
+
+
+def _resolve_artifact_association(
+    results_path: Path, payload: Mapping[str, Any] | None = None
+) -> _ArtifactAssociation:
+    """Resolve summary-to-sidecar association once for one report."""
+    if payload is None:
+        payload = _json_mapping(results_path)
+    units = payload.get("units") if payload is not None else None
+    enforce = payload is not None and payload.get("kind") == "test-run" and isinstance(units, list)
+    if not enforce or units is None:
+        return _ArtifactAssociation(
+            enforce=False,
+            known_nodeids=frozenset(),
+            known_files=frozenset(),
+            logical_outcomes={},
+            call_counts={},
+        )
+    known_nodeids: set[str] = set()
+    known_files: set[str] = set()
+
+    def _remember(nodeid: str) -> None:
+        if nodeid:
+            known_nodeids.add(nodeid)
+            known_files.add(nodeid.split("::")[0])
+
+    for unit in units:
+        if not isinstance(unit, Mapping):
+            continue
+        _remember(str(unit.get("target") or "").split("::")[0])
+        rows = unit.get("tests")
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, Mapping):
+                    _remember(str(row.get("nodeid") or ""))
+        notes = unit.get("compliance_notes")
+        if isinstance(notes, list):
+            for note in notes:
+                if isinstance(note, Mapping):
+                    _remember(str(note.get("nodeid") or ""))
+    summary = payload.get("summary") if payload is not None else None
+    summary_incomplete = isinstance(summary, Mapping) and summary.get("incomplete") is True
+    logical_outcomes = _logical_outcomes_from_units(units, summary_incomplete=summary_incomplete)
+    call_counts: dict[str, int] = {}
+    for record in iter_report_log_records(results_path.parent / "report.jsonl"):
+        if record.get("$report_type", "TestReport") != "TestReport":
+            continue
+        if record.get("when") not in (None, "call"):
+            continue
+        nodeid = str(record.get("nodeid") or "")
+        if nodeid:
+            call_counts[nodeid] = call_counts.get(nodeid, 0) + 1
+    return _ArtifactAssociation(
+        enforce=True,
+        known_nodeids=frozenset(known_nodeids),
+        known_files=frozenset(known_files),
+        logical_outcomes=logical_outcomes,
+        call_counts=call_counts,
+    )
+
+
+def _compliance_notes_from_report_jsonl(
+    jsonl_path: Path,
+    association: _ArtifactAssociation | None = None,
+    mismatches: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
     try:
@@ -708,6 +1014,11 @@ def _compliance_notes_from_report_jsonl(jsonl_path: Path) -> list[dict[str, str]
                 continue
             if record.get("$report_type", "TestReport") != "TestReport":
                 continue
+            if association is not None:
+                reason = association.refusal(record)
+                if reason is not None:
+                    _append_mismatch(mismatches, reason, str(record.get("nodeid") or ""))
+                    continue
             nodeid = str(record.get("nodeid", ""))
             for note in _compliance_notes_from_user_properties(
                 record.get("user_properties"),
@@ -717,7 +1028,56 @@ def _compliance_notes_from_report_jsonl(jsonl_path: Path) -> list[dict[str, str]
     return notes
 
 
-def _load_artifact_compliance_notes(results_path: Path) -> list[dict[str, str]]:
+def _unit_diagnostics(
+    results_path: Path,
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Surface harness-error and incomplete-unit facts excluded from credit.
+
+    Excluding a unit's invented coverage must not hide why it was
+    excluded: harness diagnostics and incomplete dispositions are
+    reported separately so a reader can still see them.
+    """
+    harness_errors: list[dict[str, str]] = []
+    incomplete_units: list[dict[str, str]] = []
+    payload = _json_mapping(results_path)
+    if payload is None or payload.get("kind") != "test-run":
+        return harness_errors, incomplete_units
+    units = payload.get("units")
+    if not isinstance(units, list):
+        return harness_errors, incomplete_units
+    for unit in units:
+        if not isinstance(unit, Mapping):
+            continue
+        target = str(unit.get("target", ""))
+        status = str(unit.get("status", ""))
+        if unit.get("incomplete") is True:
+            incomplete_units.append({"target": target, "status": status})
+        rows = unit.get("tests")
+        unit_harness_rows = [
+            row
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, Mapping) and row.get("evidence_type") == "harness"
+        ]
+        for row in unit_harness_rows:
+            entry = {
+                "target": target,
+                "nodeid": str(row.get("nodeid") or target),
+                "outcome": "error",
+            }
+            longrepr = row.get("longrepr")
+            if isinstance(longrepr, str) and longrepr:
+                entry["longrepr"] = longrepr
+            harness_errors.append(entry)
+        if unit.get("harness_error") is True and not unit_harness_rows:
+            harness_errors.append({"target": target, "nodeid": target, "outcome": "error"})
+    return harness_errors, incomplete_units
+
+
+def _load_artifact_compliance_notes(
+    results_path: Path,
+    association: _ArtifactAssociation | None = None,
+    mismatches: list[dict[str, str]] | None = None,
+) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
 
@@ -725,8 +1085,12 @@ def _load_artifact_compliance_notes(results_path: Path) -> list[dict[str, str]]:
     if payload is not None:
         for note in _compliance_notes_from_results_payload(payload):
             _append_unique_compliance_note(notes, seen, note)
+    if association is None:
+        association = _resolve_artifact_association(results_path, payload)
 
-    for note in _compliance_notes_from_report_jsonl(results_path.parent / "report.jsonl"):
+    for note in _compliance_notes_from_report_jsonl(
+        results_path.parent / "report.jsonl", association, mismatches
+    ):
         _append_unique_compliance_note(notes, seen, note)
 
     return notes
@@ -746,44 +1110,151 @@ def _rv_trace_from_user_properties(user_properties: Any) -> list[Mapping[str, An
     return []
 
 
-def _counts_from_report_jsonl(jsonl_path: Path) -> dict[str, dict[str, int]] | None:
+# Logical-outcome priority mirroring core._report_records._TEST_OUTCOME_PRIORITY
+# (higher wins): a testcase's logical outcome is the strongest phase outcome,
+# so a passing teardown can never outvote a skipped/failed call phase.
+_TRACE_OUTCOME_PRIORITY: dict[str, int] = {
+    outcome: priority
+    for priority, outcome in enumerate(
+        reversed(
+            ("timeout", "crashed", "error", "failed", "xpassed", "xfailed", "passed", "skipped")
+        )
+    )
+}
+
+
+def _trace_outcome_is_higher(candidate: str, current: str | None) -> bool:
+    return current is None or _TRACE_OUTCOME_PRIORITY.get(
+        candidate, 0
+    ) > _TRACE_OUTCOME_PRIORITY.get(current, 0)
+
+
+def _counts_from_report_jsonl(
+    jsonl_path: Path,
+    association: _ArtifactAssociation | None = None,
+    mismatches: list[dict[str, str]] | None = None,
+) -> dict[str, dict[str, int]] | None:
+    """Count traced functions once per logical testcase and retained attempt.
+
+    The trace is attached to teardown (and mirrored onto call-phase
+    failure reports) by design, so counting every traced phase separately
+    turns one skipped test into a pass and one failure into a failure
+    plus a pass. Instead, mirror the writer's phase normalization
+    (core/_report_records): a non-call pass is ignored as an outcome but
+    retained as evidence of which functions the testcase touched, and
+    the testcase's logical outcome (strongest phase outcome wins) is
+    associated once per function it touched, per attempt established by
+    preceding IsolatedUnitReport markers. Records without a nodeid keep
+    the historical per-record legacy path: they cannot be grouped, and
+    grouping all missing IDs under one key would fabricate a testcase.
+    """
     counts: dict[str, dict[str, int]] = {}
+    logical_outcomes: dict[tuple[str, int | None], str] = {}
+    touched: dict[tuple[str, int | None], set[str]] = {}
+    current_attempt: int | None = None
     for record in iter_report_log_records(jsonl_path):
-        if record.get("$report_type", "TestReport") != "TestReport":
+        report_type = record.get("$report_type", "TestReport")
+        if report_type == "SessionStart":
+            current_attempt = None
             continue
+        if report_type == "IsolatedUnitReport":
+            target = record.get("target")
+            attempt = record.get("attempt")
+            if (
+                isinstance(target, str)
+                and target
+                and isinstance(attempt, int)
+                and not isinstance(attempt, bool)
+            ):
+                current_attempt = attempt
+            else:
+                current_attempt = None
+            continue
+        if report_type != "TestReport":
+            continue
+        if association is not None:
+            reason = association.refusal(record)
+            if reason is not None:
+                _append_mismatch(mismatches, reason, str(record.get("nodeid") or ""))
+                continue
         trace = _rv_trace_from_user_properties(record.get("user_properties"))
-        if not trace:
+        nodeid = str(record.get("nodeid") or "")
+        mapped = map_report_record_outcome(record)
+        if not nodeid:
+            for entry in trace:
+                fn = entry.get("fn")
+                if not isinstance(fn, str) or not fn.startswith("C_"):
+                    continue
+                _add_outcome(_counts_for_base(counts, fn), mapped)
             continue
-        outcome = map_report_record_outcome(record)
+        key = (nodeid, current_attempt)
         for entry in trace:
             fn = entry.get("fn")
-            if not isinstance(fn, str) or not fn.startswith("C_"):
-                continue
+            if isinstance(fn, str) and fn.startswith("C_"):
+                touched.setdefault(key, set()).add(fn)
+        when = record.get("when")
+        phase = when if isinstance(when, str) and when else "call"
+        if phase != "call" and mapped == "passed":
+            continue
+        effective = (
+            mapped
+            if phase == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
+            else "error"
+        )
+        if _trace_outcome_is_higher(effective, logical_outcomes.get(key)):
+            logical_outcomes[key] = effective
+    for key, functions in touched.items():
+        outcome = logical_outcomes.get(key)
+        if outcome is None:
+            continue
+        for fn in functions:
             _add_outcome(_counts_for_base(counts, fn), outcome)
     return counts or None
 
 
-def _load_observed_function_coverage(results_path: Path) -> dict[str, dict[str, int]] | None:
-    """Load observed C_* coverage from results/coverage/report-log artifacts."""
+def _load_observed_function_coverage(
+    results_path: Path,
+    association: _ArtifactAssociation | None = None,
+    mismatches: list[dict[str, str]] | None = None,
+) -> dict[str, dict[str, int]] | None:
+    """Load observed C_* coverage from results/coverage/report-log artifacts.
+
+    Coverage embedded in the selected summary wins over a sibling
+    ``coverage.json`` copy: the writer embeds the same coverage it writes
+    as the sidecar, so a differing sibling is another run's evidence and
+    is ignored (recorded as a mismatch when a list is supplied). The
+    sibling is only consulted when the summary carries no embedded
+    coverage mapping at all.
+    """
     observed: dict[str, dict[str, int]] = {}
 
     payload = _json_mapping(results_path)
+    embedded_present = False
+    embedded_counts: dict[str, dict[str, int]] | None = None
     if payload is not None:
         coverage = _coverage_mapping_from_payload(payload)
         if coverage is not None:
-            coverage_counts = _counts_from_coverage_payload(coverage)
-            if coverage_counts:
-                observed.update(coverage_counts)
+            embedded_present = True
+            embedded_counts = _counts_from_coverage_payload(coverage)
+            if embedded_counts:
+                observed.update(embedded_counts)
 
     sibling_coverage = _json_mapping(results_path.parent / "coverage.json")
     if sibling_coverage is not None:
         coverage = _coverage_mapping_from_payload(sibling_coverage)
         if coverage is not None:
-            coverage_counts = _counts_from_coverage_payload(coverage)
-            if coverage_counts:
-                observed.update(coverage_counts)
+            sibling_counts = _counts_from_coverage_payload(coverage)
+            if embedded_present:
+                if sibling_counts and sibling_counts != embedded_counts:
+                    _append_mismatch(mismatches, "coverage_sibling_ignored")
+            elif sibling_counts:
+                observed.update(sibling_counts)
 
-    report_counts = _counts_from_report_jsonl(results_path.parent / "report.jsonl")
+    if association is None:
+        association = _resolve_artifact_association(results_path, payload)
+    report_counts = _counts_from_report_jsonl(
+        results_path.parent / "report.jsonl", association, mismatches
+    )
     if report_counts:
         observed.update(report_counts)
 
@@ -999,11 +1470,18 @@ def generate_report(
         # Mechanism support
         mechanisms = _collect_mechanisms(module, slot_index=slot_index)
 
-    # Function coverage from test results
+    # Function coverage from test results. The summary-to-sidecar
+    # association is resolved once, before both count and note extraction,
+    # so a later run's fixed-name sidecars cannot supply this run's evidence.
     test_counts: dict[str, dict[str, int]] | None = None
+    artifact_association: _ArtifactAssociation | None = None
+    artifact_mismatches: list[dict[str, str]] = []
     if test_results_path and test_results_path.exists():
         test_counts = _parse_test_results(test_results_path)
-        observed_function_counts = _load_observed_function_coverage(test_results_path)
+        artifact_association = _resolve_artifact_association(test_results_path)
+        observed_function_counts = _load_observed_function_coverage(
+            test_results_path, artifact_association, artifact_mismatches
+        )
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
                 observed_function_counts,
@@ -1032,8 +1510,13 @@ def generate_report(
 
     # Compliance notes
     artifact_compliance_notes: list[dict[str, str]] = []
+    harness_errors: list[dict[str, str]] = []
+    incomplete_units: list[dict[str, str]] = []
     if test_results_path and test_results_path.exists():
-        artifact_compliance_notes = _load_artifact_compliance_notes(test_results_path)
+        artifact_compliance_notes = _load_artifact_compliance_notes(
+            test_results_path, artifact_association, artifact_mismatches
+        )
+        harness_errors, incomplete_units = _unit_diagnostics(test_results_path)
     compliance_notes = _merge_compliance_notes(
         _compliance_notes_list(),
         artifact_compliance_notes,
@@ -1054,6 +1537,9 @@ def generate_report(
         "functions": functions,
         "ckr_coverage": ckr_coverage,
         "compliance_notes": compliance_notes,
+        "harness_errors": harness_errors,
+        "incomplete_units": incomplete_units,
+        "artifact_mismatches": artifact_mismatches,
         "aggregate": {
             "mechanisms_supported": mechs_supported,
             "mechanisms_total": len(STANDARD_MECHANISMS),
