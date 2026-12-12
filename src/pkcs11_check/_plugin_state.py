@@ -8,6 +8,7 @@ modules all import them from here.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from pathlib import Path, PurePath
 from typing import Any
 
 import pytest
@@ -91,9 +92,10 @@ _PENDING_CLASSIFICATIONS: pytest.StashKey[list[Any]] = pytest.StashKey()
 
 def _is_testcase_item(item: pytest.Item) -> bool:
     item_path = getattr(item, "path", None)
-    if item_path is not None:
-        return "testcases" in str(item_path)
-    return "testcases" in str(item.fspath)
+    if item_path is None:
+        item_path = item.fspath
+    path = item_path if isinstance(item_path, PurePath) else Path(str(item_path))
+    return "testcases" in path.parts[:-1]
 
 
 def _has_dynamic_markers(item: pytest.Item) -> bool:
