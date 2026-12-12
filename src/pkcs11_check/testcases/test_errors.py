@@ -83,6 +83,7 @@ from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     classify_negative_rv,
+    skip_unless_generate_random_supported,
     skip_unless_mechanism,
     xfail_if_known_ckr,
 )
@@ -925,12 +926,14 @@ class TestSessionEdgeCases:
     def test_large_random_generation(self, p11_raw_session: Any) -> None:
         """Generate a large random buffer (1024 bytes)."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         data = generate_random(rs.raw, rs.sh, 1024)
         assert len(data) == 1024
 
     def test_small_random_generation(self, p11_raw_session: Any) -> None:
         """Generate minimal random (1 byte)."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         data = generate_random(rs.raw, rs.sh, 1)
         assert len(data) == 1
 

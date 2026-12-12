@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases.conftest import (
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
+    skip_unless_generate_random_supported,
     xfail_if_known_ckr,
 )
 
@@ -235,6 +236,7 @@ def test_bench_sha256_digest(benchmark: Any, p11_raw_session: Any) -> None:
 def test_bench_rng(benchmark: Any, p11_raw_session: Any) -> None:
     """Benchmark random number generation (256 bytes)."""
     rs = p11_raw_session
+    skip_unless_generate_random_supported(rs)
 
     def generate() -> bytes:
         return generate_random(rs.raw, rs.sh, 256)

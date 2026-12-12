@@ -49,6 +49,7 @@ from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
+    skip_unless_generate_random_supported,
 )
 
 pytestmark = pytest.mark.boundary
@@ -320,18 +321,22 @@ class TestRandomBufferSizes:
 
     def test_1_byte(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         assert len(generate_random(rs.raw, rs.sh, 1)) == 1
 
     def test_16_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         assert len(generate_random(rs.raw, rs.sh, 16)) == 16
 
     def test_256_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         assert len(generate_random(rs.raw, rs.sh, 256)) == 256
 
     def test_4096_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         assert len(generate_random(rs.raw, rs.sh, 4096)) == 4096
 
 

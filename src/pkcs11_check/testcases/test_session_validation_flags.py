@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 
 from pkcs11_check.raw.rv import expect_rv
-from pkcs11_check.raw.types_std import CKR_FUNCTION_NOT_SUPPORTED, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKS_LAST_VALIDATION_OK,
+)
 
 pytestmark = [pytest.mark.needs_function("C_GetSessionValidationFlags")]
 
@@ -20,7 +24,7 @@ class TestSessionValidationFlags:
         if "C_GetSessionValidationFlags" not in rs.raw.available_function_names():
             pytest.skip("C_GetSessionValidationFlags not available")
         flags = c_ulong(0)
-        rv = rs.raw.C_GetSessionValidationFlags(rs.sh, 0, byref(flags))
+        rv = rs.raw.C_GetSessionValidationFlags(rs.sh, int(CKS_LAST_VALIDATION_OK), byref(flags))
         if rv == CKR_FUNCTION_NOT_SUPPORTED:
             pytest.skip("C_GetSessionValidationFlags returns CKR_FUNCTION_NOT_SUPPORTED")
         expect_rv(rv, CKR_OK)

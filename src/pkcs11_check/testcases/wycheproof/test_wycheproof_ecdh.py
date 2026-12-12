@@ -72,7 +72,19 @@ from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa
 
 # Module-level cache of curves that failed C_CreateObject with a domain/curve error.
 # Avoids thousands of redundant probe calls when a module does not support a curve.
-_UNSUPPORTED_CURVES: set[str] = set()
+# Entries are scoped by the session's discovery epoch (module instance,
+# generation, slot): a verdict from one context must never skip a probe in
+# another, e.g. after the module was reinitialized.
+_UNSUPPORTED_CURVES: set[tuple[Any, str]] = set()
+
+
+def _curve_scope(rs: Any) -> Any:
+    """Discovery epoch for *rs*, with a stable fallback for bare fakes."""
+    epoch = getattr(rs, "discovery_epoch", None)
+    if epoch is not None:
+        return epoch
+    return (id(getattr(rs, "raw", None)), getattr(rs, "slot_id", None), 0)
+
 
 _CURVE_UNSUPPORTED_CKRS = (
     CKR_CURVE_NOT_SUPPORTED,
@@ -254,7 +266,8 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
     except _ECDH_DECODE_ERRORS:
         pytest.skip(f"No EC params mapping for curve {curve}")
 
-    if curve in _UNSUPPORTED_CURVES:
+    epoch = _curve_scope(rs)
+    if (epoch, curve) in _UNSUPPORTED_CURVES:
         pytest.skip(f"Curve {curve} not supported (cached)")
 
     try:
@@ -295,7 +308,10 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
         )
     except AssertionError as exc:
         if is_known_error(exc, _CURVE_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_CURVES.add(curve)
+            _UNSUPPORTED_CURVES.difference_update(
+                {entry for entry in _UNSUPPORTED_CURVES if entry[0] != epoch}
+            )
+            _UNSUPPORTED_CURVES.add((epoch, curve))
             pytest.skip(f"Cannot import EC private key for ECDH: {exc}")
         if isinstance(exc, CkrAssertionError) and is_known_error(
             exc, _EC_PRIVATE_IMPORT_UNSUPPORTED_CKRS

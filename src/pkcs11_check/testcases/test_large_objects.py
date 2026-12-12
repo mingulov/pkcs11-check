@@ -37,6 +37,7 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     skip_if_data_objects_unsupported,
+    skip_unless_generate_random_supported,
 )
 
 pytestmark = pytest.mark.security
@@ -126,6 +127,7 @@ class TestLargeRandomGeneration:
         single random generation calls.
         """
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         try:
             rand = generate_random(rs.raw, rs.sh, 100 * 1024)
             assert len(rand) == 100 * 1024
@@ -143,6 +145,7 @@ class TestLargeRandomGeneration:
     def test_generate_1kb_random_is_unique(self, p11_raw_session: Any) -> None:
         """Two 1KB random blocks should be different."""
         rs = p11_raw_session
+        skip_unless_generate_random_supported(rs)
         r1 = generate_random(rs.raw, rs.sh, 1024)
         r2 = generate_random(rs.raw, rs.sh, 1024)
         assert r1 != r2

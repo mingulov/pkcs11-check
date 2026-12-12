@@ -1,0 +1,138 @@
+"""Provider-free regression tests for two ordinary lifecycle checks.
+
+These exercise the checker with a Python ledger, not a PKCS#11 library.
+No keys, credentials, login, cryptography or device state are involved.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check.raw.types_std import (
+    CKF_RNG,
+    CKR_DEVICE_ERROR,
+    CKR_OK,
+    CKR_RANDOM_NO_RNG,
+    CKR_SESSION_COUNT,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_USER_NOT_LOGGED_IN,
+)
+from pkcs11_check.testcases import test_session_state_machine, test_stress
+
+
+class _Ledger:
+    def __init__(
+        self,
+        *,
+        rng: bool = True,
+        refuse_close: bool = False,
+        limit: int = 102,
+        invalidate_survivor: bool = False,
+    ) -> None:
+        self.rng = rng
+        self.refuse_close = refuse_close
+        self.limit = limit
+        self.invalidate_survivor = invalidate_survivor
+        self.opened: list[int] = []
+        self.closed: list[int] = []
+        self.live: dict[int, int] = {}
+        self.observed: list[tuple[int, tuple[int, ...]]] = []
+
+    def C_OpenSession(  # noqa: N802
+        self, slot: int, flags: int, _app: object, _notify: object, result: Any
+    ) -> int:
+        assert slot == 7
+        if len(self.live) == self.limit:
+            return int(CKR_SESSION_COUNT)
+        handle = 500 + len(self.opened)
+        self.opened.append(handle)
+        self.live[handle] = flags
+        result._obj.value = handle
+        return int(CKR_OK)
+
+    def C_CloseSession(self, handle: int) -> int:  # noqa: N802
+        if handle not in self.live:
+            return int(CKR_SESSION_HANDLE_INVALID)
+        if self.refuse_close and handle == 500:
+            return int(CKR_DEVICE_ERROR)
+        self.closed.append(handle)
+        del self.live[handle]
+        return int(CKR_OK)
+
+    def C_Logout(self, _handle: int) -> int:  # noqa: N802
+        return int(CKR_USER_NOT_LOGGED_IN)
+
+    def C_GetTokenInfo(self, slot: int, info: Any) -> int:  # noqa: N802
+        assert slot == 7
+        info._obj.flags = int(CKF_RNG) if self.rng else 0
+        return int(CKR_OK)
+
+    def _responds(self, handle: int) -> bool:
+        self.observed.append((handle, tuple(self.closed)))
+        return handle in self.live and not (
+            self.invalidate_survivor and handle == 501 and 500 in self.closed
+        )
+
+    def C_GetSessionInfo(self, handle: int, info: Any) -> int:  # noqa: N802
+        if not self._responds(handle):
+            return int(CKR_SESSION_HANDLE_INVALID)
+        info._obj.slotID = 7
+        info._obj.flags = self.live[handle]
+        return int(CKR_OK)
+
+    def C_GenerateRandom(self, handle: int, _buf: object, _length: int) -> int:  # noqa: N802
+        if not self._responds(handle):
+            return int(CKR_SESSION_HANDLE_INVALID)
+        return int(CKR_OK if self.rng else CKR_RANDOM_NO_RNG)
+
+
+def _check(flow: str, ledger: _Ledger) -> None:
+    session = SimpleNamespace(raw=ledger, slot_id=7)
+    config = SimpleNamespace(pin=None)
+    if flow == "survivor":
+        case = test_session_state_machine.TestSessionCloseEffects()
+        case.test_close_one_session_others_remain(session, config)
+    else:
+        test_stress.TestSessionStress().test_session_open_close_100(session, config)
+
+
+@pytest.mark.parametrize("flow", ["survivor", "cycles"])
+@pytest.mark.parametrize("rng", [True, False], ids=["with-rng", "without-rng"])
+def test_lifecycle_does_not_depend_on_optional_rng(flow: str, rng: bool) -> None:
+    ledger = _Ledger(rng=rng)
+    _check(flow, ledger)
+    assert len(ledger.opened) == (2 if flow == "survivor" else 100)
+    assert ledger.closed == ledger.opened
+    if flow == "survivor":
+        assert (501, (500,)) in ledger.observed, "Verify the original B after closing A"
+
+
+@pytest.mark.parametrize("flow", ["survivor", "cycles"])
+def test_primary_close_refusal_is_not_success(flow: str) -> None:
+    ledger = _Ledger(refuse_close=True)
+    with pytest.raises(
+        (AssertionError, pytest.fail.Exception, pytest.xfail.Exception), match="CKR_DEVICE_ERROR"
+    ):
+        _check(flow, ledger)
+
+
+def test_second_open_capacity_skip_releases_first() -> None:
+    ledger = _Ledger(limit=1)
+    with pytest.raises(pytest.skip.Exception, match="CKR_SESSION_COUNT"):
+        _check("survivor", ledger)
+    assert ledger.opened == [500]
+    assert ledger.closed == [500]
+
+
+@pytest.mark.parametrize("rng", [True, False], ids=["with-rng", "without-rng"])
+def test_survivor_is_verified_not_assumed(rng: bool) -> None:
+    ledger = _Ledger(invalidate_survivor=True, rng=rng)
+    with pytest.raises(
+        (AssertionError, pytest.fail.Exception, pytest.xfail.Exception),
+        match="CKR_SESSION_HANDLE_INVALID",
+    ):
+        _check("survivor", ledger)
+    assert (501, (500,)) in ledger.observed

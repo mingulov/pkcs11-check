@@ -220,6 +220,13 @@ class P11Module:
             if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
                 raise RuntimeError(f"re-C_Initialize failed: 0x{rv:08x}")
             self.reinit_count += 1
+            # Discovery metadata cached before the restart (mechanism lists
+            # and flags) may no longer describe the provider; drop it so the
+            # next session observes the reinitialized module afresh. Lazy
+            # import: fixtures imports this module at load time.
+            from pkcs11_check import fixtures as _fixtures
+
+            _fixtures.invalidate_discovery_caches()
 
     @property
     def interface_version(self) -> str:
