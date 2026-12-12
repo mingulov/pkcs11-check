@@ -54,6 +54,7 @@ def test_still_alive_exit_does_not_join_stuck_workers() -> None:
         [sys.executable, "-c", _STILL_ALIVE_DRIVER],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
     )
     elapsed = time.monotonic() - start
@@ -71,6 +72,7 @@ def test_still_alive_exit_leaves_finalizer_proof(tmp_path: Path) -> None:
         [sys.executable, "-c", _STILL_ALIVE_DRIVER],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
         env=env,
     )
