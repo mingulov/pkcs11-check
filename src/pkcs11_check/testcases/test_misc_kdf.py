@@ -3686,12 +3686,11 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
                 expect_refusal=(shape == "xor_short_len_omitted"),
             )
         except (Skipped, XFailed):
-            # D2: proved sealed recovery already failed above (the
-            # judge grades it first); without fail-strength sealed
-            # evidence the deferred control terminal is re-raised, so
-            # an uncalibrated non-recovery still skips -- no
-            # promotion, no phantom fail. The sealed leg keeps its own
-            # strict gates (only PROVED recovery fails here).
+            # D2: proved sealed recovery already failed above; without
+            # fail-strength sealed evidence the deferred control terminal
+            # is re-raised -- but retained sealed deviations still publish
+            # via the hook's strongest-wins (skip + sealed xfail record
+            # -> published xfail). No promotion TO FAIL (no phantom fail).
             if control_terminal is not None:
                 raise control_terminal
             raise

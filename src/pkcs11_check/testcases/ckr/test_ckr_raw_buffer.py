@@ -294,7 +294,12 @@ def _parse_ec_facts(
                     protocol_error("attribute events are out of order")
                     continue
                 state = value.get("state")
-                if not isinstance(state, str) or state not in {"missing", "present", "unusable"}:
+                if not isinstance(state, str) or state not in {
+                    "missing",
+                    "present",
+                    "unusable",
+                    "unproved",
+                }:
                     protocol_error("invalid attribute state")
                     continue
                 if state == "present":
@@ -338,13 +343,17 @@ def _parse_ec_facts(
                             },
                         )
                     )
-                elif state == "missing":
+                elif state in {"missing", "unproved"}:
                     semantic.append(
                         _ec_record(
                             "not_operational",
                             kind="metadata",
                             context=context,
-                            summary=f"{context}: {expected_attr[0]} is missing",
+                            summary=(
+                                f"{context}: {expected_attr[0]} is unproved"
+                                if state == "unproved"
+                                else f"{context}: {expected_attr[0]} is missing"
+                            ),
                             detail={
                                 "dependent_operation": "C_WrapKey",
                                 "curve": "secp256r1",
@@ -352,7 +361,7 @@ def _parse_ec_facts(
                                     "name": expected_attr[0],
                                     "id": expected_attr[1],
                                 },
-                                "state": "missing",
+                                "state": state,
                             },
                         )
                     )

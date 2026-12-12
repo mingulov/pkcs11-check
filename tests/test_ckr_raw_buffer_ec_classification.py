@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.classification import get_records
+from pkcs11_check.raw.recipes import AttrReadResult
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_EC_PARAMS,
@@ -2123,3 +2124,83 @@ def test_n6_wire_rc1_companion_joint_shape(pytester: pytest.Pytester) -> None:
     assert entries[0]["actual_ckr"] == "CKR_FUNCTION_FAILED"
     assert entries[1]["detail"]["termination"]["kind"] == "exit"
     assert entries[1]["detail"]["termination"]["raw_code"] == 1
+
+
+def _run_ec_child_with_scripted_read(
+    monkeypatch: pytest.MonkeyPatch, scripted: AttrReadResult
+) -> str:
+    """Drive the real EC child probe with a scripted paired read; return its stdout."""
+    emitted: list[str] = []
+
+    class FakeRaw:
+        def C_GenerateKeyPair(self, *_args: object) -> int:  # noqa: N802
+            _args[-2]._obj.value = 1  # type: ignore[attr-defined]
+            _args[-1]._obj.value = 2  # type: ignore[attr-defined]
+            return int(raw_probe.CKR_OK)
+
+        def C_DestroyObject(self, *_args: object) -> int:  # noqa: N802
+            return int(raw_probe.CKR_OK)
+
+    monkeypatch.setattr(
+        raw_probe,
+        "print",
+        lambda value, **_kwargs: emitted.append(str(value)),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        _attribute_facts,
+        "print",
+        lambda value, **_kwargs: emitted.append(str(value)),
+        raising=False,
+    )
+    monkeypatch.setattr(_attribute_facts, "read_attributes", lambda *_args: scripted)
+
+    raw_probe._ecdh_aes_wrap_compressed_public_key_buffer_too_small(
+        raw_probe.ProbeContext(FakeRaw(), 9, 1, lambda: None, "module")
+    )
+    return "\n".join(emitted) + "\n"
+
+
+def _child_attribute_states(child_output: str) -> list[str]:
+    return [
+        json.loads(line.removeprefix("EC_SETUP:"))["state"]
+        for line in child_output.splitlines()
+        if line.startswith("EC_SETUP:")
+        and json.loads(line.removeprefix("EC_SETUP:")).get("event") == "attribute"
+    ]
+
+
+def test_ec_child_unproved_delivery_reaches_parent_as_unproved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Present-but-unproved EC reads cross the child-parent wire as unproved, not missing."""
+    scripted = AttrReadResult()
+    scripted[int(CKA_EC_POINT)] = b"\x04" + b"\x11" * 64
+    scripted[int(CKA_EC_PARAMS)] = b"\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07"
+    scripted.unproved_delivery = {int(CKA_EC_POINT), int(CKA_EC_PARAMS)}
+
+    child_output = _run_ec_child_with_scripted_read(monkeypatch, scripted)
+    assert _child_attribute_states(child_output) == ["unproved", "unproved"]
+
+    with pytest.raises(pytest.xfail.Exception):
+        _check_ec(0, child_output, "", context="EC setup")
+
+    summaries = [record.summary or "" for record in get_records()]
+    assert any("CKA_EC_POINT is unproved" in summary for summary in summaries), summaries
+    assert any("CKA_EC_PARAMS is unproved" in summary for summary in summaries), summaries
+    assert not any("is missing" in summary for summary in summaries), summaries
+
+
+def test_ec_child_genuine_missing_still_reaches_parent_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Companion control: reads with nothing observed stay missing end to end."""
+    child_output = _run_ec_child_with_scripted_read(monkeypatch, AttrReadResult())
+    assert _child_attribute_states(child_output) == ["missing", "missing"]
+
+    with pytest.raises(pytest.xfail.Exception):
+        _check_ec(0, child_output, "", context="EC setup")
+
+    summaries = [record.summary or "" for record in get_records()]
+    assert any("CKA_EC_POINT is missing" in summary for summary in summaries), summaries
+    assert any("CKA_EC_PARAMS is missing" in summary for summary in summaries), summaries

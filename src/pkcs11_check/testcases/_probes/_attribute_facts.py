@@ -9,7 +9,11 @@ from typing import Any, Literal
 from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.types_std import CKA_EC_PARAMS, CKA_EC_POINT, CKA_MODULUS
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    delivery_unproved,
+)
 
 _RSA_CASES = frozenset(
     f"decrypt:{mechanism}:{variant}"
@@ -113,7 +117,7 @@ def emit_missing_attribute(
     protocol: Literal["RSA_ATTRIBUTE", "EC_SETUP", "UAF"],
     context: str,
     state: Literal[
-        "missing", "unusable", "read_error", "malformed_encoding", "invalid_point"
+        "missing", "unproved", "unusable", "read_error", "malformed_encoding", "invalid_point"
     ] = "missing",
     value: object = None,
     rv: int | None = None,
@@ -130,6 +134,10 @@ def emit_missing_attribute(
     if protocol == "RSA_ATTRIBUTE":
         if attribute_id != int(CKA_MODULUS) or context not in _RSA_CASES:
             raise ValueError("invalid RSA_ATTRIBUTE missing-attribute adapter")
+        if state != "missing":
+            # The RSA parent has no unproved state: fail loud rather
+            # than misdescribing a doubted delivery as missing.
+            raise ValueError(f"invalid RSA_ATTRIBUTE missing-attribute state: {state!r}")
         marker = "RSA_ATTRIBUTE"
         payload: dict[str, object] = {
             "schema": 1,
@@ -141,6 +149,8 @@ def emit_missing_attribute(
     elif protocol == "EC_SETUP":
         if attribute_id not in {int(CKA_EC_POINT), int(CKA_EC_PARAMS)} or context != _EC_PROBE:
             raise ValueError("invalid EC_SETUP missing-attribute adapter")
+        if state not in {"missing", "unproved"}:
+            raise ValueError(f"invalid EC_SETUP missing-attribute state: {state!r}")
         marker = "EC_SETUP"
         payload = {
             "schema": 1,
@@ -148,11 +158,15 @@ def emit_missing_attribute(
             "event": "attribute",
             "operation": "C_GetAttributeValue",
             "attribute": descriptor,
-            "state": "missing",
+            "state": state,
         }
     elif protocol == "UAF":
         if attribute_id != int(CKA_EC_POINT) or context != "derive":
             raise ValueError("invalid UAF missing-attribute adapter")
+        if state == "unproved":
+            # The UAF parent has no unproved state: fail loud rather
+            # than misdescribing a doubted delivery as missing.
+            raise ValueError("invalid UAF missing-attribute state: 'unproved'")
         emit_uaf_setup_fact(state=state, value=value, rv=rv, diagnostic=diagnostic)
         return
     else:
@@ -183,7 +197,9 @@ def read_required_attributes(
     proven values pass through, refused re-reads withhold with their
     own attributed record, and anything else unproven withholds with
     the aggregate CKR recorded as unattributed context rather than any
-    attribute's cause.
+    attribute's cause. Under strict multi reads, a value the read left
+    delivery-doubted emits an unproved fact (present but doubted)
+    rather than a missing one.
     """
     requested = list(attributes)
     for attribute in requested:
@@ -202,7 +218,12 @@ def read_required_attributes(
             attrs, attribute, label=context, inherit_mechanism=False, strict_delivery=strict
         )
         if result is MISSING_ATTRIBUTE:
-            emit_missing_attribute(attribute, protocol=protocol, context=context)
+            if strict and delivery_unproved(attrs, attribute):
+                emit_missing_attribute(
+                    attribute, protocol=protocol, context=context, state="unproved"
+                )
+            else:
+                emit_missing_attribute(attribute, protocol=protocol, context=context)
             results.append(MISSING_ATTRIBUTE)
             continue
         if protocol == "EC_SETUP":
