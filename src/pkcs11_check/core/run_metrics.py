@@ -157,6 +157,33 @@ def compute_child_subprocess_counts(units: Iterable[Mapping[str, Any]]) -> tuple
     return child_crash, child_timeout
 
 
+def unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:
+    """Whether a unit carries only dropped-execution evidence, no counted results.
+
+    Shared shape: a nonempty ``executions`` list with no ``tests`` records
+    and absent-or-all-zero ``counts``. No healthy unit matches it (crashed
+    units carry counts); malformed shapes fail closed and keep claiming
+    coverage. Both the merger (coverage claims) and the compliance reader
+    (test credit) must read this carrier identically, so it lives here
+    rather than in either consumer.
+    """
+    executions = unit.get("executions")
+    if not isinstance(executions, list) or not executions:
+        return False
+    tests = unit.get("tests")
+    if isinstance(tests, list):
+        if tests:
+            return False
+    elif tests is not None:
+        return False
+    counts = unit.get("counts")
+    if counts is None:
+        return True
+    if not isinstance(counts, Mapping):
+        return False
+    return all(type(value) is int and value == 0 for value in counts.values())
+
+
 def run_is_incomplete(summary: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> bool:
     """Return whether a run abandoned test coverage.
 

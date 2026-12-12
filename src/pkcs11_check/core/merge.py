@@ -66,6 +66,7 @@ from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
     compute_child_subprocess_counts,
     run_is_incomplete,
+    unit_is_evidence_only,
 )
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
@@ -268,26 +269,11 @@ def _split_coverage_selector(selector: str) -> tuple[str, str | None]:
 def _unit_is_evidence_only(unit: Mapping[str, Any]) -> bool:
     """Whether a unit carries only dropped-execution evidence (Task 3).
 
-    Evidence-only shape in existing fields: a nonempty executions list with
-    no tests records and absent-or-all-zero counts. No healthy unit matches
-    it (crashed units carry counts); malformed shapes fail closed and keep
-    claiming coverage.
+    The predicate itself lives in ``core.run_metrics`` so the compliance
+    reader classifies the same carrier identically without importing this
+    merger; this alias keeps the historical merge-local name.
     """
-    executions = unit.get("executions")
-    if not isinstance(executions, list) or not executions:
-        return False
-    tests = unit.get("tests")
-    if isinstance(tests, list):
-        if tests:
-            return False
-    elif tests is not None:
-        return False
-    counts = unit.get("counts")
-    if counts is None:
-        return True
-    if not isinstance(counts, Mapping):
-        return False
-    return all(type(value) is int and value == 0 for value in counts.values())
+    return unit_is_evidence_only(unit)
 
 
 def _unit_coverage_selectors(payload: dict[str, Any]) -> set[str]:
