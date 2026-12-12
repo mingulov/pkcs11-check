@@ -26,6 +26,8 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
+from pkcs11_check.core._run_units import UNIT_STATUS_PRIORITY
+from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import run_is_incomplete
 
 StatusClass = Literal["failure", "skipped", "pass", "unknown"]
@@ -58,13 +60,35 @@ def normalize_target(target: str) -> str:
     different checkouts key every target differently. When the file part of a
     target passes through a ``testcases`` directory, the comparison key is the
     path relative to that root (``test_x.py``, ``sub/test_y.py``); anything
-    else (pseudo-units, unknown layouts) keys unchanged.
+    else (pseudo-units, unknown layouts) keys unchanged. The root boundary is
+    shared with :func:`testcases_tail` (the ``pkcs11_check/testcases`` pair
+    wins over an outer directory literally named ``testcases``); only the
+    returned root segment is dropped here, the suffix after ``::`` stays
+    byte-identical.
     """
-    head, sep, rest = target.partition("::")
-    segments = head.replace("\\", "/").split("/")
-    if "testcases" in segments:
-        head = "/".join(segments[segments.index("testcases") + 1 :])
-    return head + sep + rest if sep else head
+    head = target.partition("::")[0]
+    if "testcases" not in head.replace("\\", "/").split("/"):
+        return target
+    tail_head, tail_sep, tail_rest = testcases_tail(target).partition("::")
+    key = tail_head.partition("/")[2]
+    return key + tail_sep + tail_rest if tail_sep else key
+
+
+_MERGED_STATUS_RANK = {status: rank for rank, status in enumerate(UNIT_STATUS_PRIORITY)}
+
+
+def _fold_merged_status(kept: str, incoming: str) -> str:
+    """Fold two same-target unit statuses from a merged artifact by unit priority.
+
+    Lower :data:`UNIT_STATUS_PRIORITY` rank (worse outcome) wins, matching
+    ``_overall_unit_status``; ties keep the first row, so the fold is
+    associative and shard-order-independent. Unrecognised statuses rank above
+    every known status (conservative: an unknown row is never silently
+    dropped by the fold, it surfaces via ``unknown_statuses`` downstream).
+    """
+    kept_rank = _MERGED_STATUS_RANK.get(kept, -1)
+    incoming_rank = _MERGED_STATUS_RANK.get(incoming, -1)
+    return kept if kept_rank <= incoming_rank else incoming
 
 
 def load_results(path: Path) -> tuple[dict[str, str], dict[str, int]]:
@@ -72,13 +96,22 @@ def load_results(path: Path) -> tuple[dict[str, str], dict[str, int]]:
 
     Verbatim port of ``_load_results`` from ``scripts/compare-results.py``,
     plus F21 target normalisation (see :func:`normalize_target`).
+    Merged artifacts (a ``shards`` block, whose same-file rows the merge
+    accepted only on proven-disjoint executed nodes) fold repeated
+    normalized targets by unit priority instead of input position, so the
+    verdict cannot depend on shard order. Unmerged files keep the legacy
+    last-row-wins projection: a bare path match there proves no common
+    ownership, so no fold is attempted.
     """
     data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     units: list[dict[str, Any]] = data.get("units", [])
+    merged = bool(data.get("shards"))
     target_map: dict[str, str] = {}
     for unit in units:
         target = normalize_target(str(unit.get("target", "")))
         status = str(unit.get("status", "unknown"))
+        if merged and target in target_map:
+            status = _fold_merged_status(target_map[target], status)
         target_map[target] = status
     raw_summary: dict[str, Any] = data.get("summary", {})
     summary: dict[str, int] = {k: int(v) for k, v in raw_summary.items()}

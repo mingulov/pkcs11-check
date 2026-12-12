@@ -129,7 +129,21 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                 elif report_type == "CollectReport":
                     nodeid = record.get("nodeid")
                     outcome = record.get("outcome")
-                    if not session_active or not isinstance(nodeid, str) or not nodeid.strip():
+                    if not session_active or not isinstance(nodeid, str):
+                        raise ValueError(
+                            f"malformed report log {path}:{line_number}: invalid CollectReport"
+                        )
+                    if nodeid == "":
+                        # Root collection marker: the pytest-reportlog plugin emits
+                        # nodeid "" for the pytest root, a legitimate session
+                        # marker rather than a blank test id. Admit it only as an
+                        # explicit empty string on passed collection; a failed
+                        # root collection stays invalid.
+                        if outcome != "passed":
+                            raise ValueError(
+                                f"malformed report log {path}:{line_number}: invalid CollectReport"
+                            )
+                    elif not nodeid.strip():
                         raise ValueError(
                             f"malformed report log {path}:{line_number}: invalid CollectReport"
                         )
