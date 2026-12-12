@@ -15,6 +15,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VALIDATION_LEVEL,
     CKA_VALIDATION_MODULE_ID,
     CKA_VALIDATION_TYPE,
+    CKP_BASELINE_PROVIDER,
     CKV_TYPE_SOFTWARE,
 )
 from pkcs11_check.testcases import test_hw_features as hw
@@ -22,6 +23,7 @@ from pkcs11_check.testcases import test_mechanism_objects as mechanisms
 from pkcs11_check.testcases import test_profiles as profiles
 from pkcs11_check.testcases import test_validation_objects as validation
 from tests._attribute_access_guard import analyze_paths
+from tests._profile_inventory import Inventory
 
 
 @pytest.fixture(autouse=True)
@@ -334,14 +336,15 @@ def test_missing_required_validation_attributes_record_and_continue(
 def test_profile_id_read_failure_is_not_empty_capability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(profiles, "find_objects", lambda *_a, **_k: [1])
+    raw = Inventory((CKP_BASELINE_PROVIDER,))
     monkeypatch.setattr(
         profiles,
         "read_attributes",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("harness bug")),
     )
     with pytest.raises(AssertionError, match="harness bug"):
-        profiles._read_profile_ids(SimpleNamespace(raw=object(), sh=1))
+        profiles._read_profile_ids(SimpleNamespace(raw=raw, sh=7))
+    assert raw.closed == 1
 
 
 def test_mechanism_read_only_acceptance_is_a_finding(monkeypatch: pytest.MonkeyPatch) -> None:

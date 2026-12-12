@@ -29,15 +29,16 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKP_AUTHENTICATION_TOKEN,
     CKP_BASELINE_PROVIDER,
+    CKP_COMPLETE_PROVIDER,
     CKP_EXTENDED_PROVIDER,
+    CKP_HKDF_TLS_TOKEN,
     CKP_PUBLIC_CERTIFICATES_TOKEN,
 )
 
-# CKP_HKDF_TLS_TOKEN may not be defined as a typed constant; use literal.
-CKP_HKDF_TLS_TOKEN_VALUE = 0x00000006
-# CKP_COMPLETE_PROVIDER per spec §5.2 — too broad to test piecewise;
-# we list it but the behavioral test skips it.
-CKP_COMPLETE_PROVIDER_VALUE = 0x00000005
+CKP_HKDF_TLS_TOKEN_VALUE = int(CKP_HKDF_TLS_TOKEN)
+# CKP_COMPLETE_PROVIDER per spec section 5.2 -- too broad to test piecewise;
+# recognized as a standard ID but excluded from behavioral conformance tests.
+CKP_COMPLETE_PROVIDER_VALUE = int(CKP_COMPLETE_PROVIDER)
 
 
 @dataclass(frozen=True)

@@ -14,26 +14,34 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import template_from_dict
-from pkcs11_check.raw.recipes import find_objects, read_attributes
+from pkcs11_check.raw.recipes import find_objects, find_objects_exhaustive, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_PROFILE_ID,
     CKO_PROFILE,
+    CKP_AUTHENTICATION_TOKEN,
     CKP_BASELINE_PROVIDER,
+    CKP_COMPLETE_PROVIDER,
     CKP_EXTENDED_PROVIDER,
+    CKP_HKDF_TLS_TOKEN,
+    CKP_PUBLIC_CERTIFICATES_TOKEN,
     CKP_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import reject_or_classify
 
-# Known standard profile IDs
+# Known standard profile IDs (OASIS PKCS#11 Profiles v3.2, section 2.3):
+# the behavior-table IDs plus Complete, which is recognized but deliberately
+# excluded from behavioral conformance (PROFILE_TEST_EXCLUDED). This set must
+# stay exactly the table union; tests/test_profile_id_registry.py pins that.
 _KNOWN_PROFILE_IDS = {
     CKP_BASELINE_PROVIDER,
     CKP_EXTENDED_PROVIDER,
-    # Authentication Token and Public Certificates Token profiles
-    0x00000003,  # CKP_AUTHENTICATION_TOKEN
-    0x00000004,  # CKP_PUBLIC_CERTIFICATES_TOKEN
+    CKP_AUTHENTICATION_TOKEN,
+    CKP_PUBLIC_CERTIFICATES_TOKEN,
+    CKP_COMPLETE_PROVIDER,
+    CKP_HKDF_TLS_TOKEN,
 }
 
 pytestmark = [pytest.mark.object, pytest.mark.v30]
@@ -49,9 +57,13 @@ class TestProfileObjects:
     """Tests for CKO_PROFILE object enumeration (PKCS#11 v3.0+)."""
 
     def _get_profiles(self, rs: Any) -> list[int]:
-        """Enumerate CKO_PROFILE objects."""
+        """Enumerate CKO_PROFILE objects.
+
+        Exhaustive: callers treat the result as the full advertisement set, and
+        a short page does not certify exhaustion (PKCS#11 v3.2, section 5.7.8).
+        """
         try:
-            return find_objects(
+            return find_objects_exhaustive(
                 rs.raw,
                 rs.sh,
                 template_from_dict({CKA_CLASS: CKO_PROFILE}),
@@ -210,9 +222,14 @@ def _read_profile_ids_detailed(rs: Any) -> tuple[set[int], bool]:
     The second element lets a caller distinguish "no CKO_PROFILE objects exist" from
     "CKO_PROFILE objects exist but their id could not be read" -- reporting the
     latter as "no objects present" would invent a finding from missing evidence.
+
+    Exhaustive: a short page does not certify exhaustion (PKCS#11 v3.2,
+    section 5.7.8), and callers make advertised-profile claims from the set.
     """
     try:
-        handles = find_objects(rs.raw, rs.sh, template_from_dict({CKA_CLASS: CKO_PROFILE}))
+        handles = find_objects_exhaustive(
+            rs.raw, rs.sh, template_from_dict({CKA_CLASS: CKO_PROFILE})
+        )
     except CkrAssertionError as exc:
         reject_or_classify(exc, (), label="CKO_PROFILE enumeration", kind="metadata")
         raise
