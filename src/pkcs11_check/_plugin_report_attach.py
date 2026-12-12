@@ -381,12 +381,12 @@ def _report_is_fail_or_xfail(report: Any) -> bool:
 
     ``pytest.fail()`` yields ``outcome == "failed"``; ``pytest.xfail()`` yields a
     ``skipped`` report carrying a ``wasxfail`` attribute. Both are the un-migrated
-    raw-site shapes the unclassified gate must cover.
+    raw-site shapes the unclassified gate must cover. A recovered non-strict
+    marker (``passed`` + ``wasxfail``, i.e. XPASS) carries no raw failure, so it
+    must not gain a synthetic record; recorded findings still apply downstream.
     """
-    return (
-        getattr(report, "outcome", None) == "failed"
-        or getattr(report, "wasxfail", None) is not None
-    )
+    raw = getattr(report, "outcome", None)
+    return raw == "failed" or (raw == "skipped" and getattr(report, "wasxfail", None) is not None)
 
 
 def _synthetic_unclassified_record(
