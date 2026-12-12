@@ -736,12 +736,134 @@ def test_recovery_explicit_length_mismatch_skips() -> None:
         kdf._run_byte_recovery_case(rs, shape="xor_short", label="t")
 
 
-def test_recovery_child_length_unreadable_skips() -> None:
-    """R3F5: an unreadable control length voids the oracle (never assumes)."""
+def _counting_digests(rs: Any) -> list[int]:
+    """Count C_DigestKey measurements by key handle (D2 leg-execution proof)."""
+    calls: list[int] = []
+    orig = rs.raw.C_DigestKey
+
+    def counting(sh: int, key: int) -> int:
+        calls.append(int(key))
+        return int(orig(sh, key))
+
+    rs.raw.C_DigestKey = counting  # type: ignore[method-assign]
+    return calls
+
+
+def test_recovery_unproved_control_length_still_finds_sealed_recovery() -> None:
+    """D2 RED: void control calibration must not abandon sealed measurement.
+
+    The control CKA_VALUE_LEN read claims its width but writes nothing
+    (unproved delivery): the control leg voids, but the sealed leg
+    still derives and digests, and the proved sealed-byte recovery
+    fails -- positive recovery is control-independent (the judge
+    grades it before consulting control_ok). Both legs derive; both
+    digest measurements run; the control mark record survives.
+    """
+    rs = _kdf_rs()
+    rs.raw.len_no_write = True
+    digests = _counting_digests(rs)
+    with pytest.raises(Failed, match="recovered through 1-byte child"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+    assert len(digests) == 2, f"both digest measurements must run: {digests}"
+    assert digests[0] != digests[1], "digests must cover both legs"
+    marks = [
+        rec
+        for rec in classification.get_records()
+        if (rec.detail or {}).get("unproved_delivery") is True
+    ]
+    assert marks, "the control length mark record must survive"
+    assert any("control length readback" in (rec.summary or "") for rec in marks)
+
+
+def test_recovery_clean_control_length_finds_sealed_recovery() -> None:
+    """D2 control: the clean twin fails identically with both legs measured."""
+    rs = _kdf_rs()
+    digests = _counting_digests(rs)
+    with pytest.raises(Failed, match="recovered through 1-byte child"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+    assert len(digests) == 2, f"both digest measurements must run: {digests}"
+
+
+def test_recovery_unproved_control_and_blocked_sealed_still_skips() -> None:
+    """D2: void control + blocked sealed oracle still skips (never promotes).
+
+    Neither leg calibrates (control length unproved, sealed digest
+    refused): no fail-strength sealed evidence exists, so the
+    deferred control terminal is re-raised -- the specific control
+    message, not the judge's generic void-control skip.
+    """
+    rs = _kdf_rs()
+    rs.raw.len_no_write = True
+    rs.raw.refuse_sealed_digest = True
+    digests = _counting_digests(rs)
+    with pytest.raises(Skipped, match="child length unavailable"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+    assert len(digests) == 2, f"both digest measurements must run: {digests}"
+
+
+def test_recovery_unproved_control_and_refused_sealed_still_skips() -> None:
+    """D2 no-promotion: a sealed clean refusal must not pass a void case.
+
+    The ideal-posture pass needs the control to prove the shape
+    works; with the control void the judge's pass path re-raises the
+    control terminal instead of promoting the case to pass.
+    """
+    rs = _kdf_rs(refuse_sealed=True)
+    rs.raw.len_no_write = True
+    with pytest.raises(Skipped, match="child length unavailable"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+
+
+def test_recovery_unproved_control_and_undefined_digest_rv_fails() -> None:
+    """D2 wire-level: an undefined digest RV fails even on a void leg.
+
+    Calibration voids oracle verdicts, never wire-contract findings:
+    the undefined RV fails loud instead of deferring with the void
+    length calibration.
+    """
+    rs = _kdf_rs()
+    rs.raw.len_no_write = True
+    rs.raw.digest_key_rv = 0x7FFFFFFF
+    with pytest.raises(Failed, match="undefined") as exc_info:
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert type(exc_info.value) is Failed, exc_info.value
+
+
+def test_recovery_unproved_control_and_digest_length_defect_fails() -> None:
+    """D2 wire-level: a digest length defect fails even on a void leg.
+
+    A successful digest with a non-32 length is calibration-
+    independent provider malformation (SHA-256 output is
+    definitionally 32 bytes), never an oracle-availability void.
+    """
+    rs = _kdf_rs()
+    rs.raw.len_no_write = True
+    rs.raw.digest_query_len = 31
+    with pytest.raises(Failed, match="non-32") as exc_info:
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert type(exc_info.value) is Failed, exc_info.value
+
+
+def test_recovery_child_length_unreadable_still_finds_sealed_recovery() -> None:
+    """D2: a call-refused control length voids the leg, not the case.
+
+    R3F5 updated by the D2 ordering fix: the unreadable length still
+    voids control calibration (no KAT verdict rests on it), but the
+    sealed leg still measures, and its proved recovery fails. The
+    never-assumes contract now lives in the void+void pins above
+    (blocked/refused sealed oracle still skips).
+    """
     rs = _kdf_rs()
     rs.raw.len_read_rv = int(CKR_DEVICE_ERROR)
-    with pytest.raises(Skipped, match="unreadable"):
+    digests = _counting_digests(rs)
+    with pytest.raises(Failed, match="recovered through 1-byte child"):
         kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+    assert len(digests) == 2, f"both digest measurements must run: {digests}"
 
 
 def _xor_rule_derive(
@@ -1002,17 +1124,28 @@ def test_single_byte_gate_fails_on_malformed_length(
             )
 
 
-def test_recovery_short_default_unproved_length_skips() -> None:
-    """Codex mega-differential: OK-with-width-but-no-write never grades.
+def test_recovery_short_default_unproved_length_still_finds_sealed_recovery() -> None:
+    """Codex mega-differential, D2 ordering: no-write never grades, sealed still measures.
 
     The module claims the CK_ULONG width but writes nothing; delivery is
-    unproved, so the gate skips (visible deviation) instead of decoding
-    harness fill bytes -- in the strict shape too.
+    unproved, so the control gate still voids (no KAT verdict rests on
+    unproved bytes) -- but the sealed leg still measures, and its
+    proved recovery fails. The failure is sealed evidence, never a
+    grade of the unproved control bytes.
     """
     rs = _kdf_rs()
     rs.raw.len_no_write = True
-    with pytest.raises(Skipped):
+    digests = _counting_digests(rs)
+    with pytest.raises(Failed, match="recovered through 1-byte child"):
         kdf._run_byte_recovery_case(rs, shape="xor_short_default", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+    assert len(digests) == 2, f"both digest measurements must run: {digests}"
+    marks = [
+        rec
+        for rec in classification.get_records()
+        if (rec.detail or {}).get("unproved_delivery") is True
+    ]
+    assert marks, "the control length mark record must survive"
 
 
 def test_recovery_short_default_sensitive_child_runs_oracle() -> None:

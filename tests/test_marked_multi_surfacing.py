@@ -30,12 +30,14 @@ from pkcs11_check.classification import get_records
 from pkcs11_check.raw.recipes import read_attributes
 from pkcs11_check.raw.types_std import (
     CK_BBOOL,
+    CK_OBJECT_HANDLE,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKA_ALWAYS_SENSITIVE,
     CKA_BASE,
     CKA_CLASS,
     CKA_COEFFICIENT,
+    CKA_EC_PARAMS,
     CKA_EC_POINT,
     CKA_EXPONENT_1,
     CKA_EXPONENT_2,
@@ -58,6 +60,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKK_AES,
+    CKK_EC,
     CKK_GENERIC_SECRET,
     CKK_RSA,
     CKO_DATA,
@@ -174,6 +178,67 @@ def _scripted_cross_label_mate(label_text: bytes, material: tuple[Any, int, byte
     return result
 
 
+def _scripted_marked_label_result(
+    label_text: bytes, identity: tuple[Any, Any], value: bytes | None
+) -> Any:
+    """Result whose LABEL reads marked ``label_text`` (real read path).
+
+    Generalizes ``_scripted_cross_label_mate`` to any caller-supplied
+    identity: the paired call leaves CKA_LABEL silent while TOKEN
+    False, the identity, and (when given) CKA_VALUE read clean; the
+    single re-read's first attempt stays silent and its retry writes
+    ``label_text`` -- unstable, so marked -- which decodes with the
+    mark riding. Returns the result after asserting the label carries
+    the mark and reads ``label_text``.
+    """
+    key_class, key_type = (int(identity[0]), int(identity[1]))
+    ulong = 8
+    order = [CKA_LABEL, CKA_TOKEN, CKA_CLASS, CKA_KEY_TYPE]
+    if value is not None:
+        order.append(CKA_VALUE)
+    sizes = {
+        int(CKA_LABEL): len(label_text),
+        int(CKA_TOKEN): 1,
+        int(CKA_CLASS): ulong,
+        int(CKA_KEY_TYPE): ulong,
+    }
+    if value is not None:
+        sizes[int(CKA_VALUE)] = len(value)
+    clean = {
+        int(CKA_TOKEN): b"\x00",
+        int(CKA_CLASS): key_class.to_bytes(ulong, "little"),
+        int(CKA_KEY_TYPE): key_type.to_bytes(ulong, "little"),
+    }
+    if value is not None:
+        clean[int(CKA_VALUE)] = value
+    label_data_calls = 0
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        nonlocal label_data_calls
+        if int(count) == len(order):
+            for index, attr in enumerate(order):
+                want = int(attr)
+                if tmpl[0].pValue is not None and want in clean:
+                    blob = clean[want]
+                    ctypes.memmove(tmpl[index].pValue, blob, len(blob))
+                tmpl[index].ulValueLen = sizes[want]
+            return int(CKR_OK)
+        assert int(count) == 1
+        assert int(tmpl[0].type) == int(CKA_LABEL)
+        tmpl[0].ulValueLen = sizes[int(CKA_LABEL)]
+        if tmpl[0].pValue is not None:
+            label_data_calls += 1
+            if label_data_calls == 2:
+                ctypes.memmove(tmpl[0].pValue, label_text, len(label_text))
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, order)
+    marked = {int(attr) for attr in result.unproved_delivery}
+    assert int(CKA_LABEL) in marked, "the label must resolve marked"
+    assert result[CKA_LABEL] == label_text.decode("utf-8")
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Migration pin: every multi-attributed attr_or_record call is strict
 # ---------------------------------------------------------------------------
@@ -226,10 +291,11 @@ def _strict_delivery_status(node: ast.Call) -> str:
 def _literal_multi_read_arity(node: ast.Call) -> int | None:
     """Literal attribute count of a read call, or None when unattributable.
 
-    Returns the list/tuple length for a ``read_attributes`` /
-    ``read_qc3_attributes`` call with a literal attribute argument,
-    else None (a different callee, a missing argument, or a dynamic
-    arity the AST cannot count).
+    Returns the list/tuple/set length for a ``read_attributes`` /
+    ``read_qc3_attributes`` call with a literal attribute argument
+    (positional or the ``attr_types=`` keyword), else None (a
+    different callee, a missing argument, or a dynamic arity the AST
+    cannot count).
     """
     func = node.func
     callee = (
@@ -247,11 +313,14 @@ def _literal_multi_read_arity(node: ast.Call) -> int | None:
     elif callee == "read_attributes":
         if len(node.args) >= 4:
             attrs_arg = node.args[3]
+        for keyword in node.keywords:
+            if keyword.arg == "attr_types":
+                attrs_arg = keyword.value
     else:
         return None
     if attrs_arg is None:
         return None
-    if isinstance(attrs_arg, (ast.List, ast.Tuple)):
+    if isinstance(attrs_arg, (ast.List, ast.Tuple, ast.Set)):
         return len(attrs_arg.elts)
     return None
 
@@ -264,9 +333,10 @@ def _lenient_multi_read_consumers(root: Path) -> list[str]:
     first positional or the ``attrs=`` keyword (``attrs=`` only for
     ``_read_attr_or_record``, whose first positional is the raw
     boundary; every other name takes either). A ``Name`` resolves
-    through the AST assignment map (``Assign`` and ``AnnAssign``
-    targets alike -- annotated bindings count); a nested ``Call``
-    is an inline read judged directly. When the consumed value is a
+    through the AST assignment map (``Assign``, ``AnnAssign``, and
+    ``NamedExpr`` targets alike -- annotated and walrus bindings
+    count); a nested ``Call`` is an inline read judged directly.
+    When the consumed value is a
     literal multi-attribute ``read_attributes``/``read_qc3_attributes``
     result, the consumer must carry a literal ``strict_delivery=True``
     keyword; a ``False`` constant, a variable, ``**kwargs``, or a
@@ -294,6 +364,17 @@ def _lenient_multi_read_consumers(root: Path) -> list[str]:
                         scope_by_line[lineno] = f"{scope}.{child.name}"
                     _visit(child, f"{scope}.{child.name}")
                 elif isinstance(child, (ast.ClassDef, ast.Lambda)):
+                    _visit(child, scope)
+                elif isinstance(child, ast.NamedExpr):
+                    # Walrus binding (B1): (name := read_attributes(...))
+                    # binds exactly like an assignment for consumers below.
+                    if isinstance(child.target, ast.Name):
+                        walrus_arity = (
+                            _literal_multi_read_arity(child.value)
+                            if isinstance(child.value, ast.Call)
+                            else None
+                        )
+                        bound.append((child.lineno, child.target.id, walrus_arity, scope))
                     _visit(child, scope)
                 else:
                     if isinstance(child, ast.Assign):
@@ -624,6 +705,87 @@ def test_pin_exempt_param_fed_pair(tmp_path: Path) -> None:
         assert _lenient_multi_read_consumers(ok) == []
 
 
+def test_pin_traps_read_attributes_kwargs_form(tmp_path: Path) -> None:
+    """Trap (B1): a lenient consumer of an attr_types= read stays pinned."""
+    root = _trap_tree(
+        tmp_path,
+        "evil_kwread.py",
+        "attrs = read_attributes(raw, sh, handle, attr_types=[CKA_VALUE, CKA_LABEL])\n"
+        "v = attr_or_record(attrs, CKA_VALUE, label='x')\n",
+    )
+    violations = _lenient_multi_read_consumers(root)
+    assert violations == ["evil_kwread.py:2 lenient consumer of multi read"], violations
+
+
+def test_pin_traps_read_attributes_kwargs_inline(tmp_path: Path) -> None:
+    """Trap (B1/Codex-F3): an inline attr_types= multi-read stays pinned."""
+    root = _trap_tree(
+        tmp_path,
+        "evil_kwread_inline.py",
+        "v = attr_or_record(\n"
+        "    read_attributes(raw, sh, handle, attr_types=[CKA_VALUE, CKA_LABEL]),\n"
+        "    CKA_VALUE,\n"
+        "    label='x',\n"
+        ")\n",
+    )
+    violations = _lenient_multi_read_consumers(root)
+    assert violations == ["evil_kwread_inline.py:1 lenient consumer of multi read"], violations
+
+
+def test_pin_traps_read_attributes_set_literal(tmp_path: Path) -> None:
+    """Trap (Codex-F3): a positional set literal is an attributable multi-read."""
+    root = _trap_tree(
+        tmp_path,
+        "evil_setread.py",
+        "attrs = read_attributes(raw, sh, handle, {CKA_VALUE, CKA_LABEL})\n"
+        "v = attr_or_record(attrs, CKA_VALUE, label='x')\n",
+    )
+    violations = _lenient_multi_read_consumers(root)
+    assert violations == ["evil_setread.py:2 lenient consumer of multi read"], violations
+
+
+def test_pin_traps_read_attributes_set_literal_inline(tmp_path: Path) -> None:
+    """Trap (Codex-F3): an inline set-literal multi-read stays pinned."""
+    root = _trap_tree(
+        tmp_path,
+        "evil_setread_inline.py",
+        "v = attr_or_record(\n"
+        "    read_attributes(raw, sh, handle, {CKA_VALUE, CKA_LABEL}),\n"
+        "    CKA_VALUE,\n"
+        "    label='x',\n"
+        ")\n",
+    )
+    violations = _lenient_multi_read_consumers(root)
+    assert violations == ["evil_setread_inline.py:1 lenient consumer of multi read"], violations
+
+
+def test_pin_traps_walrus_bound_multi_read(tmp_path: Path) -> None:
+    """Trap (B1): a walrus-bound multi-read result stays pinned."""
+    root = _trap_tree(
+        tmp_path,
+        "evil_walrus.py",
+        "if (attrs := read_attributes(raw, sh, handle, [CKA_VALUE, CKA_LABEL])):\n"
+        "    v = attr_or_record(attrs, CKA_VALUE, label='x')\n",
+    )
+    violations = _lenient_multi_read_consumers(root)
+    assert violations == ["evil_walrus.py:2 lenient consumer of multi read"], violations
+
+
+def test_pin_accepts_strict_kwargs_set_walrus(tmp_path: Path) -> None:
+    """Control (B1/F3): strict kwargs/set/walrus shapes stay clean."""
+    root = _trap_tree(
+        tmp_path,
+        "clean_newforms.py",
+        "attrs = read_attributes(raw, sh, handle, attr_types=[CKA_VALUE, CKA_LABEL])\n"
+        "a = attr_or_record(attrs, CKA_VALUE, label='x', strict_delivery=True)\n"
+        "peers = read_attributes(raw, sh, handle, {CKA_VALUE, CKA_LABEL})\n"
+        "b = attr_or_record(peers, CKA_VALUE, label='y', strict_delivery=True)\n"
+        "if (held := read_attributes(raw, sh, handle, [CKA_VALUE, CKA_LABEL])):\n"
+        "    c = attr_or_record(held, CKA_VALUE, label='z', strict_delivery=True)\n",
+    )
+    assert _lenient_multi_read_consumers(root) == []
+
+
 # Functions consuming multi-read dicts directly (no attr_or_record):
 # each must consult the delivery channel explicitly.
 _DIRECT_DICT_CONSUMERS = {
@@ -903,6 +1065,109 @@ def test_dsa_import_coherence_yields_on_clean_refusal_despite_marked_prime(
     with pytest.raises(XFailed, match="[Uu]nproved"):
         test_dsa_complete.TestDSABoundedWidth._assert_import_coherence(rs, 7)
     assert _unproved_records(), "expected a verdict-visible unproved record"
+
+
+def _dsa_mismatch_plus_leak_result(mismatch_attr: Any, leak_attr: Any) -> Any:
+    """Real 4-attr DSA read: a clean mismatch plus a 1-byte leak.
+
+    ``mismatch_attr`` reads clean but differs from the fixed vector;
+    ``leak_attr`` proves a 1-byte refusal-with-data leak; the other
+    two peers read clean and correct. Returns the result after
+    asserting the shape.
+    """
+    from pkcs11_check.testcases import test_dsa_complete
+
+    order = (CKA_PRIME, CKA_SUBPRIME, CKA_BASE, CKA_VALUE)
+    fixed = {
+        int(CKA_PRIME): test_dsa_complete._FIXED_DSA_P,
+        int(CKA_SUBPRIME): test_dsa_complete._FIXED_DSA_Q,
+        int(CKA_BASE): test_dsa_complete._FIXED_DSA_G,
+        int(CKA_VALUE): test_dsa_complete._FIXED_DSA_Y,
+    }
+    tampered = bytearray(fixed[int(mismatch_attr)])
+    tampered[-1] ^= 0x01
+    expect = dict(fixed)
+    expect[int(mismatch_attr)] = bytes(tampered)
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 4:
+            if tmpl[0].pValue is None:
+                for index, want in enumerate(order):
+                    tmpl[index].ulValueLen = len(expect[int(want)])
+            else:
+                for index, want in enumerate(order):
+                    if want != leak_attr:
+                        blob = expect[int(want)]
+                        ctypes.memmove(tmpl[index].pValue, blob, len(blob))
+                    tmpl[index].ulValueLen = len(expect[int(want)])
+            return int(CKR_OK)
+        assert int(count) == 1
+        want = int(tmpl[0].type)
+        blob = expect[want]
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_OK)
+        if want == int(leak_attr):
+            ctypes.memmove(tmpl[0].pValue, b"\x00", 1)
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        ctypes.memmove(tmpl[0].pValue, blob, len(blob))
+        tmpl[0].ulValueLen = len(blob)
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, list(order))
+    assert int(mismatch_attr) not in {int(at) for at in result.unproved_delivery}
+    assert result[mismatch_attr] == expect[int(mismatch_attr)]
+    assert result[mismatch_attr] != fixed[int(mismatch_attr)]
+    leak = result.refusals.get(leak_attr)
+    assert leak is not None and leak.leaked_len == 1, "leak peer must prove 1 byte"
+    return result
+
+
+def test_dsa_mismatch_carries_leak_detail_when_leak_fires_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """N2 (ordering 1): mismatch fail retains the earlier leak's evidence.
+
+    The leak attribute precedes the mismatched attribute in scan
+    order, but the mismatch fails first: the failure detail must
+    still carry the leak's ``leaked_len`` (data-only; the outcome
+    stays fail either way).
+    """
+    from pkcs11_check.testcases import test_dsa_complete
+
+    result = _dsa_mismatch_plus_leak_result(CKA_VALUE, CKA_SUBPRIME)
+    monkeypatch.setattr(test_dsa_complete, "read_attributes", lambda *_args: result)
+    rs = SimpleNamespace(raw=object(), sh=1)
+    with pytest.raises(Failed, match="differs from the imported material"):
+        test_dsa_complete.TestDSABoundedWidth._assert_import_coherence(rs, 7)
+    records = [rec for rec in get_records() if rec.reason == "wrong_result"]
+    assert records, "expected a wrong_result failure record"
+    detail = records[-1].detail or {}
+    leaks = {entry["id"]: entry["leaked_len"] for entry in detail.get("refusals_with_data", [])}
+    assert leaks == {int(CKA_SUBPRIME): 1}, f"leak evidence must ride: {detail}"
+
+
+def test_dsa_mismatch_carries_leak_detail_when_leak_fires_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """N2 (ordering 2): mismatch fail retains the later leak's evidence.
+
+    Mirror ordering: the mismatched attribute precedes the leak in
+    scan order. Both orderings emit complete evidence.
+    """
+    from pkcs11_check.testcases import test_dsa_complete
+
+    result = _dsa_mismatch_plus_leak_result(CKA_SUBPRIME, CKA_VALUE)
+    monkeypatch.setattr(test_dsa_complete, "read_attributes", lambda *_args: result)
+    rs = SimpleNamespace(raw=object(), sh=1)
+    with pytest.raises(Failed, match="differs from the imported material"):
+        test_dsa_complete.TestDSABoundedWidth._assert_import_coherence(rs, 7)
+    records = [rec for rec in get_records() if rec.reason == "wrong_result"]
+    assert records, "expected a wrong_result failure record"
+    detail = records[-1].detail or {}
+    leaks = {entry["id"]: entry["leaked_len"] for entry in detail.get("refusals_with_data", [])}
+    assert leaks == {int(CKA_VALUE): 1}, f"leak evidence must ride: {detail}"
 
 
 def test_des_kdf_validation_fails_loud_on_unproved_value() -> None:
@@ -1496,6 +1761,75 @@ def test_pair_completion_caller_leaves_vetoed_mate_alive(
     assert raw.destroyed == [9], f"vetoed mate must stay alive: {raw.destroyed}"
 
 
+def test_pair_completion_caller_leaves_clean_cross_labeled_mate_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Caller-level (Codex-F1): a CLEAN cross label still vetoes via identity.
+
+    Same caller shape as the marked variant, but the private mate's
+    ``pub`` label reads cleanly: the direct label-match path must
+    still refuse to prove it (its readable private identity
+    contradicts the public attempt template), so the anchor is
+    judged a leak and destroyed while the mate stays alive. Only
+    shared cryptographically identifying material overrides.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    shared = bytes(((0xA5 + i) & 0xFF) ^ 0x01 for i in range(13))
+    anchor = _scripted_multi_result(
+        [
+            (CKA_LABEL, 3, b"pub"),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PUBLIC_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    mate = _scripted_multi_result(
+        [
+            (CKA_LABEL, 3, b"pub"),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PRIVATE_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in mate.unproved_delivery}
+    assert mate[CKA_LABEL] == "pub", "the cross label must read clean"
+    by_handle = {9: anchor, 10: mate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label="pair-veto clean cross-label probe",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="finalfix F1 regression",
+            attempt_templates=[
+                {
+                    CKA_LABEL: b"pub",
+                    CKA_TOKEN: False,
+                    CKA_CLASS: int(CKO_PUBLIC_KEY),
+                    CKA_KEY_TYPE: int(CKK_RSA),
+                },
+                {
+                    CKA_LABEL: b"priv",
+                    CKA_TOKEN: False,
+                    CKA_CLASS: int(CKO_PRIVATE_KEY),
+                    CKA_KEY_TYPE: int(CKK_RSA),
+                },
+            ],
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"clean cross-labeled mate must stay alive: {raw.destroyed}"
+
+
 def test_pair_completion_cross_labeled_mate_vetoed_despite_union_match(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1555,6 +1889,538 @@ def test_pair_completion_cross_labeled_mate_vetoed_despite_union_match(
     assert raw.destroyed == [9], f"cross-labeled mate must stay alive: {raw.destroyed}"
 
 
+def test_proof_value_match_vetoed_by_contradicting_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F1 audit: a reusable-value match does not prove across identities.
+
+    A handle with an unreadable label whose readable private identity
+    contradicts the public attempt template must stay unproved even
+    though its CKA_VALUE matches the attempt: the value alone is not
+    identifying (G3-codex), and the known contradiction vetoes the
+    weak strong_hits arm exactly like the label arm. The handle stays
+    alive instead of being judged a leak.
+    """
+    from pkcs11_check.raw import recipes
+
+    ulong = 8
+    shared = bytes(((0xA5 + i) & 0xFF) ^ 0x01 for i in range(13))
+    candidate = _scripted_multi_result(
+        [
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PRIVATE_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    assert CKA_LABEL not in candidate, "the label must read unreadable"
+    assert candidate[CKA_VALUE] == shared, "the value must match the attempt"
+    by_handle = {10: candidate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    proved, unproved = recipes.partition_proved_new(
+        object(),  # type: ignore[arg-type]
+        1,
+        before=[],
+        after=[10],
+        attempt_templates=[
+            {
+                CKA_LABEL: b"pub",
+                CKA_TOKEN: False,
+                CKA_CLASS: int(CKO_PUBLIC_KEY),
+                CKA_KEY_TYPE: int(CKK_RSA),
+                CKA_VALUE: shared,
+            },
+        ],
+    )
+    assert proved == [], f"contradicting identity must veto value proof: {proved}"
+    assert unproved == [10]
+
+
+def test_proof_value_match_proves_with_compatible_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control (F1 audit): value match still proves when identity agrees.
+
+    Same shape as the veto pin but the readable identity matches the
+    attempt template: the reusable value completes the proof as
+    before. Green before and after the fix.
+    """
+    from pkcs11_check.raw import recipes
+
+    ulong = 8
+    shared = bytes(((0xA5 + i) & 0xFF) ^ 0x01 for i in range(13))
+    candidate = _scripted_multi_result(
+        [
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PUBLIC_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    assert CKA_LABEL not in candidate, "the label must read unreadable"
+    assert candidate[CKA_VALUE] == shared, "the value must match the attempt"
+    by_handle = {10: candidate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    proved, unproved = recipes.partition_proved_new(
+        object(),  # type: ignore[arg-type]
+        1,
+        before=[],
+        after=[10],
+        attempt_templates=[
+            {
+                CKA_LABEL: b"pub",
+                CKA_TOKEN: False,
+                CKA_CLASS: int(CKO_PUBLIC_KEY),
+                CKA_KEY_TYPE: int(CKK_RSA),
+                CKA_VALUE: shared,
+            },
+        ],
+    )
+    assert proved == [10], f"compatible identity must still prove: {proved}"
+    assert unproved == []
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    ["swap_secret_class_asym_type", "swap_asym_class_secret_type"],
+)
+def test_swap_normalized_leak_proves_via_label(
+    monkeypatch: pytest.MonkeyPatch, malformation: str
+) -> None:
+    """Caller-level (C1): a normalized swap leak still proves by label.
+
+    The create cell sends a deliberately swapped class/type template
+    and passes the coherent normalized identities via ``identities=``
+    (R1: both stay correlation candidates). A provider that normalizes
+    -- creating the SECRET/AES object under the attempt label, token
+    flag, and value while refusing -- must still be judged a leaked
+    object (proved, destroyed, fail), not an unproved xfail: the
+    coherent identity is exempt from the F1 veto (it matches NO
+    spec's own identity). The refusal leaves the output slot at 0, so
+    the weak error-output path cannot save it (error_set empty) --
+    this pins the refused-create path explicitly.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    tag = "s2a" if malformation == "swap_secret_class_asym_type" else "a2s"
+    label = f"c1-normalize-rsa-{tag}"
+    attempt_attrs, requested = _object_policy._create_rsa_templates(malformation, label)
+    value = bytes(_object_policy.QC4_AES_PEER)
+    assert attempt_attrs[CKA_VALUE] == value
+    leaked = _scripted_multi_result(
+        [
+            (CKA_LABEL, len(label), label.encode("utf-8")),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_SECRET_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_AES).to_bytes(ulong, "little")),
+            (CKA_VALUE, len(value), value),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in leaked.unproved_delivery}
+    assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
+    assert leaked[CKA_VALUE] == value, "the attempt value must read clean"
+    by_handle = {9: leaked}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label=f"c1 swap-normalization probe {malformation}",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="fixround2 C1 regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=_object_policy._swap_coherent_identities(
+                requested,
+                malformation=malformation,
+                family_type=int(CKK_RSA),
+                asym_class=int(CKO_PUBLIC_KEY),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"normalized leak must be destroyed: {raw.destroyed}"
+
+
+def test_cross_spec_identity_still_vetoed_despite_identities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Caller-level (C1): a cross-spec claim still vetoes (F1 holds).
+
+    Same clean cross-label shape as the F1 regression, but with the
+    production generate-style ``identities`` (both halves): the mate
+    carries the public label under the private identity, and the
+    private identity IS the other spec's own identity -- so the C1
+    coherent-identity exemption must NOT apply. The anchor is still
+    judged a leak and destroyed while the mate stays alive.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    shared = bytes(((0xA5 + i) & 0xFF) ^ 0x01 for i in range(13))
+    anchor = _scripted_multi_result(
+        [
+            (CKA_LABEL, 3, b"pub"),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PUBLIC_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    mate = _scripted_multi_result(
+        [
+            (CKA_LABEL, 3, b"pub"),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PRIVATE_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_RSA).to_bytes(ulong, "little")),
+            (CKA_VALUE, 13, shared),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in mate.unproved_delivery}
+    assert mate[CKA_LABEL] == "pub", "the cross label must read clean"
+    by_handle = {9: anchor, 10: mate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9, 10])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label="c1 cross-spec veto probe",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="fixround2 C1 anti-regression",
+            attempt_templates=[
+                {
+                    CKA_LABEL: b"pub",
+                    CKA_TOKEN: False,
+                    CKA_CLASS: int(CKO_PUBLIC_KEY),
+                    CKA_KEY_TYPE: int(CKK_RSA),
+                },
+                {
+                    CKA_LABEL: b"priv",
+                    CKA_TOKEN: False,
+                    CKA_CLASS: int(CKO_PRIVATE_KEY),
+                    CKA_KEY_TYPE: int(CKK_RSA),
+                },
+            ],
+            identities=(
+                (int(CKO_PUBLIC_KEY), int(CKK_RSA)),
+                (int(CKO_PRIVATE_KEY), int(CKK_RSA)),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"cross-spec mate must stay alive: {raw.destroyed}"
+
+
+# ---------------------------------------------------------------------------
+# Fix round 3 (X1+Y1): unified gate -- single-spec label arm restores base,
+# value arm vetoes everywhere, marked/absent labels never prove by label
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("family", ["rsa", "ec"])
+def test_unwrap_real_identity_leak_proves_via_label(
+    monkeypatch: pytest.MonkeyPatch, family: str
+) -> None:
+    """Caller-level (Y1a + Y1c base-parity): an unwrap real-identity leak proves.
+
+    The unwrap ``swap_asym`` cell lists exactly
+    [requested=(PUBLIC,AES), (SECRET,AES)] -- the wrapped key's real
+    identity (PRIVATE,family) is absent, so the F1 veto hides the
+    refused-but-leaked object (XFailed + alive) where base 0.3.9
+    Failed + destroyed. Single-spec cells restore base semantics: a
+    clean exact-label match proves regardless of identity. Uses the
+    production unwrap template, the production label, the production
+    identities helper, and the production adjudicator; the refusal
+    leaves the output slot at 0, pinning the refused path explicitly.
+    This test IS the Y1c live-side base-parity pin (base verdict
+    Failed + destroyed, verified on the base tree in the report).
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    malformation = "swap_asym_class_secret_type"
+    family_type = int(CKK_RSA) if family == "rsa" else int(CKK_EC)
+    label = _object_policy.malformed_label("unwrap", family, malformation)
+    attempt_attrs, requested = _object_policy._unwrap_templates(family_type, malformation, label)
+    assert requested == (int(CKO_PUBLIC_KEY), int(CKK_AES))
+    leaked = _scripted_multi_result(
+        [
+            (CKA_LABEL, len(label), label.encode("utf-8")),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_PRIVATE_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, family_type.to_bytes(ulong, "little")),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in leaked.unproved_delivery}
+    assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
+    by_handle = {9: leaked}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label=f"y1a unwrap real-identity probe {family}",
+            operation="C_UnwrapKey",
+            before=[1],
+            spec_ref="fixround3 Y1a regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=_object_policy._swap_coherent_identities(
+                requested,
+                malformation=malformation,
+                family_type=family_type,
+                asym_class=int(CKO_PRIVATE_KEY),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"real-identity leak must be destroyed: {raw.destroyed}"
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    ["swap_secret_class_asym_type", "swap_asym_class_secret_type"],
+)
+def test_create_generic_secret_leak_proves_via_label(
+    monkeypatch: pytest.MonkeyPatch, malformation: str
+) -> None:
+    """Caller-level (Y1b create): a GENERIC_SECRET swap leak proves by label.
+
+    (SECRET,GENERIC_SECRET) is in NO swap list, so the F1 veto hides
+    the refused-but-leaked object in both create swap directions
+    (XFailed + alive). Single-spec cells restore base semantics: the
+    clean exact-label match proves regardless of identity. Same
+    shape as the C1 pin (clean label + matching QC4 value) with an
+    unlisted identity -- the C1/Y1b contrast pair for the audit table.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    tag = "s2a" if malformation == "swap_secret_class_asym_type" else "a2s"
+    label = f"y1b-create-rsa-{tag}"
+    attempt_attrs, requested = _object_policy._create_rsa_templates(malformation, label)
+    value = bytes(_object_policy.QC4_AES_PEER)
+    assert attempt_attrs[CKA_VALUE] == value
+    leaked = _scripted_multi_result(
+        [
+            (CKA_LABEL, len(label), label.encode("utf-8")),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_SECRET_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_GENERIC_SECRET).to_bytes(ulong, "little")),
+            (CKA_VALUE, len(value), value),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in leaked.unproved_delivery}
+    assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
+    assert leaked[CKA_VALUE] == value, "the attempt value must read clean"
+    by_handle = {9: leaked}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label=f"y1b create generic-secret probe {malformation}",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="fixround3 Y1b regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=_object_policy._swap_coherent_identities(
+                requested,
+                malformation=malformation,
+                family_type=int(CKK_RSA),
+                asym_class=int(CKO_PUBLIC_KEY),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"generic-secret leak must be destroyed: {raw.destroyed}"
+
+
+def test_genkey_generic_secret_leak_proves_via_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Caller-level (Y1b genkey): a GENERIC_SECRET genkey leak proves by label.
+
+    The genkey cell lists exactly [requested=(SECRET,fam),
+    (SECRET,AES)] -- (SECRET,GENERIC_SECRET) is absent, so the F1
+    veto hides the refused-but-leaked object (XFailed + alive).
+    Single-spec cells restore base semantics: the clean exact-label
+    match proves regardless of identity. Production genkey template
+    + production identities pair + production adjudicator.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    label = "y1b-genkey-rsa"
+    attempt_attrs, requested = _object_policy._genkey_templates(
+        int(CKK_RSA), label, "swap_secret_class_asym_type"
+    )
+    leaked = _scripted_multi_result(
+        [
+            (CKA_LABEL, len(label), label.encode("utf-8")),
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_SECRET_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_GENERIC_SECRET).to_bytes(ulong, "little")),
+        ]
+    )
+    assert int(CKA_LABEL) not in {int(at) for at in leaked.unproved_delivery}
+    assert leaked[CKA_LABEL] == label, "the attempt label must read clean"
+    by_handle = {9: leaked}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(Failed, match="leaked object"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label="y1b genkey generic-secret probe",
+            operation="C_GenerateKey",
+            before=[1],
+            spec_ref="fixround3 Y1b regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=(
+                requested,
+                (int(CKO_SECRET_KEY), int(CKK_AES)),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [9], f"generic-secret leak must be destroyed: {raw.destroyed}"
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    ["swap_secret_class_asym_type", "swap_asym_class_secret_type"],
+)
+def test_swap_unlabeled_coherent_value_stays_unproved(
+    monkeypatch: pytest.MonkeyPatch, malformation: str
+) -> None:
+    """Caller-level (X1a): an unlabeled coherent value proves nothing.
+
+    A session SECRET/AES handle carrying the reusable QC4_AES_PEER
+    fixture value, with NO readable label and an untouched error
+    output slot, must stay unproved (xfail, alive): the C1
+    listed-coherent exemption covers the exact-label arm only, and
+    the value arm vetoes a contradicting identity everywhere with no
+    exemption. Production create template + identities helper +
+    adjudicator, both swap directions.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    ulong = 8
+    tag = "s2a" if malformation == "swap_secret_class_asym_type" else "a2s"
+    label = f"x1a-unlabeled-rsa-{tag}"
+    attempt_attrs, requested = _object_policy._create_rsa_templates(malformation, label)
+    value = bytes(_object_policy.QC4_AES_PEER)
+    assert attempt_attrs[CKA_VALUE] == value
+    candidate = _scripted_multi_result(
+        [
+            (CKA_TOKEN, 1, b"\x00"),
+            (CKA_CLASS, ulong, int(CKO_SECRET_KEY).to_bytes(ulong, "little")),
+            (CKA_KEY_TYPE, ulong, int(CKK_AES).to_bytes(ulong, "little")),
+            (CKA_VALUE, len(value), value),
+        ]
+    )
+    assert CKA_LABEL not in candidate, "the label must read unreadable"
+    assert candidate[CKA_VALUE] == value, "the fixture value must read clean"
+    by_handle = {9: candidate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(XFailed, match="unproved"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label=f"x1a unlabeled coherent-value probe {malformation}",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="fixround3 X1a regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=_object_policy._swap_coherent_identities(
+                requested,
+                malformation=malformation,
+                family_type=int(CKK_RSA),
+                asym_class=int(CKO_PUBLIC_KEY),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [], f"unproved handle must stay alive: {raw.destroyed}"
+
+
+@pytest.mark.parametrize(
+    "malformation",
+    ["swap_secret_class_asym_type", "swap_asym_class_secret_type"],
+)
+def test_swap_marked_matching_coherent_stays_unproved(
+    monkeypatch: pytest.MonkeyPatch, malformation: str
+) -> None:
+    """Caller-level (X1b): a marked-matching coherent label proves nothing.
+
+    Same coherent SECRET/AES + QC4 value shape as X1a, but the label
+    reads the attempt text through an unstable (marked) delivery: no
+    CLEAN label match exists, so the label arm cannot prove, and the
+    value arm vetoes the contradicting identity with no exemption.
+    Fail-closed on unproved bytes: xfail, alive. Both directions.
+    """
+    from pkcs11_check.raw import recipes
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    tag = "s2a" if malformation == "swap_secret_class_asym_type" else "a2s"
+    label = f"x1b-marked-rsa-{tag}"
+    attempt_attrs, requested = _object_policy._create_rsa_templates(malformation, label)
+    value = bytes(_object_policy.QC4_AES_PEER)
+    assert attempt_attrs[CKA_VALUE] == value
+    candidate = _scripted_marked_label_result(
+        label.encode("utf-8"),
+        (int(CKO_SECRET_KEY), int(CKK_AES)),
+        value,
+    )
+    assert candidate[CKA_VALUE] == value, "the fixture value must read clean"
+    by_handle = {9: candidate}
+    monkeypatch.setattr(recipes, "read_attributes", lambda _r, _s, h, _a, **_k: by_handle[int(h)])
+    monkeypatch.setattr(_object_policy, "_find_all", lambda _rs: [1, 9])
+    raw = _DestroyRecorder()
+    rs = SimpleNamespace(raw=raw, sh=1)
+    with pytest.raises(XFailed, match="unproved"):
+        _object_policy._adjudicate_malformed_refusal(
+            rs,
+            int(CKR_TEMPLATE_INCONSISTENT),
+            label=f"x1b marked-matching coherent probe {malformation}",
+            operation="C_CreateObject",
+            before=[1],
+            spec_ref="fixround3 X1b regression",
+            error_handles=(0,),
+            attempt_templates=[attempt_attrs],
+            identities=_object_policy._swap_coherent_identities(
+                requested,
+                malformation=malformation,
+                family_type=int(CKK_RSA),
+                asym_class=int(CKO_PUBLIC_KEY),
+            ),
+            allowed_rvs=frozenset({int(CKR_TEMPLATE_INCONSISTENT)}),
+        )
+    assert raw.destroyed == [], f"unproved handle must stay alive: {raw.destroyed}"
+
+
 def test_pair_completion_shared_modulus_overrides_cross_label_veto(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1604,6 +2470,481 @@ def test_pair_completion_shared_modulus_overrides_cross_label_veto(
     )
     assert proved == [9, 10], f"crypto-strong sharing must still pair: {proved}"
     assert unproved == []
+
+
+# ---------------------------------------------------------------------------
+# D1: generate-cell identity terminals defer for independent use evidence
+# ---------------------------------------------------------------------------
+
+
+class _D1GenerateRaw:
+    """Scripted transport for the generate-cell deferral probe (D1).
+
+    Serves the control pair (11, 12) and the attempt pair (101, 102)
+    with clean label/token/identity reads, real RSA halves bytes, and
+    a caller-supplied (invalid) signature -- except the attempt
+    public CKA_CLASS, which stays silent in every data call when
+    ``pub_class_marked`` (a genuine strict-delivery mark through the
+    real ``read_attributes`` machinery, never a hand-built mark).
+    Counts sign initialisation/calls and destroys for leg-execution
+    proof. Unknown (handle, attr) reads fail loud.
+
+    C2 extensions (all optional, D1 defaults preserved): the attempt
+    private CKA_CLASS stays silent when ``priv_class_marked``; RSA
+    private components + real PKCS#1 v1.5 encryption serve the
+    public-half leg past a valid sign; EC params/point/scalar serve
+    the EC legs; verify always answers CKR_OK (the locally signed
+    probe is valid by construction).
+    """
+
+    def __init__(
+        self,
+        labels: dict[int, bytes],
+        modulus: bytes,
+        exponent: bytes,
+        signature: bytes,
+        *,
+        pub_class_marked: bool,
+        priv_class_marked: bool = False,
+        family: str = "rsa",
+        rsa_components: dict[int, bytes] | None = None,
+        rsa_encrypt_key: Any | None = None,
+        ec_params: bytes | None = None,
+        ec_point: bytes | None = None,
+        ec_scalar: bytes | None = None,
+    ) -> None:
+        self._labels = labels
+        self._modulus = modulus
+        self._exponent = exponent
+        self._signature = signature
+        self._marked = pub_class_marked
+        self._priv_marked = priv_class_marked
+        self._family = family
+        self._components = dict(rsa_components or {})
+        self._encrypt_key = rsa_encrypt_key
+        self._ec_params = ec_params
+        self._ec_point = ec_point
+        self._ec_scalar = ec_scalar
+        self._ulong = 8
+        self.sign_inits: list[int] = []
+        self.sign_calls = 0
+        self.encrypt_inits: list[int] = []
+        self.verify_inits: list[int] = []
+        self.verify_calls = 0
+        self.destroyed: list[int] = []
+
+    def _value(self, handle: int, attr: int) -> bytes | None:
+        if attr == int(CKA_LABEL):
+            return self._labels[int(handle)]
+        if attr == int(CKA_TOKEN):
+            return b"\x00"
+        if attr == int(CKA_CLASS):
+            if self._marked and int(handle) == 101:
+                return None
+            if self._priv_marked and int(handle) == 102:
+                return None
+            cls = CKO_PUBLIC_KEY if int(handle) in (11, 101) else CKO_PRIVATE_KEY
+            return int(cls).to_bytes(self._ulong, "little")
+        if attr == int(CKA_KEY_TYPE):
+            key_type = CKK_EC if self._family == "ec" else CKK_RSA
+            return int(key_type).to_bytes(self._ulong, "little")
+        if attr == int(CKA_MODULUS):
+            return self._modulus
+        if attr == int(CKA_PUBLIC_EXPONENT):
+            return self._exponent
+        if attr in (
+            int(CKA_PRIVATE_EXPONENT),
+            int(CKA_PRIME_1),
+            int(CKA_PRIME_2),
+            int(CKA_EXPONENT_1),
+            int(CKA_EXPONENT_2),
+            int(CKA_COEFFICIENT),
+        ):
+            if attr not in self._components:
+                raise AssertionError(f"D1 fake serves no attr {attr:#x} on handle {handle}")
+            return self._components[attr]
+        if attr == int(CKA_EC_PARAMS):
+            if self._ec_params is None:
+                raise AssertionError(f"D1 fake serves no attr {attr:#x} on handle {handle}")
+            return self._ec_params
+        if attr == int(CKA_EC_POINT):
+            if self._ec_point is None:
+                raise AssertionError(f"D1 fake serves no attr {attr:#x} on handle {handle}")
+            return self._ec_point
+        if attr == int(CKA_VALUE):
+            if self._ec_scalar is None:
+                raise AssertionError(f"D1 fake serves no attr {attr:#x} on handle {handle}")
+            return self._ec_scalar
+        raise AssertionError(f"D1 fake serves no attr {attr:#x} on handle {handle}")
+
+    def C_GetAttributeValue(self, _sh: int, handle: int, tmpl: Any, count: int) -> int:  # noqa: N802
+        for i in range(int(count)):
+            attr = int(tmpl[i].type)
+            value = self._value(int(handle), attr)
+            if tmpl[i].pValue is None:
+                tmpl[i].ulValueLen = len(value) if value is not None else self._ulong
+            else:
+                if value is not None:
+                    ctypes.memmove(tmpl[i].pValue, value, len(value))
+                    tmpl[i].ulValueLen = len(value)
+                else:
+                    # Silent peer: claim the width, write nothing.
+                    tmpl[i].ulValueLen = self._ulong
+        return int(CKR_OK)
+
+    def C_GenerateKeyPair(  # noqa: N802
+        self,
+        _sh: int,
+        _mech: Any,
+        _pub_ptr: Any,
+        _pub_count: int,
+        _priv_ptr: Any,
+        _priv_count: int,
+        pub_handle_ptr: Any,
+        priv_handle_ptr: Any,
+    ) -> int:
+        ctypes.cast(pub_handle_ptr, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value = 101
+        ctypes.cast(priv_handle_ptr, ctypes.POINTER(CK_OBJECT_HANDLE)).contents.value = 102
+        return int(CKR_OK)
+
+    def C_EncryptInit(self, _sh: int, _mech: Any, key: int) -> int:  # noqa: N802
+        self.encrypt_inits.append(int(key))
+        return int(CKR_OK)
+
+    def C_Encrypt(  # noqa: N802
+        self, _sh: int, data: Any, data_len: int, out_buf: Any, out_len_ptr: Any
+    ) -> int:
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        assert self._encrypt_key is not None, "D1 fake serves no encrypt key"
+        plaintext = bytes(data)[: int(data_len)]
+        blob = self._encrypt_key.encrypt(plaintext, padding.PKCS1v15())
+        out_len = ctypes.cast(out_len_ptr, ctypes.POINTER(CK_ULONG)).contents
+        if out_buf is None:
+            out_len.value = len(blob)
+            return int(CKR_OK)
+        ctypes.memmove(out_buf, blob, len(blob))
+        out_len.value = len(blob)
+        return int(CKR_OK)
+
+    def C_VerifyInit(self, _sh: int, _mech: Any, key: int) -> int:  # noqa: N802
+        self.verify_inits.append(int(key))
+        return int(CKR_OK)
+
+    def C_Verify(  # noqa: N802
+        self, _sh: int, _data: Any, _data_len: int, _sig: Any, _sig_len: int
+    ) -> int:
+        self.verify_calls += 1
+        return int(CKR_OK)
+
+    def C_SignInit(self, _sh: int, _mech: Any, key: int) -> int:  # noqa: N802
+        self.sign_inits.append(int(key))
+        return int(CKR_OK)
+
+    def C_Sign(  # noqa: N802
+        self, _sh: int, _data: Any, _data_len: int, sig_buf: Any, sig_len_ptr: Any
+    ) -> int:
+        self.sign_calls += 1
+        out_len = ctypes.cast(sig_len_ptr, ctypes.POINTER(CK_ULONG)).contents
+        if sig_buf is None:
+            out_len.value = len(self._signature)
+            return int(CKR_OK)
+        ctypes.memmove(sig_buf, self._signature, len(self._signature))
+        out_len.value = len(self._signature)
+        return int(CKR_OK)
+
+    def C_DestroyObject(self, _sh: int, handle: int) -> int:  # noqa: N802
+        self.destroyed.append(int(handle))
+        return int(CKR_OK)
+
+
+def _d1_rsa_material() -> tuple[bytes, bytes, bytes]:
+    """Real RSA-2048 halves plus an invalid signature over the QC4 probe data."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    numbers = priv.public_key().public_numbers()
+    modulus = numbers.n.to_bytes(256, "big")
+    exponent = numbers.e.to_bytes(3, "big")
+    valid = priv.sign(_object_policy.QC4_SIGN_DATA, padding.PKCS1v15(), hashes.SHA256())
+    tampered = bytearray(valid)
+    tampered[0] ^= 0x01
+    assert bytes(tampered) != valid
+    return modulus, exponent, bytes(tampered)
+
+
+def _d1_rsa_full_material() -> tuple[bytes, bytes, bytes, dict[int, bytes], Any]:
+    """Real RSA-2048 key: halves, VALID signature, components, public key (C2)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    numbers = priv.private_numbers()
+    pub = numbers.public_numbers
+    modulus = int(pub.n).to_bytes(256, "big")
+    exponent = int(pub.e).to_bytes(3, "big")
+
+    def blob(value: int) -> bytes:
+        return int(value).to_bytes((int(value).bit_length() + 7) // 8, "big")
+
+    components = {
+        int(CKA_PRIVATE_EXPONENT): blob(numbers.d),
+        int(CKA_PRIME_1): blob(numbers.p),
+        int(CKA_PRIME_2): blob(numbers.q),
+        int(CKA_EXPONENT_1): blob(numbers.dmp1),
+        int(CKA_EXPONENT_2): blob(numbers.dmq1),
+        int(CKA_COEFFICIENT): blob(numbers.iqmp),
+    }
+    valid = priv.sign(_object_policy.QC4_SIGN_DATA, padding.PKCS1v15(), hashes.SHA256())
+    assert _object_policy.rsa_pkcs15_local(
+        priv.public_key(), _object_policy.QC4_SIGN_DATA, valid, hashes.SHA256()
+    )
+    return modulus, exponent, valid, components, priv.public_key()
+
+
+def _d1_ec_material() -> tuple[bytes, bytes, bytes, bytes]:
+    """Real P-256 key: params, point DER, VALID raw signature, scalar (C2)."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+    from cryptography.hazmat.primitives.asymmetric.utils import Prehashed
+
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    params, point_der, key = _object_policy.ec_p256_material()
+    der = key.sign(_object_policy.QC4_ECDSA_DIGEST, ec.ECDSA(Prehashed(hashes.SHA256())))
+    r, s = utils.decode_dss_signature(der)
+    raw_sig = int(r).to_bytes(32, "big") + int(s).to_bytes(32, "big")
+    scalar = int(key.private_numbers().private_value).to_bytes(32, "big")
+    assert params == _object_policy.QC4_P256_PARAMS
+    return params, point_der, raw_sig, scalar
+
+
+def _d1_rs(monkeypatch: pytest.MonkeyPatch, fake: _D1GenerateRaw) -> Any:
+    """Drive harness for the D1 probe: stub only setup seams, keep uses real."""
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    monkeypatch.setattr(
+        _object_policy, "_generate_family_source", lambda rs, family, pqc, *, label: (11, 12)
+    )
+    monkeypatch.setattr(_object_policy, "_find_all", lambda rs: [1])
+    monkeypatch.setattr(_object_policy, "malformed_label", lambda *args: "d1-attempt")
+    return SimpleNamespace(raw=fake, sh=1, has_mechanism=lambda _mech: True)
+
+
+def test_generate_marked_pub_class_defers_for_invalid_priv_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D1 RED: a marked pub identity must not hide the priv-half crypto fail.
+
+    The attempt public CKA_CLASS reads unproved (marked) while the
+    private half signs with an invalid signature: the invalid
+    signature is independent fail-strength evidence (the priv half
+    acted; its own identity reads clean), so the case must fail
+    wrong_result with the sign reached -- not xfail on the pub
+    identity terminal before the sign is even attempted. The pub
+    mark record survives alongside the failure.
+    """
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    modulus, exponent, invalid_sig = _d1_rsa_material()
+    ctrl = _object_policy.control_label("generate", "rsa", "swap_asym_class_secret_type")
+    fake = _D1GenerateRaw(
+        {
+            11: f"{ctrl}-src-pub".encode(),
+            12: f"{ctrl}-src-priv".encode(),
+            101: b"d1-attempt",
+            102: b"d1-attempt",
+        },
+        modulus,
+        exponent,
+        invalid_sig,
+        pub_class_marked=True,
+    )
+    rs = _d1_rs(monkeypatch, fake)
+    with pytest.raises(Failed, match="signature is invalid"):
+        _object_policy._run_generate_malformed_cell(rs, "rsa", "swap_asym_class_secret_type")
+    assert fake.sign_inits == [102], "the private-half sign must be reached"
+    assert fake.sign_calls == 2, "sign size-query plus data call must run"
+    assert fake.destroyed == [11, 12, 101, 102], f"both phases must clean up: {fake.destroyed}"
+    marks = [rec for rec in get_records() if (rec.detail or {}).get("unproved_delivery") is True]
+    assert marks, "the pub identity mark record must survive"
+    assert any("class readback" in (rec.summary or "") for rec in marks), [
+        rec.summary for rec in marks
+    ]
+
+
+def test_generate_clean_pub_class_fails_invalid_priv_signature(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D1 control: the clean twin fails identically with no mark records."""
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    modulus, exponent, invalid_sig = _d1_rsa_material()
+    ctrl = _object_policy.control_label("generate", "rsa", "swap_asym_class_secret_type")
+    fake = _D1GenerateRaw(
+        {
+            11: f"{ctrl}-src-pub".encode(),
+            12: f"{ctrl}-src-priv".encode(),
+            101: b"d1-attempt",
+            102: b"d1-attempt",
+        },
+        modulus,
+        exponent,
+        invalid_sig,
+        pub_class_marked=False,
+    )
+    rs = _d1_rs(monkeypatch, fake)
+    with pytest.raises(Failed, match="signature is invalid"):
+        _object_policy._run_generate_malformed_cell(rs, "rsa", "swap_asym_class_secret_type")
+    assert fake.sign_inits == [102], "the private-half sign must be reached"
+    marks = [rec for rec in get_records() if (rec.detail or {}).get("unproved_delivery") is True]
+    assert marks == [], "the clean twin must leave no unproved records"
+
+
+def test_generate_priv_unreadable_valid_sign_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2 RED: an unreadable private identity must void, not inherit the pub.
+
+    Only the attempt private CKA_CLASS reads unproved (marked) while
+    the private half signs VALIDLY and the public half encrypts
+    coherently: the coherent priv-half use has no performing identity
+    to attribute to, so adjudication must void that arm and xfail --
+    never fall back to the PUBLIC readback and fail a factually false
+    "cross-type rsa_sign use by CKO_PUBLIC_KEY" (the pub half never
+    signed). Both use legs must be reached and both phases cleaned up.
+    """
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    modulus, exponent, valid_sig, components, pub_key = _d1_rsa_full_material()
+    ctrl = _object_policy.control_label("generate", "rsa", "swap_asym_class_secret_type")
+    fake = _D1GenerateRaw(
+        {
+            11: f"{ctrl}-src-pub".encode(),
+            12: f"{ctrl}-src-priv".encode(),
+            101: b"d1-attempt",
+            102: b"d1-attempt",
+        },
+        modulus,
+        exponent,
+        valid_sig,
+        pub_class_marked=False,
+        priv_class_marked=True,
+        rsa_components=components,
+        rsa_encrypt_key=pub_key,
+    )
+    rs = _d1_rs(monkeypatch, fake)
+    with pytest.raises(XFailed):
+        _object_policy._run_generate_malformed_cell(rs, "rsa", "swap_asym_class_secret_type")
+    assert fake.sign_inits == [102], "the private-half sign must be reached"
+    assert fake.sign_calls == 2, "sign size-query plus data call must run"
+    assert fake.encrypt_inits == [101], "the public-half encrypt must be reached"
+    assert fake.destroyed == [11, 12, 101, 102], f"both phases must clean up: {fake.destroyed}"
+    marks = [rec for rec in get_records() if (rec.detail or {}).get("unproved_delivery") is True]
+    assert marks, "the priv identity mark record must survive"
+    assert any("class readback" in (rec.summary or "") for rec in marks), [
+        rec.summary for rec in marks
+    ]
+    coherent = [
+        rec for rec in get_records() if (rec.detail or {}).get("disposition") == "accepted-coherent"
+    ]
+    assert coherent, "both coherent uses must be recorded"
+    assert (coherent[0].detail or {}).get("coherent_uses") == ["rsa_sign", "rsa_encrypt"]
+
+
+def test_generate_pub_unreadable_valid_sign_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2 symmetry: the pub-missing twin xfails exactly like priv-missing.
+
+    Same valid-sign shape with the PUBLIC half unreadable instead: the
+    pre-existing void path (readback None) xfails, and the C2 fix must
+    keep it xfailing -- both single-missing shapes xfail, neither
+    fails. Green before and after the fix.
+    """
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    modulus, exponent, valid_sig, components, pub_key = _d1_rsa_full_material()
+    ctrl = _object_policy.control_label("generate", "rsa", "swap_asym_class_secret_type")
+    fake = _D1GenerateRaw(
+        {
+            11: f"{ctrl}-src-pub".encode(),
+            12: f"{ctrl}-src-priv".encode(),
+            101: b"d1-attempt",
+            102: b"d1-attempt",
+        },
+        modulus,
+        exponent,
+        valid_sig,
+        pub_class_marked=True,
+        rsa_components=components,
+        rsa_encrypt_key=pub_key,
+    )
+    rs = _d1_rs(monkeypatch, fake)
+    with pytest.raises(XFailed):
+        _object_policy._run_generate_malformed_cell(rs, "rsa", "swap_asym_class_secret_type")
+    assert fake.sign_inits == [102], "the private-half sign must be reached"
+    assert fake.encrypt_inits == [101], "the public-half encrypt must be reached"
+    assert fake.destroyed == [11, 12, 101, 102], f"both phases must clean up: {fake.destroyed}"
+    marks = [rec for rec in get_records() if (rec.detail or {}).get("unproved_delivery") is True]
+    assert marks, "the pub identity mark record must survive"
+    coherent = [
+        rec for rec in get_records() if (rec.detail or {}).get("disposition") == "accepted-coherent"
+    ]
+    assert coherent, "both coherent uses must be recorded"
+    assert (coherent[0].detail or {}).get("coherent_uses") == ["rsa_sign", "rsa_encrypt"]
+
+
+def test_generate_priv_unreadable_ec_valid_sign_xfails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C2 EC: the priv-missing void covers the EC legs too (same shape).
+
+    Only the attempt private CKA_CLASS reads unproved while the EC
+    private half signs validly (P-256, verified under the read-back
+    point) and the public half verifies coherently: the coherent
+    ec_sign use voids for lack of a performing identity -- never a
+    "cross-type ec_sign use by CKO_PUBLIC_KEY" fail.
+    """
+    from pkcs11_check.testcases.ckr import _object_policy
+
+    params, point, valid_sig, scalar = _d1_ec_material()
+    ctrl = _object_policy.control_label("generate", "ec", "swap_asym_class_secret_type")
+    fake = _D1GenerateRaw(
+        {
+            11: f"{ctrl}-src-pub".encode(),
+            12: f"{ctrl}-src-priv".encode(),
+            101: b"d1-attempt",
+            102: b"d1-attempt",
+        },
+        b"",
+        b"",
+        valid_sig,
+        pub_class_marked=False,
+        priv_class_marked=True,
+        family="ec",
+        ec_params=params,
+        ec_point=point,
+        ec_scalar=scalar,
+    )
+    rs = _d1_rs(monkeypatch, fake)
+    with pytest.raises(XFailed):
+        _object_policy._run_generate_malformed_cell(rs, "ec", "swap_asym_class_secret_type")
+    assert fake.sign_inits == [102], "the private-half sign must be reached"
+    assert fake.verify_inits == [101], "the public-half verify must be reached"
+    assert fake.destroyed == [11, 12, 101, 102], f"both phases must clean up: {fake.destroyed}"
+    marks = [rec for rec in get_records() if (rec.detail or {}).get("unproved_delivery") is True]
+    assert marks, "the priv identity mark record must survive"
+    coherent = [
+        rec for rec in get_records() if (rec.detail or {}).get("disposition") == "accepted-coherent"
+    ]
+    assert coherent, "both coherent uses must be recorded"
+    assert (coherent[0].detail or {}).get("coherent_uses") == ["ec_sign", "ec_verify"]
 
 
 # ---------------------------------------------------------------------------
@@ -2465,6 +3806,238 @@ def test_order_acvp_clean_odd_exponent_still_yields_on_marked_bits(
     # Exactly one yield record: the first-marked yield fires once.
     assert len(get_records()) == 1
     assert get_records()[-1].reason == "honest_deviation"
+
+
+def test_order_acvp_bits_leak_fails_before_mark_yield(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Downgrade probe (acvp F2): a proven refusal-with-data fails first.
+
+    CKA_MODULUS_BITS reads marked while its resolving re-read refuses
+    CKR_ATTRIBUTE_SENSITIVE after writing 1 byte (mark +
+    leaked_len=1): the concrete refusal evidence is a
+    self-contradiction that must fail, never yield honest_deviation
+    on the mark like the no-write control below. Clean odd exponent
+    and modulus peers, so the leak is the only failure.
+    """
+    import sys
+
+    from pkcs11_check.testcases.acvp import test_acvp_rsa_keygen as acvp
+
+    ulong_size = ctypes.sizeof(ctypes.c_ulong)
+    order = (CKA_MODULUS_BITS, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+    modulus_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(256))
+    expect = {
+        int(CKA_MODULUS_BITS): (2048).to_bytes(ulong_size, sys.byteorder),
+        int(CKA_MODULUS): modulus_bytes,
+        int(CKA_PUBLIC_EXPONENT): b"\x03",
+    }
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 3:
+            if tmpl[0].pValue is None:
+                for index, want in enumerate(order):
+                    tmpl[index].ulValueLen = len(expect[int(want)])
+            else:
+                for index, want in enumerate(order):
+                    blob = expect[int(want)]
+                    if want != CKA_MODULUS_BITS:
+                        ctypes.memmove(tmpl[index].pValue, blob, len(blob))
+                    tmpl[index].ulValueLen = len(blob)
+            return int(CKR_OK)
+        assert int(count) == 1
+        want = int(tmpl[0].type)
+        blob = expect[want]
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_OK)
+        if want == int(CKA_MODULUS_BITS):
+            ctypes.memmove(tmpl[0].pValue, b"\x00", 1)
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        ctypes.memmove(tmpl[0].pValue, blob, len(blob))
+        tmpl[0].ulValueLen = len(blob)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetAttributeValue=_get)
+    probe = read_attributes(raw, 1, 1, list(order))
+    assert int(CKA_MODULUS_BITS) in {int(at) for at in probe.unproved_delivery}
+    leak = probe.refusals.get(CKA_MODULUS_BITS)
+    assert leak is not None and leak.leaked_len == 1, "BITS must prove a 1-byte leak"
+    assert probe.get(CKA_PUBLIC_EXPONENT) == b"\x03"
+    assert probe.get(CKA_MODULUS) == modulus_bytes
+    monkeypatch.setattr(acvp, "gen_rsa_keypair", lambda *a, **k: (11, 12))
+    monkeypatch.setattr(acvp, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "require_keygen_key_size", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "skip_duplicate_pkcs11_input", lambda *a, **k: None)
+    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _mech: True)
+    with pytest.raises(Failed, match="still wrote 1 bytes"):
+        acvp.TestRsaKeyGen().test_rsa_keygen_attributes(rs, "tc", {"modulo": 2048})
+    assert len(get_records()) == 1
+    fail = get_records()[-1]
+    assert fail.reason == "self_contradiction"
+    assert fail.outcome == "fail"
+    assert (fail.detail or {}).get("leaked_len") == 1
+    assert (fail.detail or {}).get("unproved_delivery") is True
+
+
+def test_order_acvp_bits_clean_refusal_still_yields_on_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Control (acvp F2): a no-write refusal still yields on the mark.
+
+    Same shape, but the CKA_MODULUS_BITS re-read refuses cleanly
+    (sentinel, no bytes written): with no proven contradiction the
+    keygen check keeps its unproved-delivery yield. Green before and
+    after the fix.
+    """
+    import sys
+
+    from pkcs11_check.testcases.acvp import test_acvp_rsa_keygen as acvp
+
+    ulong_size = ctypes.sizeof(ctypes.c_ulong)
+    order = (CKA_MODULUS_BITS, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+    modulus_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(256))
+    expect = {
+        int(CKA_MODULUS_BITS): (2048).to_bytes(ulong_size, sys.byteorder),
+        int(CKA_MODULUS): modulus_bytes,
+        int(CKA_PUBLIC_EXPONENT): b"\x03",
+    }
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 3:
+            if tmpl[0].pValue is None:
+                for index, want in enumerate(order):
+                    tmpl[index].ulValueLen = len(expect[int(want)])
+            else:
+                for index, want in enumerate(order):
+                    blob = expect[int(want)]
+                    if want != CKA_MODULUS_BITS:
+                        ctypes.memmove(tmpl[index].pValue, blob, len(blob))
+                    tmpl[index].ulValueLen = len(blob)
+            return int(CKR_OK)
+        assert int(count) == 1
+        want = int(tmpl[0].type)
+        blob = expect[want]
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_OK)
+        if want == int(CKA_MODULUS_BITS):
+            tmpl[0].ulValueLen = int(CK_UNAVAILABLE_INFORMATION)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        ctypes.memmove(tmpl[0].pValue, blob, len(blob))
+        tmpl[0].ulValueLen = len(blob)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetAttributeValue=_get)
+    probe = read_attributes(raw, 1, 1, list(order))
+    assert int(CKA_MODULUS_BITS) in {int(at) for at in probe.unproved_delivery}
+    clean = probe.refusals.get(CKA_MODULUS_BITS)
+    assert clean is not None and clean.leaked_len is None, "BITS must refuse without data"
+    assert CKA_MODULUS_BITS not in probe
+    assert probe.get(CKA_PUBLIC_EXPONENT) == b"\x03"
+    monkeypatch.setattr(acvp, "gen_rsa_keypair", lambda *a, **k: (11, 12))
+    monkeypatch.setattr(acvp, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "require_keygen_key_size", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "skip_duplicate_pkcs11_input", lambda *a, **k: None)
+    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _mech: True)
+    with pytest.raises(XFailed, match="delivery unproved"):
+        acvp.TestRsaKeyGen().test_rsa_keygen_attributes(rs, "tc", {"modulo": 2048})
+    assert len(get_records()) == 1
+    assert get_records()[-1].reason == "honest_deviation"
+
+
+@pytest.mark.parametrize(
+    ("marked_clean", "leaking"),
+    [
+        (CKA_MODULUS_BITS, CKA_MODULUS),
+        (CKA_MODULUS_BITS, CKA_PUBLIC_EXPONENT),
+        (CKA_MODULUS, CKA_PUBLIC_EXPONENT),
+    ],
+    ids=["bits-marked-mod-leak", "bits-marked-exp-leak", "mod-marked-exp-leak"],
+)
+def test_order_acvp_later_leak_fails_before_mark_yield(
+    marked_clean: Any, leaking: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Downgrade probe (C3): a later marked attr's leak fails leak-first.
+
+    The FIRST marked attribute in attempt order reads marked-clean
+    (no leak) while a LATER marked attribute's resolving re-read
+    refuses CKR_ATTRIBUTE_SENSITIVE after writing 1 byte: the
+    concrete refusal-with-data on the later attribute is a proved
+    self-contradiction that must fail leak-first, never yield
+    honest_deviation on the earlier mark. All three later-leak
+    shapes; clean peers, so the leak is the only failure.
+    """
+    import sys
+
+    from pkcs11_check.testcases.acvp import test_acvp_rsa_keygen as acvp
+
+    marked = {int(marked_clean), int(leaking)}
+    ulong_size = ctypes.sizeof(ctypes.c_ulong)
+    order = (CKA_MODULUS_BITS, CKA_MODULUS, CKA_PUBLIC_EXPONENT)
+    modulus_bytes = bytes((0xA5 + i + 1) & 0xFF for i in range(256))
+    expect = {
+        int(CKA_MODULUS_BITS): (2048).to_bytes(ulong_size, sys.byteorder),
+        int(CKA_MODULUS): modulus_bytes,
+        int(CKA_PUBLIC_EXPONENT): b"\x03",
+    }
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if int(count) == 3:
+            if tmpl[0].pValue is None:
+                for index, want in enumerate(order):
+                    tmpl[index].ulValueLen = len(expect[int(want)])
+            else:
+                for index, want in enumerate(order):
+                    blob = expect[int(want)]
+                    if int(want) not in marked:
+                        ctypes.memmove(tmpl[index].pValue, blob, len(blob))
+                    tmpl[index].ulValueLen = len(blob)
+            return int(CKR_OK)
+        assert int(count) == 1
+        want = int(tmpl[0].type)
+        blob = expect[want]
+        if tmpl[0].pValue is None:
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_OK)
+        if want == int(leaking):
+            ctypes.memmove(tmpl[0].pValue, b"\x00", 1)
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_ATTRIBUTE_SENSITIVE)
+        if want == int(marked_clean):
+            tmpl[0].ulValueLen = len(blob)
+            return int(CKR_OK)
+        ctypes.memmove(tmpl[0].pValue, blob, len(blob))
+        tmpl[0].ulValueLen = len(blob)
+        return int(CKR_OK)
+
+    raw = SimpleNamespace(C_GetAttributeValue=_get)
+    probe = read_attributes(raw, 1, 1, list(order))
+    assert int(marked_clean) in {int(at) for at in probe.unproved_delivery}
+    assert int(leaking) in {int(at) for at in probe.unproved_delivery}
+    assert probe.refusals.get(marked_clean) is None, "earlier mark must carry no leak"
+    leak = probe.refusals.get(leaking)
+    assert leak is not None and leak.leaked_len == 1, "later attr must prove a 1-byte leak"
+    decoded = {int(CKA_MODULUS_BITS): 2048}
+    for want in order:
+        if int(want) not in marked:
+            assert probe.get(want) == decoded.get(int(want), expect[int(want)]), (
+                "clean peers must read clean"
+            )
+    monkeypatch.setattr(acvp, "gen_rsa_keypair", lambda *a, **k: (11, 12))
+    monkeypatch.setattr(acvp, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "require_keygen_key_size", lambda *a, **k: None)
+    monkeypatch.setattr(acvp, "skip_duplicate_pkcs11_input", lambda *a, **k: None)
+    rs = SimpleNamespace(raw=raw, sh=1, has_mechanism=lambda _mech: True)
+    with pytest.raises(Failed, match="still wrote 1 bytes"):
+        acvp.TestRsaKeyGen().test_rsa_keygen_attributes(rs, "tc", {"modulo": 2048})
+    assert len(get_records()) == 1
+    fail = get_records()[-1]
+    assert fail.reason == "self_contradiction"
+    assert fail.outcome == "fail"
+    assert (fail.detail or {}).get("leaked_len") == 1
+    assert (fail.detail or {}).get("unproved_delivery") is True
 
 
 def test_order_misc_kdf_clean_history_still_yields_on_marked_sensitive() -> None:

@@ -31,6 +31,7 @@ from functools import lru_cache
 from typing import Any, NoReturn
 
 import pytest
+from _pytest.outcomes import Failed, XFailed
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa, utils
@@ -42,6 +43,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from pkcs11_check.classification import (
+    Classification,
     classify,
     fail_as,
     get_records,
@@ -3275,9 +3277,14 @@ class _UseOutcome:
     attempted: bool = False
     rvs: list[str] | None = None
     #: Identity of the half that performed THIS use (F10); None defaults to
-    #: the admitted readback at adjudication (single-handle paths).
+    #: the admitted readback at adjudication only for UNSTAMPED outcomes
+    #: (no handle). A stamped outcome (handle set) with None performer
+    #: voids attribution (C2): a sibling half's identity must never be
+    #: inherited -- that misattributes the use to a half that never acted.
     performer: tuple[int, int] | None = None
-    #: Performing handle, for evidence (F10).
+    #: Performing handle, for evidence (F10). Set by every production
+    #: caller, so a stamped outcome with a None performer is always a
+    #: half whose own identity read failed (D1), never an unstamped cell.
     handle: int | None = None
 
     def __post_init__(self) -> None:
@@ -3288,7 +3295,7 @@ class _UseOutcome:
 def _adjudicate_uses(
     outcomes: list[_UseOutcome],
     *,
-    readback: tuple[int, int],
+    readback: tuple[int, int] | None,
     requested: tuple[int, int],
     pqc_type: int,
     label: str,
@@ -3301,14 +3308,23 @@ def _adjudicate_uses(
     (F10): a failable coherent use whose own performing identity is
     malformed, or whose use contradicts the performer's identity
     (cross-type use). A malformed sibling that never acted indicts
-    nothing. Everything else xfails with full evidence:
+    nothing. A missing identity (None) voids identity-dependent
+    attribution for that half (D1/C2): a stamped outcome (performing
+    handle set) with a None performer voids -- it never inherits the
+    admitted readback, which may belong to a sibling half that never
+    acted; only an UNSTAMPED outcome (no handle) defaults to the
+    admitted readback. Direct crypto/shape fails already raised inside
+    the uses. Everything else xfails with full evidence:
     coherent-but-consistent acceptance, unverifiable success, or
     inspected-and-unusable material. Never a quiet pass, never unproved FAIL.
     """
-    readback_names = (
-        _CLASS_NAMES.get(readback[0], hex(readback[0])),
-        _TYPE_NAMES.get(readback[1], hex(readback[1])),
-    )
+    if readback is None:
+        readback_names = ("unknown", "unknown")
+    else:
+        readback_names = (
+            _CLASS_NAMES.get(readback[0], hex(readback[0])),
+            _TYPE_NAMES.get(readback[1], hex(readback[1])),
+        )
     use_rvs: list[str] = []
     for outcome in outcomes:
         use_rvs.extend(outcome.rvs or [])
@@ -3316,7 +3332,25 @@ def _adjudicate_uses(
     for outcome in coherent:
         if not outcome.failable:
             continue
-        acting = outcome.performer if outcome.performer is not None else readback
+        acting: tuple[int, int] | None
+        if outcome.performer is not None:
+            acting = outcome.performer
+        elif outcome.handle is None:
+            # Unstamped outcome: no performing half was ever identified,
+            # so the admitted readback is the only candidate (preserved
+            # single-object default; every production caller stamps).
+            acting = readback
+        else:
+            # C2: a stamped outcome with no performer voids -- the
+            # performing half's own identity read failed (D1), and the
+            # admitted readback may belong to a sibling half that never
+            # acted. Inheriting it misattributes the use (a valid priv
+            # sign must never fail as a pub-half cross-type use).
+            acting = None
+        if acting is None:
+            # D1: no performer identity to attribute to -- void,
+            # never an unproved FAIL.
+            continue
         acting_names = (
             _CLASS_NAMES.get(acting[0], hex(acting[0])),
             _TYPE_NAMES.get(acting[1], hex(acting[1])),
@@ -3962,6 +3996,20 @@ def _inspect_identity(
         spec_ref=spec_ref,
     )
     return obj_class, key_type
+
+
+def _defer_terminal(deferred: list[Classification], before: int) -> None:
+    """Append the terminal record raised since ``before`` (D1).
+
+    Identity and adjudication terminals always record before
+    raising; fail closed if one ever stops doing so. Deferred
+    terminals judge together via ``raise_strongest`` after
+    identity-independent evidence is collected.
+    """
+    fresh = get_records()[before:]
+    if not fresh:
+        raise AssertionError("terminal raised without recording")
+    deferred.append(fresh[-1])
 
 
 def _read_optional_bytes(
@@ -5135,13 +5183,24 @@ def _run_create_malformed_cell(rs: Any, family: str, malformation: str) -> None:
             )
             return
         try:
-            readback = _inspect_identity(
-                rs,
-                handle.value,
-                label=label,
-                operation="C_CreateObject",
-                spec_ref=_QC4B_SPEC,
-            )
+            # D1: the identity terminal defers while use evidence
+            # still collects (direct crypto fails raise inside the
+            # uses); the strongest terminal wins after. Missing
+            # identity voids attribution only.
+            deferred: list[Classification] = []
+            records_before = len(get_records())
+            readback: tuple[int, int] | None
+            try:
+                readback = _inspect_identity(
+                    rs,
+                    handle.value,
+                    label=label,
+                    operation="C_CreateObject",
+                    spec_ref=_QC4B_SPEC,
+                )
+            except (Failed, XFailed):
+                _defer_terminal(deferred, records_before)
+                readback = None
             outcomes = _create_acceptance_uses(
                 rs,
                 handle.value,
@@ -5159,15 +5218,21 @@ def _run_create_malformed_cell(rs: Any, family: str, malformation: str) -> None:
             for outcome in outcomes:
                 outcome.performer = readback
                 outcome.handle = handle.value
-            _adjudicate_uses(
-                outcomes,
-                readback=readback,
-                requested=requested,
-                pqc_type=pqc.key_type if pqc else 0,
-                label=label,
-                operation="C_CreateObject",
-                spec_ref=_QC4B_SPEC,
-            )
+            records_before = len(get_records())
+            try:
+                _adjudicate_uses(
+                    outcomes,
+                    readback=readback,
+                    requested=requested,
+                    pqc_type=pqc.key_type if pqc else 0,
+                    label=label,
+                    operation="C_CreateObject",
+                    spec_ref=_QC4B_SPEC,
+                )
+            except (Failed, XFailed):
+                _defer_terminal(deferred, records_before)
+            raise_strongest(deferred)
+            raise AssertionError("adjudication must terminate")
         finally:
             _cleanup_owned(rs, [handle.value])
     finally:
@@ -5175,18 +5240,29 @@ def _run_create_malformed_cell(rs: Any, family: str, malformation: str) -> None:
 
 
 def _has_proved_contradiction(
-    outcomes: list[_UseOutcome], *, readback: tuple[int, int], pqc_type: int
+    outcomes: list[_UseOutcome], *, readback: tuple[int, int] | None, pqc_type: int
 ) -> bool:
     """True when a collected outcome already proves the FAIL (N1).
 
     Mirrors ``_adjudicate_uses``' FAIL condition exactly: a failable
     coherent use whose performing identity is malformed or whose use
-    contradicts that identity.
+    contradicts that identity. A missing identity voids attribution
+    (D1), exactly like adjudication -- including the C2 stamped-void
+    rule (a stamped outcome with a None performer never inherits the
+    admitted readback).
     """
     for outcome in outcomes:
         if not outcome.coherent or not outcome.failable:
             continue
-        acting = outcome.performer if outcome.performer is not None else readback
+        acting: tuple[int, int] | None
+        if outcome.performer is not None:
+            acting = outcome.performer
+        elif outcome.handle is None:
+            acting = readback
+        else:
+            acting = None
+        if acting is None:
+            continue
         if _identity_malformed(*acting) or _contradicts(outcome.use_kind, acting, pqc_type):
             return True
     return False
@@ -5202,7 +5278,7 @@ def _create_acceptance_uses(
     pqc: PqcFamily | None,
     src_priv: int,
     rsa_priv: Any | None,
-    readback: tuple[int, int],
+    readback: tuple[int, int] | None,
     requested: tuple[int, int],
     label: str,
     spec_ref: str,
@@ -5604,13 +5680,24 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
             )
             return
         try:
-            readback = _inspect_identity(
-                rs,
-                handle.value,
-                label=label,
-                operation="C_UnwrapKey",
-                spec_ref=_QC4B_SPEC,
-            )
+            # D1: the identity terminal defers while use evidence
+            # still collects (direct crypto fails raise inside the
+            # uses); the strongest terminal wins after. Missing
+            # identity voids attribution only.
+            deferred: list[Classification] = []
+            records_before = len(get_records())
+            readback: tuple[int, int] | None
+            try:
+                readback = _inspect_identity(
+                    rs,
+                    handle.value,
+                    label=label,
+                    operation="C_UnwrapKey",
+                    spec_ref=_QC4B_SPEC,
+                )
+            except (Failed, XFailed):
+                _defer_terminal(deferred, records_before)
+                readback = None
             outcomes = _unwrap_acceptance_uses(
                 rs,
                 handle.value,
@@ -5623,15 +5710,21 @@ def _run_unwrap_malformed_cell(rs: Any, family: str, malformation: str) -> None:
             for outcome in outcomes:
                 outcome.performer = readback
                 outcome.handle = handle.value
-            _adjudicate_uses(
-                outcomes,
-                readback=readback,
-                requested=requested,
-                pqc_type=pqc.key_type if pqc else 0,
-                label=label,
-                operation="C_UnwrapKey",
-                spec_ref=_QC4B_SPEC,
-            )
+            records_before = len(get_records())
+            try:
+                _adjudicate_uses(
+                    outcomes,
+                    readback=readback,
+                    requested=requested,
+                    pqc_type=pqc.key_type if pqc else 0,
+                    label=label,
+                    operation="C_UnwrapKey",
+                    spec_ref=_QC4B_SPEC,
+                )
+            except (Failed, XFailed):
+                _defer_terminal(deferred, records_before)
+            raise_strongest(deferred)
+            raise AssertionError("adjudication must terminate")
         finally:
             _cleanup_owned(rs, [handle.value])
     finally:
@@ -6054,13 +6147,24 @@ def _run_genkey_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         expect_key_type=None,
     )
     try:
-        readback = _inspect_identity(
-            rs,
-            handle.value,
-            label=label,
-            operation="C_GenerateKey",
-            spec_ref=_QC4B_GENKEY_SPEC,
-        )
+        # D1: the identity terminal defers while use evidence still
+        # collects (direct crypto fails raise inside the uses); the
+        # strongest terminal wins after. Missing identity voids
+        # attribution only.
+        deferred: list[Classification] = []
+        records_before = len(get_records())
+        readback: tuple[int, int] | None
+        try:
+            readback = _inspect_identity(
+                rs,
+                handle.value,
+                label=label,
+                operation="C_GenerateKey",
+                spec_ref=_QC4B_GENKEY_SPEC,
+            )
+        except (Failed, XFailed):
+            _defer_terminal(deferred, records_before)
+            readback = None
         outcomes = _genkey_acceptance_uses(
             rs,
             handle.value,
@@ -6070,15 +6174,21 @@ def _run_genkey_malformed_cell(rs: Any, family: str, malformation: str) -> None:
         for outcome in outcomes:
             outcome.performer = readback
             outcome.handle = handle.value
-        _adjudicate_uses(
-            outcomes,
-            readback=readback,
-            requested=requested,
-            pqc_type=pqc.key_type if pqc else 0,
-            label=label,
-            operation="C_GenerateKey",
-            spec_ref=_QC4B_GENKEY_SPEC,
-        )
+        records_before = len(get_records())
+        try:
+            _adjudicate_uses(
+                outcomes,
+                readback=readback,
+                requested=requested,
+                pqc_type=pqc.key_type if pqc else 0,
+                label=label,
+                operation="C_GenerateKey",
+                spec_ref=_QC4B_GENKEY_SPEC,
+            )
+        except (Failed, XFailed):
+            _defer_terminal(deferred, records_before)
+        raise_strongest(deferred)
+        raise AssertionError("adjudication must terminate")
     finally:
         _cleanup_owned(rs, [handle.value])
 
@@ -6226,20 +6336,38 @@ def _run_generate_malformed_cell(rs: Any, family: str, malformation: str) -> Non
             expect_key_type=None,
         )
     try:
-        readback = _inspect_identity(
-            rs,
-            pub_handle.value,
-            label=label,
-            operation="C_GenerateKeyPair",
-            spec_ref=_QC4B_SPEC,
-        )
-        priv_readback = _inspect_identity(
-            rs,
-            priv_handle.value,
-            label=label,
-            operation="C_GenerateKeyPair",
-            spec_ref=_QC4B_SPEC,
-        )
+        # D1: identity-evidence collection stays separate from terminal
+        # adjudication -- each half's identity terminal defers while
+        # identity-independent use evidence (direct crypto/shape
+        # fails) still collects; the strongest terminal wins after.
+        # Missing identity voids that half's attribution only.
+        deferred: list[Classification] = []
+        records_before = len(get_records())
+        readback: tuple[int, int] | None
+        try:
+            readback = _inspect_identity(
+                rs,
+                pub_handle.value,
+                label=label,
+                operation="C_GenerateKeyPair",
+                spec_ref=_QC4B_SPEC,
+            )
+        except (Failed, XFailed):
+            _defer_terminal(deferred, records_before)
+            readback = None
+        records_before = len(get_records())
+        priv_readback: tuple[int, int] | None
+        try:
+            priv_readback = _inspect_identity(
+                rs,
+                priv_handle.value,
+                label=label,
+                operation="C_GenerateKeyPair",
+                spec_ref=_QC4B_SPEC,
+            )
+        except (Failed, XFailed):
+            _defer_terminal(deferred, records_before)
+            priv_readback = None
         _requested_param_set = pub_attrs.get(CKA_PARAMETER_SET)
         outcomes = _generate_acceptance_uses(
             rs,
@@ -6255,15 +6383,21 @@ def _run_generate_malformed_cell(rs: Any, family: str, malformation: str) -> Non
             label=label,
             spec_ref=_QC4B_SPEC,
         )
-        _adjudicate_uses(
-            outcomes,
-            readback=readback,
-            requested=requested,
-            pqc_type=pqc.key_type if pqc else 0,
-            label=label,
-            operation="C_GenerateKeyPair",
-            spec_ref=_QC4B_SPEC,
-        )
+        records_before = len(get_records())
+        try:
+            _adjudicate_uses(
+                outcomes,
+                readback=readback,
+                requested=requested,
+                pqc_type=pqc.key_type if pqc else 0,
+                label=label,
+                operation="C_GenerateKeyPair",
+                spec_ref=_QC4B_SPEC,
+            )
+        except (Failed, XFailed):
+            _defer_terminal(deferred, records_before)
+        raise_strongest(deferred)
+        raise AssertionError("adjudication must terminate")
     finally:
         _cleanup_owned(rs, [pub_handle.value, priv_handle.value])
 
@@ -6275,8 +6409,8 @@ def _generate_acceptance_uses(
     family: str,
     *,
     pqc: PqcFamily | None,
-    pub_readback: tuple[int, int],
-    priv_readback: tuple[int, int],
+    pub_readback: tuple[int, int] | None,
+    priv_readback: tuple[int, int] | None,
     pqc_requested_param_set: int | None = None,
     label: str,
     spec_ref: str,

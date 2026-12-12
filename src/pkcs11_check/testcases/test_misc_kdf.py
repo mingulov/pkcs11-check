@@ -16,7 +16,7 @@ from ctypes import byref
 from typing import Any, NamedTuple, NoReturn
 
 import pytest
-from _pytest.outcomes import Failed, XFailed
+from _pytest.outcomes import Failed, Skipped, XFailed
 
 from pkcs11_check.classification import (
     Classification,
@@ -3559,33 +3559,66 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
         pytest.skip(f"{label}: control import refused ({ckr_name(exc.rv)}); fixture unbuildable")
     control_ok = False
     crv, cchild = -1, 0
+    # D2: a void-control terminal defers instead of aborting the case
+    # (positive sealed recovery is control-independent evidence and
+    # the judge grades it first). Fail-strength control evidence
+    # still raises immediately; only skip/xfail terminals defer.
+    control_terminal: Skipped | XFailed | None = None
     try:
         crv, _raw_child = derive(cbase, leg="control")
         if crv != int(CKR_OK):
             _fail_undefined_setup_rv(crv, label=label, operation="C_DeriveKey")
             pytest.skip(f"{label}: control derive refused ({ckr_name(crv)}); fixture unbuildable")
         cchild = _adopt_recovery_child(rs, _raw_child, cbase, label=label, leg="control")
-        _skip_unless_single_byte_child(rs, cchild, label=label, leg="control", shape=shape)
+        try:
+            _skip_unless_single_byte_child(rs, cchild, label=label, leg="control", shape=shape)
+        except (Skipped, XFailed) as exc:
+            # Void calibration: the digest below still runs (its
+            # execution proves the leg was measured), but no verdict
+            # may rest on it -- the first terminal stands.
+            control_terminal = exc
         try:
             cfound = _recover_byte_via_digest(rs, cchild)
         except _DigestUnsupportedError as exc:
-            pytest.skip(f"{label}: C_DigestKey unsupported ({ckr_name(exc.rv)}); oracle untestable")
+            if control_terminal is not None:
+                cfound = None
+            else:
+                pytest.skip(
+                    f"{label}: C_DigestKey unsupported ({ckr_name(exc.rv)}); oracle untestable"
+                )
         except _DigestStageRefusedError as exc:
+            # Wire-level first: an undefined RV fails loud even on a
+            # void leg (calibration-independent provider violation);
+            # only defined-refusal availability defers.
             _fail_undefined_setup_rv(exc.rv, label=label, operation=exc.operation)
-            pytest.skip(
-                f"{label}: control digest refused ({exc.operation} "
-                f"{ckr_name(exc.rv)}); oracle untestable"
-            )
+            if control_terminal is not None:
+                cfound = None
+            else:
+                pytest.skip(
+                    f"{label}: control digest refused ({exc.operation} "
+                    f"{ckr_name(exc.rv)}); oracle untestable"
+                )
         except _DigestLengthDefectError as exc:
+            # Unconditional, as today: an impossible digest length on
+            # success is calibration-independent provider malformation
+            # (SHA-256 output is definitionally 32 bytes), never an
+            # oracle-availability void.
             _fail_digest_length_defect(exc, label=label, leg="control")
-        assert_correct(
-            actual=cfound,
-            expected=expected,
-            label=f"{label}:control recovery KAT",
-            operation="C_DigestKey",
-            mechanism="CKM_SHA256",
-        )
-        control_ok = True
+        if control_terminal is None:
+            assert_correct(
+                actual=cfound,
+                expected=expected,
+                label=f"{label}:control recovery KAT",
+                operation="C_DigestKey",
+                mechanism="CKM_SHA256",
+            )
+            control_ok = True
+    except (Skipped, XFailed) as exc:
+        # Derive/adoption/digest terminals (calibrated digest voids
+        # land here too): defer like the length gate above; the
+        # sealed leg still measures. The first terminal stands.
+        if control_terminal is None:
+            control_terminal = exc
     finally:
         # R2A1/R3F2: only an ADOPTED derive output is destroyed; a
         # refused or unadopted derive never donates a handle to cleanup.
@@ -3642,15 +3675,33 @@ def _run_byte_recovery_case(rs: Any, *, shape: str, label: str) -> None:
                 recovered = sfound == expected
             else:
                 recovered = None
-        _judge_byte_recovery(
-            derive_rv=srv,
-            recovered=recovered,
-            control_ok=control_ok,
-            label=label,
-            digest_op=digest_op,
-            digest_rv=digest_rv,
-            expect_refusal=(shape == "xor_short_len_omitted"),
-        )
+        try:
+            _judge_byte_recovery(
+                derive_rv=srv,
+                recovered=recovered,
+                control_ok=control_ok,
+                label=label,
+                digest_op=digest_op,
+                digest_rv=digest_rv,
+                expect_refusal=(shape == "xor_short_len_omitted"),
+            )
+        except (Skipped, XFailed):
+            # D2: proved sealed recovery already failed above (the
+            # judge grades it first); without fail-strength sealed
+            # evidence the deferred control terminal is re-raised, so
+            # an uncalibrated non-recovery still skips -- no
+            # promotion, no phantom fail. The sealed leg keeps its own
+            # strict gates (only PROVED recovery fails here).
+            if control_terminal is not None:
+                raise control_terminal
+            raise
+        else:
+            if control_terminal is not None:
+                # The sealed leg passed, but the calibration is void:
+                # the ideal-posture pass needs the control to prove
+                # the shape works, so it must not promote the void
+                # case -- re-raise the control terminal instead.
+                raise control_terminal
     finally:
         if srv == int(CKR_OK) and schild:
             destroy_quietly(rs.raw, rs.sh, schild)

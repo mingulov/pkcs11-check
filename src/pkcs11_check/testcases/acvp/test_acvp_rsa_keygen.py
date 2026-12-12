@@ -36,7 +36,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import classify, fail_as, xfail_as
+from pkcs11_check.classification import classify, fail_as, get_records, raise_for_record, xfail_as
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     gen_rsa_keypair,
@@ -59,7 +59,12 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, delivery_unproved
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    delivery_unproved,
+    refusal_for,
+)
 from pkcs11_check.testcases.acvp._duplicates import skip_duplicate_pkcs11_input
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
 from pkcs11_check.testcases.acvp.rsa.base_loader import load_keygen_vectors
@@ -82,6 +87,35 @@ _RSA_KEYGEN_CAPABILITY_CKRS = (
 )
 
 
+def _fail_rsa_keygen_leak(attrs: dict[int, Any], attr_id: int, vec_id: str, name: str) -> None:
+    """Fail a proven refusal-with-data on one attribute, else return (F2/C3).
+
+    Concrete refusal-with-data beats any mark yield: the module
+    answered a refusal CKR yet real bytes are proven -- a
+    self-contradiction that must fail, never yield honest_deviation
+    alongside the mark. The leak records through the standard
+    attr_or_record shape (identical to routing the same result there
+    -- policy kind is the leak arm's own), and the terminal raises on
+    that same record: no second record, no invented evidence.
+    """
+    leak = refusal_for(attrs, attr_id)
+    if leak is None or leak.leaked_len is None:
+        return
+    before = len(get_records())
+    attr_or_record(
+        attrs,
+        attr_id,
+        label=f"{vec_id}:{name}",
+        reason="not_operational",
+        kind="policy",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    fresh = get_records()[before:]
+    assert len(fresh) == 1, f"leak grade recorded {len(fresh)} records"
+    raise_for_record(fresh[0])
+
+
 def _require_rsa_keygen_attribute(
     attrs: dict[int, Any],
     attr_id: int,
@@ -102,10 +136,15 @@ def _require_rsa_keygen_attribute(
     used nor condemned as omitted. That shape notes an honest-deviation
     xfail instead.
 
+    Concrete refusal evidence grades before either yield (F2, the DSA
+    R4-1 pattern): a refusal-with-data is a proved module
+    self-contradiction that must fail, never yield on the mark.
+
     ``skipped_detail`` carries sibling marks the caller skipped over
     (DSA-style retained evidence); ``None`` keeps omission records
     byte-identical to the unmarked path.
     """
+    _fail_rsa_keygen_leak(attrs, attr_id, vec_id, name)
     if delivery_unproved(attrs, attr_id):
         xfail_as(
             "honest_deviation",
@@ -376,9 +415,20 @@ class TestRsaKeyGen:
                         detail=skipped_detail or None,
                     )
 
-            # All clean checks passed: yield on the first marked attr in
-            # attempt order (each _require call below yields, since its
-            # attr is marked -- the omission path is unreachable here).
+            # All clean checks passed: scan ALL THREE attributes for
+            # leaks BEFORE any yield (C3, the DSA R4-1 scan pattern) --
+            # a refusal-with-data on a LATER marked attribute is a
+            # proved self-contradiction that must fail leak-first,
+            # never yield on an earlier mark. Then yield on the first
+            # marked attr in attempt order (each _require call below
+            # yields, since its attr is marked -- the omission path is
+            # unreachable here).
+            for leak_id, leak_name in (
+                (CKA_MODULUS_BITS, "CKA_MODULUS_BITS"),
+                (CKA_MODULUS, "CKA_MODULUS"),
+                (CKA_PUBLIC_EXPONENT, "CKA_PUBLIC_EXPONENT"),
+            ):
+                _fail_rsa_keygen_leak(attrs, leak_id, vec_id, leak_name)
             if bits_marked:
                 _require_rsa_keygen_attribute(attrs, CKA_MODULUS_BITS, vec_id, "CKA_MODULUS_BITS")
             elif mod_marked:
