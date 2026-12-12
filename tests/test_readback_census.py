@@ -34,15 +34,15 @@ from tests._readback_census import CensusDigest, census_tree
 _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases"
 
 _PINNED = CensusDigest(
-    total=2464,
-    candidate_total=1938,
-    file_total=261,
+    total=2466,
+    candidate_total=1940,
+    file_total=262,
     statuses=(
         ("explicit_mechanism_grouping", 782),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 526),
         ("safe_mechanism_free_readback", 310),
-        ("unresolved", 788),
+        ("unresolved", 790),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -50,18 +50,18 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1701),
         ("safe_mechanism_free_readback", 3365),
-        ("unresolved", 2526),
+        ("unresolved", 2529),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="23a1f807337574173475c4f52fc71bb783b778a40ea66a1b14a11d2602c4d941",
-    candidate_digest="5ceb3a64ac78f39811cf96643a7997a88987cca5b19e6b78368239659424cc9e",
+    digest="c6e7f924703ee823e726b4c74957f1020158b8402286423e2ec54775cec5ace4",
+    candidate_digest="e1d026a48b85bf23644b1e355d3a3d30e77eafb21dc6eafdda734aacd6e47a46",
     direct_emitter_census=(
         ("assert_correct", 283),
         ("classify", 595),
-        ("fail_as", 489),
+        ("fail_as", 490),
         ("record_as", 483),
-        ("xfail_as", 403),
+        ("xfail_as", 404),
     ),
 )
 

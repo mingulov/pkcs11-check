@@ -1,0 +1,562 @@
+"""Finalize-with-live-threads lifecycle check (#116).
+
+A dedicated child process inits with ``CKF_OS_LOCKING_OK``, runs N worker
+threads (session -> GenerateRandom + AES/RSA keygen + digest), has each worker
+destroy its objects and close its session BEFORE the idle barrier, then calls
+``C_Finalize`` while the workers are alive-but-idle and joins them. Pass =
+clean finalization + clean thread exit. ``C_Finalize`` returning ``CKR_OK``
+while workers live is CORRECT (no-op); the check observes finalize + thread
+exit, never judges the no-op.
+
+Verdicts report finalize_rv, thread outcomes, termination, phases: WHAT
+happened, never WHY. Crash/hang outranks every other row.
+
+Marked ``destructive``: workers generate keys (token-state mutation) and a
+crash can preempt cleanup, stranding created objects.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import pytest
+
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.types_std import (
+    CKR_ARGUMENTS_BAD,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_FUNCTION_FAILED,
+    CKR_GENERAL_ERROR,
+    CKR_HOST_MEMORY,
+    CKR_OK,
+)
+from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
+from pkcs11_check.testcases._subprocess_preamble import pin_from_config
+from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
+from pkcs11_check.testcases._throwaway_token import (
+    admin_session,
+    throwaway_capability,
+)
+
+pytestmark = [pytest.mark.destructive]
+
+#: Outer run_probe budget: setup + workload + finalize + join bound (Task 0 pin).
+OUTER_BUDGET_SECONDS = 120
+#: Per-worker join bound inside the child (adopted contract).
+JOIN_BOUND_SECONDS = 10
+#: Worker counts for the N=4 and N=16 legs (REDESIGN: plain task parameters).
+N4_WORKERS = 4
+N16_WORKERS = 16
+
+#: C_Finalize spec return values (base spec C_Finalize section; CKR_OK = pass,
+#: the rest are defined non-OK deviations, never findings by themselves).
+_FINALIZE_LISTED_RVS = frozenset(
+    {
+        int(CKR_ARGUMENTS_BAD),
+        int(CKR_CRYPTOKI_NOT_INITIALIZED),
+        int(CKR_FUNCTION_FAILED),
+        int(CKR_GENERAL_ERROR),
+        int(CKR_HOST_MEMORY),
+    }
+)
+
+_FINALIZE_RV_RE = re.compile(r"FINALIZE_RV=0x([0-9a-fA-F]{1,16})")
+
+
+@dataclass
+class ChildRecords:
+    """Parsed child output protocol (pure data; verdicts live in decide_*)."""
+
+    marker_lines: list[str] = field(default_factory=list)
+    token_kind: str | None = None
+    workers_echo: int | None = None
+    join_first_echo: bool | None = None
+    worker_done: list[int] = field(default_factory=list)
+    stimulus_skipped: list[str] = field(default_factory=list)
+    worker_failed: list[str] = field(default_factory=list)
+    barrier_broken: list[str] = field(default_factory=list)
+    cleanup_failed: list[str] = field(default_factory=list)
+    finalize_enter: bool = False
+    finalize_rv_lines: list[str] = field(default_factory=list)
+    thread_timeout: list[str] = field(default_factory=list)
+    still_alive: list[str] = field(default_factory=list)
+    ok: bool = False
+    skip_cant_lock: bool = False
+    skip_no_rng: list[str] = field(default_factory=list)
+    setup_lines: list[str] = field(default_factory=list)
+
+
+_MARKER_PREFIXES = (
+    "TOKEN_KIND:",
+    "WORKERS:",
+    "JOIN_FIRST:",
+    "WORKER_DONE:",
+    "STIMULUS_SKIPPED:",
+    "WORKER_FAILED:",
+    "BARRIER_BROKEN:",
+    "CLEANUP_FAILED:",
+    "FINALIZE_RV=",
+    "THREAD_TIMEOUT:",
+    "STILL_ALIVE:",
+    "SKIP_NO_RNG:",
+    "SETUP_XFAIL:",
+)
+_MARKER_WHOLE_LINES = frozenset({"FINALIZE_ENTER", "OK", "SKIP_CANT_LOCK"})
+
+
+def _is_marker_line(line: str) -> bool:
+    return line in _MARKER_WHOLE_LINES or line.startswith(_MARKER_PREFIXES)
+
+
+def parse_child_records(stdout: str) -> ChildRecords:
+    """Parse every child marker line into ChildRecords (pure, total)."""
+    records = ChildRecords()
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if _is_marker_line(line):
+            records.marker_lines.append(line)
+        if line.startswith("TOKEN_KIND:"):
+            records.token_kind = line.removeprefix("TOKEN_KIND:").strip()
+        elif line.startswith("WORKERS:"):
+            try:
+                records.workers_echo = int(line.removeprefix("WORKERS:").strip())
+            except ValueError:
+                records.workers_echo = -1
+        elif line.startswith("JOIN_FIRST:"):
+            records.join_first_echo = line.removeprefix("JOIN_FIRST:").strip() == "1"
+        elif line.startswith("WORKER_DONE:"):
+            try:
+                records.worker_done.append(int(line.removeprefix("WORKER_DONE:").strip()))
+            except ValueError:
+                records.worker_done.append(-1)
+        elif line.startswith("STIMULUS_SKIPPED:"):
+            records.stimulus_skipped.append(line.removeprefix("STIMULUS_SKIPPED:").strip())
+        elif line.startswith("WORKER_FAILED:"):
+            records.worker_failed.append(line.removeprefix("WORKER_FAILED:").strip())
+        elif line.startswith("BARRIER_BROKEN:"):
+            records.barrier_broken.append(line.removeprefix("BARRIER_BROKEN:").strip())
+        elif line.startswith("CLEANUP_FAILED:"):
+            records.cleanup_failed.append(line.removeprefix("CLEANUP_FAILED:").strip())
+        elif line == "FINALIZE_ENTER":
+            records.finalize_enter = True
+        elif line.startswith("FINALIZE_RV="):
+            records.finalize_rv_lines.append(line)
+        elif line.startswith("THREAD_TIMEOUT:"):
+            records.thread_timeout.append(line.removeprefix("THREAD_TIMEOUT:").strip())
+        elif line.startswith("STILL_ALIVE:"):
+            records.still_alive.append(line.removeprefix("STILL_ALIVE:").strip())
+        elif line == "OK":
+            records.ok = True
+        elif line == "SKIP_CANT_LOCK":
+            records.skip_cant_lock = True
+        elif line.startswith("SKIP_NO_RNG:"):
+            records.skip_no_rng.append(line.removeprefix("SKIP_NO_RNG:").strip())
+        elif line.startswith("SETUP_XFAIL:"):
+            records.setup_lines.append(line.removeprefix("SETUP_XFAIL:").strip())
+    return records
+
+
+def crash_phase_from_records(records: ChildRecords) -> str:
+    """Map observed markers to the crash-helper phase (pure).
+
+    ``post_finalize`` only when FINALIZE_ENTER was observed (established, never
+    assumed); ``setup`` when any pre-finalize marker exists; ``unknown`` when
+    the child left no phase evidence at all.
+    """
+    if records.finalize_enter:
+        return "post_finalize"
+    if (
+        records.worker_done
+        or records.stimulus_skipped
+        or records.token_kind is not None
+        or records.skip_cant_lock
+        or records.skip_no_rng
+        or records.setup_lines
+        or records.worker_failed
+        or records.barrier_broken
+        or records.cleanup_failed
+    ):
+        return "setup"
+    return "unknown"
+
+
+def check_child_completed(
+    rc: int,
+    stdout: str,
+    stderr: str,
+    *,
+    context: str,
+    observation: dict[str, object] | None,
+    records: ChildRecords,
+) -> tuple[dict[str, object], bool]:
+    """Run the shared crash gate FIRST (crash precedence over every row).
+
+    ``already_attributed`` is set ONLY when the markers positively identify a
+    non-zero exit the helper would otherwise misrecord: STILL_ALIVE after a
+    THREAD_TIMEOUT (stuck workers the child already reported). Crash, hang,
+    and explicit HARNESS_ERROR dispositions are unaffected.
+    """
+    positively_identified_stuck = bool(records.still_alive and records.thread_timeout)
+    phase = crash_phase_from_records(records)
+    return assert_subprocess_completed(
+        rc,
+        stdout,
+        stderr,
+        context=context,
+        observation=observation,
+        already_attributed=positively_identified_stuck,
+        crash_kind="lifecycle",
+        crash_phase=phase,
+        crash_detail={"phase": phase, "markers": list(records.marker_lines)},
+    )
+
+
+OutcomeName = Literal["pass", "skip", "xfail", "fail"]
+
+
+@dataclass
+class OutcomeDecision:
+    """Pure verdict decision (raising lives in apply_finalize_decision)."""
+
+    outcome: OutcomeName
+    reason: str | None = None
+    kind: str | None = None
+    summary: str = ""
+    detail: dict[str, Any] | None = None
+    expected: object = None
+    actual: object = None
+
+
+def _protocol_errors(
+    records: ChildRecords, *, workers: int, join_first: bool, throwaway: bool
+) -> tuple[list[str], int | None]:
+    """Collect child-protocol violations (pure). Returns errors + parsed RV."""
+    errors: list[str] = []
+    expected_kind = "throwaway" if throwaway else "configured"
+    if records.token_kind is None:
+        errors.append("missing TOKEN_KIND echo")
+    elif records.token_kind != expected_kind:
+        errors.append(f"token kind {records.token_kind!r}, expected {expected_kind!r}")
+    if records.workers_echo is None:
+        errors.append("missing WORKERS echo")
+    elif records.workers_echo != workers:
+        errors.append(f"WORKERS echo {records.workers_echo}, requested {workers}")
+    if records.join_first_echo is None:
+        errors.append("missing JOIN_FIRST echo")
+    elif records.join_first_echo != join_first:
+        errors.append(f"JOIN_FIRST echo {records.join_first_echo!r}, requested {join_first!r}")
+    finalize_rv: int | None = None
+    if len(records.finalize_rv_lines) > 1:
+        errors.append("duplicate FINALIZE_RV lines")
+    elif len(records.finalize_rv_lines) == 1:
+        match = _FINALIZE_RV_RE.fullmatch(records.finalize_rv_lines[0])
+        if match is None:
+            errors.append(f"malformed FINALIZE_RV line: {records.finalize_rv_lines[0]!r}")
+        else:
+            finalize_rv = int(match.group(1), 16)
+    if records.finalize_rv_lines and not records.finalize_enter:
+        errors.append("FINALIZE_RV without FINALIZE_ENTER")
+    if records.thread_timeout and not records.finalize_rv_lines and not join_first:
+        errors.append("THREAD_TIMEOUT before FINALIZE_RV on a finalize-first leg")
+    if records.still_alive and not records.thread_timeout:
+        errors.append("STILL_ALIVE without THREAD_TIMEOUT")
+    if any(idx < 0 for idx in records.worker_done):
+        errors.append("malformed WORKER_DONE line")
+    if records.ok and sorted(records.worker_done) != list(range(workers)):
+        errors.append(f"OK with {len(records.worker_done)} WORKER_DONE lines, requested {workers}")
+    if records.ok and not records.finalize_rv_lines:
+        errors.append("OK without FINALIZE_RV")
+    failure_markers = bool(
+        records.worker_failed or records.barrier_broken or records.cleanup_failed
+    )
+    if records.ok and failure_markers:
+        errors.append("OK contradicts failure markers")
+    setup_terminal = bool(records.skip_cant_lock or records.skip_no_rng or records.setup_lines)
+    result_markers = bool(
+        records.worker_done
+        or records.finalize_enter
+        or records.finalize_rv_lines
+        or records.thread_timeout
+        or records.still_alive
+        or records.ok
+        or failure_markers
+    )
+    if setup_terminal and result_markers:
+        errors.append("setup/skip terminal contradicts result markers")
+    if len(records.setup_lines) > 1:
+        errors.append("duplicate SETUP_XFAIL lines")
+    if any(not payload for payload in records.setup_lines):
+        errors.append("malformed SETUP_XFAIL line")
+    terminal = bool(records.ok or setup_terminal or records.still_alive or failure_markers)
+    if not terminal:
+        errors.append("missing terminal record")
+    return errors, finalize_rv
+
+
+def decide_finalize_outcome(
+    records: ChildRecords,
+    *,
+    workers: int,
+    join_first: bool,
+    throwaway: bool,
+    context: str,
+) -> OutcomeDecision:
+    """Decide the #116 verdict from parsed child records (pure).
+
+    Order: child-protocol integrity first (our bugs are harness_error, never
+    provider verdicts), then skip rows, then setup refusal, then worker/cleanup
+    failures (which preempt the observation), then stuck threads, then the
+    finalize-RV classification. Crash rows never reach here: the shared gate
+    raises first (crash precedence).
+    """
+    errors, finalize_rv = _protocol_errors(
+        records, workers=workers, join_first=join_first, throwaway=throwaway
+    )
+    if errors:
+        return OutcomeDecision(
+            outcome="fail",
+            reason="harness_error",
+            summary=f"{context}: child protocol violation: {errors[0]}",
+            detail={"protocol_errors": errors, "markers": list(records.marker_lines)},
+        )
+    if records.skip_cant_lock:
+        return OutcomeDecision(
+            outcome="skip",
+            summary=f"{context}: module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK "
+            "(no multi-threaded support advertised)",
+        )
+    if records.skip_no_rng:
+        return OutcomeDecision(
+            outcome="skip",
+            summary=f"{context}: no random source ({records.skip_no_rng[0]}); "
+            "RAND stimulus is mandatory",
+        )
+    if records.setup_lines:
+        return OutcomeDecision(
+            outcome="xfail",
+            reason="not_operational",
+            summary=f"{context}: {records.setup_lines[0]}",
+            detail={"protocol_marker": "SETUP_XFAIL"},
+        )
+    failures = [*records.worker_failed, *records.barrier_broken, *records.cleanup_failed]
+    if failures:
+        first = failures[0]
+        rest = f" (+{len(failures) - 1} more)" if len(failures) > 1 else ""
+        return OutcomeDecision(
+            outcome="fail",
+            reason="wrong_result",
+            summary=f"{context}: worker failure preempted the finalize observation: {first}{rest}",
+            detail={
+                "worker_failed": list(records.worker_failed),
+                "barrier_broken": list(records.barrier_broken),
+                "cleanup_failed": list(records.cleanup_failed),
+            },
+        )
+    if records.still_alive:
+        return OutcomeDecision(
+            outcome="fail",
+            reason="crash",
+            kind="lifecycle",
+            summary=f"{context}: worker threads never exited ({', '.join(records.still_alive)})",
+            detail={
+                "phase": "post_finalize" if not join_first else "join",
+                "markers": list(records.marker_lines),
+            },
+        )
+    assert finalize_rv is not None  # protocol step guarantees RV with OK
+    joined = len(records.worker_done)
+    evidence: dict[str, Any] = {
+        "finalize_rv": f"0x{finalize_rv:08x}",
+        "workers_joined": f"{joined}/{workers}",
+        "thread_timeout_observed": bool(records.thread_timeout),
+        "stimulus_skipped": list(records.stimulus_skipped),
+        "token_kind": records.token_kind,
+        "join_first": join_first,
+    }
+    if finalize_rv == int(CKR_OK):
+        late = " (late join after the bound; bound miss recorded)" if records.thread_timeout else ""
+        return OutcomeDecision(
+            outcome="pass",
+            summary=f"{context}: clean finalize, {joined}/{workers} threads joined{late}",
+            detail=evidence,
+        )
+    rv_kind = _lookup_finalize_rv_kind(finalize_rv)
+    if rv_kind in {"listed", "vendor"}:
+        return OutcomeDecision(
+            outcome="xfail",
+            reason="honest_deviation",
+            summary=f"{context}: C_Finalize returned 0x{finalize_rv:08x} "
+            "with live-but-idle threads",
+            detail=evidence,
+            expected=int(CKR_OK),
+            actual=finalize_rv,
+        )
+    return OutcomeDecision(
+        outcome="fail",
+        reason="self_contradiction",
+        summary=f"{context}: C_Finalize returned 0x{finalize_rv:08x}, "
+        "not a value the call may return",
+        detail=evidence,
+        expected=int(CKR_OK),
+        actual=finalize_rv,
+    )
+
+
+def apply_finalize_decision(decision: OutcomeDecision, *, context: str) -> None:
+    """Raise the pytest outcome for a decision (pass returns normally)."""
+    if decision.outcome == "pass":
+        return
+    if decision.outcome == "skip":
+        pytest.skip(decision.summary or f"{context}: skipped")
+    if decision.outcome == "xfail":
+        assert decision.reason is not None
+        xfail_as(
+            decision.reason,
+            kind=decision.kind,
+            label=context,
+            summary=decision.summary,
+            detail=decision.detail,
+            expected=decision.expected,
+            actual=decision.actual,
+        )
+    assert decision.reason is not None
+    fail_as(
+        decision.reason,
+        kind=decision.kind,
+        label=context,
+        summary=decision.summary,
+        detail=decision.detail,
+        expected=decision.expected,
+        actual=decision.actual,
+    )
+
+
+def _lookup_finalize_rv_kind(rv: int) -> str:
+    """Classify a finalize RV: listed / standard / vendor / undefined."""
+    if rv == int(CKR_OK) or rv in _FINALIZE_LISTED_RVS:
+        return "listed"
+    if not 0 <= rv <= 0xFFFFFFFF:
+        return "undefined"
+    if is_standard_ckr(rv):
+        return "standard"
+    if is_vendor_defined_ckr(rv):
+        return "vendor"
+    return "undefined"
+
+
+def _run_finalize_case(
+    p11_config: Any,
+    *,
+    workers: int,
+    join_first: bool,
+    context: str,
+) -> None:
+    """Run one #116 leg: throwaway-or-configured child, crash gate, verdict."""
+    cap = throwaway_capability()
+    if cap is not None:
+        with admin_session(cap, prefix="finalize-live-threads") as minted:
+            result = run_probe(
+                "finalize_live_threads",
+                {
+                    "module_path": minted.module_path,
+                    "slot_id": p11_config.slot,
+                    "workers": workers,
+                    "join_first": join_first,
+                    "throwaway": True,
+                },
+                timeout=OUTER_BUDGET_SECONDS,
+                coverage="session",
+                interface=getattr(p11_config, "interface", "auto"),
+            )
+            _verdict_from_result(
+                result, workers=workers, join_first=join_first, throwaway=True, context=context
+            )
+            return
+    result = run_probe(
+        "finalize_live_threads",
+        {
+            "module_path": str(p11_config.module),
+            "slot_id": p11_config.slot,
+            "workers": workers,
+            "join_first": join_first,
+            "throwaway": False,
+        },
+        pin=pin_from_config(p11_config),
+        timeout=OUTER_BUDGET_SECONDS,
+        coverage="session",
+        interface=getattr(p11_config, "interface", "auto"),
+    )
+    _verdict_from_result(
+        result, workers=workers, join_first=join_first, throwaway=False, context=context
+    )
+
+
+def _verdict_from_result(
+    result: ProbeResult,
+    *,
+    workers: int,
+    join_first: bool,
+    throwaway: bool,
+    context: str,
+) -> None:
+    """Crash gate first, then records, then decision (the pinned order)."""
+    records = parse_child_records(result.stdout)
+    check_child_completed(
+        result.returncode,
+        result.stdout,
+        result.stderr,
+        context=context,
+        observation=result.observation,
+        records=records,
+    )
+    decision = decide_finalize_outcome(
+        records, workers=workers, join_first=join_first, throwaway=throwaway, context=context
+    )
+    apply_finalize_decision(decision, context=context)
+
+
+class TestFinalizeLiveThreads:
+    """Finalize-with-live-threads (#116): N=4, N=16, join-first control."""
+
+    def test_finalize_n4_closed_sessions(self, p11_config: Any) -> None:
+        _run_finalize_case(
+            p11_config,
+            workers=N4_WORKERS,
+            join_first=False,
+            context="finalize-live-threads:n4",
+        )
+
+    def test_finalize_n16_closed_sessions(self, p11_config: Any) -> None:
+        _run_finalize_case(
+            p11_config,
+            workers=N16_WORKERS,
+            join_first=False,
+            context="finalize-live-threads:n16",
+        )
+
+    def test_finalize_join_first_control(self, p11_config: Any) -> None:
+        _run_finalize_case(
+            p11_config,
+            workers=N4_WORKERS,
+            join_first=True,
+            context="finalize-live-threads:join-first",
+        )
+
+
+__all__ = [
+    "JOIN_BOUND_SECONDS",
+    "N4_WORKERS",
+    "N16_WORKERS",
+    "OUTER_BUDGET_SECONDS",
+    "ChildRecords",
+    "OutcomeDecision",
+    "TestFinalizeLiveThreads",
+    "apply_finalize_decision",
+    "check_child_completed",
+    "crash_phase_from_records",
+    "decide_finalize_outcome",
+    "parse_child_records",
+]

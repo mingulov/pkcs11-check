@@ -22,6 +22,12 @@ from pkcs11_check.testcases._subprocess_preamble import SUBPROCESS_TIMEOUT_MARKE
 # did, so a real provider finding parsed from the same output always outranks them.
 PROCESS_DISPOSITION_REASONS = frozenset({"harness_error", "probe_incomplete"})
 
+#: Admitted crash phases for the ``crash_phase`` extension (#116). ``None``
+#: (default) keeps the legacy headlines byte-identical for every existing
+#: caller; a named phase selects that phase's headline ONLY. A phase asserts
+#: an OBSERVED lifecycle position (markers), never a cause.
+CRASH_PHASES = frozenset({"setup", "post_finalize", "unknown"})
+
 _MISSING_FUNCTION_ERROR = re.compile(
     r"AttributeError: C_[A-Za-z0-9_]+ not available in this module"
 )
@@ -156,6 +162,82 @@ def _report_probe_incomplete(
     fail_as("probe_incomplete", label=context, summary=summary, detail=classification_detail)
 
 
+def _crash_headline(
+    termination_kind: object,
+    *,
+    rc: int,
+    context: str,
+    stdout: str,
+    stderr: str,
+    termination: dict[str, object],
+    crash_phase: str | None,
+) -> str:
+    """Select the crash headline for a termination kind + lifecycle phase.
+
+    ``crash_phase=None`` reproduces the legacy headlines byte-identically (every
+    existing caller). A named phase selects that phase's wording ONLY -- a
+    headline asserting an unestablished cause is itself a finding, so phased
+    wordings state the observed sequence, never the cause.
+    """
+    streams = (
+        f"stdout: {_format_subprocess_stream(stdout)}\nstderr: {_format_subprocess_stream(stderr)}"
+    )
+    if termination_kind == "timeout":
+        if crash_phase is None:
+            return (
+                f"{context}: module hung -- subprocess timed out without returning "
+                f"on the probe input (must reject impossible inputs, not hang)\n{streams}"
+            )
+        if crash_phase == "setup":
+            return (
+                f"{context}: module hung -- subprocess timed out during setup/stimulus "
+                f"(before C_Finalize)\n{streams}"
+            )
+        if crash_phase == "post_finalize":
+            return (
+                f"{context}: module hung -- worker threads did not exit within the "
+                f"join bound after C_Finalize returned\n{streams}"
+            )
+        return (
+            f"{context}: module hung -- subprocess timed out without returning "
+            f"(no phase evidence)\n{streams}"
+        )
+    if termination_kind == "abrupt_exit":
+        if crash_phase == "post_finalize":
+            return (
+                f"{context}: module terminated the calling process with exit code {rc} "
+                f"after C_Finalize returned -- the child never reached its own exit "
+                f"path\n{streams}"
+            )
+        if crash_phase == "unknown":
+            return (
+                f"{context}: module terminated the calling process with exit code {rc} "
+                f"with no phase evidence -- the child never reached its own exit "
+                f"path\n{streams}"
+            )
+        # The child never reached its own exit path -- CPython finalization did not
+        # run, so the module called exit()/_exit() from inside the PKCS#11 call.
+        # (Observed: SoftHSM2 C_Digest -> ByteString -> SecureAllocator::allocate
+        # throws std::bad_alloc -> its own catch(...) calls FatalException(), which
+        # wipes secure memory and exit(5)s the CALLING APPLICATION.) A library that
+        # terminates its host instead of returning a CK_RV is a crash finding.
+        return (
+            f"{context}: module terminated the calling process with exit code {rc} "
+            f"from inside the PKCS#11 call -- it never returned a CK_RV, and the "
+            f"child never reached its own exit path\n{streams}"
+        )
+    if termination_kind == "signal":
+        # No cause asserted: the wording holds for every phase unchanged.
+        crash_name = f"signal {-rc}" if rc < 0 else "signal"
+        return f"{context}: module crashed with {crash_name}\n{streams}"
+    windows_status = termination.get("windows_status")
+    crash_code = windows_status if isinstance(windows_status, int) else rc
+    return (
+        f"{context}: module crashed with Windows exception "
+        f"{crash_detail_name(crash_code)}\n{streams}"
+    )
+
+
 def assert_subprocess_completed(
     rc: int,
     stdout: str,
@@ -164,6 +246,9 @@ def assert_subprocess_completed(
     context: str,
     already_attributed: bool = False,
     observation: dict[str, object] | None = None,
+    crash_kind: str | None = None,
+    crash_phase: str | None = None,
+    crash_detail: dict[str, object] | None = None,
 ) -> tuple[dict[str, object], bool]:
     """Fail if a crash-survival subprocess crashed or failed internally.
 
@@ -182,7 +267,15 @@ def assert_subprocess_completed(
     runner-built termination then governs instead of a re-derivation from stderr text,
     so provider-copied marker text cannot rewrite the verdict. Without it the timeout
     marker scan below still applies, preserving every existing caller.
+
+    Crash-record extension (#116): ``crash_kind`` is recorded as the crash kind,
+    ``crash_phase`` (one of CRASH_PHASES) selects the phase headline, and
+    ``crash_detail`` mappings merge into the record detail (the ``termination``
+    key stays helper-owned). All three default to absent, preserving every
+    existing caller's emitted summary + record byte-identically.
     """
+    if crash_phase is not None and crash_phase not in CRASH_PHASES:
+        raise ValueError(f"unknown crash_phase {crash_phase!r} (want one of CRASH_PHASES)")
     record_subprocess_rv_trace(stdout, stderr)
     observed = _observed_termination(observation)
     if observed is not None:
@@ -196,47 +289,25 @@ def assert_subprocess_completed(
         # returning). A conformant module must reject an impossible input, not
         # hang on it -- classify as a crash-class finding, never a record-less
         # runtime-gate leak. (Checked first: the sentinel rc is incidental.)
-        if termination_kind == "timeout":
-            summary = (
-                f"{context}: module hung -- subprocess timed out without returning "
-                f"on the probe input (must reject impossible inputs, not hang)\n"
-                f"stdout: {_format_subprocess_stream(stdout)}\n"
-                f"stderr: {_format_subprocess_stream(stderr)}"
-            )
-        elif termination_kind == "signal":
-            crash_name = f"signal {-rc}" if rc < 0 else "signal"
-            summary = (
-                f"{context}: module crashed with {crash_name}\n"
-                f"stdout: {_format_subprocess_stream(stdout)}\n"
-                f"stderr: {_format_subprocess_stream(stderr)}"
-            )
-        elif termination_kind == "abrupt_exit":
-            # The child never reached its own exit path -- CPython finalization did not
-            # run, so the module called exit()/_exit() from inside the PKCS#11 call.
-            # (Observed: SoftHSM2 C_Digest -> ByteString -> SecureAllocator::allocate
-            # throws std::bad_alloc -> its own catch(...) calls FatalException(), which
-            # wipes secure memory and exit(5)s the CALLING APPLICATION.) A library that
-            # terminates its host instead of returning a CK_RV is a crash finding.
-            summary = (
-                f"{context}: module terminated the calling process with exit code {rc} "
-                f"from inside the PKCS#11 call -- it never returned a CK_RV, and the "
-                f"child never reached its own exit path\n"
-                f"stdout: {_format_subprocess_stream(stdout)}\n"
-                f"stderr: {_format_subprocess_stream(stderr)}"
-            )
-        else:
-            windows_status = termination.get("windows_status")
-            crash_code = windows_status if isinstance(windows_status, int) else rc
-            summary = (
-                f"{context}: module crashed with Windows exception "
-                f"{crash_detail_name(crash_code)}\n"
-                f"stdout: {_format_subprocess_stream(stdout)}\n"
-                f"stderr: {_format_subprocess_stream(stderr)}"
-            )
+        summary = _crash_headline(
+            termination_kind,
+            rc=rc,
+            context=context,
+            stdout=stdout,
+            stderr=stderr,
+            termination=termination,
+            crash_phase=crash_phase,
+        )
+        detail: dict[str, object] = {"termination": termination}
+        if crash_detail:
+            for key, value in crash_detail.items():
+                if key != "termination":
+                    detail[key] = value
         classify(
             "crash",
+            kind=crash_kind,
             label=context,
-            detail={"termination": termination},
+            detail=detail,
             summary=summary,
         )
         return termination, False
