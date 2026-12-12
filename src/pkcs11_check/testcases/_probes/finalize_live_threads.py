@@ -1,0 +1,432 @@
+"""Child probe: finalize-with-live-threads workload (#116).
+
+Owns its PKCS#11 lifecycle fully (``probe_main`` LOAD level: no automatic
+init/finalize -- the observed ``C_Finalize`` is the measurement, so the
+init-args matrix helper's per-case teardown shape is NOT reused).
+
+Sequence per leg: init ``CKF_OS_LOCKING_OK`` -> resolve slot -> probe
+stimulus support (main thread) -> N workers (session -> login -> GenerateRandom
++ AES/RSA keygen + digest -> destroy-then-close with RV verification) ->
+crypto barrier (logout is token-wide: none before ALL crypto is done) ->
+logout + close per worker -> idle barrier (alive, idle, zero calls in
+flight) -> ``FINALIZE_ENTER`` + ``C_Finalize`` + ``FINALIZE_RV`` (main leg)
+or release + join first (join-first control) -> join with 10 s bound
+(``THREAD_TIMEOUT`` on miss) -> terminal ``OK``.
+
+The child prints DATA only (I4): every terminal state is a marker line and
+exit 0, except child-reported stuck workers (exit 3, already attributed by
+markers -- via ``os._exit`` after the coverage proof is written, so stuck
+non-daemon workers cannot hold the exit at interpreter shutdown) and
+genuine Python failures (traceback, exit 1, loud).
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+import threading
+from contextlib import suppress
+from typing import Any, NoReturn
+
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.bootstrap import (
+    get_slot_ids,
+    login_user,
+    logout,
+    open_session,
+    resolve_slot_id,
+)
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    digest_single,
+    gen_aes_key,
+    gen_rsa_keypair,
+    generate_random,
+)
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
+from pkcs11_check.raw.types_std import (
+    CK_C_INITIALIZE_ARGS,
+    CK_MECHANISM_INFO,
+    CK_TOKEN_INFO,
+    CKF_OS_LOCKING_OK,
+    CKF_RNG,
+    CKF_RW_SESSION,
+    CKF_SERIAL_SESSION,
+    CKM_AES_KEY_GEN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SHA256,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_CANT_LOCK,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_PIN_INCORRECT,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKU_USER,
+)
+from pkcs11_check.testcases._probes._emit import emit_harness_error, mark_python_finalized
+from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+
+#: Mint-convention test PIN for the throwaway path (I3: the configured PIN is
+#: never forwarded to a sacrificial child; same value as token_admin's).
+THROWAWAY_TEST_PIN = b"1234"
+
+#: RSA stimulus size: widest acceptance (incl. FIPS-minimum tokens).
+RSA_STIMULUS_BITS = 2048
+
+#: Join bound (adopted) + second-chance grace before STILL_ALIVE.
+JOIN_BOUND_SECONDS = 10
+REJOIN_GRACE_SECONDS = 30
+
+#: Stimulus-op refusals shaped as capability (bits/params), not findings.
+_RSA_CAPABILITY_RVS = frozenset(
+    {
+        int(CKR_ATTRIBUTE_VALUE_INVALID),
+        int(CKR_TEMPLATE_INCONSISTENT),
+        int(CKR_MECHANISM_PARAM_INVALID),
+    }
+)
+
+_DIGEST_MESSAGE = b"i116-finalize-live-threads-stimulus"
+
+#: Worker error tags proving a HARNESS-side defect (our bug, never a provider
+#: finding): a rejected configured PIN, or a destroy that never produced a
+#: provider RV (dead binding, bad handle shape). ANY worker carrying one
+#: poisons the whole leg -- the main thread exits loud (HARNESS_ERROR + rc 1)
+#: instead of reading provider evidence from a child whose own machinery broke.
+_LOGIN_PIN_INCORRECT_TAG = "login_pin_incorrect"
+_DESTROY_NO_RV_TAG = "destroy_no_provider_rv"
+_HARNESS_SIDE_TAGS = (_LOGIN_PIN_INCORRECT_TAG, _DESTROY_NO_RV_TAG)
+
+
+#: Serializes child stdout: concurrent print() calls from N workers interleave
+#: mid-line without it (observed: WORKER_DONE:7WORKER_DONE:11...), which the
+#: parent must then reject as malformed. Every marker goes through _say().
+_SAY_LOCK = threading.Lock()
+
+
+def _say(line: str) -> None:
+    with _SAY_LOCK:
+        print(line, flush=True)
+
+
+def _mech_supported(raw: RawPKCS11, slot_id: int, mechanism: int) -> bool:
+    info = CK_MECHANISM_INFO()
+    rv = int(raw.C_GetMechanismInfo(slot_id, mechanism, ctypes.byref(info)))
+    return rv == int(CKR_OK)
+
+
+def _worker(
+    idx: int,
+    raw: RawPKCS11,
+    slot_id: int,
+    pin: bytes | None,
+    stimulus: dict[str, bool],
+    crypto_barrier: threading.Barrier,
+    idle_barrier: threading.Barrier,
+    release: threading.Event,
+    errors: list[str],
+    errors_lock: threading.Lock,
+) -> None:
+    op = "open_session"
+    try:
+        sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+        if pin is not None:
+            op = "login"
+            login_user(raw, sh, CKU_USER, pin)
+        op = "random"
+        generate_random(raw, sh, 64)
+        handles: list[int] = []
+        if stimulus["aes"]:
+            op = "aes_keygen"
+            handles.append(gen_aes_key(raw, sh, 256))
+        if stimulus["rsa"]:
+            op = "rsa_keygen"
+            try:
+                pub, priv = gen_rsa_keypair(raw, sh, RSA_STIMULUS_BITS)
+            except CkrAssertionError as exc:
+                if exc.rv in _RSA_CAPABILITY_RVS:
+                    _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
+                else:
+                    raise
+            else:
+                handles.extend((pub, priv))
+        if stimulus["digest"]:
+            op = "digest"
+            digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
+        for handle in handles:
+            op = "destroy"
+            drv = destroy_quietly(raw, sh, handle)
+            if drv is None:
+                # Harness-side: the call never produced a provider RV, so
+                # there is no refusal to attribute to the module. Flagged
+                # for the main thread (only it can exit nonzero), which
+                # exits loud -- never a provider wrong_result (F-H2).
+                with errors_lock:
+                    errors.append(f"worker{idx}:destroy:{_DESTROY_NO_RV_TAG}")
+                _say(f"WORKER_FAILED:{idx}:destroy:{_DESTROY_NO_RV_TAG}")
+                crypto_barrier.abort()
+                idle_barrier.abort()
+                return
+            if drv != int(CKR_OK):
+                with errors_lock:
+                    errors.append(f"worker{idx}:destroy:0x{drv:08x}")
+                _say(f"CLEANUP_FAILED:destroy:0x{drv:08x}")
+                crypto_barrier.abort()
+                idle_barrier.abort()
+                return
+        # Logout is token-wide: no worker logs out until ALL crypto is done.
+        crypto_barrier.wait()
+        op = "logout"
+        logout(raw, sh)
+        op = "close"
+        crv = int(raw.C_CloseSession(sh))
+        if crv != int(CKR_OK):
+            with errors_lock:
+                errors.append(f"worker{idx}:close:0x{crv:08x}")
+            _say(f"CLEANUP_FAILED:close:0x{crv:08x}")
+            idle_barrier.abort()
+            return
+        _say(f"WORKER_DONE:{idx}")
+        idle_barrier.wait()
+        release.wait()
+    except CkrAssertionError as exc:
+        # B5a: a rejected PIN is operator config (configured PIN) or a broken
+        # mint convention (throwaway PIN) -- either way harness-side, flagged
+        # for the main thread (only it can exit nonzero; SystemExit here would
+        # kill just this thread). Never a provider finding.
+        pin_rejected = op == "login" and exc.rv == int(CKR_PIN_INCORRECT) and pin is not None
+        tag = _LOGIN_PIN_INCORRECT_TAG if pin_rejected else f"0x{exc.rv:08x}"
+        with errors_lock:
+            errors.append(f"worker{idx}:{op}:{tag}")
+        _say(f"WORKER_FAILED:{idx}:{op}:{tag}")
+        crypto_barrier.abort()
+        idle_barrier.abort()
+    except Exception as exc:
+        # Worker state must reach the parent as data, never as a bare crash.
+        with errors_lock:
+            errors.append(f"worker{idx}:{op}:{type(exc).__name__}:internal")
+        _say(f"WORKER_FAILED:{idx}:{op}:{type(exc).__name__}")
+        crypto_barrier.abort()
+        idle_barrier.abort()
+
+
+def _harness_side_error(errors: list[str]) -> str | None:
+    """Return the first harness-side worker error, or None (pure scan).
+
+    ANY worker proving our own defect wins over provider evidence from the
+    same leg: the child's own machinery broke, so no observation it made
+    afterwards can be trusted.
+    """
+    for entry in errors:
+        for tag in _HARNESS_SIDE_TAGS:
+            if tag in entry:
+                return entry
+    return None
+
+
+def _exit_still_alive(ctx: ProbeContext, stuck: list[str]) -> NoReturn:
+    """Exit 3 for stuck workers WITHOUT joining them (F-H1).
+
+    Workers are non-daemon (a stuck worker must hold the child through the
+    pre-finalize phase), so a plain ``SystemExit`` would join them at
+    interpreter shutdown and hang to the outer kill instead of exiting 3.
+    ``os._exit`` skips that join -- but also every atexit handler, so the
+    coverage proof is written explicitly first: without a parseable
+    coverage file the launcher would read our own exit 3 as a module
+    abrupt-exit (a false cause -- the module did not terminate us).
+    ``ctx.cleanup()`` is idempotent and performs no joins (LOAD level:
+    snapshot + write only); the ``mark_python_finalized`` belt covers a
+    snapshot racing a truly pathological stuck worker. Telemetry here is
+    best-effort: the STILL_ALIVE marker is already flushed, and the
+    verdict never depends on coverage.
+    """
+    _say(f"STILL_ALIVE:{','.join(stuck)}")
+    # Best-effort telemetry on a terminal path: nothing here may block the
+    # exit-3 verdict, and the STILL_ALIVE marker above is already flushed.
+    with suppress(Exception):
+        ctx.cleanup()
+    with suppress(Exception):  # belt: finalizer proof even if the snapshot raced
+        mark_python_finalized()
+    with suppress(OSError, ValueError):
+        sys.stdout.flush()
+        sys.stderr.flush()
+    os._exit(3)
+
+
+def _join_workers(
+    threads: list[threading.Thread],
+) -> list[str]:
+    for thread in threads:
+        thread.join(timeout=JOIN_BOUND_SECONDS)
+    missed = [thread.name for thread in threads if thread.is_alive()]
+    if missed:
+        _say(f"THREAD_TIMEOUT:{','.join(missed)}")
+        for thread in threads:
+            thread.join(timeout=REJOIN_GRACE_SECONDS)
+    return [thread.name for thread in threads if thread.is_alive()]
+
+
+def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
+    raw = ctx.raw
+    try:
+        workers = int(extra.get("workers", 0))
+    except (TypeError, ValueError):
+        workers = 0
+    join_first = bool(extra.get("join_first", False))
+    throwaway = bool(extra.get("throwaway", False))
+    if workers <= 0:
+        emit_harness_error(
+            ValueError(f"bad workers param {extra.get('workers')!r}"),
+            phase="finalize_live_threads params",
+        )
+        raise SystemExit(1)
+    _say(f"TOKEN_KIND:{'throwaway' if throwaway else 'configured'}")
+    _say(f"WORKERS:{workers}")
+    _say(f"JOIN_FIRST:{1 if join_first else 0}")
+
+    args = CK_C_INITIALIZE_ARGS()
+    args.flags = int(CKF_OS_LOCKING_OK)
+    init_rv = int(raw.C_Initialize(ctypes.byref(args)))
+    if init_rv == int(CKR_CANT_LOCK):
+        _say("SKIP_CANT_LOCK")
+        return
+    if init_rv != int(CKR_OK):
+        _say(f"SETUP_XFAIL:C_Initialize refused with 0x{init_rv:08x} ({ckr_name(init_rv)})")
+        return
+
+    try:
+        slots = get_slot_ids(raw)
+    except CkrAssertionError as exc:
+        _say(f"SETUP_XFAIL:C_GetSlotList refused with 0x{exc.rv:08x} ({ckr_name(exc.rv)})")
+        return
+    if not slots:
+        _say("SETUP_XFAIL:no slot with a present token")
+        return
+    slot_id = resolve_slot_id(slots, ctx.slot_id)
+
+    if throwaway:
+        pin: bytes | None = THROWAWAY_TEST_PIN
+    else:
+        pin_env = os.environ.get("_P11CHECK_PIN")
+        pin = pin_env.encode() if pin_env is not None else None
+
+    stimulus = {
+        "aes": _mech_supported(raw, slot_id, int(CKM_AES_KEY_GEN)),
+        "rsa": _mech_supported(raw, slot_id, int(CKM_RSA_PKCS_KEY_PAIR_GEN)),
+        "digest": _mech_supported(raw, slot_id, int(CKM_SHA256)),
+    }
+    for name, supported in stimulus.items():
+        if not supported:
+            _say(f"STIMULUS_SKIPPED:{name}:unsupported")
+    if pin is None:
+        # Keygen needs a login on several tokens even for session objects
+        # (SoftHSM: CKR_USER_NOT_LOGGED_IN); without a PIN the legs run
+        # random + digest stimulus only, and the reduction is recorded.
+        for name in ("aes", "rsa"):
+            if stimulus[name]:
+                _say(f"STIMULUS_SKIPPED:{name}:no-pin")
+                stimulus[name] = False
+
+    token_info = CK_TOKEN_INFO()
+    info_rv = int(raw.C_GetTokenInfo(slot_id, ctypes.byref(token_info)))
+    if info_rv != int(CKR_OK):
+        _say(f"SETUP_XFAIL:C_GetTokenInfo refused with 0x{info_rv:08x} ({ckr_name(info_rv)})")
+        return
+    if not (token_info.flags & int(CKF_RNG)):
+        try:
+            probe_sh = open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+        except CkrAssertionError as exc:
+            _say(f"SETUP_XFAIL:C_OpenSession refused with 0x{exc.rv:08x} ({ckr_name(exc.rv)})")
+            return
+        probe_buf = (ctypes.c_ubyte * 8)()
+        probe_rv = int(raw.C_GenerateRandom(probe_sh, probe_buf, 8))
+        raw.C_CloseSession(probe_sh)
+        if probe_rv != int(CKR_OK):
+            _say(f"SKIP_NO_RNG:CKF_RNG unset, GenerateRandom refused with 0x{probe_rv:08x}")
+            return
+
+    crypto_barrier = threading.Barrier(workers)
+    idle_barrier = threading.Barrier(workers + 1)
+    release = threading.Event()
+    errors: list[str] = []
+    errors_lock = threading.Lock()
+    threads = [
+        threading.Thread(
+            target=_worker,
+            args=(
+                i,
+                raw,
+                slot_id,
+                pin,
+                stimulus,
+                crypto_barrier,
+                idle_barrier,
+                release,
+                errors,
+                errors_lock,
+            ),
+            daemon=False,
+            name=f"flive-w{i}",
+        )
+        for i in range(workers)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        idle_barrier.wait()
+    except threading.BrokenBarrierError:
+        with errors_lock:
+            snapshot = list(errors)
+        harness_side = _harness_side_error(snapshot)
+        if harness_side is not None:
+            # Our defect, positively identified: marker + nonzero exit; the
+            # parent raises one harness_error fail (mirrors probe_main's
+            # LOGIN handling). Never a provider finding.
+            with _SAY_LOCK:
+                if _LOGIN_PIN_INCORRECT_TAG in harness_side:
+                    # B5a: the configured PIN was rejected -- operator
+                    # config, never not_operational.
+                    emit_harness_error(
+                        CkrAssertionError(
+                            "C_Login rejected with CKR_PIN_INCORRECT", int(CKR_PIN_INCORRECT)
+                        ),
+                        phase="C_Login with configured PIN",
+                    )
+                else:
+                    emit_harness_error(
+                        RuntimeError("C_DestroyObject produced no provider RV"),
+                        phase="worker cleanup destroy",
+                    )
+            raise SystemExit(1)
+        first = snapshot[0] if snapshot else "unknown"
+        _say(f"BARRIER_BROKEN:{first}")
+        return
+
+    if join_first:
+        release.set()
+        stuck = _join_workers(threads)
+        if stuck:
+            _exit_still_alive(ctx, stuck)
+        _say("FINALIZE_ENTER")
+        finalize_rv = int(raw.C_Finalize(None))
+        _say(f"FINALIZE_RV=0x{finalize_rv:08x}")
+        _say("OK")
+        return
+
+    _say("FINALIZE_ENTER")
+    finalize_rv = int(raw.C_Finalize(None))
+    _say(f"FINALIZE_RV=0x{finalize_rv:08x}")
+    release.set()
+    stuck = _join_workers(threads)
+    if stuck:
+        _exit_still_alive(ctx, stuck)
+    _say("OK")
+
+
+def main() -> None:
+    probe_main(_run_case, level=Level.LOAD)
+
+
+if __name__ == "__main__":
+    main()
