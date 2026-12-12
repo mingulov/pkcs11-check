@@ -31,9 +31,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.report_log import (
+    iter_report_log_records as _iter_report_records,
+)
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
 from pkcs11_check.report.extract import extract_groups
@@ -69,7 +73,14 @@ def crashes_from_results(results_json: Path | None) -> list[dict[str, Any]]:
         payload = json.loads(results_json.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, json.JSONDecodeError):
         return []
-    units = payload.get("units", []) if isinstance(payload, dict) else []
+    if not isinstance(payload, dict):
+        return []
+    return _crashes_from_payload(payload)
+
+
+def _crashes_from_payload(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Build crash findings from one already-parsed results payload."""
+    units = payload.get("units", [])
 
     from pkcs11_check.core.file_runner import crash_classification
 
@@ -139,7 +150,12 @@ def _outer_execution(value: Any, *, status: str | None = None) -> dict[str, Any]
 
 
 def _payload_from_results(results_json: Path | None) -> dict[str, Any]:
-    """Read the full results.json payload (summary/coverage/units), or ``{}``."""
+    """Read the full results.json payload (summary/coverage/units), or ``{}``.
+
+    Tolerant legacy reader: anything unreadable or not a mapping is "no
+    payload". The CLI itself preflights explicit companions strictly (see
+    :func:`_read_results_payload`) and never reaches this on a bad input.
+    """
     if results_json is None:
         return {}
     try:
@@ -147,6 +163,55 @@ def _payload_from_results(results_json: Path | None) -> dict[str, Any]:
     except (FileNotFoundError, OSError, json.JSONDecodeError):
         return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Parse one explicit results companion exactly once.
+
+    Returns ``(payload, None)`` on success, else ``(None, diagnostic)``. The
+    diagnostic is bounded and names the provider and input kind; raw file
+    bytes are never echoed. Omission (no path passed) stays legal -- only a
+    requested companion is required to be a readable mapping.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"provider {provider!r}: results-json {str(path)!r} unreadable ({exc})"
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return None, f"provider {provider!r}: results-json {str(path)!r} is not valid JSON"
+    if not isinstance(payload, dict):
+        return None, (f"provider {provider!r}: results-json {str(path)!r} must be a JSON object")
+    return payload, None
+
+
+def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
+    """Stream one explicit report log, counting skipped lines.
+
+    Returns ``(invalid, None)`` when the log holds at least one readable
+    record -- a valid completed session with zero classifications stays
+    legal, and no modern session header is mandated for old logs -- else
+    ``(0, diagnostic)`` naming the provider and input kind. The stream is
+    read through the shared tolerant iterator, so open errors and malformed
+    lines are distinguished without changing its behavior.
+    """
+    state: dict[str, Any] = {"records": 0, "invalid": 0, "open_error": None}
+
+    def _on_open_error(exc: OSError) -> None:
+        state["open_error"] = exc
+
+    def _on_invalid() -> None:
+        state["invalid"] += 1
+
+    for _record in _iter_report_records(path, on_invalid=_on_invalid, on_open_error=_on_open_error):
+        state["records"] += 1
+    exc = state["open_error"]
+    if exc is not None:
+        return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
+    if state["records"] == 0:
+        return 0, (f"provider {provider!r}: report-log {str(path)!r} holds no readable records")
+    return state["invalid"], None
 
 
 def _quality_for(results_json: Path | None) -> dict[str, Any]:
@@ -160,19 +225,29 @@ def _quality_for(results_json: Path | None) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def _parse_named(values: list[str] | None, default_provider: str | None) -> dict[str, Path]:
-    """Parse repeated ``NAME=path`` (or bare ``path`` for a single provider)."""
+def _parse_named(
+    values: list[str] | None, default_provider: str | None, *, kind: str
+) -> dict[str, Path]:
+    """Parse repeated ``NAME=path`` (or bare ``path`` for a single provider).
+
+    ``kind`` names the flag (``report-log`` / ``results-json``) for
+    diagnostics. A name repeated within this one list is rejected before any
+    assignment -- the later file must not silently win over the earlier one.
+    """
     out: dict[str, Path] = {}
     for value in values or []:
         if "=" in value:
             name, _, path = value.partition("=")
-            out[name.strip()] = Path(path.strip())
+            name = name.strip()
         elif default_provider is not None:
-            out[default_provider] = Path(value.strip())
+            name, path = default_provider, value.strip()
         else:
             raise SystemExit(
                 f"--report-log/--results-json need NAME=path with multiple providers: {value!r}"
             )
+        if name in out:
+            raise SystemExit(f"duplicate --{kind} provider name: {name!r}")
+        out[name] = Path(path.strip())
     return out
 
 
@@ -304,11 +379,38 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    report_logs = _parse_named(args.report_log, args.provider, kind="report-log")
+    results_jsons = _parse_named(args.results_json, args.provider, kind="results-json")
+
+    # Every requested input is accounted for before any provider file is
+    # published: unpaired companions are rejected (omission stays legal),
+    # then each report log and each requested companion is validated.
+    stray = sorted(set(results_jsons) - set(report_logs))
+    if stray:
+        names = ", ".join(repr(name) for name in stray)
+        print(
+            f"pkcs11-check-report: error: results-json without a report-log provider: {names}",
+            file=sys.stderr,
+        )
+        return 2
+    payloads: dict[str, dict[str, Any]] = {}
+    skipped_lines: dict[str, int] = {}
+    for provider, report_path in report_logs.items():
+        invalid, error = _check_report_log(provider, report_path)
+        if error is not None:
+            print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
+            return 2
+        skipped_lines[provider] = invalid
+        results_json = results_jsons.get(provider)
+        if results_json is not None:
+            payload, error = _read_results_payload(provider, results_json)
+            if payload is None:
+                print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
+                return 2
+            payloads[provider] = payload
+
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    report_logs = _parse_named(args.report_log, args.provider)
-    results_jsons = _parse_named(args.results_json, args.provider)
 
     explicit_mi = Path(args.module_issues) if args.module_issues else None
     module_issues = _resolve_module_issues_text(explicit=explicit_mi)
@@ -316,8 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     provider_groups: dict[str, list[dict[str, Any]]] = {}
     for provider, report_path in report_logs.items():
         results_json = results_jsons.get(provider)
-        crashes = crashes_from_results(results_json)
-        payload = _payload_from_results(results_json)
+        payload = payloads.get(provider, {})
+        crashes = _crashes_from_payload(payload)
         groups = extract_groups(report_path, crashes=crashes)
         enrich(groups, module_issues_text=module_issues, provider=provider)
         provider_groups[provider] = groups
@@ -343,6 +445,18 @@ def main(argv: list[str] | None = None) -> int:
         correlation = correlate(provider_groups)
         _write_index(provider_groups, correlation, out_dir)
         _write_universal(correlation, out_dir)
+
+    # Partial recovery stays recoverable: readable findings above were
+    # retained, and the skipped tail is made visible here instead of
+    # changing any published byte. This stays a successful export.
+    for provider, invalid in skipped_lines.items():
+        if invalid:
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: skipped"
+                f" {invalid} unreadable report-log lines; findings retained"
+                f" from readable records",
+                file=sys.stderr,
+            )
 
     return 0
 
