@@ -937,6 +937,36 @@ def _recover_selection_from_sidecar(
     )
 
 
+def _unusable_summary_reason(summary: Any) -> str | None:
+    """Return ``None`` when a shard summary block is usable, else a short reason.
+
+    A usable block is a mapping whose present outcome counters (the canonical
+    :data:`RESULT_OUTCOME_KEYS`) are nonnegative integers -- never booleans,
+    strings, or floats -- and whose declared ``total``, when present, agrees
+    with those counters. A proved zero and a missing counter are usable (the
+    latter reads as zero, as in legacy sparse blocks without a ``total``); a
+    typed refusal is not. Diagnostic subsets (``child_crash``/``child_timeout``)
+    are recomputed at merge time and never counted here.
+    """
+    if not isinstance(summary, dict):
+        return "summary block missing or not an object"
+    counted = 0
+    for key in RESULT_OUTCOME_KEYS:
+        if key not in summary:
+            continue
+        value = summary[key]
+        if type(value) is not int or value < 0:
+            return f"counter {key!r} is not a nonnegative integer: {value!r:.80}"
+        counted += value
+    if "total" in summary:
+        declared = summary["total"]
+        if type(declared) is not int or declared < 0:
+            return f"declared total is not a nonnegative integer: {declared!r:.80}"
+        if declared != counted:
+            return f"declared total {declared} disagrees with outcome counters {counted}"
+    return None
+
+
 def _load_shard_payload(
     shard_dir: Path,
     warnings: list[str],
@@ -977,7 +1007,7 @@ def _load_shard_payload(
     if results_path.exists():
         try:
             data = json.loads(results_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
             warnings.append(
                 f"{shard_dir.name}: results.json unreadable ({exc.__class__.__name__}); "
                 "reconstructing summary from report.jsonl"
@@ -989,6 +1019,11 @@ def _load_shard_payload(
                 # docker/optee-pkcs11/salvage-artifacts.py rebuilding results.json from
                 # state.json after the guest died). Such a payload parses as an object but
                 # legitimately never carried the framework's own ``selection`` block.
+                # A payload whose summary cannot account for its outcomes keeps
+                # facing every identity gate below (a missing selection block
+                # beside a sidecar still refuses, as for intact payloads) --
+                # only its counts and units are reconstructed from the stream.
+                summary_error = _unusable_summary_reason(data.get("summary"))
                 salvaged = isinstance(partial, dict)
                 if isinstance(partial, dict):  # narrows for mypy
                     completed = partial.get("completed_units", "?")
@@ -1043,6 +1078,52 @@ def _load_shard_payload(
                         raise ValueError(
                             f"results.json selection is not a dict in {shard_dir.name}"
                         )
+                if summary_error is not None:
+                    # The counts are unusable but the identity checks above
+                    # (selection agreement, batch stamping) already ran on the
+                    # original block and stay in force. Reconstruct counts and
+                    # units from the shard's own stream; the shard's own
+                    # contract claim is kept and keeps voting in the contract
+                    # gate (no synthetic stamp).
+                    if report_path.exists():
+                        warnings.append(
+                            f"{shard_dir.name}: results.json summary unusable "
+                            f"({summary_error}); reconstructing summary from report.jsonl"
+                        )
+                        with tempfile.TemporaryDirectory() as tmp:
+                            salvaged_payload = postprocess_jsonl_to_unified(
+                                report_path, Path(tmp) / "results.json"
+                            )
+                        data["summary"] = salvaged_payload["summary"]
+                        data["summary"]["incomplete"] = True
+                        data["units"] = salvaged_payload.get("units", [])
+                        if int(data["summary"].get("total", 0) or 0) == 0:
+                            warnings.append(
+                                f"{shard_dir.name}: results.json summary unusable and "
+                                "report.jsonl empty; shard findings LOST from the merged summary"
+                            )
+                        return data
+                    warnings.append(
+                        f"{shard_dir.name}: results.json summary unusable "
+                        f"({summary_error}) and report.jsonl missing; "
+                        "shard findings LOST from the merged summary"
+                    )
+                    if sidecar_selection is not None:
+                        # Reachable only with a checked selection block: a
+                        # missing block beside a sidecar refused above, and a
+                        # partial-marked block recovered from the sidecar there.
+                        evidenceless: dict[str, Any] = {
+                            "tool": "pkcs11-check",
+                            "kind": "test-run",
+                            "contract_version": provenance_mod.RESULTS_CONTRACT_VERSION,
+                            "synthetic": True,
+                            "summary": {"incomplete": True, "total": 0},
+                            "units": [],
+                        }
+                        if isinstance(data.get("selection"), dict):
+                            evidenceless["selection"] = data["selection"]
+                        return evidenceless
+                    return None
                 # F-013: valid results but no report stream — the merged JSONL and
                 # the coverage extracted from it will be short. Say so loudly and
                 # mark the payload incomplete (flows into the merged summary).
@@ -1214,10 +1295,16 @@ def merge_shard_dirs(
         if block is not None:
             shard_blocks.append((shard_dir, block))
     call_counters = _merge_call_counter_blocks(shard_blocks)
+    coverage_path = output_dir / "coverage.json"
     if coverage:
-        (output_dir / "coverage.json").write_text(
-            json.dumps(coverage, indent=2) + "\n", encoding="utf-8"
-        )
+        coverage_path.write_text(json.dumps(coverage, indent=2) + "\n", encoding="utf-8")
+    else:
+        # Retire a stale sidecar when this generation has no coverage: a
+        # reused output directory must answer "unavailable", never the
+        # previous generation's "no loss". This runs only on the success
+        # path, after every input check -- a rejected merge leaves the old
+        # artifacts untouched, and unrelated files are never disturbed.
+        coverage_path.unlink(missing_ok=True)
 
     for warning in warnings:
         print(f"[merge] WARNING: {warning}", file=sys.stderr)

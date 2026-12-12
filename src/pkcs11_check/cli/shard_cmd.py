@@ -140,7 +140,11 @@ def merge_shards_command(
         f"[green]Merged[/green] {scope} -> {output}  "
         f"total={summary.get('total', 0)} "
         f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
-        f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)}"
+        f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
+        f"xfailed={summary.get('xfailed', 0)} xpassed={summary.get('xpassed', 0)} "
+        f"skipped={summary.get('skipped', 0)} error={summary.get('error', 0)} "
+        f"crash_limited={summary.get('crash_limited', 0)} "
+        f"incomplete={summary.get('incomplete', False)}"
     )
     if _merge_exit_code(summary):
         raise typer.Exit(code=1)

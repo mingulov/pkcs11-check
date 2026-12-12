@@ -1,0 +1,155 @@
+"""Reporter preflight acceptance cases. All reports and output directories are disposable."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.report.__main__ import main
+
+
+def _report(root: Path, stem: str, *, state: str = "passed") -> str:
+    location = root / f"{stem}.jsonl"
+    rows: list[dict[str, Any]] = [{"$report_type": "SessionStart"}]
+    if state != "empty":
+        for phase in ("setup", "call", "teardown"):
+            fail = phase == "call" and state == "failed"
+            note = {
+                "outcome": "fail",
+                "reason": "wrong_result",
+                "kind": "metadata",
+                "severity": "MEDIUM",
+                "summary": "Slot display differs",
+            }
+            props = [["pkcs11_classification", [note]]] if fail else []
+            rows.append(
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "test_demo.py::test_colour",
+                    "when": phase,
+                    "outcome": "failed" if fail else "passed",
+                    "user_properties": props,
+                }
+            )
+    rows.append({"$report_type": "SessionFinish", "exitstatus": int(state == "failed")})
+    location.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return str(location)
+
+
+def _results(root: Path, stem: str) -> str:
+    location = root / f"{stem}.json"
+    location.write_text(
+        json.dumps({"summary": {"passed": 1, "total": 1}, "units": []}), encoding="utf-8"
+    )
+    return str(location)
+
+
+def _run(root: Path, *args: str) -> int:
+    try:
+        return main(["--out", str(root / "out"), *args])
+    except SystemExit as exc:
+        if exc.code is None:
+            return 0
+        return exc.code if isinstance(exc.code, int) else 1
+
+
+def _expect_rejection(root: Path, *args: str) -> None:
+    code = _run(root, *args)
+    assert code != 0
+    assert not any(p.is_file() for p in (root / "out").rglob("*"))
+
+
+@pytest.mark.parametrize("kind", ["absent", "directory", "malformed", "wrong-shape"])
+def test_explicit_bad_report_is_not_empty_success(tmp_path: Path, kind: str) -> None:
+    log = tmp_path / "raw.jsonl"
+    if kind == "directory":
+        log.mkdir()
+    elif kind == "malformed":
+        log.write_text('{"unfinished":\n', encoding="utf-8")
+    elif kind == "wrong-shape":
+        log.write_text("[]\n", encoding="utf-8")
+    _expect_rejection(
+        tmp_path,
+        "--report-log",
+        f"demo={log}",
+        "--results-json",
+        f"demo={_results(tmp_path, 'summary')}",
+    )
+
+
+@pytest.mark.parametrize("kind", ["absent", "malformed", "wrong-shape"])
+def test_an_explicit_results_file_is_not_implicit_omission(tmp_path: Path, kind: str) -> None:
+    summary = tmp_path / "evidence.json"
+    if kind != "absent":
+        summary.write_text("[" if kind == "malformed" else "[]", encoding="utf-8")
+    _expect_rejection(
+        tmp_path,
+        "--report-log",
+        f"demo={_report(tmp_path, 'ok')}",
+        "--results-json",
+        f"demo={summary}",
+    )
+
+
+@pytest.mark.parametrize("kind", ["report-log", "results-json"])
+def test_duplicate_name_rejected_before_mapping(tmp_path: Path, kind: str) -> None:
+    first = _report(tmp_path, "first", state="failed" if kind == "report-log" else "passed")
+    args = ["--report-log", f"demo={first}"]
+    if kind == "report-log":
+        args.extend(["--report-log", f"demo={_report(tmp_path, 'second')}"])
+    else:
+        for stem in ("first", "second"):
+            args.extend(["--results-json", f"demo={_results(tmp_path, stem)}"])
+    _expect_rejection(tmp_path, *args)
+
+
+def test_validate_all_providers_before_publishing(tmp_path: Path) -> None:
+    _expect_rejection(
+        tmp_path,
+        "--report-log",
+        f"first={_report(tmp_path, 'a')}",
+        "--report-log",
+        f"second={tmp_path / 'missing.jsonl'}",
+    )
+
+
+def test_unpaired_explicit_results_are_not_silently_discarded(tmp_path: Path) -> None:
+    _expect_rejection(
+        tmp_path,
+        "--report-log",
+        f"demo={_report(tmp_path, 'ok')}",
+        "--results-json",
+        f"other={_results(tmp_path, 'other')}",
+    )
+
+
+@pytest.mark.parametrize("state", ["empty", "passed"])
+def test_valid_report_without_classifications_succeeds(tmp_path: Path, state: str) -> None:
+    assert _run(tmp_path, "--report-log", f"demo={_report(tmp_path, 'ok', state=state)}") == 0
+    assert (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8").strip() == ""
+
+
+def test_same_name_pairs_different_input_kinds(tmp_path: Path) -> None:
+    log = _report(tmp_path, "raw")
+    summary = _results(tmp_path, "summary")
+    assert (
+        _run(tmp_path, "--report-log", f"demo-1={log}", "--results-json", f"demo-1={summary}") == 0
+    )
+    assert "passed 1/1" in (tmp_path / "out" / "demo-1.md").read_text(encoding="utf-8")
+
+
+def test_legitimate_findings_still_publish(tmp_path: Path) -> None:
+    args = [
+        "--report-log",
+        f"left-v1={_report(tmp_path, 'a', state='failed')}",
+        "--report-log",
+        f"right_v2={_report(tmp_path, 'b')}",
+    ]
+    assert _run(tmp_path, *args) == 0
+    out = tmp_path / "out"
+    assert (out / "_index.md").is_file()
+    assert json.loads((out / "left-v1.jsonl").read_text(encoding="utf-8"))["outcome"] == "fail"
+    assert not (out / "right_v2.jsonl").read_text(encoding="utf-8").strip()
