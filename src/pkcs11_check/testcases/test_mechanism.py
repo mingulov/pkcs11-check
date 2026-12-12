@@ -2,20 +2,65 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
-from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list
-from pkcs11_check.raw.types_std import CKM_AES_CBC, CKM_RSA_PKCS
+from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
+    CKF_DIGEST,
+    CKF_ENCRYPT,
+    CKM_AES_CBC,
+    CKM_RSA_PKCS,
+)
+from pkcs11_check.testcases.mechanism_registry import get_config
 
 pytestmark = pytest.mark.mechflags
 
+_Category = Literal["asymmetric", "symmetric", "hash"]
 
-def _mech_name(m: int) -> str:
-    """Return mechanism name from int."""
-    return MECHANISM_NAMES.get(m, f"0x{m:08x}")
+
+def _category_witnesses(mechanisms: list[int], axis: _Category) -> list[int]:
+    """Listed mechanisms witnessing a category by reviewed registry role.
+
+    Roles come from the mechanism registry declarations, not display-name
+    substrings (AES_ECB contains "EC"; EDDSA/DSA/ML_DSA contain neither
+    "RSA" nor "EC"). ``is_keypair`` marks mechanisms using asymmetric key
+    pairs. A symmetric-cipher witness is a non-keypair encrypt/decrypt
+    operation; a hash witness is a non-keypair direct digest. Key-wrap
+    mechanisms (WRAP|UNWRAP only) witness no category here: wrapping is
+    key transport, not a cipher or digest operation on caller data.
+    Likewise MAC/HMAC and combined hash-then-sign mechanisms witness no
+    symmetric or hash category. Mechanisms without a registry entry
+    (vendor-defined IDs) witness nothing, so an unknown-only list can
+    never pass on unclassified input.
+    """
+    witnesses: list[int] = []
+    for mech in mechanisms:
+        config = get_config(mech)
+        if config is None:
+            continue
+        if axis == "asymmetric":
+            hit = config.is_keypair
+        elif config.is_keypair:
+            hit = False
+        elif axis == "symmetric":
+            hit = bool(config.expected_flags & (CKF_ENCRYPT | CKF_DECRYPT))
+        else:
+            hit = bool(config.expected_flags & CKF_DIGEST)
+        if hit:
+            witnesses.append(mech)
+    return witnesses
+
+
+def _no_witness_message(axis: _Category, mechanisms: list[int]) -> str:
+    """Failure text keeping unclassified inventory visible."""
+    unknown = sum(1 for mech in mechanisms if get_config(mech) is None)
+    return (
+        f"no {axis} witness in advertised list "
+        f"({len(mechanisms)} listed, {unknown} without registry classification)"
+    )
 
 
 class TestMechanismInfo:
@@ -62,22 +107,22 @@ class TestMechanismCategories:
         """Module supports at least one symmetric cipher."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        symmetric = [m for m in mechanisms if "AES" in _mech_name(m) or "DES" in _mech_name(m)]
-        assert len(symmetric) > 0
+        witnesses = _category_witnesses(mechanisms, "symmetric")
+        assert witnesses, _no_witness_message("symmetric", mechanisms)
 
     def test_has_hash_mechanisms(self, p11_raw_session: Any) -> None:
         """Module supports at least one hash mechanism."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        hashes = [m for m in mechanisms if "SHA" in _mech_name(m)]
-        assert len(hashes) > 0
+        witnesses = _category_witnesses(mechanisms, "hash")
+        assert witnesses, _no_witness_message("hash", mechanisms)
 
     def test_has_asymmetric_mechanisms(self, p11_raw_session: Any) -> None:
         """Module supports at least one asymmetric mechanism."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        asymmetric = [m for m in mechanisms if "RSA" in _mech_name(m) or "EC" in _mech_name(m)]
-        assert len(asymmetric) > 0
+        witnesses = _category_witnesses(mechanisms, "asymmetric")
+        assert witnesses, _no_witness_message("asymmetric", mechanisms)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
         """Module reports a reasonable number of mechanisms (>10)."""

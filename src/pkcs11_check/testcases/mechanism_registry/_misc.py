@@ -14,6 +14,7 @@ from pkcs11_check.raw.types_std import (
     CKF_GENERATE,
     CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
+    CKF_UNWRAP,
     CKF_VERIFY,
     CKF_WRAP,
     CKK_ACTI,
@@ -242,7 +243,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         key_sizes=(),
         is_keypair=True,
         keygen_recipe=_gost,
-        expected_flags=CKF_WRAP | CKF_DECRYPT,
+        expected_flags=CKF_WRAP | CKF_UNWRAP,
         notes="GOST R 34.10 key wrapping for key export/import",
     )
 
@@ -535,7 +536,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         keygen_mech=None,
         key_sizes=(),
         param_required=True,
-        expected_flags=CKF_WRAP | CKF_DECRYPT,
+        expected_flags=CKF_WRAP | CKF_UNWRAP,
         notes="KIP key wrapping",
     )
 

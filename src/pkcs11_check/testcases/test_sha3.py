@@ -72,8 +72,8 @@ class TestSHA3Digest:
     ) -> None:
         """SHA-3 of 'abc' - PKCS#11 vs hashlib."""
         rs = p11_raw_session
-        if not rs.has_mechanism("SHA3_256"):
-            pytest.skip("SHA-3 not supported by this module")
+        if not rs.has_mechanism(name):
+            pytest.skip(f"{name} not supported by this module")
 
         data = b"abc"
         p11_digest = _digest_or_xfail(rs, mechanism, data, name)
@@ -103,8 +103,8 @@ class TestSHA3Digest:
     ) -> None:
         """SHA-3 of empty data."""
         rs = p11_raw_session
-        if not rs.has_mechanism("SHA3_256"):
-            pytest.skip("SHA-3 not supported by this module")
+        if not rs.has_mechanism(name):
+            pytest.skip(f"{name} not supported by this module")
 
         p11_digest = _digest_or_xfail(rs, mechanism, b"", name)
         py_digest = hash_fn(b"").digest()
@@ -133,8 +133,8 @@ class TestSHA3Digest:
     ) -> None:
         """SHA-3 of 10KB data."""
         rs = p11_raw_session
-        if not rs.has_mechanism("SHA3_256"):
-            pytest.skip("SHA-3 not supported by this module")
+        if not rs.has_mechanism(name):
+            pytest.skip(f"{name} not supported by this module")
 
         data = b"X" * 10240
         p11_digest = _digest_or_xfail(rs, mechanism, data, name)
