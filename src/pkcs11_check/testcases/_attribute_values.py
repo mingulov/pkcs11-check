@@ -354,6 +354,18 @@ def attr_or_record(
         )
         return MISSING_ATTRIBUTE
 
+    if refusal is None and _sentinel_without_ckr(attrs, attr):
+        # R-10d bare F20 (T3 amendment): success claimed (CKR_OK) but no
+        # value delivered -- distinguishable from a plain omission by the
+        # admitted detail flag. The flag and the delivery mark are mutually
+        # exclusive here: the T3 combined shape (sentinel + mark, no
+        # refusal) rides the mark instead, mirroring the R14-2b
+        # mark-riding on the leak/malformed paths. No CKR is invented --
+        # the channel carries none by construction.
+        if delivery_unproved(attrs, attr):
+            detail["unproved_delivery"] = True
+        else:
+            detail["sentinel_without_ckr"] = True
     record_as(
         reason,
         kind=kind,

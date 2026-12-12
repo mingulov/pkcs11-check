@@ -35,7 +35,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
-from pkcs11_check.classification import get_records
+from pkcs11_check.classification import derive_verdict, get_records
 from pkcs11_check.raw.recipes import AttrRefusal, OutputLengthOverrunError, read_attributes
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
@@ -53,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
 )
+from pkcs11_check.spec_refs import lookup
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
@@ -3679,3 +3680,677 @@ def test_resolve_sentinel_row_surfaces_through_lenient_consumer() -> None:
     record = get_records()[-1]
     assert record.reason == "honest_deviation"
     assert "unavailable" in (record.summary or "")
+
+
+# ---------------------------------------------------------------------------
+# F20 bare-only detail flag (R-10d + T3 amendment, Task 4-10)
+# ---------------------------------------------------------------------------
+#
+# Admitted shape: DETAIL FLAG ``sentinel_without_ckr: True`` on the
+# default-arm record, ONLY when the bare predicate holds (sentinel
+# present AND no refusal AND no ``unproved_delivery`` mark). The T3
+# combined shape (sentinel + mark, no refusal) reaches the default arm
+# on the lenient path and rides the MARK instead -- flag and mark are
+# mutually exclusive there. No CKR is ever invented (the channel
+# carries none). Combined refusal shapes (F20c/F20d) keep their
+# earlier-path records exactly with NO F20 annotation.
+
+
+def _sentinel_channels(*, mark: bool = False) -> Any:
+    """An ``AttrReadResult`` with F20 channels set directly: no refusal, no value."""
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    attrs = AttrReadResult()
+    assert CKA_VALUE not in attrs
+    assert not attrs.refusals
+    attrs.unavailable_without_ckr.add(CKA_VALUE)
+    if mark:
+        attrs.unproved_delivery.add(CKA_VALUE)
+    return attrs
+
+
+def test_sentinel_without_ckr_bare_default_carries_flag() -> None:
+    """RED: bare F20 and plain omission differ ONLY by the admitted flag.
+
+    Same label/attr through the REAL ``attr_or_record`` on the DEFAULT
+    leg: sentinel channel set vs a plain mapping. Pre-fix the records
+    are identical, so the distinction assertion fails.
+    """
+    bare = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 pair",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert bare is MISSING_ATTRIBUTE
+    bare_record = get_records()[-1]
+    plain = attr_or_record(
+        {},
+        CKA_VALUE,
+        label="F20 pair",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert plain is MISSING_ATTRIBUTE
+    plain_record = get_records()[-1]
+    # Two calls, two records: nothing extra may ride along.
+    assert len(get_records()) == 2
+    # The admitted distinction: flag present on bare, absent on omission.
+    assert bare_record.detail is not None
+    assert bare_record.detail.get("sentinel_without_ckr") is True
+    assert plain_record.detail is not None
+    assert "sentinel_without_ckr" not in plain_record.detail
+    # Everything else identical: same summary, no invented CKR.
+    assert bare_record.summary == plain_record.summary == "F20 pair: attribute unavailable"
+    assert bare_record.actual_ckr is None
+    assert plain_record.actual_ckr is None
+    assert bare_record.detail == {
+        **plain_record.detail,
+        "sentinel_without_ckr": True,
+    }
+
+
+def test_sentinel_without_ckr_bare_e2e_from_real_read() -> None:
+    """RED: a REAL single read (CKR_OK + sentinel) records with the flag."""
+
+    def _get(_session: int, _handle: int, attrs: Any, count: int) -> int:
+        assert count == 1
+        attrs[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE])
+    assert CKA_VALUE not in result
+    assert set(result.unavailable_without_ckr) == {int(CKA_VALUE)}
+    assert dict(result.refusals) == {}
+    assert set(result.unproved_delivery) == set()
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="F20 e2e",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    record = get_records()[-1]
+    # One call, one record: nothing extra may ride along.
+    assert len(get_records()) == 1
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "F20 e2e: attribute unavailable"
+    assert record.detail is not None
+    assert record.detail.get("sentinel_without_ckr") is True
+
+
+def test_sentinel_mark_combined_default_rides_mark() -> None:
+    """RED: the T3 shape (sentinel + mark, no refusal) rides the mark.
+
+    Split row (RED half): the mark assertion FAILS pre-fix (detail is
+    attribute-only). Flag exclusion lives in the C-excl CONTROL row so
+    every CONTROL claim has base-run evidence.
+    """
+    value = attr_or_record(
+        _sentinel_channels(mark=True),
+        CKA_VALUE,
+        label="T3 combined",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "T3 combined: attribute unavailable"
+    assert record.detail is not None
+    assert record.detail.get("unproved_delivery") is True
+
+
+def test_sentinel_mark_combined_default_excludes_bare_flag() -> None:
+    """CONTROL: the T3 shape never carries the bare F20 flag.
+
+    Split row (CONTROL half): summary + actual-None + exclusion + total
+    ONLY -- no full-detail pin (the mark differs across eras) and no
+    mark assertion (that is the RED row's job). Green before AND after.
+    """
+    value = attr_or_record(
+        _sentinel_channels(mark=True),
+        CKA_VALUE,
+        label="T3 combined exclusion",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "T3 combined exclusion: attribute unavailable"
+    assert record.detail is not None
+    assert "sentinel_without_ckr" not in record.detail
+
+
+def _retry_to_sentinel_result() -> Any:
+    """A REAL retry-to-sentinel merge: first attempt succeeds for CKA_VALUE,
+    the single re-read ends at the sentinel with CKR_OK, so the merge
+    carries the mark (R13-1) and no refusal."""
+
+    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if count == 2:
+            if tmpl[0].pValue is None:
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            else:
+                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+                tmpl[0].ulValueLen = 4
+                tmpl[1].ulValueLen = 6
+            return int(CKR_OK)
+        assert count == 1
+        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        return int(CKR_OK)
+
+    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    assert CKA_VALUE not in result
+    assert CKA_VALUE in result.unavailable_without_ckr
+    assert CKA_VALUE in result.unproved_delivery
+    assert CKA_VALUE not in result.refusals
+    return result
+
+
+def test_sentinel_mark_combined_e2e_reaches_default_with_mark() -> None:
+    """RED: real retry-to-sentinel reaches the default arm WITH the mark.
+
+    Split row (RED half): the mark assertion FAILS pre-fix (detail is
+    attribute-only). Flag exclusion lives in the C-excl-e2e CONTROL row.
+    """
+    result = _retry_to_sentinel_result()
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="T3 e2e",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "T3 e2e: attribute unavailable"
+    assert record.detail is not None
+    assert record.detail.get("unproved_delivery") is True
+
+
+def test_sentinel_mark_combined_e2e_excludes_bare_flag() -> None:
+    """CONTROL: the e2e T3 shape never carries the bare F20 flag.
+
+    Split row (CONTROL half): summary + actual-None + exclusion + total
+    ONLY -- no full-detail pin (the mark differs across eras) and no
+    mark assertion (that is the RED row's job). Green before AND after.
+    """
+    result = _retry_to_sentinel_result()
+    value = attr_or_record(
+        result,
+        CKA_VALUE,
+        label="T3 e2e exclusion",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "T3 e2e exclusion: attribute unavailable"
+    assert record.detail is not None
+    assert "sentinel_without_ckr" not in record.detail
+
+
+def test_sentinel_without_ckr_optional_bare_records_with_flag() -> None:
+    """RED: bare F20 records under ``optional_if_absent`` (with the flag).
+
+    Split row (RED half): ONE record + the flag assertion, which FAILS
+    pre-fix. The count split lives in the C-split CONTROL row so every
+    CONTROL claim has base-run evidence.
+    """
+    bare = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 optional",
+        reason="honest_deviation",
+        kind="metadata",
+        optional_if_absent=True,
+    )
+    assert bare is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    bare_records = [rec for rec in get_records() if rec.label == "F20 optional"]
+    assert len(bare_records) == 1
+    assert bare_records[0].detail is not None
+    assert bare_records[0].detail.get("sentinel_without_ckr") is True
+
+
+def test_optional_bare_and_plain_omission_count_split() -> None:
+    """CONTROL: the optional split -- bare records ONE, omission ZERO.
+
+    Split row (CONTROL half): counts + the bare summary + the omission
+    full-detail content, all era-stable (green before AND after). The
+    bare detail is pinned as exactly the full omission detail plus at
+    most the admitted flag -- the flag itself is the RED row's job.
+    """
+    bare = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 optional bare",
+        reason="honest_deviation",
+        kind="metadata",
+        optional_if_absent=True,
+    )
+    assert bare is MISSING_ATTRIBUTE
+    bare_records = [rec for rec in get_records() if rec.label == "F20 optional bare"]
+    assert len(bare_records) == 1
+    assert bare_records[0].summary == "F20 optional bare: attribute unavailable"
+    assert bare_records[0].actual_ckr is None
+    assert bare_records[0].detail is not None
+    assert {
+        key: value for key, value in bare_records[0].detail.items() if key != "sentinel_without_ckr"
+    } == {"attribute": {"name": "CKA_VALUE", "id": 17}}
+    plain = attr_or_record(
+        {},
+        CKA_VALUE,
+        label="F20 optional plain",
+        reason="honest_deviation",
+        kind="metadata",
+        optional_if_absent=True,
+    )
+    assert plain is MISSING_ATTRIBUTE
+    assert [rec for rec in get_records() if rec.label == "F20 optional plain"] == []
+    # Both calls done: exactly the one bare record exists overall.
+    assert len(get_records()) == 1
+
+
+def test_sentinel_without_ckr_strict_bare_records_with_flag() -> None:
+    """RED: strict bare (no mark) takes the default arm: one record + flag.
+
+    F20e precedent: strict == default without marks. Count, shape and
+    total execute pre-fix; the flag assertion is RED.
+    """
+    value = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 strict bare",
+        reason="honest_deviation",
+        kind="metadata",
+        strict_delivery=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    records = [rec for rec in get_records() if rec.label == "F20 strict bare"]
+    assert len(records) == 1
+    assert records[0].summary == "F20 strict bare: attribute unavailable"
+    assert records[0].detail is not None
+    assert records[0].detail.get("sentinel_without_ckr") is True
+
+
+def test_sentinel_without_ckr_plain_omission_record_byte_pinned() -> None:
+    """CONTROL: plain omission keeps today's record EXACTLY (every field)."""
+    value = attr_or_record(
+        {},
+        CKA_VALUE,
+        label="F20 omission",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    records = [rec for rec in get_records() if rec.label == "F20 omission"]
+    assert len(records) == 1
+    record = records[0]
+    # Every Classification field, live-derived and trace-checked: the
+    # verdict pair against derive_verdict, the reference against the
+    # spec lookup, the rest as literals (the middle dot is \u00b7).
+    assert record.reason == "honest_deviation"
+    assert record.outcome == "xfail"
+    assert record.severity == "LOW"
+    assert derive_verdict("honest_deviation", "metadata") == ("xfail", "LOW")
+    assert record.kind == "metadata"
+    assert record.label == "F20 omission"
+    assert record.summary == "F20 omission: attribute unavailable"
+    assert record.operation == "C_GetAttributeValue"
+    assert record.mechanism is None
+    assert record.expected_ckr is None
+    assert record.actual_ckr is None
+    assert record.spec_ref == "PKCS#11 v3.2 \u00b7 C_GetAttributeValue"
+    assert record.spec_ref == lookup("C_GetAttributeValue", None)
+    assert record.source is None
+    assert record.vector_id is None
+    assert record.params is None
+    assert record.detail == {"attribute": {"name": "CKA_VALUE", "id": 17}}
+    assert record.schema == 1
+
+
+def test_sentinel_plus_refusal_keeps_malformed_record() -> None:
+    """CONTROL: F20c (refusal + sentinel) keeps its malformed record exactly.
+
+    The aggregate refusal takes the earlier malformed path; the real
+    RV is preserved and NO F20 annotation is added.
+    """
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    attrs = AttrReadResult()
+    attrs.refusals[CKA_VALUE] = AttrRefusal(
+        ckr=int(CKR_ATTRIBUTE_SENSITIVE),
+        malformed=True,
+        reported_len=4,
+        capacity=4,
+    )
+    attrs.unavailable_without_ckr.add(CKA_VALUE)
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="F20c",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.outcome == "xfail"
+    assert record.severity == "LOW"
+    assert derive_verdict("honest_deviation", "metadata") == ("xfail", "LOW")
+    assert record.kind == "metadata"
+    assert record.label == "F20c"
+    assert record.summary == (
+        "F20c: attribute value withheld on a call returning "
+        "CKR_ATTRIBUTE_SENSITIVE (aggregate RV, unattributed)"
+    )
+    assert record.operation == "C_GetAttributeValue"
+    assert record.mechanism is None
+    assert record.expected_ckr is None
+    assert record.actual_ckr == "CKR_ATTRIBUTE_SENSITIVE"
+    assert record.spec_ref == "PKCS#11 v3.2 \u00b7 C_GetAttributeValue"
+    assert record.spec_ref == lookup("C_GetAttributeValue", None)
+    assert record.source is None
+    assert record.vector_id is None
+    assert record.params is None
+    assert record.detail == {
+        "attribute": {"name": "CKA_VALUE", "id": 17},
+        "malformed_refusal": True,
+        "reported_len": 4,
+        "capacity": 4,
+    }
+    assert record.schema == 1
+
+
+def test_refusal_plus_mark_keeps_malformed_record() -> None:
+    """CONTROL: F20d (refusal + mark) keeps its malformed record exactly.
+
+    Concrete refusal evidence beats the mark on both legs; the mark
+    rides (R14-2b) and NO F20 annotation is added.
+    """
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    for strict in (False, True):
+        label = f"F20d strict={strict}"
+        attrs = AttrReadResult()
+        attrs.refusals[CKA_VALUE] = AttrRefusal(
+            ckr=int(CKR_ATTRIBUTE_SENSITIVE), malformed=True, reported_len=4
+        )
+        attrs.unproved_delivery.add(CKA_VALUE)
+        value = attr_or_record(
+            attrs,
+            CKA_VALUE,
+            label=label,
+            reason="honest_deviation",
+            kind="metadata",
+            strict_delivery=strict,
+        )
+        assert value is MISSING_ATTRIBUTE
+        # No clearing between legs: one record after leg one, two total.
+        assert len(get_records()) == (1 if not strict else 2)
+        record = get_records()[-1]
+        assert record.reason == "honest_deviation"
+        assert record.outcome == "xfail"
+        assert record.severity == "LOW"
+        assert derive_verdict("honest_deviation", "metadata") == ("xfail", "LOW")
+        assert record.kind == "metadata"
+        assert record.label == label
+        # Plain-malformed shape (fixture capacity None, so NOT the
+        # aggregate-withhold shape) + riding mark, byte-pinned per leg.
+        assert record.summary == (
+            f"{label}: attribute refusal malformed "
+            "(CKR_ATTRIBUTE_SENSITIVE with a retained finite length, no write)"
+        )
+        assert record.operation == "C_GetAttributeValue"
+        assert record.mechanism is None
+        assert record.expected_ckr is None
+        assert record.actual_ckr == "CKR_ATTRIBUTE_SENSITIVE"
+        assert record.spec_ref == "PKCS#11 v3.2 \u00b7 C_GetAttributeValue"
+        assert record.spec_ref == lookup("C_GetAttributeValue", None)
+        assert record.source is None
+        assert record.vector_id is None
+        assert record.params is None
+        assert record.detail == {
+            "attribute": {"name": "CKA_VALUE", "id": 17},
+            "malformed_refusal": True,
+            "unproved_delivery": True,
+        }
+        assert record.schema == 1
+
+
+def test_sentinel_mark_combined_strict_path_unchanged() -> None:
+    """CONTROL: the T3 shape under strict delivery keeps the strict record.
+
+    Already correct (strict path rides the mark with the unproved
+    summary); Task 4-10 must not touch it. Full byte pin.
+    """
+    value = attr_or_record(
+        _sentinel_channels(mark=True),
+        CKA_VALUE,
+        label="T3 strict",
+        reason="honest_deviation",
+        kind="metadata",
+        strict_delivery=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.outcome == "xfail"
+    assert record.severity == "LOW"
+    assert derive_verdict("honest_deviation", "metadata") == ("xfail", "LOW")
+    assert record.kind == "metadata"
+    assert record.label == "T3 strict"
+    assert record.summary == "T3 strict: attribute value unproved (delivery not established)"
+    assert record.operation == "C_GetAttributeValue"
+    assert record.mechanism is None
+    assert record.expected_ckr is None
+    assert record.actual_ckr is None
+    assert record.spec_ref == "PKCS#11 v3.2 \u00b7 C_GetAttributeValue"
+    assert record.spec_ref == lookup("C_GetAttributeValue", None)
+    assert record.source is None
+    assert record.vector_id is None
+    assert record.params is None
+    assert record.detail == {
+        "attribute": {"name": "CKA_VALUE", "id": 17},
+        "unproved_delivery": True,
+    }
+    assert record.schema == 1
+
+
+def test_sensitive_conformant_refusal_unaffected() -> None:
+    """CONTROL: a conformant SENSITIVE refusal stays sanctioned, unflagged."""
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    attrs = AttrReadResult()
+    attrs.refusals[CKA_VALUE] = AttrRefusal(ckr=int(CKR_ATTRIBUTE_SENSITIVE))
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="F20 sanctioned",
+        reason="honest_deviation",
+        kind="metadata",
+        sensitive_is_conformant=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "sanctioned_refusal"
+    assert record.outcome == "pass"
+    assert record.severity == "INFO"
+    assert derive_verdict("sanctioned_refusal", "metadata") == ("pass", "INFO")
+    assert record.kind == "metadata"
+    assert record.label == "F20 sanctioned"
+    assert record.summary == "F20 sanctioned: attribute sensitive (conformant refusal)"
+    assert record.operation == "C_GetAttributeValue"
+    assert record.mechanism is None
+    assert record.expected_ckr is None
+    assert record.actual_ckr == "CKR_ATTRIBUTE_SENSITIVE"
+    assert record.spec_ref == "PKCS#11 v3.2 \u00b7 C_GetAttributeValue"
+    assert record.spec_ref == lookup("C_GetAttributeValue", None)
+    assert record.source is None
+    assert record.vector_id is None
+    assert record.params is None
+    assert record.detail == {"attribute": {"name": "CKA_VALUE", "id": 17}}
+    assert record.schema == 1
+
+
+def test_sensitive_conformant_bare_routes_default() -> None:
+    """CONTROL: bare F20 (no refusal) is NOT sanctioned by the opt-in flag.
+
+    The default-arm record keeps its reason and summary shape; its full
+    detail matches a live bare-default record (a conformant-bare flag
+    drop would diverge -- the flag itself is pinned by the RED rows).
+    """
+    value = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 conformant bare",
+        reason="honest_deviation",
+        kind="metadata",
+        sensitive_is_conformant=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "F20 conformant bare: attribute unavailable"
+    baseline = attr_or_record(
+        _sentinel_channels(),
+        CKA_VALUE,
+        label="F20 conformant bare baseline",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert baseline is MISSING_ATTRIBUTE
+    baseline_record = get_records()[-1]
+    assert record.detail is not None
+    assert record.detail == baseline_record.detail
+    # Each leg emitted exactly its own record: no duplicate-first read,
+    # no suppressed-second leg.
+    assert len([rec for rec in get_records() if rec.label == "F20 conformant bare"]) == 1
+    assert len([rec for rec in get_records() if rec.label == "F20 conformant bare baseline"]) == 1
+    # Two calls, two records: nothing extra may ride along.
+    assert len(get_records()) == 2
+
+
+def test_refusal_sentinel_mark_combined_keeps_malformed_record() -> None:
+    """CONTROL: refusal + sentinel + mark keeps the malformed record exactly.
+
+    The maximal refusal shape adjacent to the new refusal-None guard:
+    the aggregate refusal takes the earlier malformed path, the real RV
+    is preserved, the mark rides (R14-2b), and NO F20 annotation is
+    added. Green before AND after (both arms predate the hunk).
+    """
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    attrs = AttrReadResult()
+    attrs.refusals[CKA_VALUE] = AttrRefusal(
+        ckr=int(CKR_ATTRIBUTE_SENSITIVE),
+        malformed=True,
+        reported_len=4,
+        capacity=4,
+    )
+    attrs.unavailable_without_ckr.add(CKA_VALUE)
+    attrs.unproved_delivery.add(CKA_VALUE)
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="triple combined",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr == "CKR_ATTRIBUTE_SENSITIVE"
+    assert record.summary == (
+        "triple combined: attribute value withheld on a call returning "
+        "CKR_ATTRIBUTE_SENSITIVE (aggregate RV, unattributed)"
+    )
+    assert record.detail == {
+        "attribute": {"name": "CKA_VALUE", "id": 17},
+        "malformed_refusal": True,
+        "reported_len": 4,
+        "capacity": 4,
+        "unproved_delivery": True,
+    }
+
+
+def test_sibling_sentinel_omission_unflagged() -> None:
+    """CONTROL: a sentinel on a SIBLING attribute leaves a plain omission.
+
+    The sentinel channel is membership-based per attribute: a sentinel
+    observed for CKA_LABEL must not flag a CKA_VALUE query, which
+    records the plain attribute-only omission. Green before AND after.
+    """
+    from pkcs11_check.raw.recipes import AttrReadResult
+
+    attrs = AttrReadResult()
+    attrs.unavailable_without_ckr.add(CKA_LABEL)
+    value = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label="sibling sentinel",
+        reason="honest_deviation",
+        kind="metadata",
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    record = get_records()[-1]
+    assert record.reason == "honest_deviation"
+    assert record.actual_ckr is None
+    assert record.summary == "sibling sentinel: attribute unavailable"
+    assert record.detail == {"attribute": {"name": "CKA_VALUE", "id": 17}}
+
+
+def test_sentinel_mark_combined_optional_records_with_mark() -> None:
+    """RED: optional + T3 shape records ONE record riding the mark.
+
+    The sentinel-plus-mark shape (F20 + T3 combined, no refusal) is not
+    a plain omission, so ``optional_if_absent`` falls through to the
+    default arm: exactly ONE record, mark riding, NO flag. Counts and
+    shape pinned (fails on base via full detail equality -- RED is the
+    honest label since this row FAILS on base).
+    """
+    value = attr_or_record(
+        _sentinel_channels(mark=True),
+        CKA_VALUE,
+        label="sentinel-mark optional",
+        reason="honest_deviation",
+        kind="metadata",
+        optional_if_absent=True,
+    )
+    assert value is MISSING_ATTRIBUTE
+    assert len(get_records()) == 1
+    records = [rec for rec in get_records() if rec.label == "sentinel-mark optional"]
+    assert len(records) == 1
+    assert records[0].reason == "honest_deviation"
+    assert records[0].actual_ckr is None
+    assert records[0].summary == "sentinel-mark optional: attribute unavailable"
+    assert records[0].detail == {
+        "attribute": {"name": "CKA_VALUE", "id": 17},
+        "unproved_delivery": True,
+    }
