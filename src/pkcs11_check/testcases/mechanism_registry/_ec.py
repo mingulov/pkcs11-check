@@ -84,8 +84,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         multi_part_supported=False,
         keygen_recipe=_ec,
         expected_flags=_SIG_VER,
-        vector_file="ecdsa_secp256k1.json",
-        notes="Raw ECDSA sign/verify: pre-hashed input only, single-part",
+        notes="Raw ECDSA sign/verify: pre-hashed input only, single-part; "
+        "no KAT vectors linked (ecdsa_secp256k1.json rows are CKM_ECDSA_SHA256)",
     )
 
     registry[CKM_ECDSA_SHA1] = MechConfig(
@@ -286,8 +286,8 @@ def populate(registry: dict[int, MechConfig]) -> None:
         multi_part_supported=False,
         keygen_recipe=_ec_edwards,
         expected_flags=_SIG_VER,
-        vector_file="eddsa.json",
-        notes="XEdDSA sign/verify (Signal protocol); uses same EdDSA KAT vectors",
+        notes="XEdDSA sign/verify (Signal protocol); "
+        "no KAT vectors linked (eddsa.json rows are CKM_EDDSA)",
     )
 
     # ---------------------------------------------------------------------------

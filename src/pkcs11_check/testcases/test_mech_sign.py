@@ -23,6 +23,7 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw import types_std as _types_std
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
@@ -97,6 +98,26 @@ _KAT_IMPORT_CAPABILITY_REJECT_RVS = (
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign]
 
 _MAC_GENERAL_STYLES = frozenset({"mac_general", "rc2_mac_general", "rc5_mac_general"})
+
+
+def _vector_mechanism_id(vec_mech: object) -> int | None:
+    """Resolve a vector ``mechanism_name`` to its typed numeric mechanism id.
+
+    Matching is by numeric identity through the typed constants, so true
+    aliases sharing an id (CAST128/CAST5) match while distinct mechanisms
+    with similar names (ECDSA vs ECDSA_SHA256) do not. Unknown names resolve
+    to None (no match).
+    """
+    if not isinstance(vec_mech, str) or not vec_mech:
+        return None
+    name = vec_mech if vec_mech.startswith("CKM_") else f"CKM_{vec_mech}"
+    value = getattr(_types_std, name, None)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _expected_mac_general_len(config: object) -> int | None:
@@ -185,6 +206,7 @@ def _xfail_kat_import_not_operational(
             label=f"{entry.mech_name}:key-import",
             operation="C_CreateObject",
             mechanism=entry.mech_name,
+            actual=getattr(exc, "rv", None),
             summary=not_operational_reason(
                 f"{entry.mech_name}:key-import",
                 f"{object_label}: {_ckr_name_from_exception(exc)}"
@@ -324,18 +346,20 @@ def _run_asymmetric_sign_kat(
     config: object,
     vec: dict,  # type: ignore[type-arg]
     p11_config: object = None,
-) -> bool:
+) -> bool | str:
     """Import an asymmetric key from a KAT vector and sign/verify.
 
     RSA PKCS#1 v1.5 (verify_only=False): sign with private key, compare bytes.
-    RSA-PSS (verify_only=True): sign with private key + verify stored sig with
-      imported public key (n, e available in vector).
-    ECDSA (verify_only=True): sign with private key + round-trip verify with
-      the fresh signature (public point not in vector, so stored sig is skipped).
+    RSA-PSS (verify_only=True): verify the stored sig with the imported
+      public key (n, e available in vector).
+    EC/Edwards: sign-only smoke -- the vector carries no public point, so the
+      stored signature cannot be checked; the caller must not count this as
+      a known-answer pass.
 
     Returns True when a sanctioned policy refusal (CKR_OPERATION_NOT_VALIDATED)
     is seen so the calling loop can end the whole test immediately -- later
-    vectors would only duplicate the compliance note.
+    vectors would only duplicate the compliance note. Returns ``"smoke_only"``
+    for an EC/Edwards row that signed successfully without a reference check.
     """
     from pkcs11_check.testcases.mechanism_helpers import build_params_from_vector
 
@@ -432,7 +456,8 @@ def _run_asymmetric_sign_kat(
                 destroy_quietly(rs.raw, rs.sh, pub_key)
 
     elif "ec_private_scalar_hex" in vec:
-        # EC/Edwards: provision private key; public point not in vector so verify via round-trip.
+        # EC/Edwards: provision private key for signing smoke only; the vector
+        # has no public point, so the stored signature is not reference-checked.
         # Routes through provision_ec_private_key (create or unwrap depending on module).
         ec_params = bytes.fromhex(vec["ec_params_hex"])
         ec_key_type = CKK_EC_EDWARDS if ec_params.startswith(_EDWARDS_OID_PREFIXES) else CKK_EC
@@ -466,6 +491,7 @@ def _run_asymmetric_sign_kat(
             assert len(sig) > 0, f"KAT sign returned empty signature for {vec.get('id', '?')}"
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_key)
+        return "smoke_only"
 
     # else: unrecognised asymmetric vector schema -- skip silently
     return False
@@ -493,15 +519,28 @@ class TestMechSignKAT:
         if not vectors:
             pytest.skip(f"No positive vectors in {config.vector_file}")
 
+        selected = 0
+        oracle_rows = 0
+        smoke_rows = 0
         for vec in vectors:
-            # HMAC vector files may contain multiple mechanisms; filter to this one
+            # HMAC vector files may contain multiple mechanisms; filter to this
+            # one by numeric mechanism identity (alias-aware, not by name).
             vec_mech = vec.get("mechanism_name")
-            if vec_mech and vec_mech != f"CKM_{entry.mech_name}" and vec_mech != entry.mech_name:
+            if vec_mech and _vector_mechanism_id(vec_mech) != int(entry.mech_id):
                 continue
 
+            if vec.get("key_type") == "asymmetric" and (
+                "n_hex" in vec or "ec_private_scalar_hex" in vec
+            ):
+                selected += 1
             if vec.get("key_type") == "asymmetric":
-                if _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config):
+                outcome = _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config)
+                if outcome is True:
                     return
+                if outcome == "smoke_only":
+                    smoke_rows += 1
+                else:
+                    oracle_rows += 1
                 continue
 
             key_hex = vec.get("key_hex")
@@ -510,6 +549,7 @@ class TestMechSignKAT:
                 continue
             if config.key_type is None:
                 continue
+            selected += 1
             key_bytes = bytes.fromhex(key_hex)
             try:
                 key = import_secret_key_negotiated(
@@ -545,5 +585,20 @@ class TestMechSignKAT:
                     mechanism=f"CKM_{entry.mech_name}",
                     vector_id=str(vec.get("id", "?")),
                 )
+                oracle_rows += 1
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
+
+        if selected == 0:
+            pytest.skip(
+                f"{entry.mech_name}: no eligible positive vector rows selected "
+                f"from {config.vector_file} (0 of {len(vectors)}); "
+                "declared KAT file selects nothing for this mechanism"
+            )
+
+        if smoke_rows > 0 and oracle_rows == 0:
+            pytest.skip(
+                f"{entry.mech_name}: {smoke_rows} signing smoke operations "
+                f"executed with no known answer reference check "
+                f"(file {config.vector_file}); stored signatures unverified"
+            )

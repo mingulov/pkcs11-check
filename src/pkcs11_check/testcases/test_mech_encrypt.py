@@ -19,21 +19,26 @@ from __future__ import annotations
 
 import pytest
 
+from pkcs11_check.classification import classify
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import (
     decrypt_single,
     destroy_quietly,
     encrypt_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
     CKK,
     CKM,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._capability_claims import claim_refusal_passes
-from pkcs11_check.testcases.conftest import import_secret_key_negotiated
+from pkcs11_check.testcases._operability import not_operational_reason
+from pkcs11_check.testcases.conftest import import_secret_key_negotiated, is_known_error
 from pkcs11_check.testcases.mechanism_catalog import MechEntry
 from pkcs11_check.testcases.mechanism_helpers import (
     build_params_from_vector,
@@ -43,6 +48,41 @@ from pkcs11_check.testcases.mechanism_helpers import (
 )
 
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.encrypt]
+
+# Positive-KAT setup rejects classified as not-operational at this site. The
+# set is deliberately narrower than the dedicated AES import allowlist: only
+# the two template-shape refusals exhausted by negotiated import classify
+# here; every other status propagates as a real failure.
+_ENCRYPT_KAT_IMPORT_REJECT_RVS = (
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+)
+
+
+def _xfail_encrypt_kat_import_not_operational(exc: AssertionError, entry: MechEntry) -> None:
+    """Classify generic encrypt KAT key-import rejects (template-shape only).
+
+    A clean template refusal after negotiation exhaustion on an advertised
+    encrypt mechanism is advertised-but-not-operational -> xfail with the
+    actual CKR recorded, matching the dedicated/sign KAT setup evidence.
+    Every other failure (typed or plain) propagates unchanged.
+    """
+    if is_known_error(exc, _ENCRYPT_KAT_IMPORT_REJECT_RVS):
+        classify(
+            "not_operational",
+            kind="crypto",
+            label=f"{entry.mech_name}:key-import",
+            operation="C_CreateObject",
+            mechanism=entry.mech_name,
+            actual=getattr(exc, "rv", None),
+            summary=not_operational_reason(
+                f"{entry.mech_name}:key-import",
+                f"secret key: {ckr_name(exc.rv)}"
+                if isinstance(exc, CkrAssertionError)
+                else f"secret key: {exc}",
+            ),
+        )
+    raise exc
 
 
 class TestMechEncryptRoundtrip:
@@ -131,12 +171,15 @@ class TestMechEncryptKAT:
             key_bytes = bytes.fromhex(key_hex)
             if config.key_type is None:
                 continue
-            key = import_secret_key_negotiated(
-                rs,
-                CKK(int(config.key_type)),
-                key_bytes,
-                attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
-            )
+            try:
+                key = import_secret_key_negotiated(
+                    rs,
+                    CKK(int(config.key_type)),
+                    key_bytes,
+                    attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+                )
+            except AssertionError as exc:
+                _xfail_encrypt_kat_import_not_operational(exc, entry)
             try:
                 params = build_params_from_vector(entry.mech_id, config.param_recipe, vec)
                 if params == "SKIP":
