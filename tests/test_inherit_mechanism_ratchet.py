@@ -22,7 +22,9 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # R3: 462 + 3 F1 per-handle identity reads + 2 F2/F5 adopt+gate reads.
 # R4p1/p3: +2 identity/seal policy reads + 1 EC_POINT metadata read (all guarded).
 # 0.3.7: +1 read_required_attribute child required-attribute read (guarded).
-EXPECTED_ATTR_OR_RECORD_SITES = 471
+# 0310-R5: +1 DSA import-coherence leak grade read (guarded).
+# 0310-finalfix: +1 ACVP keygen leak grade read (guarded).
+EXPECTED_ATTR_OR_RECORD_SITES = 473
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

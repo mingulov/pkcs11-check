@@ -1720,6 +1720,23 @@ class TestDSABoundedWidth:
         ]
         missing = [t for t, _exp in expected if t not in attrs]
         missing_evidence = [{"name": str(t), "id": int(t)} for t in missing]
+        # N2: concrete refusal-with-data evidence rides the mismatch
+        # detail (data-only): a leak firing alongside a clean mismatch
+        # must not be lost when the mismatch fails first. Absent
+        # entirely when no leak fired, keeping clean-path records
+        # byte-identical.
+        leak_evidence = []
+        for leak_type, _leak_exp in expected:
+            leak_refusal = refusal_for(attrs, leak_type)
+            if leak_refusal is not None and leak_refusal.leaked_len is not None:
+                leak_evidence.append(
+                    {
+                        "name": str(leak_type),
+                        "id": int(leak_type),
+                        "leaked_len": leak_refusal.leaked_len,
+                    }
+                )
+        leak_detail: dict[str, Any] = {"refusals_with_data": leak_evidence} if leak_evidence else {}
         for attr_type in mismatched[:-1]:
             record_as(
                 "wrong_result",
@@ -1732,6 +1749,7 @@ class TestDSABoundedWidth:
                     "attribute": {"name": str(attr_type), "id": int(attr_type)},
                     "missing_attributes": missing_evidence,
                     "unproved_attributes": unproved_evidence,
+                    **leak_detail,
                 },
             )
         if mismatched:
@@ -1747,6 +1765,7 @@ class TestDSABoundedWidth:
                     "attribute": {"name": str(attr_type), "id": int(attr_type)},
                     "missing_attributes": missing_evidence,
                     "unproved_attributes": unproved_evidence,
+                    **leak_detail,
                 },
             )
         for leak_type, _leak_exp in expected:

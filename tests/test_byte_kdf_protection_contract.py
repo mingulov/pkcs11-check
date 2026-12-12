@@ -910,6 +910,21 @@ def test_hidden_source_flags_xfail_premise_unprovable() -> None:
     assert "SENSITIVE unreadable" in (records[5].summary or "")
 
 
+def test_hidden_source_flags_headline_pins_first_terminal() -> None:
+    """Tie-headline pin: the raised headline is the first terminal.
+
+    Terminal-deferral rationale: both hidden sources read (6 records)
+    yet the headline stays the first source's terminal -- the defer-all
+    counterfactual instead raises the first observation record
+    (round-5 M2; exact-bytes pin against silent headline moves).
+    """
+    fake = _ByteKdfFake(source_mode="hide")
+    exc = assert_xfails(_basekey, _rs(fake), "sensitive_only", "matching", "both")
+    assert str(exc) == (
+        "qc2-bak-sensitive_only-matching-both: source SENSITIVE unreadable; premise unprovable"
+    )
+
+
 def test_unsealed_import_refusal_xfails_setup() -> None:
     """The short-child KAT control xfails when its import is refused."""
     fake = _ByteKdfFake(create_mode="refuse")

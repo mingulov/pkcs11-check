@@ -4813,13 +4813,28 @@ def test_qc4b_unwrap_attempt_requests_sign_usage(family: str, malformation: str)
 
 @pytest.mark.parametrize(("family", "malformation"), _CREATE_CELLS)
 def test_qc4b_create_accept_readback_refused_is_unproved(family: str, malformation: str) -> None:
-    """Accepted creation with refused identity inspection never fails unproved."""
+    """Accepted creation with refused identity inspection never fails unproved.
+
+    D1: the identity terminal defers while use evidence collects, so
+    the adjudication summary trails the stream -- the RAISED terminal
+    stays the identity xfail, pinned here by message plus stream
+    presence (last-record identity no longer holds under
+    defer-then-judge).
+    """
     script: list[int | None] = [None, None, _DEVICE_ERROR] if family == "pqc" else [_DEVICE_ERROR]
     fake = _PolicyFake(get_attr_script=script)
-    assert_xfails(_qc4b_create, _rs(fake), family, malformation)
-    record = _assert_xfail_record("honest_deviation")
-    assert record.actual_ckr == ckr_name(_OK), record.summary
-    assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
+    raised = assert_xfails(_qc4b_create, _rs(fake), family, malformation, match="effect unproved")
+    assert "readback refused" in str(raised), str(raised)
+    identity = [
+        rec
+        for rec in C.get_records()
+        if rec.reason == "honest_deviation"
+        and (rec.detail or {}).get("disposition") == "unproved-effect"
+    ]
+    assert identity, "the identity terminal record must survive"
+    assert identity[0].actual_ckr == ckr_name(_OK), identity[0].summary
+    fails = [rec for rec in C.get_records() if rec.outcome == "fail"]
+    assert not fails, [rec.summary for rec in fails]
     _assert_cleaned_up(fake)
 
 
@@ -4828,11 +4843,21 @@ def test_qc4b_create_missing_identity_is_unproved(monkeypatch: pytest.MonkeyPatc
     mod = _policy_module()
     monkeypatch.setattr(mod, "read_qc3_attributes", lambda *args, **kwargs: {})
     fake = _PolicyFake()
-    assert_xfails(_qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type")
-    record = _assert_xfail_record("honest_deviation")
-    assert record.actual_ckr == ckr_name(_OK), record.summary
-    assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
-    assert "unreadable" in (record.summary or ""), record.summary
+    raised = assert_xfails(
+        _qc4b_create, _rs(fake), "rsa", "swap_secret_class_asym_type", match="effect unproved"
+    )
+    assert "unreadable" in str(raised), str(raised)
+    identity = [
+        rec
+        for rec in C.get_records()
+        if rec.reason == "honest_deviation"
+        and (rec.detail or {}).get("disposition") == "unproved-effect"
+    ]
+    assert identity, "the identity terminal record must survive"
+    assert identity[0].actual_ckr == ckr_name(_OK), identity[0].summary
+    assert "unreadable" in (identity[0].summary or ""), identity[0].summary
+    fails = [rec for rec in C.get_records() if rec.outcome == "fail"]
+    assert not fails, [rec.summary for rec in fails]
     assert _reported_outcome() == "xfail", [rec.reason for rec in C.get_records()]
     _assert_cleaned_up(fake)
     _assert_no_secret_bytes()
@@ -5521,13 +5546,28 @@ def test_qc4b_unwrap_accept_unusable_xfails(family: str, malformation: str) -> N
 
 @pytest.mark.parametrize(("family", "malformation"), _UNWRAP_CELLS)
 def test_qc4b_unwrap_accept_readback_refused_is_unproved(family: str, malformation: str) -> None:
-    """Accepted unwrap with refused identity inspection never fails unproved."""
+    """Accepted unwrap with refused identity inspection never fails unproved.
+
+    D1: the identity terminal defers while use evidence collects, so
+    the adjudication summary trails the stream -- the RAISED terminal
+    stays the identity xfail, pinned here by message plus stream
+    presence (last-record identity no longer holds under
+    defer-then-judge).
+    """
     # Unwrap cells read no sourcing material: the inspection read is first.
     fake = _PolicyFake(get_attr_script=[_DEVICE_ERROR])
-    assert_xfails(_qc4b_unwrap, _rs(fake), family, malformation)
-    record = _assert_xfail_record("honest_deviation")
-    assert record.actual_ckr == ckr_name(_OK), record.summary
-    assert (record.detail or {}).get("disposition") == "unproved-effect", record.detail
+    raised = assert_xfails(_qc4b_unwrap, _rs(fake), family, malformation, match="effect unproved")
+    assert "readback refused" in str(raised), str(raised)
+    identity = [
+        rec
+        for rec in C.get_records()
+        if rec.reason == "honest_deviation"
+        and (rec.detail or {}).get("disposition") == "unproved-effect"
+    ]
+    assert identity, "the identity terminal record must survive"
+    assert identity[0].actual_ckr == ckr_name(_OK), identity[0].summary
+    fails = [rec for rec in C.get_records() if rec.outcome == "fail"]
+    assert not fails, [rec.summary for rec in fails]
     _assert_cleaned_up(fake)
 
 

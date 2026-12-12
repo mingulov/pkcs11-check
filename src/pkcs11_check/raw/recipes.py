@@ -1706,9 +1706,14 @@ def read_attributes(
     success whose returned range matches the pattern lands on the
     ``unproved_delivery`` channel -- delivery unproved, never silent.
     Bools additionally omit (flags fail closed); other types decode
-    with the mark riding for strict callers. Genuine values always
-    differ from the pattern somewhere, so they still decode. Never hand
-    fill bytes back as data. Template-like attributes (nested
+    with the mark riding for strict callers, so pattern-matching bytes
+    ARE handed back -- but only AS marked (C1: the marked ``b'ZYXW'``
+    decode carries the delivery mark with the bytes). Genuine data can
+    coincide with the fill; the complementary (alternate) fill proves
+    the negative -- bytes that follow the fill on retry confirm
+    unproved delivery, while byte-stable content proves genuine
+    (compared by digest, so stable genuine data with coincidental fill
+    bytes still decodes cleanly). Template-like attributes (nested
     ``CK_ATTRIBUTE`` storage, fw#113) are excepted: they keep
     zero-fill, and the changed-byte comparison plus the delivery retry
     are skipped for them -- with no fill there is no baseline to prove
@@ -2350,14 +2355,21 @@ def partition_proved_new(
     attempt: the token flag must match (an omitted flag excludes only a
     readable token object), no readable attempted material attribute
     may be contradicted by any attempt template, and at least one
-    attempt-specific link must hold -- the exact attempt label, a
-    matching cryptographic material value (modulus or EC point, which
-    cannot collide), a matching CKA_VALUE when the label does not
-    contradict the attempt (reusable data/fixture values are not
-    identifying on their own; common selectors such as an exponent
-    or parameter set never prove alone), error-output membership
-    combined with a matching identity (vetoed by a readable label
-    contradicting the attempt),
+    attempt-specific link must hold -- the exact attempt label (in a
+    single-spec cell regardless of identity -- base semantics; in a
+    multi-spec cell only with a compatible identity, where a readable
+    identity contradicting the attempt template vetoes unless it is a
+    coherent alternative the caller passed via ``identities`` that
+    matches no spec's own identity -- a swap normalization, not a
+    cross-spec or foreign claim; unknown identity stays compatible),
+    a matching cryptographic material value (modulus or EC point,
+    which cannot collide), a matching CKA_VALUE when neither the
+    label nor the identity contradicts the attempt (no coherent
+    exemption on the value arm -- reusable data/fixture values are
+    not identifying on their own; common selectors such as an
+    exponent or parameter set never prove alone),
+    error-output membership combined with a matching identity
+    (vetoed by a readable label contradicting the attempt),
     or completion of a complementary public/private pair anchored by an
     independently proved half and sharing strong material with it
     (CKA_ID equality is not pairing evidence: PKCS#11 does not enforce
@@ -2401,6 +2413,10 @@ def partition_proved_new(
         )
     if not specs and identity_set:
         specs.append((None, None, None, {}))
+    # C1: identities the attempt templates themselves carry. A coherent
+    # alternative from ``identities`` exempts the veto ONLY when it
+    # matches none of these (a cross-spec claim still vetoes).
+    spec_identity_set = {spec[2] for spec in specs if spec[2] is not None}
 
     before_set = {int(handle) for handle in before}
     delta = [int(handle) for handle in after if int(handle) not in before_set]
@@ -2464,6 +2480,42 @@ def partition_proved_new(
             spec: tuple[bytes | None, bool | None, tuple[int, int] | None, dict[int, set[Any]]],
         ) -> bool:
             spec_label, spec_token, spec_identity, spec_material = spec
+            # X1+Y1 unified gate (one rule per arm, by spec count).
+            # Label arm: the F1 identity veto fires ONLY in
+            # multi-spec (>=2 specs) cells -- the cross-labeled mate
+            # the veto protects against needs a second spec. A
+            # single-spec clean exact-label match proves regardless
+            # of identity (base 0.3.9 semantics; the Y1 unlisted
+            # leaks). In multi-spec cells the C1 listed-coherent
+            # exemption survives, clean-match-only: the filtered
+            # label below IS the clean match (a marked/absent label
+            # reads None and never matches, so it cannot prove by
+            # label anywhere). UNKNOWN identity stays compatible.
+            # Value (strong_hits) arm: a readable identity
+            # contradicting THIS spec vetoes EVERYWHERE (single +
+            # multi) with NO exemption (X1: fixture constants reuse
+            # public values, so the value alone is not identifying).
+            # Cryptographically identifying material still overrides
+            # below (a fresh modulus/EC point cannot collide).
+            multi_spec = len(specs) >= 2
+            coherent_exempt = (
+                multi_spec
+                and actual_identity is not None
+                and actual_identity in identity_set
+                and actual_identity not in spec_identity_set
+            )
+            label_contradicts = (
+                multi_spec
+                and actual_identity is not None
+                and spec_identity is not None
+                and actual_identity != spec_identity
+                and not coherent_exempt
+            )
+            value_contradicts = (
+                actual_identity is not None
+                and spec_identity is not None
+                and actual_identity != spec_identity
+            )
             if spec_token is None:
                 # Omitted flag: the session default is False, but a
                 # missing readback is not a token object either.
@@ -2484,7 +2536,7 @@ def partition_proved_new(
                     strong_hits += 1
                     if attr in _PROOF_CRYPTO_STRONG_MATERIAL_ATTRS:
                         crypto_strong = True
-            if spec_label is not None and label == spec_label:
+            if spec_label is not None and label == spec_label and not label_contradicts:
                 return True
             if crypto_strong:
                 return True
@@ -2501,7 +2553,7 @@ def partition_proved_new(
                 # (None) is not a contradiction: the fallback still covers
                 # refused creations that cannot be read back.
                 return False
-            if strong_hits:
+            if strong_hits and not value_contradicts:
                 return True
             identity_ok = actual_identity is not None and (
                 actual_identity == spec_identity or actual_identity in identity_set
@@ -2561,6 +2613,12 @@ def partition_proved_new(
         # reading (every spec is compatible); when no compatible
         # template carries a label there is nothing attributable to
         # contradict, so that half does not veto.
+        # N1: for live callers this collapses to the union reading --
+        # every live two-template caller gives both halves one shared
+        # label (always-auth templates additionally carry no identity,
+        # so every template counts compatible) -- live behavior
+        # unchanged; the per-half distinction is exercised by tests
+        # with distinct per-half labels only.
         spec_labels = {spec[0] for spec in specs if spec[0] is not None}
         first_label = _proof_label_bytes(first_full.get(int(CKA_LABEL)))
         second_label = _proof_label_bytes(second_full.get(int(CKA_LABEL)))
