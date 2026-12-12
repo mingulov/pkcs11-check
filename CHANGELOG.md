@@ -19,12 +19,26 @@ the nested-template read policy is settled and documented.
   instead of as trusted bytes, so checks decide on proven values and
   flag the rest rather than judging bytes the module may never have
   delivered.
-- A paired attribute read the provider leaves unavailable without an
+- An attribute read the provider leaves unavailable without an
   answer is now told apart from a plainly missing attribute: the
   unavailable read carries an explicit marker in its evidence detail,
   while genuinely absent attributes keep their plain shape.
   Summaries and outcomes are unchanged; only the detail distinguishes
   the two.
+- Checks no longer end early on an unreadable or unproved value,
+  or on a control run that cannot calibrate: the remaining evidence
+  (other attributes, keys, sources, or the second run) is still
+  judged, and the strongest finding is reported. A proven finding
+  in the remaining evidence is therefore reported even when the
+  first value or run could not carry the check.
+- Leak judgments now require identifying proof: a handle the tool
+  cannot identify stays alive as an unproved survival instead of
+  failing as a proven leak, so failures name only leaks the
+  evidence identifies.
+- A refusal that still wrote bytes is now reported as the
+  self-contradiction it is: the failure names the module answering
+  "no" while writing data, instead of reporting a supposed
+  omission.
 
 ### Changed
 
@@ -35,11 +49,25 @@ the nested-template read policy is settled and documented.
 
 ### Verdict changes
 
-Compared to 0.3.9, verdicts change only where an attribute read
-cannot be proven delivered: such values now surface as unproved
-instead of being silently trusted, so the affected checks report the
-gap instead of deciding on unproved bytes. Reads that agree across
-attempts report exactly as before.
+Compared to 0.3.9, verdicts change in several places by design
+(fixes, not regressions). Reads no attempt proves delivered now
+surface as unproved instead of being silently trusted, so the
+affected checks report the gap instead of deciding on unproved
+bytes; reads that agree across attempts report exactly as before.
+Checks no longer stop at an unreadable or unproved value, or at a
+control run that cannot calibrate: where the remaining evidence
+(other attributes, keys, sources, or the second run) proves a
+finding, results that used to stop early now report the finding (a
+skip or a deferred result becomes a failure), and where it proves
+only a deviation, a skip becomes a deferred result instead. Leak
+judgments now need identifying proof, so failures that rested on
+unidentified handles become deferred results and the handles stay
+alive for inspection. A refusal that still wrote bytes is now
+reported as the self-contradiction it is: where the refusal
+previously showed only as an unavailable attribute, the check now
+fails naming the self-contradiction, and where it already failed,
+it keeps its failure but for the honest reason instead of a
+supposed omission.
 
 ### Known limitations
 

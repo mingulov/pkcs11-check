@@ -195,6 +195,7 @@ class _FakeKdfRaw:
         self.extractable: dict[int, bool] = {}
         self.labels: dict[int, bytes] = {}
         self.refuse_sealed = False
+        self.sealed_derive_rv: int | None = None
         self.refusal_out_handle: int | None = None
         self.derive_child_override: int | None = None
         self.derive_label_override: bytes | None = None
@@ -367,6 +368,8 @@ class _FakeKdfRaw:
                 ctypes.cast(
                     handle_ptr, ctypes.POINTER(CK_OBJECT_HANDLE)
                 ).contents.value = self.refusal_out_handle
+            if self.sealed_derive_rv is not None:
+                return self.sealed_derive_rv
             return int(CKR_TEMPLATE_INCONSISTENT)
         if self.refuse_unsealed and not self.sealed.get(int(base), False):
             return int(CKR_TEMPLATE_INCONSISTENT)
@@ -1161,4 +1164,37 @@ def test_recovery_short_default_sensitive_child_runs_oracle() -> None:
         kdf._run_byte_recovery_case(rs, shape="xor_short_default", label="t")
     assert any(
         "recovered through 1-byte child" in rec.summary for rec in classification.get_records()
+    )
+
+
+def test_recovery_refused_control_and_sealed_device_error_publishes_xfail() -> None:
+    """5a: the control skip terminal stands, but the retained sealed record publishes xfail.
+
+    A refused control derive voids calibration (skip terminal), while the
+    sealed CKR_DEVICE_ERROR is genuine calibration-independent evidence: the
+    judge records it, the caller re-raises the control terminal, and the
+    report hook publishes xfail from the retained record (strongest-wins).
+    Never a fail promotion: no fail-strength record exists on this shape.
+    """
+    from pkcs11_check._plugin_report_attach import _apply_recorded_outcome
+
+    rs = _kdf_rs(refuse_sealed=True)
+    rs.raw.refuse_unsealed = True
+    rs.raw.sealed_derive_rv = int(CKR_DEVICE_ERROR)
+    with pytest.raises(Skipped, match="control derive refused"):
+        kdf._run_byte_recovery_case(rs, shape="extract", label="t")
+    assert len(rs.raw.derive_templates) == 2, "both legs must derive"
+
+    records = list(classification.get_records())
+    retained = [record for record in records if record.outcome == "xfail"]
+    assert len(retained) == 1, [(record.reason, record.summary) for record in records]
+    assert retained[0].reason == "not_operational", retained[0].summary
+    assert retained[0].actual_ckr == "CKR_DEVICE_ERROR", retained[0].summary
+    assert not any(record.outcome == "fail" for record in records), "no phantom fail"
+
+    report = SimpleNamespace(outcome="skipped")
+    _apply_recorded_outcome(report, records)
+    assert report.outcome == "skipped", report.outcome
+    assert report.wasxfail == (
+        retained[0].summary or retained[0].label or "recorded provider deviation"
     )
