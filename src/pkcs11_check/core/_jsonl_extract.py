@@ -6,10 +6,11 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from rich.console import Console
 
@@ -66,6 +67,9 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._report_records import (
     _ordered_report_record_units as _ordered_report_record_units,
+)
+from pkcs11_check.core._report_records import (
+    _positive_call_claim as _positive_call_claim,
 )
 from pkcs11_check.core._report_records import (
     _report_record_cache_dir as _report_record_cache_dir,
@@ -190,6 +194,9 @@ from pkcs11_check.core.counters_schema import (
     merge_module_first,
     normalize_legacy_to_module_first,
 )
+from pkcs11_check.core.quality_audit import (
+    _OP_FAMILY_MAP as _OP_FAMILY_MAP,
+)
 from pkcs11_check.core.report_log import (
     _ISOLATED_UNIT_REPORT_TYPE as _ISOLATED_UNIT_REPORT_TYPE,
 )
@@ -213,14 +220,29 @@ from pkcs11_check.core.run_metrics import (
 from pkcs11_check.provenance import RESULTS_CONTRACT_VERSION
 
 
+def _is_wellformed_ok_counts(value: Any) -> TypeGuard[dict[str, int]]:
+    """An ok_counts map is well-formed iff it is a dict of str to counts.
+
+    Counts are non-negative ints (bools rejected): anything else -- JSON null,
+    a list, a scalar, or non-integer entries -- is present-but-malformed and
+    must fail closed, never read as a measured zero.
+    """
+    return (
+        isinstance(value, dict)
+        and all(isinstance(k, str) for k in value)
+        and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in value.values())
+    )
+
+
 def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     """Extract and merge CoverageReport entries from a JSONL artifact.
 
     Returns a merged coverage dict with function_coverage and mechanism_coverage,
-    or None if no CoverageReport entries are found.
+    or None if no CoverageReport entries are found. The function block also
+    carries the hollow-pass oracle's measured-claim accounting
+    (``ok_counts_measured_claims``): per-operation passed-claim counts from
+    sessions that measured them (see below).
     """
-    from collections import Counter
-
     all_called: set[str] = set()
     all_uncalled: set[str] = set()
     func_available = 0
@@ -247,46 +269,101 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     all_mech_counts: Counter[str] = Counter()
     all_detail_counts: Counter[str] = Counter()
     found = False
+    # Session-granular hollow-oracle accounting (F7): sessions are
+    # SessionStart-delimited segments of the stream. The leading element is the
+    # implicit session holding records before the first SessionStart, so an
+    # undelimited single-session stream keeps working unchanged.
+    session_claims: list[Counter[str]] = [Counter()]
+    session_measured: list[bool] = [False]
+    session_domains: list[set[str]] = [set()]
 
     # Streamed via the shared binary-decode iterator (report_log.iter_report_log_records)
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record.
     for rec in _iter_report_log_records(jsonl_path):
-        if rec.get("$report_type") != "CoverageReport":
+        report_type = rec.get("$report_type")
+        if report_type == "SessionStart":
+            # A new shard/session segment begins; later claims belong to it.
+            session_claims.append(Counter())
+            session_measured.append(False)
+            session_domains.append(set())
+            continue
+        if report_type != "CoverageReport":
+            claim = _positive_call_claim(rec)
+            if claim is not None:
+                session_claims[-1][claim] += 1
             continue
         found = True
-        fc = rec.get("function_coverage", {})
-        func_available = max(func_available, fc.get("available", 0))
-        all_called.update(fc.get("called_names", []))
-        all_uncalled.update(fc.get("uncalled_names", []))
-        all_func_counts.update(fc.get("called_counts", {}))
+        fc = rec.get("function_coverage")
+        if not isinstance(fc, dict):
+            # Present-but-malformed coverage block (e.g. JSON null): the row
+            # carries no telemetry, measures nothing, and marks the aggregate
+            # unmeasured (fail closed, like a legacy row).
+            ok_counts_measured = False
+            fc = {}
+        available_raw = fc.get("available", 0)
+        if isinstance(available_raw, int) and not isinstance(available_raw, bool):
+            func_available = max(func_available, available_raw)
+        called_names_raw = fc.get("called_names", [])
+        if isinstance(called_names_raw, list):
+            all_called.update(n for n in called_names_raw if isinstance(n, str))
+        uncalled_names_raw = fc.get("uncalled_names", [])
+        if isinstance(uncalled_names_raw, list):
+            all_uncalled.update(n for n in uncalled_names_raw if isinstance(n, str))
+        called_counts_raw = fc.get("called_counts", {})
+        called_counts: dict[str, int] = {}
+        if isinstance(called_counts_raw, dict):
+            # Item-tolerant: attempt sums keep well-formed entries only, so one
+            # malformed count never discards the row (or crashes the merge).
+            called_counts = {
+                k: v
+                for k, v in called_counts_raw.items()
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+            }
+            all_func_counts.update(called_counts)
         # ok_counts (per-function CKR_OK counts) feed the hollow-pass oracle's productive
         # numerator; without carrying it here productive_ok is always empty (every claimed
         # operation would look hollow). A row without the key is legacy telemetry: its
         # counts still merge, but the aggregate is marked unmeasured so the oracle
         # never asserts a shortfall from absent data.
         if "ok_counts" in fc:
-            all_ok_counts.update(fc.get("ok_counts") or {})
-            # Per-function productivity-measured domain: this row observed these
-            # functions with ok telemetry present, so a zero for one of them is
-            # a measured zero. Rows without ok_counts contribute nothing here
-            # (legacy attempt counts without productivity data). uncalled_names
-            # is deliberately excluded: one shard's "I never called X" says
-            # nothing about a shard that died before emitting, so it must never
-            # mark X measured.
-            ok_raw = fc.get("ok_counts") or {}
-            if isinstance(ok_raw, dict):
+            ok_raw = fc.get("ok_counts")
+            if not _is_wellformed_ok_counts(ok_raw):
+                # Present-but-malformed productivity map (JSON null, a list, a
+                # scalar, or non-integer entries): the row measures nothing --
+                # no counts, no domain -- and marks the aggregate unmeasured
+                # (fail closed). Attempt counts above still merge.
+                ok_counts_measured = False
+            else:
+                all_ok_counts.update(ok_raw)
+                # Per-function productivity-measured domain: this row observed these
+                # functions with ok telemetry present, so a zero for one of them is
+                # a measured zero. Rows without ok_counts contribute nothing here
+                # (legacy attempt counts without productivity data). uncalled_names
+                # is deliberately excluded: one shard's "I never called X" says
+                # nothing about a shard that died before emitting, so it must never
+                # mark X measured.
                 ok_counts_measured_names.update(k for k in ok_raw if isinstance(k, str))
-            called_raw = fc.get("called_counts") or {}
-            if isinstance(called_raw, dict):
-                ok_counts_measured_names.update(k for k in called_raw if isinstance(k, str))
-            called_names = fc.get("called_names") or []
-            if isinstance(called_names, list):
-                ok_counts_measured_names.update(n for n in called_names if isinstance(n, str))
+                session_domains[-1].update(k for k in ok_raw if isinstance(k, str))
+                session_measured[-1] = True
+                ok_counts_measured_names.update(called_counts)
+                session_domains[-1].update(called_counts)
+                if isinstance(called_names_raw, list):
+                    str_names = [n for n in called_names_raw if isinstance(n, str)]
+                    ok_counts_measured_names.update(str_names)
+                    session_domains[-1].update(str_names)
         else:
             ok_counts_measured = False
-        all_bootstrap_counts.update(fc.get("bootstrap_counts", {}))
+        bootstrap_raw = fc.get("bootstrap_counts", {})
+        if isinstance(bootstrap_raw, dict):
+            all_bootstrap_counts.update(
+                {
+                    k: v
+                    for k, v in bootstrap_raw.items()
+                    if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                }
+            )
         module_session_health = fc.get("module_session_health", {})
         if isinstance(module_session_health, dict):
             all_module_session_health_checks += int(module_session_health.get("checks", 0) or 0)
@@ -313,6 +390,22 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     if not found:
         return None
 
+    # Session-measured claims (F7): a claim counts as measured only when its own
+    # session measured it -- i.e. the session bears a well-formed coverage row
+    # and the claimed operation's family intersects that session's domain. A
+    # measured session with an empty domain (explicit empty maps, zero
+    # attempts) measured a zero for everything it observed, so its own claims
+    # count as measured. Unmeasured sessions contribute nothing: their claims
+    # never count toward a finding and never dilute one.
+    measured_claims: Counter[str] = Counter()
+    for claims, is_measured, domain in zip(session_claims, session_measured, session_domains):
+        if not is_measured or not claims:
+            continue
+        for operation, count in claims.items():
+            family = _OP_FAMILY_MAP.get(operation, frozenset({operation}))
+            if not domain or family & domain:
+                measured_claims[operation] += count
+
     merged_not_invoked = sorted(all_available_mechs - all_invoked)
     merged_uncalled = sorted(all_uncalled - all_called)
     return {
@@ -324,6 +417,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
             "ok_counts": dict(all_ok_counts),
             "ok_counts_measured": ok_counts_measured,
             "ok_counts_measured_names": sorted(ok_counts_measured_names),
+            "ok_counts_measured_claims": dict(sorted(measured_claims.items())),
             "bootstrap_counts": dict(all_bootstrap_counts),
             "module_session_health": {
                 "checks": all_module_session_health_checks,
