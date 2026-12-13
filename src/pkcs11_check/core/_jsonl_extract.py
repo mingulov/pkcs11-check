@@ -276,18 +276,36 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     session_claims: list[Counter[str]] = [Counter()]
     session_measured: list[bool] = [False]
     session_domains: list[set[str]] = [set()]
+    session_ok_key_count: list[int] = [0]
+
+    def _open_segment() -> None:
+        # A new shard/session segment begins; later claims belong to it and
+        # are unmeasured until a coverage record in THIS segment measures
+        # them. Used for intact SessionStart markers and, fail-closed, for
+        # broken boundaries (a boundary may have stood where the damage is).
+        session_claims.append(Counter())
+        session_measured.append(False)
+        session_domains.append(set())
+        session_ok_key_count.append(0)
 
     # Streamed via the shared binary-decode iterator (report_log.iter_report_log_records)
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
-    # every remaining record.
-    for rec in _iter_report_log_records(jsonl_path):
+    # every remaining record. An invalid line may BE a destroyed session boundary,
+    # so each one opens a fresh unmeasured segment (fail closed: claims after it
+    # are never attributed to the previous session).
+    for rec in _iter_report_log_records(jsonl_path, on_invalid=_open_segment):
         report_type = rec.get("$report_type")
         if report_type == "SessionStart":
-            # A new shard/session segment begins; later claims belong to it.
-            session_claims.append(Counter())
-            session_measured.append(False)
-            session_domains.append(set())
+            _open_segment()
+            continue
+        if "$report_type" in rec and not isinstance(report_type, str):
+            # Present-but-malformed framing (JSON null, a number, ...): a
+            # session boundary may have been destroyed here. Fail closed with
+            # a fresh unmeasured segment; the record itself is skipped. A
+            # MISSING key keeps the legacy TestReport reading below (no split:
+            # keyless TestReports are ordinary records, not damage).
+            _open_segment()
             continue
         if report_type != "CoverageReport":
             claim = _positive_call_claim(rec)
@@ -346,6 +364,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
                 # mark X measured.
                 ok_counts_measured_names.update(k for k in ok_raw if isinstance(k, str))
                 session_domains[-1].update(k for k in ok_raw if isinstance(k, str))
+                session_ok_key_count[-1] += len(ok_raw)
                 session_measured[-1] = True
                 ok_counts_measured_names.update(called_counts)
                 session_domains[-1].update(called_counts)
@@ -393,17 +412,23 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     # Session-measured claims (F7): a claim counts as measured only when its own
     # session measured it -- i.e. the session bears a well-formed coverage row
     # and the claimed operation's family intersects that session's domain. A
-    # measured session with an empty domain (explicit empty maps, zero
-    # attempts) measured a zero for everything it observed, so its own claims
-    # count as measured. Unmeasured sessions contribute nothing: their claims
-    # never count toward a finding and never dilute one.
+    # measured session with an explicitly empty productivity map (ok_counts {},
+    # even beside unrelated bootstrap names/counts) measured a GLOBAL zero for
+    # everything it observed, so ALL its own claims count as measured -- absence
+    # of the claimed op from a completed session's productive/called sets is the
+    # measured zero. Otherwise the family/domain gate stands (S70): an op absent
+    # from a productive session's domain may have run in a dead session whose
+    # telemetry never arrived. Unmeasured sessions contribute nothing: their
+    # claims never count toward a finding and never dilute one.
     measured_claims: Counter[str] = Counter()
-    for claims, is_measured, domain in zip(session_claims, session_measured, session_domains):
+    for claims, is_measured, domain, ok_keys in zip(
+        session_claims, session_measured, session_domains, session_ok_key_count
+    ):
         if not is_measured or not claims:
             continue
         for operation, count in claims.items():
             family = _OP_FAMILY_MAP.get(operation, frozenset({operation}))
-            if not domain or family & domain:
+            if ok_keys == 0 or not domain or family & domain:
                 measured_claims[operation] += count
 
     merged_not_invoked = sorted(all_available_mechs - all_invoked)

@@ -44,6 +44,9 @@ def _collect_hollow_coverage(
     accounting (older artifacts), the per-operation measured-names domain (S70)
     gates instead; with neither, absent-field legacy artifacts keep the
     all-measured reading. Present-but-malformed fields fail closed to silence.
+    The session accounting is authoritative when present and well-formed: it
+    supersedes the aggregate ``ok_counts_measured`` flag, so one malformed or
+    legacy shard cannot suppress a finding earned by measured claims alone.
     """
     claimed_passes: Counter[str] = Counter()
     for rec in records:
@@ -68,8 +71,15 @@ def _collect_hollow_coverage(
         # Present-but-malformed productivity map (JSON null, a list, ...): the
         # aggregate asserts nothing measurable, so stay silent (fail closed).
         return []
-    if func_cov.get("ok_counts_measured") is False:
-        # The merge marked this aggregate unmeasured (legacy shards).
+    if "ok_counts_measured" in func_cov and not isinstance(func_cov["ok_counts_measured"], bool):
+        # Present-but-malformed aggregate flag (JSON null, 0/1, a string...):
+        # fail closed like any other present-malformed field. Only a truly
+        # ABSENT flag (with absent names/claims keys) keeps the legacy
+        # all-measured reading below.
+        return []
+    if func_cov.get("ok_counts_measured") is False and "ok_counts_measured_claims" not in func_cov:
+        # The merge marked this aggregate unmeasured (legacy shards), and no
+        # session accounting supersedes it (older artifacts, see below).
         return []
     measured: set[str] | None
     if "ok_counts_measured_names" in func_cov:
