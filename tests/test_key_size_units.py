@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core import preflight
+from pkcs11_check.core._durability_io import CounterPersistenceError
 from pkcs11_check.core.loader import RawSlot
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -26,8 +27,9 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKR_OK,
 )
-from pkcs11_check.testcases import test_mech_encrypt, test_mech_keygen
-from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog
+from pkcs11_check.testcases import mechanism_helpers, test_mech_encrypt, test_mech_keygen
+from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog, MechEntry
+from pkcs11_check.testcases.mechanism_registry import MechConfig
 
 AES = int(CKM_AES_KEY_GEN)
 XTS = int(CKM_AES_XTS_KEY_GEN)
@@ -228,3 +230,36 @@ def test_unreadable_generator_range_keeps_operation_range(
         test_mech_encrypt.TestMechEncryptRoundtrip().test_roundtrip(rs, entry)
     assert observed.value.mechanism == AES
     assert observed.value.count == 24, "operation range alone must select 24 bytes"
+
+
+def _picker_setup(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> tuple[Any, Any, Any]:
+    entry = MechEntry(
+        mech_id=CBC, mech_name="AES_CBC", flags=0, min_key_size=16, max_key_size=32, config=None
+    )
+    config = MechConfig(key_sizes=(128, 192, 256))
+    rs = SimpleNamespace(slot_id=4, raw=object())
+
+    def fail(*_args: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(mechanism_helpers, "get_mechanism_info", fail)
+    return rs, entry, config
+
+
+def test_counter_persistence_error_propagates_out_of_picker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A K=1 accounting failure at the info query must never fall back."""
+    rs, entry, config = _picker_setup(
+        monkeypatch, CounterPersistenceError("disk full at C_GetMechanismInfo entry")
+    )
+    with pytest.raises(CounterPersistenceError, match="disk full"):
+        mechanism_helpers._pick_generated_key_size(rs, entry, config, AES)
+
+
+def test_ordinary_info_query_failure_keeps_operation_range_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ordinary query failure still means unknown generator range."""
+    rs, entry, config = _picker_setup(monkeypatch, RuntimeError("query failed"))
+    assert mechanism_helpers._pick_generated_key_size(rs, entry, config, AES) == 128
