@@ -20,6 +20,7 @@ from pkcs11_check.core.test_selection import (
     extract_required_mechanisms,
     load_disabled_baseline,
     parse_disabled_nodeids,
+    prepare_selection_matcher,
     write_deselect_file,
 )
 
@@ -409,6 +410,35 @@ def test_all_matched_items_disabled_matches_tails(tmp_path: Path) -> None:
         all_matched_items_disabled(items, {"src/pkcs11_check/testcases/test_fw128d.py::test_a"})
         is False
     )
+
+
+def test_prepare_selection_matcher_freezes_units_with_collected_forms(
+    tmp_path: Path,
+) -> None:
+    """S44 single owner: collected forms plus scheduled ::-unit forms (W4-L2).
+
+    One freeze rule for the plan builder, the M3b gate, and list-tests. A
+    stale resume :: unit exactly owning an entry suppresses its tail/alias
+    fallback (CX8a, pinned); without units the same entry tail-matches; a
+    backed unit adds nothing because its forms are already item forms.
+    """
+    inst_file = str(
+        tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_fz.py"
+    )
+    collected = f"{inst_file}::test_same"
+    entry = "src/pkcs11_check/testcases/test_fz.py::test_same"
+    pairs = [(collected, collected)]
+
+    bare = prepare_selection_matcher({entry}, pairs)
+    assert bare.matches((collected, collected), file_key=inst_file, tail="test_same") is True
+
+    stale = prepare_selection_matcher({entry}, pairs, [entry, inst_file])
+    assert stale.matches((collected, collected), file_key=inst_file, tail="test_same") is False
+
+    backed = prepare_selection_matcher({entry}, pairs, [collected, inst_file])
+    assert backed.matches((collected, collected), file_key=inst_file, tail="test_same") is True
+    assert backed.tail_index == bare.tail_index
+    assert backed.alias_entries == bare.alias_entries
 
 
 def test_all_matched_items_disabled_threads_unit_forms(tmp_path: Path) -> None:

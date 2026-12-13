@@ -74,3 +74,72 @@ def test_acvp_hmac_message_selection(
     vector_id, vector = rows[0]
     assert vector_id == f"{alg}-tc1"
     assert (vector["msg"], vector["mac_expected"]) == (data, mac)
+
+
+@pytest.mark.parametrize(
+    ("case", "key", "mac", "absent"),
+    [
+        ("missing-key", "00" * 32, "aa" * 16, "key"),
+        ("empty-key", "", "aa" * 16, None),
+        ("non-string-key", 5, "aa" * 16, None),
+        ("missing-mac", "00" * 32, "aa" * 16, "mac"),
+        ("empty-mac", "00" * 32, "", None),
+        ("non-string-mac", "00" * 32, 5, None),
+    ],
+    ids=[
+        "missing-key",
+        "empty-key",
+        "non-string-key",
+        "missing-mac",
+        "empty-mac",
+        "non-string-mac",
+    ],
+)
+def test_acvp_hmac_malformed_key_or_mac_is_loud(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    case: str,
+    key: Any,
+    mac: Any,
+    absent: str | None,
+) -> None:
+    """A missing, empty, or non-string HMAC key/mac raises like msg does (W4-L3).
+
+    Unlike msg (where an explicit empty value with msgLen=0 is a restored
+    positive vector), an empty key or mac is malformed for HMAC vectors, so
+    every row here must fail loud with the group and tcId named, never drop
+    silently and never escape as a bare TypeError from bytes.fromhex.
+    """
+    monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
+    monkeypatch.setattr(acvp_loader, "ACVP_AVAILABLE", True)
+    alg = "HMAC-SHA2-256-2.0"
+    root = tmp_path / alg
+    root.mkdir()
+    prompt: dict[str, Any] = {
+        "tcId": 7,
+        "key": key,
+        "keyLen": 256,
+        "msg": "61",
+        "msgLen": 8,
+        "macLen": 128,
+    }
+    expected: dict[str, Any] = {"tcId": 7, "mac": mac}
+    if absent == "key":
+        del prompt["key"]
+    elif absent == "mac":
+        del expected["mac"]
+    for name, row in [("prompt", prompt), ("expectedResults", expected)]:
+        group: dict[str, Any] = {"tgId": 1, "tests": [row]}
+        if name == "prompt":
+            group["testType"] = "AFT"
+        doc = {
+            "vsId": 0,
+            "algorithm": "HMAC-SHA2-256",
+            "revision": "2.0",
+            "testGroups": [group],
+        }
+        (root / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
+    with pytest.raises(ValueError, match=f"{alg}.*tcId=7"):
+        runpy.run_path(str(leaf))

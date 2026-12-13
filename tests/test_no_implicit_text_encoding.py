@@ -44,7 +44,14 @@ statement's annotation or target expressions instead resolves against the
 statement's own store (the literal it assigns, or unknown when it assigns a
 non-literal), because the annotation runs after the store and a later
 chained target's index runs after the earlier targets store; a call in the
-first chained target still sees the previous binding. Comprehension targets
+first chained target still sees the previous binding. A walrus in an
+earlier chained target rebinds the name before a later target's call is
+evaluated, so the taint window of a target span starts at the
+statement's first target. Annotations Python never evaluates are
+skipped: a function-local variable annotation, and any annotation when
+the module has ``from __future__ import annotations``. Module- and
+class-level annotations without the future import ARE evaluated, so the
+store rule stays for those. Comprehension targets
 bind only inside the comprehension: they never taint the enclosing scope,
 and a call inside a comprehension that uses a target name sees the loop
 value (unknown). A receiver name bound as a comprehension target is an
@@ -54,7 +61,13 @@ scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
 unpacking can supply or override it. An unknown or dynamic mode never
 flags (no false positives); an absent mode on a known text-capable API
-still flags, because the default is text.
+still flags, because the default is text. An explicit ``encoding=None``
+names no codec, so it flags exactly like a missing encoding on every
+receiver kind that takes one. ``tempfile`` file factories flag only on
+a known text mode without an encoding (their default is binary):
+NamedTemporaryFile/TemporaryFile take mode first, SpooledTemporaryFile
+second. ``os.popen(cmd, mode)`` takes mode second with a text default,
+so it flags like builtin open (it takes no encoding at all).
 """
 
 from __future__ import annotations
@@ -76,6 +89,10 @@ _BYTES_MODULES = frozenset({"gzip", "bz2", "lzma"})
 _BINARY_MODULES = frozenset({"tarfile", "zipfile", "os"})
 #: Receiver names that mark a zip/tar member stream (always binary).
 _ARCHIVE_NAMES = frozenset({"archive", "zf", "tf"})
+#: tempfile factories that open a text stream unless the mode says binary.
+_TEMPFILE_FUNCS = frozenset({"NamedTemporaryFile", "TemporaryFile", "SpooledTemporaryFile"})
+#: Positional mode index per tempfile factory (a mode= kwarg wins for all).
+_TEMPFILE_MODE_INDEX = {"NamedTemporaryFile": 0, "TemporaryFile": 0, "SpooledTemporaryFile": 1}
 
 
 def _kwarg(call: ast.Call, name: str) -> ast.keyword | None:
@@ -126,7 +143,7 @@ def _collect_bindings(
     dict[int, dict[str, list[tuple[_Pos, str]]]],
     dict[int, dict[str, list[_Pos]]],
     dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
-    dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
+    dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
 ]:
     """Per-scope bindings for receiver checks and binding-at-use mode checks.
 
@@ -157,7 +174,13 @@ def _collect_bindings(
     calls in the value span are not covered and keep the pre-statement
     binding. For a chained assignment a target span sees a name only
     when an earlier target binds it (or the same tuple-unpacking target
-    binds it, the one ordering approximation made here).
+    binds it, the one ordering approximation made here). Each entry also
+    carries the taint window start: the statement's first target for a
+    chained assignment (a walrus in an earlier target rebinds before a
+    later target's call), else the span's own start. No entry is
+    recorded for an annotation Python never evaluates: a function-local
+    variable annotation, or any annotation when the module has ``from
+    __future__ import annotations`` (the store itself is still recorded).
     """
     bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
     tainted: dict[int, set[str]] = {}
@@ -165,7 +188,14 @@ def _collect_bindings(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]] = {}
     taint_events: dict[int, dict[str, list[_Pos]]] = {}
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] = {}
-    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]] = {}
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]] = {}
+    function_scopes: set[int] = set()
+    future_annotations = any(
+        isinstance(stmt, ast.ImportFrom)
+        and stmt.module == "__future__"
+        and any(alias.name == "annotations" for alias in stmt.names)
+        for stmt in tree.body
+    )
 
     def taint_event(scope_id: int, name: str, pos: _Pos) -> None:
         taint_events.setdefault(scope_id, {}).setdefault(name, []).append(pos)
@@ -178,8 +208,15 @@ def _collect_bindings(
     def record(scope_id: int, name: str, lineno: int, value: ast.expr) -> None:
         bindings.setdefault(scope_id, {}).setdefault(name, []).append((lineno, value))
 
-    def record_post(scope_id: int, start: _Pos, end: _Pos, name: str, literal: str | None) -> None:
-        post_events.setdefault(scope_id, []).append((start, end, name, literal))
+    def record_post(
+        scope_id: int,
+        start: _Pos,
+        end: _Pos,
+        name: str,
+        literal: str | None,
+        window_start: _Pos,
+    ) -> None:
+        post_events.setdefault(scope_id, []).append((start, end, name, literal, window_start))
 
     def record_direct(scope_id: int, name: str, pos: _Pos, lineno: int, value: ast.expr) -> None:
         record(scope_id, name, lineno, value)
@@ -215,6 +252,7 @@ def _collect_bindings(
                 bindings.setdefault(new_scope, {})
                 tainted.setdefault(new_scope, set())
                 taint_params(new_scope, node.args, _node_pos(node))
+                function_scopes.add(new_scope)
             else:
                 for base in node.bases:
                     visit(base, scope_id, False)
@@ -241,10 +279,11 @@ def _collect_bindings(
         if isinstance(node, ast.Assign):
             stored = _const_str(node.value)
             names_by_target = [_target_names(tgt) for tgt in node.targets]
+            first_start = _node_pos(node.targets[0])
             for index, tgt in enumerate(node.targets):
                 already = [n for names in names_by_target[:index] for n in names]
                 for name in dict.fromkeys([*already, *names_by_target[index]]):
-                    record_post(scope_id, _node_pos(tgt), _node_end(tgt), name, stored)
+                    record_post(scope_id, _node_pos(tgt), _node_end(tgt), name, stored, first_start)
             if direct and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 record_direct(
                     scope_id, node.targets[0].id, _node_end(node), node.lineno, node.value
@@ -256,13 +295,15 @@ def _collect_bindings(
         elif isinstance(node, ast.AnnAssign):
             if isinstance(node.target, ast.Name):
                 if node.value is not None:
-                    record_post(
-                        scope_id,
-                        _node_pos(node.annotation),
-                        _node_end(node.annotation),
-                        node.target.id,
-                        _const_str(node.value),
-                    )
+                    if not future_annotations and scope_id not in function_scopes:
+                        record_post(
+                            scope_id,
+                            _node_pos(node.annotation),
+                            _node_end(node.annotation),
+                            node.target.id,
+                            _const_str(node.value),
+                            _node_pos(node.annotation),
+                        )
                     if direct:
                         record_direct(
                             scope_id, node.target.id, _node_end(node), node.lineno, node.value
@@ -275,7 +316,12 @@ def _collect_bindings(
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.target, ast.Name):
                 record_post(
-                    scope_id, _node_pos(node.target), _node_end(node.target), node.target.id, None
+                    scope_id,
+                    _node_pos(node.target),
+                    _node_end(node.target),
+                    node.target.id,
+                    None,
+                    _node_pos(node.target),
                 )
             for name in _target_names(node.target):
                 taint(scope_id, name, _node_end(node))
@@ -356,7 +402,7 @@ def _resolve_mode_binding(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
-    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     name: str,
     scope_id: int,
     before_pos: _Pos,
@@ -372,16 +418,18 @@ def _resolve_mode_binding(
     "strictly before" is a call in an annotation or target span of the
     very statement that binds the name: there the statement's own store
     is already effective, so its literal (or None for a non-literal
-    store) decides, unless a walrus inside the span rebinds the name
-    after the span starts and before the call.
+    store) decides, unless a walrus rebinds the name after the taint
+    window starts and before the call (the window starts at the
+    statement's first target for a chained assignment, else at the span
+    itself).
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
-    for start, end, post_name, post_value in post_events.get(scope_id, []):
+    for start, end, post_name, post_value, window_start in post_events.get(scope_id, []):
         if post_name != name or not start <= before_pos <= end:
             continue
         for event_pos in taint_events.get(scope_id, {}).get(name, []):
-            if start <= event_pos < before_pos:
+            if window_start <= event_pos < before_pos:
                 return None
         return post_value
     entries = [
@@ -409,7 +457,7 @@ def _resolved_mode_value(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
-    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     expr: ast.expr,
     scope_id: int,
     call_pos: _Pos,
@@ -431,7 +479,7 @@ def _resolved_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
-    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     call: ast.Call,
     index: int,
     scope_id: int,
@@ -593,7 +641,7 @@ def _unknown_open_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
-    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     call: ast.Call,
     scope_id: int,
 ) -> tuple[str, str | None]:
@@ -682,7 +730,10 @@ def offenders_in(source: str, label: str) -> list[str]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if _kwarg(node, "encoding") is not None:
+        encoding = _kwarg(node, "encoding")
+        if encoding is not None and not (
+            isinstance(encoding.value, ast.Constant) and encoding.value.value is None
+        ):
             continue
         scope_id = call_scope.get(id(node), id(tree))
         attr = _attr_name(node.func)
@@ -707,6 +758,36 @@ def offenders_in(source: str, label: str) -> list[str]:
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
+        elif (attr in _TEMPFILE_FUNCS and receiver_name == "tempfile") or (
+            isinstance(node.func, ast.Name) and name in _TEMPFILE_FUNCS
+        ):
+            # tempfile factories default to binary ('w+b'), so only a KNOWN
+            # text mode without an encoding flags; an absent or unknown mode
+            # stays clean. Mode position follows the callee (first for
+            # NamedTemporaryFile/TemporaryFile, second for
+            # SpooledTemporaryFile); a mode= kwarg wins for all.
+            func = attr if isinstance(node.func, ast.Attribute) else name
+            state, mode = _resolved_mode(
+                literal_bindings,
+                taint_events,
+                comp_shadows,
+                post_events,
+                node,
+                _TEMPFILE_MODE_INDEX[func or ""],
+                scope_id,
+            )
+            if state == "known" and mode is not None and not _is_binary_literal(mode):
+                found.append(f"{label}:{node.lineno}  tempfile() in text mode without encoding=")
+        elif (attr == "popen" and receiver_name == "os") or (
+            isinstance(node.func, ast.Name) and name == "popen"
+        ):
+            # os.popen(cmd, mode): text default ('r') like builtin open, and
+            # it takes no encoding at all, so every text read flags.
+            state, mode = _resolved_mode(
+                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+            )
+            if _flags_text(state, mode):
+                found.append(f"{label}:{node.lineno}  popen() in text mode without encoding=")
         elif attr == "open" and receiver is not None:
             if receiver_name in _BYTES_MODULES:
                 # gzip/bz2/lzma .open(file, mode): binary unless mode says text.
@@ -1045,6 +1126,135 @@ def test_detector_comprehension_receiver_shadow() -> None:
         "from pathlib import Path\nhandle = Path('x')\n"
         "xs = [handle.open(name) for handle in archives]\n",
         "xs = [mypath.open() for mypath in archives]\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_skips_never_evaluated_annotations() -> None:
+    """Calls in annotations Python never evaluates must not flag (W4-ENC-i).
+
+    A function-local variable annotation is not evaluated at runtime, and
+    with ``from __future__ import annotations`` no annotation is evaluated
+    (PEP 563) -- in both shapes the recording-open probe observes zero
+    calls. Module- and class-level annotations without the future import
+    ARE evaluated, so the R7 store-visibility rule stays for those; only
+    the DIRECT scope decides (a class body inside a function still
+    evaluates its annotations when the class statement runs).
+    """
+    clean = [
+        "def f():\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "from __future__ import annotations\nmode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
+        "from __future__ import annotations\n"
+        "class C:\n"
+        "    x = 'rb'\n"
+        "    x: open('notes', x).read() = 'r'\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+    flagged = [
+        "mode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
+        "mode = 'rb'\nclass C:\n    mode: open('notes', mode).read() = 'r'\n",
+        "def f():\n    class C:\n        mode: open('notes', mode).read() = 'r'\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+
+
+def test_detector_chained_target_walrus_rebinds_later_targets() -> None:
+    """A walrus in an earlier chained target rebinds later ones (W4-ENC-ii).
+
+    Targets store left to right after the value, so in ``mode =
+    first[(mode := 'rb')] = second[open('notes', mode).read()] = 'r'`` the
+    open observes 'rb' (binary). The taint window of a target span starts
+    at the FIRST target of the same statement, so walrus events from
+    earlier target spans read unknown there. Walrus values are never
+    trusted anywhere (walrus-unknown doctrine), so a text walrus in an
+    earlier target also reads unknown, never flagged.
+    """
+    clean = [
+        "mode = first[(mode := 'rb')] = second[open('notes', mode).read()] = 'r'\n",
+        "mode = 'rb'\nmode = first[(mode := 'r')] = second[open('notes', mode).read()] = 'rb'\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+    flagged = [
+        "mode = 'rb'\nmode = sink[open('notes', mode).read()] = 'r'\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+
+
+def test_detector_explicit_none_encoding_is_implicit() -> None:
+    """An explicit encoding=None is implicit locale encoding (W4-ENC-iii).
+
+    Passing None names no codec: the call still decodes with the locale,
+    so it flags exactly like a missing encoding on every receiver kind
+    that takes one. A binary mode stays clean (no decoding happens).
+    """
+    flagged = [
+        "open('notes', 'r', encoding=None)\n",
+        "open('notes', encoding=None)\n",
+        "from pathlib import Path\nPath('x').open('w', encoding=None)\n",
+        "from pathlib import Path\nPath('a').read_text(encoding=None)\n",
+        "from pathlib import Path\nPath('b').write_text('x', encoding=None)\n",
+        "import subprocess\nsubprocess.run(['x'], text=True, encoding=None)\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "open('notes', 'rb', encoding=None)\n",
+        "open('notes', 'r', encoding='utf-8')\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_tempfile_and_popen_text_modes() -> None:
+    """tempfile text modes and os.popen text reads must name encoding (W4-ENC-iv).
+
+    NamedTemporaryFile/TemporaryFile take mode first, SpooledTemporaryFile
+    second, os.popen second; a mode= kwarg wins everywhere and a bare Name
+    mode resolves through the same literal/binding rule. tempfile defaults
+    to binary ('w+b'), so an absent mode there is clean -- only a known
+    text mode without an encoding flags. os.popen defaults to text ('r'),
+    so an absent mode flags like builtin open (it takes no encoding at
+    all, so every text read flags).
+    """
+    flagged = [
+        "import tempfile\ntempfile.NamedTemporaryFile('w')\n",
+        "import tempfile\ntempfile.NamedTemporaryFile(mode='w')\n",
+        "import tempfile\ntempfile.TemporaryFile('w')\n",
+        "import tempfile\ntempfile.SpooledTemporaryFile(100, 'w')\n",
+        "import tempfile\ntempfile.SpooledTemporaryFile(mode='w')\n",
+        "from tempfile import NamedTemporaryFile\nNamedTemporaryFile('w')\n",
+        "import tempfile\nmode = 'w'\ntempfile.NamedTemporaryFile(mode)\n",
+        "import os\nos.popen('ls')\n",
+        "import os\nos.popen('ls', 'r')\n",
+        "import os\nos.popen('ls', mode='w')\n",
+        "from os import popen\npopen('ls')\n",
+        "import os\nmode = 'r'\nos.popen(cmd, mode)\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "import tempfile\ntempfile.NamedTemporaryFile()\n",
+        "import tempfile\ntempfile.NamedTemporaryFile('w+b')\n",
+        "import tempfile\ntempfile.TemporaryFile('r+b')\n",
+        "import tempfile\ntempfile.SpooledTemporaryFile(100, 'w+b')\n",
+        "import tempfile\ntempfile.NamedTemporaryFile('w', encoding='utf-8')\n",
+        "import tempfile\nmode = 'w+b'\ntempfile.NamedTemporaryFile(mode)\n",
+        "import tempfile\ntempfile.NamedTemporaryFile(get_mode())\n",
+        "import os\nos.popen('ls', 'rb')\n",
+        "import os\nos.popen(cmd, get_mode())\n",
     ]
     for sample in clean:
         found = offenders_in(sample, "clean.py")
