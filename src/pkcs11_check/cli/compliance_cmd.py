@@ -66,6 +66,32 @@ def _print_summary(report: dict[str, object]) -> None:
     console.print(f"  Interface: v{report.get('interface_version', '?')}")
     console.print(f"  Timestamp: {report.get('timestamp', '?')}")
 
+    # Saved-run totals from the selected summary itself, so FAIL/XFAIL
+    # stay visible without a per-function trace. Absent keys are
+    # unknown, never printed as zero.
+    run_summary = report.get("run_summary")
+    if isinstance(run_summary, dict):
+        labels = (
+            ("passed", "PASS"),
+            ("failed", "FAIL"),
+            ("skipped", "SKIP"),
+            ("xfailed", "XFAIL"),
+            ("xpassed", "XPASS"),
+            ("error", "ERROR"),
+            ("crashed", "CRASHED"),
+            ("timeout", "TIMEOUT"),
+            ("crash_limited", "CRASH_LIMITED"),
+        )
+        parts = [f"{label} {run_summary[key]}" for key, label in labels if key in run_summary]
+        total = run_summary.get("total")
+        head = f"Saved run: {total} outcomes. " if total is not None else "Saved run: "
+        incomplete = run_summary.get("incomplete")
+        tail = ""
+        if isinstance(incomplete, bool):
+            tail = f" Incomplete: {'yes' if incomplete else 'no'}."
+        console.print(f"  {head}{', '.join(parts)}.{tail}")
+        console.print("  Per-function attribution needs a trace; counts above are run-level.")
+
     # Mechanism summary
     mechs_sup = agg.get("mechanisms_supported", 0)
     mechs_total = agg.get("mechanisms_total", 0)
@@ -92,6 +118,7 @@ def _print_summary(report: dict[str, object]) -> None:
     func_table.add_column("Tests", justify="right")
     func_table.add_column("Passed", justify="right")
     func_table.add_column("Failed", justify="right")
+    func_table.add_column("XFailed", justify="right")
     for name, info in functions.items():
         status = str(info.get("status", "?"))
         style_map = {
@@ -112,16 +139,21 @@ def _print_summary(report: dict[str, object]) -> None:
             str(info.get("tests", 0)),
             str(info.get("passed", 0)),
             str(info.get("failed", 0)),
+            str(info.get("xfailed", 0)),
         )
     console.print(func_table)
 
-    # CKR coverage
+    # CKR coverage (executed-count proxy; family reach is the legacy
+    # uncapped family count and is not checks executed)
     ckr: dict[str, object] = report.get("ckr_coverage", {})  # type: ignore[assignment]
     ckr_pct = agg.get("ckr_coverage_pct", 0)
+    reach_suffix = ""
+    if "family_reach" in ckr:
+        reach_suffix = f" (executed-count proxy; family reach {ckr.get('family_reach', 0)})"
     console.print(
         f"\n[bold]CKR Coverage:[/bold] {ckr.get('tested', 0)}"
         f"/{ckr.get('total_specs', 0)} specs"
-        f" ({ckr_pct}%)"
+        f" ({ckr_pct}%){reach_suffix}"
     )
 
     # Compliance notes
