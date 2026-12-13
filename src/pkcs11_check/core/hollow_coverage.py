@@ -11,11 +11,24 @@ not a provider-bug accusation. See docs/.../hollow-pass-coverage-oracle-design.m
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 _DEFAULT_MIN_POPULATION = 20
 _DEFAULT_RATIO_THRESHOLD = 0.10
+
+
+def _is_representable_count(value: int) -> bool:
+    """Whether an int count survives float() conversion to a finite value.
+
+    A 401-digit JSON integer is present-but-malformed (OverflowError), never
+    a count any ratio may divide by; bounded huge-but-finite ints pass.
+    """
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -51,14 +64,36 @@ def assess_hollow_coverage(
     """
     findings: list[HollowCoverageFinding] = []
     for operation, claimed in claimed_passes.items():
-        if claimed < min_population:
+        if (
+            isinstance(claimed, bool)
+            or not isinstance(claimed, int)
+            or claimed < 0
+            or claimed < min_population
+            or not _is_representable_count(claimed)
+        ):
             continue
         funcs = family_map.get(operation) if family_map else None
         if funcs:
-            produced = sum(productive_ok.get(fn, 0) for fn in funcs)
+            members = [productive_ok.get(fn, 0) for fn in funcs]
+            if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in members):
+                continue
+            produced = sum(members)
         else:
             produced = productive_ok.get(operation, 0)
-        ratio = produced / claimed  # claimed >= min_population >= 1, so no ZeroDivision
+        if (
+            isinstance(produced, bool)
+            or not isinstance(produced, int)
+            or produced < 0
+            or not _is_representable_count(produced)
+        ):
+            # Malformed productive magnitude (a family sum of representable
+            # members can still overflow float range): fail closed to silence
+            # for this op, distinct from a MISSING key, which is an honest
+            # measured zero and still flags below.
+            continue
+        # Both sides are representable non-negative ints and claimed >=
+        # min_population >= 1, so the division below cannot raise.
+        ratio = produced / claimed
         if ratio < ratio_threshold:
             findings.append(
                 HollowCoverageFinding(

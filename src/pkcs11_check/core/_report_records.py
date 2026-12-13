@@ -1056,7 +1056,7 @@ def _write_report_jsonl_from_record_sources(
                         # Tier-2 #7: framing dedup is session-scoped; each
                         # session segment keeps its own framing markers.
                         framing_seen.clear()
-                    if record.get("$report_type") in {"ProcessReport", "RecoveryEvent"}:
+                    if record.get("$report_type") in ("ProcessReport", "RecoveryEvent"):
                         continue
                     if record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
                         # Plain framing markers dedup by scope (republished
@@ -1185,7 +1185,13 @@ def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str
     # single undecodable byte anywhere in the file only drops that one line instead
     # of raising UnicodeDecodeError and losing every remaining record.
     for rec in _iter_report_log_records(jsonl_path):
-        if rec.get("$report_type", "TestReport") in {"TestReport", "SelectionReport"}:
+        report_type = rec.get("$report_type", "TestReport")
+        if not isinstance(report_type, str):
+            # Present-but-malformed framing (JSON null, a list, ...): an
+            # unknown record type, skipped like any other unknown type and
+            # never hashed (an unhashable value aborts the projection).
+            continue
+        if report_type in {"TestReport", "SelectionReport"}:
             slim = {k: v for k, v in rec.items() if k in _QUALITY_AUDIT_RECORD_FIELDS}
             claim = _positive_call_claim(rec)
             if claim is not None:
@@ -1441,6 +1447,10 @@ def _infer_unit_target_from_records(
     explicit_owner: str | None = None
     for record in records:
         report_type = record.get("$report_type", "TestReport")
+        if not isinstance(report_type, str):
+            # Present-but-malformed framing: an unknown record type, never
+            # hashed (an unhashable value would abort the reader).
+            continue
         if report_type not in {
             "TestReport",
             "CollectReport",
@@ -1516,6 +1526,8 @@ def _unit_candidate_from_record(
 ) -> str | None:
     aliases = owner_aliases or _build_report_owner_aliases(sorted(candidate_targets))
     report_type = record.get("$report_type", "TestReport")
+    if not isinstance(report_type, str):
+        return None
     if report_type not in {
         "TestReport",
         "CollectReport",
@@ -1582,7 +1594,7 @@ def _iter_unit_report_record_chunks_from_jsonl(
     for record in _iter_report_log_records(jsonl_path):
         # RecoveryAttempt is a global archival record, not part of the preceding unit's
         # TestReport chunk. The final merge writes the authoritative state history once.
-        if record.get("$report_type") in {"RecoveryAttempt", _ISOLATED_UNIT_REPORT_TYPE}:
+        if record.get("$report_type") in ("RecoveryAttempt", _ISOLATED_UNIT_REPORT_TYPE):
             chunk = pop_current_chunk()
             if chunk is not None:
                 yield chunk

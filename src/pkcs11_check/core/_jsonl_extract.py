@@ -247,6 +247,47 @@ def _validated_str_names(value: Any) -> list[str] | None:
     return None
 
 
+def _as_valid_count(value: Any) -> int | None:
+    """A count as a non-negative int, else None (malformed -> absent).
+
+    Ints must be int (never bool), >= 0, and float-convertible to a finite
+    value: a 401-digit JSON integer is present-but-malformed, not a count,
+    because math.isfinite()/float() itself raises OverflowError on it and no
+    downstream float arithmetic may ever see it. Finite non-negative floats
+    truncate toward zero (legacy); anything else reads as absent.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        if value < 0:
+            return None
+        try:
+            converted = float(value)
+        except OverflowError:
+            return None
+        return value if math.isfinite(converted) else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return None
+        return int(value)
+    return None
+
+
+def _as_finite_duration(value: Any) -> float | None:
+    """A duration term as a finite float, else None (malformed -> absent).
+
+    Durations are sums, not counts, so any finite sign is accepted (legacy);
+    only non-finite terms and ints too large to convert read as absent.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) else None
+
+
 def extract_coverage_from_jsonl(
     jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
 ) -> dict[str, Any] | None:
@@ -389,7 +430,16 @@ def extract_coverage_from_jsonl(
         # never asserts a shortfall from absent data.
         if "ok_counts" in fc:
             ok_raw = fc.get("ok_counts")
-            if not _is_wellformed_ok_counts(ok_raw):
+            if "ok_counts_measured" in fc and fc["ok_counts_measured"] is not True:
+                # Explicit refusal (false, null, junk): the row's producer
+                # declares its ok_counts unmeasured, so admit nothing -- no
+                # counts, no domain, no session measurement -- in either
+                # direction (the row can neither create a finding from its
+                # zeros nor erase one earned by another session). An ABSENT
+                # flag keeps the legacy derivation below. Attempt counts
+                # above still merge.
+                ok_counts_measured = False
+            elif not _is_wellformed_ok_counts(ok_raw):
                 # Present-but-malformed productivity map (JSON null, a list, a
                 # scalar, or non-integer entries): the row measures nothing --
                 # no counts, no domain -- and marks the aggregate unmeasured
@@ -439,22 +489,20 @@ def extract_coverage_from_jsonl(
             )
         module_session_health = fc.get("module_session_health", {})
         if isinstance(module_session_health, dict):
-            # Only finite real numerics contribute; anything else (strings,
-            # bools, lists, NaN/inf) reads as absent instead of raising.
-            checks_raw = module_session_health.get("checks", 0)
-            if (
-                isinstance(checks_raw, (int, float))
-                and not isinstance(checks_raw, bool)
-                and math.isfinite(checks_raw)
-            ):
-                all_module_session_health_checks += int(checks_raw)
-            duration_raw = module_session_health.get("duration_s", 0.0)
-            if (
-                isinstance(duration_raw, (int, float))
-                and not isinstance(duration_raw, bool)
-                and math.isfinite(duration_raw)
-            ):
-                all_module_session_health_duration_s += float(duration_raw)
+            # Only well-formed numerics contribute; anything else (strings,
+            # bools, lists, NaN/inf, negatives-where-counts, unrepresentable
+            # magnitudes) reads as absent instead of raising.
+            checks = _as_valid_count(module_session_health.get("checks", 0))
+            if checks is not None:
+                all_module_session_health_checks += checks
+            duration = _as_finite_duration(module_session_health.get("duration_s", 0.0))
+            if duration is not None:
+                total = all_module_session_health_duration_s + duration
+                if math.isfinite(total):
+                    all_module_session_health_duration_s = total
+                # Else the term would overflow the running sum (two 1e308
+                # rows): skip it so the aggregate stays a finite honest
+                # total of what fit, never inf.
         mc = rec.get("mechanism_coverage", {})
         if not isinstance(mc, dict):
             mc = {}

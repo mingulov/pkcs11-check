@@ -219,34 +219,56 @@ def first_claimed_op(record: Mapping[str, Any]) -> str | None:
     First-match rule shared by the extractor and the legacy audit path: at
     most one claim per record, and only a non-empty string value claims --
     pairs without one are skipped, never coerced via str() into a phantom
-    operation.
+    operation. A positive claim additionally needs a non-blank string
+    nodeid (a null/empty/whitespace nodeid is not evidence any test ran)
+    and an operation that is already stripped (a blank or padded value is
+    damage, not an operation named ``' '``).
     """
+    nodeid = record.get("nodeid")
+    if not isinstance(nodeid, str) or not nodeid.strip():
+        return None
     for pair in iter_user_properties(record):
         if (
             isinstance(pair, (list, tuple))
             and len(pair) == 2
+            and isinstance(pair[0], str)
             and pair[0] == "pkcs11_claimed_op"
             and isinstance(pair[1], str)
             and pair[1]
+            and pair[1] == pair[1].strip()
         ):
             return pair[1]
     return None
 
 
 def user_property(record: dict[str, Any], key: str) -> Any:
-    """Return the value of the first ``(key, value)`` pair in ``record.user_properties``."""
+    """Return the value of the first ``(key, value)`` pair in ``record.user_properties``.
+
+    Pairs with a non-string name are skipped: they can never match a string
+    key, and skipping them here keeps every consumer from hashing an
+    unhashable name.
+    """
     for pair in iter_user_properties(record):
-        if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0] == key:
+        if (
+            isinstance(pair, (list, tuple))
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and pair[0] == key
+        ):
             return pair[1]
     return None
 
 
 def user_property_names(record: dict[str, Any]) -> set[str]:
-    """Return the set of property names present in ``record.user_properties``."""
+    """Return the set of property names present in ``record.user_properties``.
+
+    Only string names are reported; pairs with a non-string name are
+    skipped rather than coerced via str() into a phantom name.
+    """
     names: set[str] = set()
     for prop in iter_user_properties(record):
-        if isinstance(prop, (list, tuple)) and prop:
-            names.add(str(prop[0]))
+        if isinstance(prop, (list, tuple)) and prop and isinstance(prop[0], str):
+            names.add(prop[0])
     return names
 
 
@@ -275,10 +297,16 @@ def user_property_values(record: dict[str, Any], key: str) -> list[Any]:
     pair on the record. A well-formed record carries at most one ``pkcs11_classification``
     property, but duplicated/malformed input can carry more than one, and F11 counting must
     inspect all of them -- reusing ``user_property`` would silently undercount.
+    Pairs with a non-string name are skipped, like :func:`user_property`.
     """
     values: list[Any] = []
     for pair in iter_user_properties(record):
-        if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0] == key:
+        if (
+            isinstance(pair, (list, tuple))
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and pair[0] == key
+        ):
             values.append(pair[1])
     return values
 

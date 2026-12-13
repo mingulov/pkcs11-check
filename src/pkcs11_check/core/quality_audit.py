@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, MutableMapping
 from typing import Any, Literal, cast
@@ -1195,12 +1196,28 @@ def _count_units(results: Mapping[str, Any]) -> int:
 
 
 def _coerce_int(value: Any, *, default: int) -> int:
-    try:
-        if value is None:
+    """Coerce a summary numeric to int, else ``default`` (malformed -> absent).
+
+    Ints must be int (never bool), >= 0, and float-convertible to a finite
+    value; floats must be finite (truncated toward zero). A numeric string,
+    a bool, a negative, NaN/inf, or an int too large to convert (OverflowError)
+    is present-but-malformed and reads as the field's default, never raises.
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        if value < 0:
+            return default
+        try:
+            converted = float(value)
+        except OverflowError:
+            return default
+        return value if math.isfinite(converted) else default
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
             return default
         return int(value)
-    except (TypeError, ValueError):
-        return default
+    return default
 
 
 def _dedupe_preserve_order(values: Iterable[str]) -> list[str]:
