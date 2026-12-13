@@ -131,6 +131,14 @@ _Pos = tuple[int, int]
 #: outermost-iterable start, outermost-iterable end).
 _CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos]
 
+#: One try-exempt span: (span start, span end, try id). Calls inside
+#: resolve without the except targets of that try (later handler types
+#: and else blocks, which run only when earlier handlers did not bind).
+_TryExempt = tuple[_Pos, _Pos, int]
+
+#: Except-target owner: (scope id, name, taint pos) -> try id.
+_ExceptOwner = dict[tuple[int, str, _Pos], int]
+
 
 def _node_pos(node: ast.AST) -> _Pos:
     return (int(getattr(node, "lineno", 0)), int(getattr(node, "col_offset", 0)))
@@ -169,6 +177,8 @@ def _collect_bindings(
     list[tuple[_Pos, _Pos]],
     dict[int, int | None],
     set[int],
+    _ExceptOwner,
+    list[_TryExempt],
 ]:
     """Per-scope bindings for receiver checks and binding-at-use mode checks.
 
@@ -217,7 +227,12 @@ def _collect_bindings(
     end of the iterable, and an except as-target taint at the end of the
     handler's type expression, because those bindings take effect only
     after the header defaults/decorators (or bases), the iterable, and the
-    type expression have executed.
+    type expression have executed. An except target governs only its own
+    handler body and post-try uncertainty: ``except_owner`` maps each
+    target taint to its try, and ``try_exempts`` marks every handler type
+    span plus the else span, so a call there resolves without that try's
+    targets (those paths run only when earlier handlers did not bind).
+    Handler bodies, finally blocks, and post-try calls keep the taint.
     ``scope_parent`` and ``class_scopes`` record the scope chain so a call
     inside a comprehension directly in a class body can skip the class
     scope(s) and resolve mode names in the enclosing function/module scope,
@@ -237,6 +252,10 @@ def _collect_bindings(
     function_scopes: set[int] = set()
     scope_parent: dict[int, int | None] = {}
     class_scopes: set[int] = set()
+    except_owner: _ExceptOwner = {}
+    try_exempts: list[_TryExempt] = []
+    _try_star = getattr(ast, "TryStar", None)
+    _try_types = (ast.Try, _try_star) if _try_star is not None else (ast.Try,)
     future_annotations = any(
         isinstance(stmt, ast.ImportFrom)
         and stmt.module == "__future__"
@@ -421,6 +440,18 @@ def _collect_bindings(
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 taint(scope_id, alias.asname or alias.name.split(".")[0], _node_pos(node))
+        elif isinstance(node, _try_types):
+            try_id = id(node)
+            for handler in node.handlers:
+                if handler.type is not None:
+                    try_exempts.append((_node_pos(handler.type), _node_end(handler.type), try_id))
+                if handler.name:
+                    owner_pos = (
+                        _node_end(handler.type) if handler.type is not None else _node_pos(handler)
+                    )
+                    except_owner[(scope_id, handler.name, owner_pos)] = try_id
+            if node.orelse:
+                try_exempts.append((_node_pos(node.orelse[0]), _node_end(node.orelse[-1]), try_id))
         elif isinstance(node, ast.ExceptHandler):
             if node.name:
                 # The as-target binds only after the handler's type
@@ -468,6 +499,8 @@ def _collect_bindings(
         unevaluated,
         scope_parent,
         class_scopes,
+        except_owner,
+        try_exempts,
     )
 
 
@@ -533,6 +566,8 @@ def _resolve_mode_in_scope(
     name: str,
     scope_id: int,
     before_pos: _Pos,
+    except_owner: _ExceptOwner | None = None,
+    exempt_try_ids: frozenset[int] | None = None,
 ) -> tuple[bool, str | None]:
     """Per-scope mode resolution: (found, literal) for one scope only.
 
@@ -540,12 +575,21 @@ def _resolve_mode_in_scope(
     evidence for the name at the call (no literal or post-store entry), so
     a class-skipping walk may continue to an enclosing scope; a taint or a
     non-literal store founds an unknown (None) verdict in this scope.
+    Taint events owned by an exempt try (a later handler type or else span
+    containing the call) are skipped: those paths run only when the owning
+    try's earlier handlers did not bind.
     """
+
+    def _ignored(event_pos: _Pos) -> bool:
+        if except_owner is None or not exempt_try_ids:
+            return False
+        return except_owner.get((scope_id, name, event_pos)) in exempt_try_ids
+
     for start, end, post_name, post_value, window_start in post_events.get(scope_id, []):
         if post_name != name or not start <= before_pos <= end:
             continue
         for event_pos in taint_events.get(scope_id, {}).get(name, []):
-            if window_start <= event_pos < before_pos:
+            if window_start <= event_pos < before_pos and not _ignored(event_pos):
                 return (True, None)
         return (True, post_value)
     entries = [
@@ -557,7 +601,7 @@ def _resolve_mode_in_scope(
         return (False, None)
     last_pos, last_value = max(entries)
     for event_pos in taint_events.get(scope_id, {}).get(name, []):
-        if last_pos < event_pos < before_pos:
+        if last_pos < event_pos < before_pos and not _ignored(event_pos):
             return (True, None)
     return (True, last_value)
 
@@ -572,6 +616,8 @@ def _resolve_mode_binding(
     before_pos: _Pos,
     scope_parent: dict[int, int | None] | None = None,
     class_scopes: set[int] | None = None,
+    except_owner: _ExceptOwner | None = None,
+    try_exempts: list[_TryExempt] | None = None,
 ) -> str | None:
     """Last direct literal assignment to name strictly before the call.
 
@@ -592,10 +638,17 @@ def _resolve_mode_binding(
     scope skipped (comprehensions cannot see the class namespace), except
     a call in the comprehension's own outermost iterable, which evaluates
     where the comprehension appears and keeps the class binding; a nested
-    function or lambda scope keeps the no-inheritance rule.
+    function or lambda scope keeps the no-inheritance rule. A call inside
+    a handler type or else span resolves without its try's except targets,
+    which bind only on paths that never reach that call.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
+    exempt_try_ids = (
+        frozenset(try_id for start, end, try_id in try_exempts if start <= before_pos <= end)
+        if try_exempts
+        else frozenset()
+    )
     candidates: list[int] = [scope_id]
     if (
         scope_parent is not None
@@ -611,7 +664,14 @@ def _resolve_mode_binding(
             parent = scope_parent.get(parent)
     for candidate in candidates:
         found, value = _resolve_mode_in_scope(
-            literal_bindings, taint_events, post_events, name, candidate, before_pos
+            literal_bindings,
+            taint_events,
+            post_events,
+            name,
+            candidate,
+            before_pos,
+            except_owner,
+            exempt_try_ids,
         )
         if found:
             return value
@@ -643,6 +703,8 @@ def _resolved_mode_value(
     call_pos: _Pos,
     scope_parent: dict[int, int | None] | None = None,
     class_scopes: set[int] | None = None,
+    except_owner: _ExceptOwner | None = None,
+    try_exempts: list[_TryExempt] | None = None,
 ) -> tuple[str, str | None]:
     """("known", literal) for a literal or resolved Name, else ("unknown", None)."""
     lit = _const_str(expr)
@@ -659,6 +721,8 @@ def _resolved_mode_value(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
         if bound is not None:
             return ("known", bound)
@@ -675,6 +739,8 @@ def _resolved_mode(
     scope_id: int,
     scope_parent: dict[int, int | None] | None = None,
     class_scopes: set[int] | None = None,
+    except_owner: _ExceptOwner | None = None,
+    try_exempts: list[_TryExempt] | None = None,
 ) -> tuple[str, str | None]:
     """Mode at one callee's receiver-correct position.
 
@@ -704,6 +770,8 @@ def _resolved_mode(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
     if len(call.args) > index:
         return _resolved_mode_value(
@@ -716,6 +784,8 @@ def _resolved_mode(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
     return ("absent", None)
 
@@ -842,6 +912,8 @@ def _unknown_open_mode(
     scope_id: int,
     scope_parent: dict[int, int | None] | None = None,
     class_scopes: set[int] | None = None,
+    except_owner: _ExceptOwner | None = None,
+    try_exempts: list[_TryExempt] | None = None,
 ) -> tuple[str, str | None]:
     """Visible mode for an ``.open`` receiver of unknown type.
 
@@ -869,6 +941,8 @@ def _unknown_open_mode(
             scope_id,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
     if len(call.args) >= 2:
         first_state, first = _resolved_mode_value(
@@ -881,6 +955,8 @@ def _unknown_open_mode(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
         second_state, second = _resolved_mode_value(
             literal_bindings,
@@ -892,6 +968,8 @@ def _unknown_open_mode(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
         first_is_mode = first_state == "known" and first is not None and _looks_like_mode(first)
         second_is_mode = second_state == "known" and second is not None and _looks_like_mode(second)
@@ -909,6 +987,8 @@ def _unknown_open_mode(
             call_pos,
             scope_parent,
             class_scopes,
+            except_owner,
+            try_exempts,
         )
         if state == "known" and only is not None and _looks_like_mode(only):
             return (state, only)
@@ -941,6 +1021,8 @@ def offenders_in(source: str, label: str) -> list[str]:
         unevaluated,
         scope_parent,
         class_scopes,
+        except_owner,
+        try_exempts,
     ) = _collect_bindings(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -983,6 +1065,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                 scope_id,
                 scope_parent,
                 class_scopes,
+                except_owner,
+                try_exempts,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  open() in text mode without encoding=")
@@ -998,6 +1082,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                 scope_id,
                 scope_parent,
                 class_scopes,
+                except_owner,
+                try_exempts,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
@@ -1020,6 +1106,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                 scope_id,
                 scope_parent,
                 class_scopes,
+                except_owner,
+                try_exempts,
             )
             if state == "known" and mode is not None and not _is_binary_literal(mode):
                 found.append(f"{label}:{node.lineno}  tempfile() in text mode without encoding=")
@@ -1038,6 +1126,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                 scope_id,
                 scope_parent,
                 class_scopes,
+                except_owner,
+                try_exempts,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  popen() in text mode without encoding=")
@@ -1054,6 +1144,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                     scope_id,
                     scope_parent,
                     class_scopes,
+                    except_owner,
+                    try_exempts,
                 )
                 if (
                     state == "known"
@@ -1078,6 +1170,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                         scope_id,
                         scope_parent,
                         class_scopes,
+                        except_owner,
+                        try_exempts,
                     )
                     if _flags_text(state, mode):
                         found.append(
@@ -1105,6 +1199,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                     scope_id,
                     scope_parent,
                     class_scopes,
+                    except_owner,
+                    try_exempts,
                 )
                 if _flags_text(state, mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
@@ -1124,6 +1220,8 @@ def offenders_in(source: str, label: str) -> list[str]:
                     scope_id,
                     scope_parent,
                     class_scopes,
+                    except_owner,
+                    try_exempts,
                 )
                 if state == "known" and mode is not None and not _is_binary_literal(mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
@@ -1870,3 +1968,121 @@ def test_detector_except_target_binds_after_type_expression() -> None:
     for sample in clean:
         found = offenders_in(sample, "clean.py")
         assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_except_target_scoped_to_handler_and_post_try() -> None:
+    """An except target taints only its body and post-try, not later types/else.
+
+    A later handler type and the else block execute only when the earlier
+    handler did NOT match, so its as-target was never bound and the prior
+    binding still holds. Each flagged shape below is pinned by a runtime
+    recording-open oracle showing mode 'r' at the call; each clean shape
+    shows why unknown stays correct (bound exception, or NameError on the
+    matched path proving post-try/finally uncertainty).
+    """
+
+    def _modes(sample: str) -> list[object]:
+        seen: list[object] = []
+
+        def _rec_open(file: object, mode: object = "r", *args: object, **kwargs: object) -> object:
+            seen.append(kwargs.get("mode", mode))
+
+            class _Dummy:
+                def read(self) -> str:
+                    return ""
+
+            return _Dummy()
+
+        ns: dict[str, object] = {"open": _rec_open}
+        exec(sample, ns)
+        return seen
+
+    # Codex wide3 receipt 1: later handler type sees prior 'r'.
+    later_type = (
+        'mode = "r"\ndef choose(value):\n    return ValueError\ntry:\n'
+        "    raise ValueError\n"
+        "except KeyError as mode:\n    pass\n"
+        'except choose(open("notes", mode)):\n    pass\n'
+    )
+    assert _modes(later_type) == ["r"]
+    assert offenders_in(later_type, "sample.py"), "later handler type must flag"
+    # Codex wide3 receipt 2: else sees prior 'r' (no exception, no handler bound).
+    else_path = (
+        "mode = 'r'\ntry:\n    pass\nexcept KeyError as mode:\n    pass\n"
+        "else:\n    open('notes', mode)\n"
+    )
+    assert _modes(else_path) == ["r"]
+    assert offenders_in(else_path, "sample.py"), "else block must flag"
+    # Later type with its own target on another name still sees prior 'r'.
+    later_own = (
+        'mode = "r"\ndef choose(value):\n    return ValueError\ntry:\n'
+        "    raise ValueError\n"
+        "except KeyError as mode:\n    pass\n"
+        'except choose(open("notes", mode)) as other:\n    pass\n'
+    )
+    assert _modes(later_own) == ["r"]
+    assert offenders_in(later_own, "sample.py"), "later type with own target must flag"
+    # Binary priors stay clean through the same paths (no false positive).
+    later_bin = later_type.replace('mode = "r"', 'mode = "rb"', 1)
+    assert _modes(later_bin) == ["rb"]
+    assert offenders_in(later_bin, "clean.py") == []
+    else_bin = else_path.replace("mode = 'r'", "mode = 'rb'", 1)
+    assert _modes(else_bin) == ["rb"]
+    assert offenders_in(else_bin, "clean.py") == []
+    # except* variant: same scoping when the syntax parses.
+    star_type = later_type.replace("except KeyError", "except* KeyError").replace(
+        "except choose", "except* choose"
+    )
+    try:
+        offenders_in(star_type, "sample.py")
+    except SyntaxError:
+        star_type = ""
+    if star_type:
+        assert _modes(star_type) == ["r"]
+        assert offenders_in(star_type, "sample.py"), "except* later type must flag"
+    # Same-handler body stays unknown: mode is the bound exception.
+    same_body = (
+        "mode = 'r'\ntry:\n    raise ValueError\n"
+        "except ValueError as mode:\n    open('notes', mode)\n"
+    )
+    body_modes = _modes(same_body)
+    assert len(body_modes) == 1 and isinstance(body_modes[0], ValueError)
+    assert offenders_in(same_body, "clean.py") == []
+    # Later-handler body with its own target stays unknown (own binding).
+    later_body_own = (
+        'mode = "r"\ndef choose(value):\n    return ValueError\ntry:\n'
+        "    raise ValueError\n"
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError as mode:\n"
+        '    open("notes", mode)\n'
+    )
+    own_modes = _modes(later_body_own)
+    assert len(own_modes) == 1 and isinstance(own_modes[0], ValueError)
+    assert offenders_in(later_body_own, "clean.py") == []
+    # Post-try stays unknown: no-exc path sees 'r' but matched path deletes.
+    post_noexc = (
+        "mode = 'r'\ntry:\n    pass\nexcept ValueError as mode:\n    pass\nopen('notes', mode)\n"
+    )
+    assert _modes(post_noexc) == ["r"]
+    assert offenders_in(post_noexc, "clean.py") == []
+    post_match = post_noexc.replace("    pass\nexcept", "    raise ValueError\nexcept", 1)
+    try:
+        _modes(post_match)
+        matched_deleted = False
+    except NameError:
+        matched_deleted = True
+    assert matched_deleted, "matched handler deletes mode, proving post-try uncertainty"
+    # Finally stays tainted: it runs on every path (post-try uncertainty).
+    fin_noexc = (
+        "mode = 'r'\ntry:\n    pass\nexcept ValueError as mode:\n    pass\n"
+        "finally:\n    open('notes', mode)\n"
+    )
+    assert _modes(fin_noexc) == ["r"]
+    assert offenders_in(fin_noexc, "clean.py") == []
+    fin_match = fin_noexc.replace("    pass\nexcept", "    raise ValueError\nexcept", 1)
+    try:
+        _modes(fin_match)
+        fin_deleted = False
+    except NameError:
+        fin_deleted = True
+    assert fin_deleted, "finally on matched path sees deleted mode, so it stays tainted"
