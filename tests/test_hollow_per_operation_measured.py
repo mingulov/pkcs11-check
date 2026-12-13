@@ -67,8 +67,16 @@ def _extract_and_audit(rows: list[dict[str, Any]], tmp_path: Path) -> tuple[Any,
 
 
 def test_interrupted_sign_session_stays_silent(tmp_path: Path) -> None:
-    """Codex shape: Digest coverage + 25 Sign claims with no Sign coverage record."""
+    """Codex shape: Digest coverage + 25 Sign claims with no Sign coverage record.
+
+    The two sessions are SessionStart-framed, as real multi-session streams
+    are: the Digest session's uncalled list describes ITS domain only, so the
+    dead Sign session (claims, no coverage record) stays unmeasured. The same
+    rows without frames are ONE implicit session and flag instead; that shape
+    is pinned by test_unframed_uncalled_listing_with_claims_flags below.
+    """
     rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
         _coverage_row(
             {"C_Digest": 25},
             {"C_Digest": 25},
@@ -77,6 +85,7 @@ def test_interrupted_sign_session_stays_silent(tmp_path: Path) -> None:
             # a measured Sign domain.
             uncalled=["C_Sign", "C_Verify"],
         ),
+        {"$report_type": "SessionStart"},
         *_passed_claim_records("C_Sign", 25),
     ]
     coverage, audit = _extract_and_audit(rows, tmp_path)
@@ -89,6 +98,26 @@ def test_interrupted_sign_session_stays_silent(tmp_path: Path) -> None:
     # But Sign's own domain was never measured: silence, not a measured zero.
     assert audit["hollow_coverage"] == []
     assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_unframed_uncalled_listing_with_claims_flags(tmp_path: Path) -> None:
+    """Unframed, the same rows are one implicit measured session: its own
+    coverage lists C_Sign uncalled while it carries 25 Sign pass claims, which
+    is a measured zero for Sign and must flag (Codex R4 F7 finding 5)."""
+    rows: list[dict[str, Any]] = [
+        _coverage_row(
+            {"C_Digest": 25},
+            {"C_Digest": 25},
+            uncalled=["C_Sign", "C_Verify"],
+        ),
+        *_passed_claim_records("C_Sign", 25),
+    ]
+    _, audit = _extract_and_audit(rows, tmp_path)
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 0
 
 
 def test_completed_sign_session_with_productive_calls_stays_silent(tmp_path: Path) -> None:

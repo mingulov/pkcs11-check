@@ -12,7 +12,7 @@ Required semantics: hollow compares productive_ok only against claims that
 were themselves measured. Sessions are SessionStart-delimited segments (an
 undelimited stream is one implicit session). A session bearing a coverage
 record with a dict ok_counts - even an explicitly empty one - measures its
-own claims for operations in its domain (ok/called keys, family-aware); an
+own claims for operations in its domain (ok/called/uncalled keys, family-aware); an
 explicitly empty domain still measures its own claims (a measured zero for
 everything observed). A session with no coverage record, or with a
 non-dict/null ok_counts, measures none. Present-but-malformed fields fail
@@ -282,6 +282,107 @@ def test_aggregate_ok_counts_malformed_stays_silent(bad_ok: Any) -> None:
     audit = build_quality_audit(coverage=coverage, report_log_records=records)
     assert audit["hollow_coverage"] == []
     assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_uncalled_listed_operation_counts_as_measured_zero(tmp_path: Path) -> None:
+    """R4 finding 5 (Codex shape): uncalled-listed + unrelated productive call flags.
+
+    A completed session with 25 C_Sign claims, C_Sign explicitly listed as
+    uncalled, and one productive C_GetInfo call measured a Sign zero: the
+    uncalled listing is an explicit zero-activity signal for that operation in
+    a measured session, regardless of unrelated productive calls elsewhere.
+    """
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row({"C_GetInfo": 1}, {"C_GetInfo": 1}, ["C_GetInfo"], uncalled=["C_Sign"]),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is True
+    # The trap, as observed by Codex: the aggregate domain holds only GetInfo...
+    assert fc["ok_counts_measured_names"] == ["C_GetInfo"]
+    # ...yet the session explicitly measured a Sign zero via its uncalled list.
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 0
+    assert any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_explicit_zero_counter_equivalence_pin(tmp_path: Path) -> None:
+    """R4 finding 5: an explicit zero C_Sign counter flags identically (equivalence)."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row({"C_GetInfo": 1, "C_Sign": 0}, {"C_GetInfo": 1}),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is True
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 0
+    assert any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_no_signal_operation_stays_silent(tmp_path: Path) -> None:
+    """R4 finding 5 control: absence of any measurement signal stays unmeasured."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row({"C_GetInfo": 1}, {"C_GetInfo": 1}, ["C_GetInfo"], uncalled=["C_Encrypt"]),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is True
+    assert fc["ok_counts_measured_claims"] == {}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_absent_ok_counts_key_stays_silent(tmp_path: Path) -> None:
+    """Legacy control: a coverage row without ok_counts measures nothing at all."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row(called={"C_Sign": 25}, uncalled=["C_Sign"]),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is False
+    assert fc["ok_counts_measured_claims"] == {}
+    # Attempt telemetry still merges; only the productivity reading is refused.
+    assert fc["called_counts"] == {"C_Sign": 25}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_malformed_uncalled_names_ignored_not_fatal(tmp_path: Path) -> None:
+    """Present-but-malformed uncalled_names adds no signal, keeps the row measuring."""
+    fc: dict[str, Any] = {
+        "available": 10,
+        "called_names": ["C_Sign"],
+        "called_counts": {"C_Sign": 25},
+        "ok_counts": {"C_Sign": 1},
+        "uncalled_names": "C_Sign",  # malformed: not a list, contributes nothing
+    }
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        {"$report_type": "CoverageReport", "function_coverage": fc, "mechanism_coverage": {}},
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 1
 
 
 def test_zero_measured_claims_key_present_and_silent(tmp_path: Path) -> None:
