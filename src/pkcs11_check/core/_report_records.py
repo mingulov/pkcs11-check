@@ -102,6 +102,9 @@ from pkcs11_check.core.report_log import (
     UnclassifiedEvidence as UnclassifiedEvidence,
 )
 from pkcs11_check.core.report_log import (
+    first_claimed_op as _first_claimed_op,
+)
+from pkcs11_check.core.report_log import (
     iter_classification_occurrences as _iter_classification_occurrences,
 )
 from pkcs11_check.core.report_log import (
@@ -1166,15 +1169,7 @@ def _positive_call_claim(rec: Mapping[str, Any]) -> str | None:
         return None
     if str(rec.get("when", "")) != "call" or str(rec.get("outcome", "")) != "passed":
         return None
-    for prop in rec.get("user_properties", []) or []:
-        if (
-            isinstance(prop, (list, tuple))
-            and len(prop) == 2
-            and prop[0] == "pkcs11_claimed_op"
-            and prop[1]
-        ):
-            return str(prop[1])
-    return None
+    return _first_claimed_op(rec)
 
 
 def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str, Any]]:

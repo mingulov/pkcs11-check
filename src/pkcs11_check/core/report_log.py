@@ -200,9 +200,42 @@ def map_report_record_outcome(record: Mapping[str, Any]) -> str:
     return map_report_outcome(raw_outcome, record.get("wasxfail"))
 
 
+def iter_user_properties(record: Mapping[str, Any]) -> Iterator[Any]:
+    """Yield the raw ``user_properties`` entries of a record.
+
+    The single shared guard for the container: a non-list/tuple container
+    (e.g. ``user_properties: 5`` in damaged evidence) reads as no properties
+    instead of raising TypeError on iteration. Entries are yielded verbatim
+    for callers to filter.
+    """
+    props = record.get("user_properties")
+    if isinstance(props, (list, tuple)):
+        yield from props
+
+
+def first_claimed_op(record: Mapping[str, Any]) -> str | None:
+    """The record's one ``pkcs11_claimed_op`` claim, else None.
+
+    First-match rule shared by the extractor and the legacy audit path: at
+    most one claim per record, and only a non-empty string value claims --
+    pairs without one are skipped, never coerced via str() into a phantom
+    operation.
+    """
+    for pair in iter_user_properties(record):
+        if (
+            isinstance(pair, (list, tuple))
+            and len(pair) == 2
+            and pair[0] == "pkcs11_claimed_op"
+            and isinstance(pair[1], str)
+            and pair[1]
+        ):
+            return pair[1]
+    return None
+
+
 def user_property(record: dict[str, Any], key: str) -> Any:
     """Return the value of the first ``(key, value)`` pair in ``record.user_properties``."""
-    for pair in record.get("user_properties", []) or []:
+    for pair in iter_user_properties(record):
         if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0] == key:
             return pair[1]
     return None
@@ -211,7 +244,7 @@ def user_property(record: dict[str, Any], key: str) -> Any:
 def user_property_names(record: dict[str, Any]) -> set[str]:
     """Return the set of property names present in ``record.user_properties``."""
     names: set[str] = set()
-    for prop in record.get("user_properties") or []:
+    for prop in iter_user_properties(record):
         if isinstance(prop, (list, tuple)) and prop:
             names.add(str(prop[0]))
     return names
@@ -244,7 +277,7 @@ def user_property_values(record: dict[str, Any], key: str) -> list[Any]:
     inspect all of them -- reusing ``user_property`` would silently undercount.
     """
     values: list[Any] = []
-    for pair in record.get("user_properties", []) or []:
+    for pair in iter_user_properties(record):
         if isinstance(pair, (list, tuple)) and len(pair) == 2 and pair[0] == key:
             values.append(pair[1])
     return values

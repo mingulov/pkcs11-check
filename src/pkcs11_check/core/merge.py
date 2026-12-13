@@ -60,6 +60,7 @@ from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
+from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
 from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
@@ -146,7 +147,7 @@ def _record_text(value: Any) -> str:
 def _rv_trace_props(record: dict[str, Any]) -> list[list[Any]]:
     props: list[list[Any]] = []
     current_trace_len = 0
-    for prop in record.get("user_properties") or []:
+    for prop in _iter_user_properties(record):
         if not isinstance(prop, (list, tuple)) or len(prop) != 2:
             continue
         name, value = prop

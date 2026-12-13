@@ -6,6 +6,7 @@ Moved verbatim from file_runner.py (god-module split, 2026-07-17).
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -234,6 +235,18 @@ def _is_wellformed_ok_counts(value: Any) -> TypeGuard[dict[str, int]]:
     )
 
 
+def _validated_str_names(value: Any) -> list[str] | None:
+    """A mechanism name field is well-formed iff it is a list/tuple of str.
+
+    A bare string is malformed (never its characters), and any non-str item
+    makes the whole field malformed -> absent, mirroring the ok_counts
+    whole-map rule.
+    """
+    if isinstance(value, (list, tuple)) and all(isinstance(n, str) for n in value):
+        return list(value)
+    return None
+
+
 def extract_coverage_from_jsonl(
     jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
 ) -> dict[str, Any] | None:
@@ -250,7 +263,10 @@ def extract_coverage_from_jsonl(
     which one shard file ends and the next begins, supplied by the
     concatenator (the merge). Each boundary breaks measurement inheritance
     exactly like a session boundary. A standalone read passes none and keeps
-    the legacy single implicit session verbatim.
+    the legacy single implicit session verbatim. Sessions are Start-opened
+    and Finish-closed: an intact SessionFinish likewise segments the stream,
+    so claims after it belong to a new unmeasured segment until a
+    SessionStart or a coverage row in that segment measures them.
     """
     all_called: set[str] = set()
     all_uncalled: set[str] = set()
@@ -279,9 +295,10 @@ def extract_coverage_from_jsonl(
     all_detail_counts: Counter[str] = Counter()
     found = False
     # Session-granular hollow-oracle accounting (F7): sessions are
-    # SessionStart-delimited segments of the stream. The leading element is the
-    # implicit session holding records before the first SessionStart, so an
-    # undelimited single-session stream keeps working unchanged.
+    # Start-opened and Finish-closed segments of the stream. The leading
+    # element is the implicit session holding records before the first
+    # SessionStart, so an undelimited single-session stream keeps working
+    # unchanged.
     session_claims: list[Counter[str]] = [Counter()]
     session_measured: list[bool] = [False]
     session_domains: list[set[str]] = [set()]
@@ -316,6 +333,12 @@ def extract_coverage_from_jsonl(
             _open_segment()
         report_type = rec.get("$report_type")
         if report_type == "SessionStart":
+            _open_segment()
+            continue
+        if report_type == "SessionFinish":
+            # Finish-closed: claims after an intact SessionFinish belong to
+            # a new unmeasured segment, exactly like a fresh SessionStart
+            # boundary, until measured in that segment.
             _open_segment()
             continue
         if "$report_type" in rec and not isinstance(report_type, str):
@@ -356,7 +379,7 @@ def extract_coverage_from_jsonl(
             called_counts = {
                 k: v
                 for k, v in called_counts_raw.items()
-                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
             }
             all_func_counts.update(called_counts)
         # ok_counts (per-function CKR_OK counts) feed the hollow-pass oracle's productive
@@ -408,31 +431,70 @@ def extract_coverage_from_jsonl(
                 {
                     k: v
                     for k, v in bootstrap_raw.items()
-                    if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)
+                    if isinstance(k, str)
+                    and isinstance(v, int)
+                    and not isinstance(v, bool)
+                    and v >= 0
                 }
             )
         module_session_health = fc.get("module_session_health", {})
         if isinstance(module_session_health, dict):
-            all_module_session_health_checks += int(module_session_health.get("checks", 0) or 0)
-            all_module_session_health_duration_s += float(
-                module_session_health.get("duration_s", 0.0) or 0.0
-            )
+            # Only finite real numerics contribute; anything else (strings,
+            # bools, lists, NaN/inf) reads as absent instead of raising.
+            checks_raw = module_session_health.get("checks", 0)
+            if (
+                isinstance(checks_raw, (int, float))
+                and not isinstance(checks_raw, bool)
+                and math.isfinite(checks_raw)
+            ):
+                all_module_session_health_checks += int(checks_raw)
+            duration_raw = module_session_health.get("duration_s", 0.0)
+            if (
+                isinstance(duration_raw, (int, float))
+                and not isinstance(duration_raw, bool)
+                and math.isfinite(duration_raw)
+            ):
+                all_module_session_health_duration_s += float(duration_raw)
         mc = rec.get("mechanism_coverage", {})
-        all_available_mechs.update(mc.get("available_names", []))
-        all_invoked.update(mc.get("invoked_names", []))
-        all_not_invoked.update(mc.get("not_invoked_names", []))
-        all_advertised_mechs.update(mc.get("advertised_names", mc.get("available_names", [])))
-        all_selected_mechs.update(mc.get("selected_names", []))
-        all_selection_rejected_mechs.update(mc.get("selection_rejected_names", []))
-        all_attempted_mechs.update(mc.get("attempted_names", mc.get("invoked_names", [])))
-        all_accepted_mechs.update(mc.get("accepted_names", []))
-        all_rejected_cleanly_mechs.update(mc.get("rejected_cleanly_names", []))
-        all_skipped_by_capability_mechs.update(mc.get("skipped_by_capability_names", []))
-        all_crashed_mechs.update(mc.get("crashed_names", []))
-        all_timeout_mechs.update(mc.get("timeout_names", []))
-        all_detail.update(mc.get("invoked_detail", []))
-        all_mech_counts.update(mc.get("invoked_counts", {}))
-        all_detail_counts.update(mc.get("invoked_detail_counts", {}))
+        if not isinstance(mc, dict):
+            mc = {}
+        available_names = _validated_str_names(mc.get("available_names")) or []
+        all_available_mechs.update(available_names)
+        invoked_names = _validated_str_names(mc.get("invoked_names")) or []
+        all_invoked.update(invoked_names)
+        all_not_invoked.update(_validated_str_names(mc.get("not_invoked_names")) or [])
+        if "advertised_names" in mc:
+            advertised_names = _validated_str_names(mc.get("advertised_names")) or []
+        else:
+            advertised_names = available_names
+        all_advertised_mechs.update(advertised_names)
+        all_selected_mechs.update(_validated_str_names(mc.get("selected_names")) or [])
+        all_selection_rejected_mechs.update(
+            _validated_str_names(mc.get("selection_rejected_names")) or []
+        )
+        if "attempted_names" in mc:
+            attempted_names = _validated_str_names(mc.get("attempted_names")) or []
+        else:
+            attempted_names = invoked_names
+        all_attempted_mechs.update(attempted_names)
+        all_accepted_mechs.update(_validated_str_names(mc.get("accepted_names")) or [])
+        all_rejected_cleanly_mechs.update(
+            _validated_str_names(mc.get("rejected_cleanly_names")) or []
+        )
+        all_skipped_by_capability_mechs.update(
+            _validated_str_names(mc.get("skipped_by_capability_names")) or []
+        )
+        all_crashed_mechs.update(_validated_str_names(mc.get("crashed_names")) or [])
+        all_timeout_mechs.update(_validated_str_names(mc.get("timeout_names")) or [])
+        all_detail.update(_validated_str_names(mc.get("invoked_detail")) or [])
+        # Whole-map rule (ok_counts precedent): any malformed entry drops
+        # the count map instead of keeping junk verbatim.
+        invoked_counts = mc.get("invoked_counts")
+        if _is_wellformed_ok_counts(invoked_counts):
+            all_mech_counts.update(invoked_counts)
+        invoked_detail_counts = mc.get("invoked_detail_counts")
+        if _is_wellformed_ok_counts(invoked_detail_counts):
+            all_detail_counts.update(invoked_detail_counts)
 
     if not found:
         return None

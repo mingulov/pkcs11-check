@@ -12,6 +12,7 @@ from pkcs11_check.core.report_log import (
     F11_COUNT_SEMANTICS,
     ClassificationOccurrence,
     QualityReportEvidence,
+    first_claimed_op,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
@@ -54,14 +55,9 @@ def _collect_hollow_coverage(
             continue
         if str(rec.get("when", "")) != "call" or str(rec.get("outcome", "")) != "passed":
             continue
-        for prop in rec.get("user_properties", []) or []:
-            if (
-                isinstance(prop, (list, tuple))
-                and len(prop) == 2
-                and prop[0] == "pkcs11_claimed_op"
-                and prop[1]
-            ):
-                claimed_passes[str(prop[1])] += 1
+        claim = first_claimed_op(rec)
+        if claim is not None:
+            claimed_passes[claim] += 1
     func_cov = coverage_map.get("function_coverage", {})
     if not isinstance(func_cov, Mapping) or "ok_counts" not in func_cov:
         # No productivity domain measured: absent telemetry is not a zero.
@@ -571,9 +567,8 @@ def _collect_file_skipped_units(results: Mapping[str, Any]) -> list[dict[str, st
 
 
 def _mapping_or_empty(value: Mapping[str, Any] | None) -> Mapping[str, Any]:
-    if value is None:
-        return {}
-    return value
+    # Non-Mapping runtime values (e.g. coverage=[]) read as empty, never crash.
+    return value if isinstance(value, Mapping) else {}
 
 
 def _normalize_reason_text(reason: str | None) -> str:
