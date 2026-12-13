@@ -37,8 +37,13 @@ def _collect_hollow_coverage(
     coverage. A large claimed population with a near-zero productive ratio is a hollow
     green (the kmsp11 pattern). Empty when claims are absent, and empty when the
     productivity domain itself was never measured -- absent telemetry is not a zero.
-    Measured-ness is per operation: claims for an operation outside the merged
-    ok_counts_measured_names domain stay silent even when the aggregate flag is True.
+    Measured-ness is per session (F7): productive_ok is compared only against claims
+    that were themselves measured (the extractor's per-operation
+    ``ok_counts_measured_claims`` accounting). Unmeasured claims never count toward
+    a finding and never dilute one earned by measured claims alone. Without that
+    accounting (older artifacts), the per-operation measured-names domain (S70)
+    gates instead; with neither, absent-field legacy artifacts keep the
+    all-measured reading. Present-but-malformed fields fail closed to silence.
     """
     claimed_passes: Counter[str] = Counter()
     for rec in records:
@@ -58,32 +63,64 @@ def _collect_hollow_coverage(
     if not isinstance(func_cov, Mapping) or "ok_counts" not in func_cov:
         # No productivity domain measured: absent telemetry is not a zero.
         return []
+    ok_raw = func_cov.get("ok_counts")
+    if not isinstance(ok_raw, Mapping):
+        # Present-but-malformed productivity map (JSON null, a list, ...): the
+        # aggregate asserts nothing measurable, so stay silent (fail closed).
+        return []
     if func_cov.get("ok_counts_measured") is False:
         # The merge marked this aggregate unmeasured (legacy shards).
         return []
-    measured_raw = func_cov.get("ok_counts_measured_names")
-    if measured_raw is not None:
+    measured: set[str] | None
+    if "ok_counts_measured_names" in func_cov:
         # Per-operation measured domain (S70): an operation whose own coverage
         # domain was never measured (e.g. its session died before emitting
         # while another session's row kept the aggregate flag True) stays
         # silent like the missing-domain control. Absent entirely (older
         # artifacts, single-session coverage) keeps the legacy all-measured
-        # reading; present-but-malformed fails closed to silence.
+        # reading; present-but-malformed (None, non-list, mixed) fails closed
+        # to silence. Key presence -- not None-ness -- marks legacy.
+        measured_raw = func_cov["ok_counts_measured_names"]
         if not isinstance(measured_raw, list) or not all(isinstance(n, str) for n in measured_raw):
             return []
         measured = set(measured_raw)
-        claimed_passes = Counter(
-            {
-                op: count
-                for op, count in claimed_passes.items()
-                if _OP_FAMILY_MAP.get(op, frozenset({op})) & measured
-            }
-        )
-    ok_raw = func_cov.get("ok_counts", {})
-    productive_ok = {str(k): int(v) for k, v in ok_raw.items()}
-    findings = assess_hollow_coverage(
-        dict(claimed_passes), productive_ok, family_map=_OP_FAMILY_MAP
-    )
+    else:
+        measured = None
+    oracle_claims: dict[str, int]
+    if "ok_counts_measured_claims" in func_cov:
+        # Session-associated accounting (F7): the extractor counted, per
+        # operation, only claims from sessions that measured them. It is
+        # authoritative when present; malformed values fail closed to silence.
+        claims_raw = func_cov["ok_counts_measured_claims"]
+        if (
+            not isinstance(claims_raw, Mapping)
+            or not all(isinstance(k, str) for k in claims_raw)
+            or not all(
+                isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                for v in claims_raw.values()
+            )
+        ):
+            return []
+        oracle_claims = dict(claims_raw)
+    elif measured is not None:
+        oracle_claims = {
+            op: count
+            for op, count in claimed_passes.items()
+            if _OP_FAMILY_MAP.get(op, frozenset({op})) & measured
+        }
+    else:
+        oracle_claims = dict(claimed_passes)
+    productive_ok: dict[str, int] = {}
+    for key, value in ok_raw.items():
+        if (
+            not isinstance(key, str)
+            or not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < 0
+        ):
+            return []
+        productive_ok[key] = value
+    findings = assess_hollow_coverage(oracle_claims, productive_ok, family_map=_OP_FAMILY_MAP)
     return [
         {
             "operation": f.operation,

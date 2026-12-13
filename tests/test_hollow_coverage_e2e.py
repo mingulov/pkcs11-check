@@ -96,25 +96,30 @@ def test_hollow_oracle_end_to_end(pytester: pytest.Pytester) -> None:
 
     # HIGH-2 + full chain: a real coverage JSONL round-tripped through the real merge keeps
     # ok_counts, and build_quality_audit computes the hollow finding from the real records.
+    # The coverage row shares its session with the real call records: since F7 the
+    # oracle compares productive_ok only against claims their own session measured,
+    # so coverage extracted from a claimless stream must stay silent.
     from pkcs11_check.core.file_runner import extract_coverage_from_jsonl
     from pkcs11_check.core.quality_audit import build_quality_audit
 
     cov_path = pytester.path / "coverage.jsonl"
+    cov_rows = [
+        {"$report_type": "SessionStart"},
+        *passed_calls,
+        {
+            "$report_type": "CoverageReport",
+            "function_coverage": {
+                "available": 5,
+                "called_names": ["C_Verify"],
+                "called_counts": {"C_Verify": 25},
+                "ok_counts": {"C_Verify": 1},  # only 1 productive across 25 claims
+                "uncalled_names": [],
+            },
+            "mechanism_coverage": {},
+        },
+    ]
     cov_path.write_text(
-        json.dumps(
-            {
-                "$report_type": "CoverageReport",
-                "function_coverage": {
-                    "available": 5,
-                    "called_names": ["C_Verify"],
-                    "called_counts": {"C_Verify": 25},
-                    "ok_counts": {"C_Verify": 1},  # only 1 productive across 25 claims
-                    "uncalled_names": [],
-                },
-                "mechanism_coverage": {},
-            }
-        )
-        + "\n",
+        "".join(json.dumps(row) + "\n" for row in cov_rows),
         encoding="utf-8",
     )
     coverage = extract_coverage_from_jsonl(cov_path)

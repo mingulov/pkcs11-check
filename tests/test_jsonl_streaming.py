@@ -387,6 +387,7 @@ def test_coverage_merges_two_reports_exactly(tmp_path: Path) -> None:
             "ok_counts": {"C_A": 1, "C_B": 3, "C_Z": 3},
             "ok_counts_measured": True,
             "ok_counts_measured_names": ["C_A", "C_B", "C_Z"],
+            "ok_counts_measured_claims": {},
             "bootstrap_counts": {"C_Initialize": 1, "C_GetSlotList": 2},
             "module_session_health": {"checks": 3, "duration_s": 0.75},
             "uncalled_names": ["C_X", "C_Y"],
