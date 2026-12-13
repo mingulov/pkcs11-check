@@ -56,12 +56,20 @@ application threads are still alive.
   against the matching unwrap role.
 - Conformance tables only credit evidence that was classified first:
   runs with zero provider tests no longer show passes, retained
-  reports only draw on sidecar records from the summary's own tests
-  that agree with its recorded outcome, traced functions the
-  summary's embedded call inventory shows this run never called are
-  refused (summaries without that inventory keep membership-only
-  matching, and summaries without recorded units keep the
-  historical matching), traced teardown no longer promotes skips
+  reports check report-log sidecar records against the selected
+  summary only when it is a test-run record with recorded units
+  (records from other files, unrecorded tests in fully tallied
+  files, and a sole call record whose combined sidecar outcome
+  contradicts a fully tallied recorded outcome are refused), and
+  when such a summary is complete and carries an embedded call
+  inventory, traced functions absent from that inventory are
+  refused as well; incomplete summaries keep the function check
+  from discarding their associated traced-function evidence,
+  enforced summaries without an embedded inventory keep the
+  membership and outcome checks without the function check, and
+  summaries that are not test-run records with recorded units
+  (including non-test-run summaries that carry units) keep the
+  historical matching, traced teardown no longer promotes skips
   to passes, and the JSON inventory reports EC aliases by numeric
   ID and rejects negative slot ordinals.
 - Round comparison is stable across equivalent inputs: checkouts
