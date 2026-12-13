@@ -16,8 +16,12 @@ If any of the three regresses, the oracle silently stops working; this test fail
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from typing import Any
 
 import pytest
+
+from pkcs11_check.core.merge import merge_shard_dirs
 
 pytest_plugins = ["pytester"]
 
@@ -133,3 +137,112 @@ def test_hollow_oracle_end_to_end(pytester: pytest.Pytester) -> None:
     assert hollow[0]["claimed_passes"] == 25
     assert hollow[0]["productive_ok"] == 1
     assert any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def _e2e_claims(operation: str, count: int, start: int = 0) -> list[dict[str, Any]]:
+    return [
+        {
+            "$report_type": "TestReport",
+            "nodeid": f"test_ops.py::test_{operation.lower()}[{i}]",
+            "when": "call",
+            "outcome": "passed",
+            "duration": 0.1,
+            "user_properties": [["pkcs11_claimed_op", operation]],
+        }
+        for i in range(start, start + count)
+    ]
+
+
+def _e2e_coverage(ok: dict[str, int], called: dict[str, int]) -> dict[str, Any]:
+    return {
+        "$report_type": "CoverageReport",
+        "function_coverage": {
+            "available": 10,
+            "called_names": sorted(called),
+            "called_counts": dict(called),
+            "ok_counts": dict(ok),
+            "uncalled_names": [],
+        },
+        "mechanism_coverage": {},
+    }
+
+
+def _write_e2e_shard(d: Path, records: list[dict[str, Any]], passed: int) -> None:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "results.json").write_text(
+        json.dumps(
+            {"tool": "pkcs11-check", "kind": "test-run", "summary": {"passed": passed}, "units": []}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (d / "report.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in records), encoding="utf-8"
+    )
+
+
+def test_merge_file_boundary_breaks_hollow_inheritance(tmp_path: Path) -> None:
+    """R4 finding 4 through the real merge: an interrupted shard inherits nothing.
+
+    Shard 0 is healthy (SessionStart, 1 C_Sign claim, coverage, SessionFinish);
+    shard 1 is interrupted (its first retained record is a test claim, no
+    SessionStart, no coverage). The merge knows the file boundary: the 25
+    trailing claims must not inherit shard 0's telemetry. Without the boundary
+    this reads measured_claims={'C_Sign': 26} plus a false hollow row.
+    """
+    shard0 = [
+        {"$report_type": "SessionStart"},
+        *_e2e_claims("C_Sign", 1),
+        _e2e_coverage({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    shard1 = _e2e_claims("C_Sign", 25, start=1)
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard(s0, shard0, 1)
+    _write_e2e_shard(s1, shard1, 25)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    # The merged stream stays a pure concatenation: the boundary travels
+    # out-of-band, never as inserted marker lines.
+    merged_lines = (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(merged_lines) == len(shard0) + len(shard1)
+
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts"] == {"C_Sign": 1}
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 1}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert quality["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in quality["data_quality_warnings"])
+
+
+def test_merge_second_shard_session_rearms_measurement(tmp_path: Path) -> None:
+    """R4 finding 4 through the real merge: a measuring second shard still flags."""
+    shard0 = [
+        {"$report_type": "SessionStart"},
+        *_e2e_claims("C_Sign", 1),
+        _e2e_coverage({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    shard1 = [
+        {"$report_type": "SessionStart"},
+        *_e2e_claims("C_Sign", 25, start=1),
+        _e2e_coverage({}, {}),
+    ]
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard(s0, shard0, 1)
+    _write_e2e_shard(s1, shard1, 25)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 26}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    hollow = quality["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 26
+    assert hollow[0]["productive_ok"] == 1
+    assert any("HOLLOW COVERAGE" in w for w in quality["data_quality_warnings"])

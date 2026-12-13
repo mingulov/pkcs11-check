@@ -255,3 +255,86 @@ def test_present_malformed_measured_flag_fails_closed_with_claims() -> None:
     audit = build_quality_audit(coverage=coverage, report_log_records=records)
     assert audit["hollow_coverage"] == []
     assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def _extract_with_boundaries(
+    shards: list[list[dict[str, Any]]], tmp_path: Path
+) -> tuple[Any, dict[str, Any]]:
+    """Concatenate shard record lists like the merge does, then extract with file bounds."""
+    rows = [rec for shard in shards for rec in shard]
+    log = tmp_path / "report.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    boundaries = set()
+    total = 0
+    for shard in shards[:-1]:
+        total += len(shard)
+        if total > 0:
+            boundaries.add(total)
+    coverage = extract_coverage_from_jsonl(log, shard_boundaries=boundaries)
+    assert coverage is not None
+    records = [r for r in rows if r.get("$report_type") == "TestReport"]
+    audit = build_quality_audit(coverage=coverage, report_log_records=records)
+    return coverage, audit
+
+
+def test_file_boundary_breaks_measurement_inheritance(tmp_path: Path) -> None:
+    """R4 finding 4 (Codex shape): a file boundary breaks inheritance like a session one.
+
+    A healthy shard ending in SessionFinish concatenated with an interrupted
+    shard whose first retained record is a test claim: without the boundary
+    the 25 trailing claims inherit the first shard's telemetry (26 measured
+    claims and a false hollow row). Claims before any SessionStart of their
+    own file are unmeasured.
+    """
+    healthy = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 1),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    interrupted = _claims("C_Sign", 25, start=1)  # no SessionStart retained
+    coverage, audit = _extract_with_boundaries([healthy, interrupted], tmp_path)
+    fc = coverage["function_coverage"]
+    # Summed telemetry is unchanged by the boundary accounting.
+    assert fc["ok_counts"] == {"C_Sign": 1}
+    assert fc["called_counts"] == {"C_Sign": 1}
+    # Only the healthy shard's own claim was measured: below threshold.
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 1}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_second_file_session_rearms_measurement(tmp_path: Path) -> None:
+    """R4 finding 4: a file boundary suppresses nothing its own file measures."""
+    healthy = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 1),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    measured = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25, start=1),
+        _coverage_row({}, {}, []),
+    ]
+    coverage, audit = _extract_with_boundaries([healthy, measured], tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 26}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["claimed_passes"] == 26
+    assert hollow[0]["productive_ok"] == 1
+
+
+def test_standalone_unframed_stream_keeps_current_semantics(tmp_path: Path) -> None:
+    """R4 finding 4 control: an unframed single-file stream still measures wholly."""
+    rows: list[dict[str, Any]] = [
+        *_claims("C_Sign", 25),
+        _coverage_row({}, {}, []),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 0

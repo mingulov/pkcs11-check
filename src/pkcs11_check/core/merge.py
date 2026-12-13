@@ -146,6 +146,35 @@ def _stream_records(jsonl_path: Path) -> Iterator[dict[str, Any]]:
     yield from _iter_report_log_records(jsonl_path)
 
 
+def _shard_record_boundaries(paths: list[Path]) -> frozenset[int]:
+    """Cumulative yielded-record offsets of shard file boundaries in a concatenation.
+
+    The hollow-pass oracle's session accounting (R4 finding 4) must treat a
+    source-file boundary exactly like a session boundary: claims before any
+    SessionStart of their own file are unmeasured and never inherit a prior
+    file's telemetry. The merged report.jsonl itself stays a pure byte
+    concatenation (no inserted markers, so the byte-exact merge contract is
+    untouched); the offsets travel out-of-band with the same shared iterator
+    the extractor reads with, so malformed lines (skipped, never yielded, in
+    both passes) cannot misalign the positions. The promotion repair between
+    concatenation and extraction only edits TestReport properties in place and
+    drops unparseable lines, so the yielded-record sequence it leaves behind
+    keeps these offsets exact.
+    """
+    counts: list[int] = []
+    for src in paths:
+        if not src.exists():
+            continue  # mirror _concat_jsonl's skip of an absent shard file
+        counts.append(sum(1 for _ in _stream_records(src)))
+    boundaries: set[int] = set()
+    total = 0
+    for count in counts[:-1]:
+        total += count
+        if total > 0:
+            boundaries.add(total)
+    return frozenset(boundaries)
+
+
 def _apply_trace_promotion(
     record: dict[str, Any], trace_by_node: dict[str, list[list[Any]]]
 ) -> bool:
@@ -1295,7 +1324,17 @@ def merge_shard_dirs(
     _concat_jsonl(report_paths, merged_report)
     _promote_rv_traces_to_outcome_reports(merged_report)
 
-    coverage = extract_coverage_from_jsonl(merged_report) if merged_report.exists() else None
+    # The concatenated stream carries explicit file boundaries into the coverage
+    # extractor (R4 finding 4): without them an interrupted shard's leading
+    # claims would inherit the previous file's telemetry. A single-file merge
+    # passes an empty set and reads exactly like a standalone stream.
+    coverage = (
+        extract_coverage_from_jsonl(
+            merged_report, shard_boundaries=_shard_record_boundaries(report_paths)
+        )
+        if merged_report.exists()
+        else None
+    )
     # Counters extract PER SHARD (fresh marker/pid provenance per source, like
     # the quality-evidence read above), never from the concatenated stream: a
     # truncated shard must not inherit its neighbour's marker, and a numeric

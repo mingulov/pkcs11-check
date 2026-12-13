@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -234,7 +234,9 @@ def _is_wellformed_ok_counts(value: Any) -> TypeGuard[dict[str, int]]:
     )
 
 
-def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
+def extract_coverage_from_jsonl(
+    jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
+) -> dict[str, Any] | None:
     """Extract and merge CoverageReport entries from a JSONL artifact.
 
     Returns a merged coverage dict with function_coverage and mechanism_coverage,
@@ -242,6 +244,13 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     carries the hollow-pass oracle's measured-claim accounting
     (``ok_counts_measured_claims``): per-operation passed-claim counts from
     sessions that measured them (see below).
+
+    ``shard_boundaries`` carries explicit source-file boundaries for a
+    concatenated stream (R4 finding 4): cumulative yielded-record offsets at
+    which one shard file ends and the next begins, supplied by the
+    concatenator (the merge). Each boundary breaks measurement inheritance
+    exactly like a session boundary. A standalone read passes none and keeps
+    the legacy single implicit session verbatim.
     """
     all_called: set[str] = set()
     all_uncalled: set[str] = set()
@@ -288,13 +297,23 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         session_domains.append(set())
         session_ok_key_count.append(0)
 
+    # Explicit source-file boundaries (R4 finding 4): without them the merge's
+    # concatenated stream lets an interrupted shard's leading claims inherit
+    # the previous file's telemetry. Each boundary opens a fresh unmeasured
+    # segment exactly like a session boundary, so claims before any
+    # SessionStart of their own file stay unmeasured. Offsets count yielded
+    # records (malformed lines are skipped, never yielded, both here and in
+    # the concatenator's counting pass, so they cannot misalign positions).
+    boundaries = frozenset(shard_boundaries or ())
     # Streamed via the shared binary-decode iterator (report_log.iter_report_log_records)
     # rather than a text-mode `for line in fh` loop, so a single undecodable byte anywhere
     # in the file only drops that one line instead of raising UnicodeDecodeError and losing
     # every remaining record. An invalid line may BE a destroyed session boundary,
     # so each one opens a fresh unmeasured segment (fail closed: claims after it
     # are never attributed to the previous session).
-    for rec in _iter_report_log_records(jsonl_path, on_invalid=_open_segment):
+    for yielded, rec in enumerate(_iter_report_log_records(jsonl_path, on_invalid=_open_segment)):
+        if yielded in boundaries:
+            _open_segment()
         report_type = rec.get("$report_type")
         if report_type == "SessionStart":
             _open_segment()
@@ -359,9 +378,11 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
                 # functions with ok telemetry present, so a zero for one of them is
                 # a measured zero. Rows without ok_counts contribute nothing here
                 # (legacy attempt counts without productivity data). uncalled_names
-                # is deliberately excluded: one shard's "I never called X" says
-                # nothing about a shard that died before emitting, so it must never
-                # mark X measured.
+                # is deliberately excluded from the AGGREGATE domain: one shard's
+                # "I never called X" says nothing about a shard that died before
+                # emitting, so it must never mark X measured there. The SESSION
+                # domain below does admit it: within its own measured session the
+                # listing is an explicit zero-activity signal (R4 finding 5).
                 ok_counts_measured_names.update(k for k in ok_raw if isinstance(k, str))
                 session_domains[-1].update(k for k in ok_raw if isinstance(k, str))
                 session_ok_key_count[-1] += len(ok_raw)
@@ -372,6 +393,13 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
                     str_names = [n for n in called_names_raw if isinstance(n, str)]
                     ok_counts_measured_names.update(str_names)
                     session_domains[-1].update(str_names)
+                if isinstance(uncalled_names_raw, list):
+                    # R4 finding 5: an op this measured session explicitly lists
+                    # as uncalled measured a zero for it, regardless of unrelated
+                    # productive calls in other families (equivalent to an
+                    # explicit zero ok counter). Item-tolerant like the
+                    # aggregate read above; a non-list adds no signal.
+                    session_domains[-1].update(n for n in uncalled_names_raw if isinstance(n, str))
         else:
             ok_counts_measured = False
         bootstrap_raw = fc.get("bootstrap_counts", {})
@@ -411,7 +439,8 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
 
     # Session-measured claims (F7): a claim counts as measured only when its own
     # session measured it -- i.e. the session bears a well-formed coverage row
-    # and the claimed operation's family intersects that session's domain. A
+    # and the claimed operation's family intersects that session's domain
+    # (ok/called/uncalled keys, family-aware; R4 finding 5 admits uncalled). A
     # measured session with an explicitly empty productivity map (ok_counts {},
     # even beside unrelated bootstrap names/counts) measured a GLOBAL zero for
     # everything it observed, so ALL its own claims count as measured -- absence
