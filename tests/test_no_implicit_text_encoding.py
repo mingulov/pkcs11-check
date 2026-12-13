@@ -128,8 +128,8 @@ def _const_str(expr: ast.expr) -> str | None:
 _Pos = tuple[int, int]
 
 #: One comprehension span: (span start, span end, target names,
-#: outermost-iterable start, outermost-iterable end).
-_CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos]
+#: outermost-iterable start, outermost-iterable end, is-generator flag).
+_CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos, bool]
 
 #: One handler-exempt span: (span start, span end, handler ids whose
 #: except targets the span ignores). A plain-try handler type span and a
@@ -238,7 +238,9 @@ def _collect_bindings(
     the else span with the set of earlier (else: all) handlers of the
     same try, so a call there resolves without those handlers' targets
     (those paths run only when the ignored handlers did not bind). A
-    handler's own target still taints its own body. ``except*`` type
+    handler's own target still taints its own body. A call inside a
+    generator expression lazy region withholds every exemption, so
+    the ordinary intervening taint decides there. ``except*`` type
     and body spans get no exemption: several handlers can run for
     different subgroups and an earlier matched handler deletes the name,
     so a later type or body is uncertain.
@@ -508,6 +510,7 @@ def _collect_bindings(
                     frozenset(shadowed),
                     _node_pos(outer_iter),
                     _node_end(outer_iter),
+                    isinstance(node, ast.GeneratorExp),
                 )
             )
         for child in ast.iter_child_nodes(node):
@@ -563,7 +566,7 @@ def _comp_shadowed(
     """True when pos sits in a comprehension span binding name as target."""
     return any(
         name in shadowed and start <= pos <= end
-        for start, end, shadowed, _, _ in comp_shadows.get(scope_id, [])
+        for start, end, shadowed, _, _, _ in comp_shadows.get(scope_id, [])
     )
 
 
@@ -586,7 +589,28 @@ def _in_comp_skip_span(
     """
     return any(
         start <= pos <= end and not (outer_start <= pos <= outer_end)
-        for start, end, _, outer_start, outer_end in comp_shadows.get(scope_id, [])
+        for start, end, _, outer_start, outer_end, _ in comp_shadows.get(scope_id, [])
+    )
+
+
+def _in_lazy_genexp_span(
+    comp_shadows: dict[int, list[_CompSpan]],
+    scope_id: int,
+    pos: _Pos,
+) -> bool:
+    """True when pos sits in a generator expression lazy region.
+
+    The lazy region of one generator expression is its span minus its
+    own outermost iterable span: that iterable evaluates where the
+    generator expression appears, while the element, the conditions,
+    and the inner iterables run only when the generator is consumed.
+    Spans combine by containment, so a call in an inner comprehension
+    outermost iterable still counts when that iterable sits inside an
+    outer generator lazy region.
+    """
+    return any(
+        is_genexp and start <= pos <= end and not (outer_start <= pos <= outer_end)
+        for start, end, _, outer_start, outer_end, is_genexp in comp_shadows.get(scope_id, [])
     )
 
 
@@ -674,12 +698,16 @@ def _resolve_mode_binding(
     a plain handler type span, a plain handler body span, or the else
     span resolves without the except targets of the earlier (else: all)
     handlers of its try, which bind only on paths that never reach
-    that call; an ``except*`` type or body span keeps the taint.
+    that call; an ``except*`` type or body span keeps the taint. A
+    call in a generator expression lazy region keeps the taint under
+    every exemption, because it runs when consumed, not where it is
+    written; a call in that generator outermost iterable is eager
+    and keeps the exemption.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
     exempt_handler_ids: frozenset[int] = frozenset()
-    if try_exempts:
+    if try_exempts and not _in_lazy_genexp_span(comp_shadows, scope_id, before_pos):
         merged: set[int] = set()
         for start, end, handler_ids in try_exempts:
             if start <= before_pos <= end:
@@ -2298,3 +2326,136 @@ def test_detector_later_handler_body_sees_prior_binding() -> None:
         seen, error = _attempt(star_unmatched)
         assert error is None and seen == ["r"]
         assert offenders_in(star_unmatched, "clean.py") == []
+
+
+def test_detector_lazy_genexp_handler_exemption_withheld() -> None:
+    """A lazy generator body must not use the handler exemption.
+
+    A generator expression element runs when the generator is consumed,
+    not where it is written, so a call in the lazy region (the span
+    excluding its own outermost iterable) sees the mode binding at
+    consumption time. In a later plain handler type or body, or in the
+    else block, the exemption must therefore be withheld and the
+    ordinary intervening except-target taint decides (unknown, clean).
+    Eager shapes keep the exemption: an immediate list or set
+    comprehension in a later body, and a call in a generator
+    outermost iterable, still observe the prior text mode and flag.
+    Each shape is pinned by a recording-open runtime oracle.
+    """
+
+    def _attempt(sample: str) -> tuple[list[object], BaseException | None]:
+        seen: list[object] = []
+
+        def _rec_open(file: object, mode: object = "r", *args: object, **kwargs: object) -> object:
+            seen.append(kwargs.get("mode", mode))
+
+            class _Dummy:
+                def read(self) -> str:
+                    return ""
+
+            return _Dummy()
+
+        ns: dict[str, object] = {"open": _rec_open}
+        error: BaseException | None = None
+        try:
+            exec(sample, ns)
+        except BaseException as exc:
+            error = exc
+        return seen, error
+
+    # Later plain body: generator consumed after rebinding to binary.
+    later_body = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = (open('notes', mode) for _ in (0,))\n"
+        'mode = "rb"\nlist(items)\n'
+    )
+    seen, error = _attempt(later_body)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(later_body, "clean.py") == []
+    # Else block: same delayed consumption after rebinding.
+    else_delayed = (
+        "mode = 'r'\ntry:\n    pass\n"
+        "except KeyError as mode:\n    pass\n"
+        "else:\n"
+        "    items = (open('notes', mode) for _ in (0,))\n"
+        'mode = "rb"\nlist(items)\n'
+    )
+    seen, error = _attempt(else_delayed)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(else_delayed, "clean.py") == []
+    # Later plain type: generator passed unconsumed, never executes.
+    later_type = (
+        'mode = "r"\ndef choose(value):\n    return ValueError\ntry:\n'
+        "    raise ValueError\n"
+        "except KeyError as mode:\n    pass\n"
+        "except choose((open('notes', mode) for _ in (0,))):\n    pass\n"
+    )
+    seen, error = _attempt(later_type)
+    assert error is None and seen == []
+    assert offenders_in(later_type, "clean.py") == []
+    # Immediate list comprehension in a later body still flags.
+    listcomp = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = [open('notes', mode) for _ in (0,)]\n"
+    )
+    seen, error = _attempt(listcomp)
+    assert error is None and seen == ["r"]
+    assert offenders_in(listcomp, "sample.py"), "immediate list comprehension must flag"
+    # Immediate set comprehension in a later body still flags.
+    setcomp = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = {open('notes', mode) for _ in (0,)}\n"
+    )
+    seen, error = _attempt(setcomp)
+    assert error is None and seen == ["r"]
+    assert offenders_in(setcomp, "sample.py"), "immediate set comprehension must flag"
+    # Outermost iterable of a generator in a later body evaluates eagerly.
+    outer_iter = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = (item for item in [open('notes', mode)])\n"
+    )
+    seen, error = _attempt(outer_iter)
+    assert error is None and seen == ["r"]
+    assert offenders_in(outer_iter, "sample.py"), "generator outermost iterable must flag"
+    # Nested lazy: inner generator element inside an outer lazy region.
+    nested_gen = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = ((open('notes', mode) for _ in (0,)) for _ in (0,))\n"
+        'mode = "rb"\nfor gen in items:\n    list(gen)\n'
+    )
+    seen, error = _attempt(nested_gen)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(nested_gen, "clean.py") == []
+    # Nested lazy containment: an inner comprehension outermost iterable
+    # inside an outer generator lazy region is still lazy.
+    nested_outer = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = ([item for item in [open('notes', mode)]] for _ in (0,))\n"
+        'mode = "rb"\nfor lst in items:\n    pass\n'
+    )
+    seen, error = _attempt(nested_outer)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(nested_outer, "clean.py") == []
+    # Eager counterpart: inner comprehension outermost iterable directly
+    # in a later body evaluates eagerly and still flags.
+    eager_outer = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n"
+        "    items = [item for item in [open('notes', mode)]]\n"
+    )
+    seen, error = _attempt(eager_outer)
+    assert error is None and seen == ["r"]
+    assert offenders_in(eager_outer, "sample.py"), "eager outermost iterable must flag"
