@@ -218,3 +218,78 @@ def test_acvp_hmac_decoded_and_length_contract_is_loud(
     leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
     with pytest.raises(ValueError, match=f"{alg}.*tcId=7"):
         runpy.run_path(str(leaf))
+
+
+@pytest.mark.parametrize("missing", ["keyLen", "msgLen", "macLen"])
+def test_acvp_hmac_missing_length_is_loud(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    missing: str,
+) -> None:
+    """An HMAC vector carrying data without its stated bit length raises (Y2-3).
+
+    ``keyLen``/``msgLen``/``macLen`` are REQUIRED whenever the vector carries
+    the corresponding key/msg/mac. An omitted ``macLen`` used to default a
+    1-byte expected MAC to 256 bits, manufacturing a false provider failure
+    out of a malformed fixture; an omitted ``keyLen``/``msgLen`` was silently
+    skipped by the agreement check. Every omission fails loud naming alg+tcId.
+    """
+    monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
+    monkeypatch.setattr(acvp_loader, "ACVP_AVAILABLE", True)
+    alg = "HMAC-SHA2-256-2.0"
+    root = tmp_path / alg
+    root.mkdir()
+    prompt: dict[str, Any] = {
+        "tcId": 7,
+        "key": "aa" * 32,
+        "keyLen": 256,
+        "msg": "61",
+        "msgLen": 8,
+        "macLen": 128,
+    }
+    del prompt[missing]
+    expected: dict[str, Any] = {"tcId": 7, "mac": "bb" * 16}
+    for name, row in [("prompt", prompt), ("expectedResults", expected)]:
+        group: dict[str, Any] = {"tgId": 1, "tests": [row]}
+        if name == "prompt":
+            group["testType"] = "AFT"
+        doc = {
+            "vsId": 0,
+            "algorithm": "HMAC-SHA2-256",
+            "revision": "2.0",
+            "testGroups": [group],
+        }
+        (root / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
+    with pytest.raises(ValueError, match=f"{alg}.*tcId=7"):
+        runpy.run_path(str(leaf))
+
+
+def test_acvp_hmac_pinned_corpus_counts() -> None:
+    """Requiring HMAC lengths moves no pinned row: 10 algs x 150 rows (Y2-3).
+
+    Every pinned HMAC vector carries keyLen/msgLen/macLen, so the Y2-3
+    requirement accepts the whole pinned corpus unchanged.
+    """
+    if not acvp_loader.ACVP_AVAILABLE:
+        pytest.skip("ACVP vectors not cloned")
+    leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
+    rows = runpy.run_path(str(leaf))["_ALL_HMAC_VECTORS"]
+    assert len(rows) == 1500, f"pinned HMAC corpus moved: {len(rows)} rows"
+    per_alg: dict[str, int] = {}
+    for vec_id, _vec in rows:
+        alg_name = vec_id.rsplit("-tc", 1)[0]
+        per_alg[alg_name] = per_alg.get(alg_name, 0) + 1
+    assert len(per_alg) == 10, f"pinned HMAC algs moved: {sorted(per_alg)}"
+    assert set(per_alg.values()) == {150}, f"pinned HMAC per-alg counts moved: {per_alg}"
+
+
+def test_acvp_pinned_corpus_totals() -> None:
+    """The pinned corpus is 177 algorithms and 150310 rows (Y2-3)."""
+    if not acvp_loader.ACVP_AVAILABLE:
+        pytest.skip("ACVP vectors not cloned")
+    algs = acvp_loader.list_acvp_algorithms()
+    assert len(algs) == 177, f"pinned algorithm count moved: {len(algs)}"
+    total = sum(len(acvp_loader.load_acvp_vectors(alg)) for alg in algs)
+    assert total == 150310, f"pinned row count moved: {total}"
