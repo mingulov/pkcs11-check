@@ -2027,7 +2027,10 @@ def _counts_from_report_jsonl(
     preceding IsolatedUnitReport markers, namespaced by SessionStart
     and SessionFinish scope so independent sessions for the same node
     never merge (the counter reader in ``core._jsonl_extract`` scopes
-    the same way).
+    the same way, including its fail-closed segmentation on malformed
+    framing: a damaged or non-object line, or a present-but-non-string
+    ``$report_type``, closes the current segment exactly like an intact
+    boundary, so an earlier failure never carries into later functions).
     Records without a nodeid keep the historical per-record legacy path:
     they cannot be grouped, and grouping all missing IDs under one key
     would fabricate a testcase.
@@ -2037,8 +2040,29 @@ def _counts_from_report_jsonl(
     touched: dict[tuple[str, int | None, int], set[str]] = {}
     current_attempt: int | None = None
     session_scope = 0
-    for record in iter_report_log_records(jsonl_path):
+
+    def _open_segment() -> None:
+        # A new segment begins; later records key into it and never
+        # inherit an earlier segment's verdict. Fail-closed opener for
+        # broken boundaries (a boundary may have stood where the
+        # damage is), exactly like the extractor's segment opener;
+        # intact SessionStart/SessionFinish markers segment inline
+        # below with the same effect.
+        nonlocal current_attempt, session_scope
+        session_scope += 1
+        current_attempt = None
+
+    for record in iter_report_log_records(jsonl_path, on_invalid=_open_segment):
         report_type = record.get("$report_type", "TestReport")
+        if not isinstance(report_type, str):
+            # Present-but-malformed framing (JSON null, a number, a
+            # list, ...): a session boundary may have been destroyed
+            # here. Fail closed with a fresh segment; the record
+            # itself is skipped. A MISSING key keeps the legacy
+            # TestReport reading above (no split: keyless TestReports
+            # are ordinary records, not damage).
+            _open_segment()
+            continue
         if report_type == "SessionStart":
             session_scope += 1
             current_attempt = None
