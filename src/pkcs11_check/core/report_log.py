@@ -44,8 +44,8 @@ class SessionCompletionTracker:
                 not self._active
                 or not isinstance(record.get("nodeid"), str)
                 or not record["nodeid"]
-                or record.get("when") not in {"setup", "call", "teardown"}
-                or record.get("outcome") not in {"passed", "failed", "skipped"}
+                or record.get("when") not in ("setup", "call", "teardown")
+                or record.get("outcome") not in ("passed", "failed", "skipped")
             ):
                 self._invalid = True
             return
@@ -53,7 +53,7 @@ class SessionCompletionTracker:
             if (
                 not self._active
                 or not isinstance(record.get("nodeid"), str)
-                or record.get("outcome") not in {"passed", "failed", "skipped"}
+                or record.get("outcome") not in ("passed", "failed", "skipped")
             ):
                 self._invalid = True
             return

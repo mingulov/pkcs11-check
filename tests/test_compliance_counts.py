@@ -19,6 +19,7 @@ from pkcs11_check.compliance_report import (
     _counts_from_report_jsonl,
     _outcome_from_pytest_report,
     _outcome_from_status,
+    _phase_effective_outcome,
 )
 from pkcs11_check.core._report_writers import (
     _build_isolated_json_payload,
@@ -281,6 +282,77 @@ def test_isolated_junit_uses_corrected_effective_status(
 
     testcase = ET.parse(output).getroot().find("testcase")
     assert testcase is not None
-    assert testcase.find(xml_node) is not None
-    assert testcase.find(xml_node).attrib["type"] == xml_type
+    typed_node = testcase.find(xml_node)
+    assert typed_node is not None
+    assert typed_node.attrib["type"] == xml_type
     assert testcase.find("failure" if xml_node == "error" else "error") is None
+
+
+@pytest.mark.parametrize(
+    ("record", "mapped", "expected"),
+    [
+        ({"outcome": "passed"}, "passed", "passed"),  # missing when: legacy call reading
+        ({"outcome": "passed", "when": "call"}, "passed", "passed"),
+        ({"outcome": "passed", "when": None}, "passed", None),
+        ({"outcome": "passed", "when": ""}, "passed", None),
+        ({"outcome": "passed", "when": []}, "passed", None),
+        ({"outcome": "passed", "when": {}}, "passed", None),
+        ({"outcome": "passed", "when": 5}, "passed", None),
+        ({"outcome": "passed", "when": "bogus"}, "passed", None),
+        ({"outcome": "passed", "when": "setup"}, "passed", None),
+        ({"outcome": "failed", "when": "call"}, "failed", "failed"),
+        ({"outcome": "failed", "when": "setup"}, "failed", "error"),
+        ({"outcome": "failed", "when": "bogus"}, "failed", "error"),
+        ({"outcome": "failed", "when": []}, "failed", "error"),
+        ({"outcome": "failed", "when": None}, "failed", "error"),
+        ({"outcome": "skipped", "when": []}, "skipped", "skipped"),
+        ({"outcome": "skipped", "when": "teardown"}, "skipped", "skipped"),
+    ],
+)
+def test_phase_effective_outcome_malformed_when_never_votes_a_call_pass(
+    record: dict[str, object], mapped: str, expected: str | None
+) -> None:
+    assert _phase_effective_outcome(record, mapped) == expected
+
+
+@pytest.mark.parametrize("bad_when", [None, [], {}, 5, "bogus"])
+def test_counts_from_report_jsonl_malformed_when_never_votes_a_pass(
+    tmp_path: Path, bad_when: object
+) -> None:
+    p = tmp_path / "report.jsonl"
+    _write_jsonl(
+        p,
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "t.py::t",
+                "when": bad_when,
+                "outcome": "passed",
+                "wasxfail": None,
+                "user_properties": [["pkcs11_rv_trace", [{"fn": "C_Digest"}]]],
+            }
+        ],
+    )
+    counts = _counts_from_report_jsonl(p)
+
+    assert counts is None or counts.get("C_Digest", {}).get("passed", 0) == 0
+
+
+def test_counts_from_report_jsonl_missing_when_keeps_legacy_call_vote(tmp_path: Path) -> None:
+    p = tmp_path / "report.jsonl"
+    _write_jsonl(
+        p,
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "t.py::t",
+                "outcome": "passed",
+                "wasxfail": None,
+                "user_properties": [["pkcs11_rv_trace", [{"fn": "C_Digest"}]]],
+            }
+        ],
+    )
+    counts = _counts_from_report_jsonl(p)
+
+    assert counts is not None
+    assert counts["C_Digest"]["passed"] == 1
