@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import typer
 from rich.console import Console
@@ -38,12 +40,15 @@ def compliance_report_command(
     # before probing: unavailable or unreadable input is a command input
     # failure (usage exit), never silently inventory-only and never a
     # provider finding. Omitting --results stays a supported inventory run.
+    # The validated payload is threaded into report generation so a
+    # mid-report replacement cannot mix summary versions.
+    validated_results: Mapping[str, Any] | None = None
     if results is not None:
         if not results.exists():
             console.print(f"[red]Error:[/red] Results file not found: {results}")
             raise typer.Exit(code=2)
         try:
-            validate_results_input(results)
+            validated_results = validate_results_input(results)
         except ValueError as exc:
             console.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(code=2) from exc
@@ -65,6 +70,7 @@ def compliance_report_command(
         module_probe=probe,
         test_results_path=results,
         slot_index=slot,
+        test_results_payload=validated_results,
     )
 
     if output == "json":

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from pkcs11_check.compliance import ComplianceLevel, clear_notes, get_notes, note
 from pkcs11_check.compliance_report import (
@@ -777,3 +780,50 @@ def test_classify_functions_sums_distinct_overlapping_files() -> None:
 
     assert functions["C_GetSessionInfo"]["tests"] == 3
     assert functions["C_GetSessionInfo"]["passed"] == 3
+
+
+def test_generate_report_reads_selected_summary_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S25/S34 round 1 (F5): direct-API callers pass no payload, so
+    # generate_report reads the file itself -- exactly once, with every
+    # section working from that read.
+    results_file = tmp_path / "results.json"
+    results_file.write_text(
+        json.dumps(
+            {
+                "tool": "pkcs11-check",
+                "kind": "test-run",
+                "contract_version": "1",
+                "summary": {"failed": 1, "total": 1, "incomplete": False},
+                "units": [
+                    {
+                        "target": "src/pkcs11_check/testcases/test_digest.py",
+                        "status": "failed",
+                        "returncode": 1,
+                        "duration_s": 0.1,
+                        "counts": {"failed": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    real_read_text = Path.read_text
+    reads = 0
+
+    def _counting(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        if self == results_file:
+            reads += 1
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _counting)
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=results_file,
+    )
+    assert reads == 1
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["run_summary"]["failed"] == 1

@@ -188,3 +188,128 @@ def test_refused_collection_cannot_borrow_previous_provider_results(
     assert _OWN_NOTE not in standalone[2]
     assert set(standalone[2]) <= set(baseline)
     assert _read(b, refused) == standalone
+
+
+_FOREIGN_NODE = "src/pkcs11_check/testcases/test_sign.py::TestRSASignature::test_signs"
+_FOREIGN_NOTE = "foreign note"
+
+
+def _plant_foreign_sidecars(root: Path) -> None:
+    (root / "coverage.json").write_text(
+        json.dumps(
+            {
+                "function_coverage": {
+                    "called_names": ["C_Sign", "C_GetInfo"],
+                    "called_counts": {"C_Sign": 1, "C_GetInfo": 3},
+                    "uncalled_names": [],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    record = {
+        "$report_type": "TestReport",
+        "nodeid": _FOREIGN_NODE,
+        "when": "call",
+        "outcome": "passed",
+        "user_properties": [
+            ["pkcs11_rv_trace", [{"fn": "C_Sign", "rv": 0}]],
+            [
+                "pkcs11_compliance_notes",
+                [
+                    {
+                        "level": "vendor",
+                        "description": _FOREIGN_NOTE,
+                        "nodeid": _FOREIGN_NODE,
+                    }
+                ],
+            ],
+        ],
+    }
+    (root / "report.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+
+def _unitless_run(*, with_empty_units: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+    }
+    if with_empty_units:
+        payload["units"] = []
+    return payload
+
+
+def _read_full(module: Path, summary: Path) -> dict[str, Any]:
+    result = PlainCliRunner().invoke(
+        app, ["compliance-report", "--module", str(module), "--results", str(summary)]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
+def _offline_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    module = tmp_path / "offline.so"
+    module.touch()
+    monkeypatch.setattr(
+        compliance_cmd,
+        "_run_isolated",
+        lambda *a, **k: {"interface_version": "3.2", "mechanisms": {}},
+    )
+    return module
+
+
+def _assert_no_borrowed_sidecars(report: dict[str, Any]) -> None:
+    assert report["functions"]["C_Sign"]["status"] == "NOT_TESTED"
+    assert report["functions"]["C_Sign"]["tests"] == 0
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
+    descriptions = [note.get("description") for note in report["compliance_notes"]]
+    assert _FOREIGN_NOTE not in descriptions
+    assert any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )
+
+
+def test_empty_units_test_run_owns_no_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: an explicit zero-unit test-run summary refuses a foreign
+    # coverage sibling and a foreign trace outright.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_unitless_run(with_empty_units=True)), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    _assert_no_borrowed_sidecars(_read_full(module, summary))
+
+
+def test_omitted_units_test_run_owns_no_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S25/S26 round 1 (F4): a test-run summary with omitted units
+    # records zero units of evidence, so it owns no fixed-name sidecars
+    # exactly like the explicit empty list -- not a passing C_Sign, no
+    # C_GetInfo call counts, and no foreign note.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_unitless_run(with_empty_units=False)), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    _assert_no_borrowed_sidecars(_read_full(module, summary))
+
+
+def test_legacy_pytest_shape_without_units_keeps_sidecar_attribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: legacy pytest results legitimately lack "units" and keep
+    # the historical unenforced treatment -- a same-node trace beside
+    # them is still attributed.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "legacy.json"
+    summary.write_text(
+        json.dumps({"tests": [{"nodeid": _FOREIGN_NODE, "outcome": "passed"}]}),
+        encoding="utf-8",
+    )
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
