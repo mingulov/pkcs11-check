@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import fnmatch
 import hashlib
 import json
 import os
@@ -73,6 +74,77 @@ def _digest_args(pytest_args: list[str]) -> list[str]:
     return out
 
 
+def _rglob_follow_symlinked_dirs(root: Path, pattern: str) -> list[Path]:
+    """``root.rglob(pattern)`` that also descends symlinked directories.
+
+    Pytest collects test files under symlinked subdirectories, but
+    ``Path.rglob`` never descends into them, so a digest keyed on the
+    plain walk serves stale plans after edits below a link (W2-F1).
+    Every descended directory is recorded by (st_dev, st_ino) identity
+    and never descended twice, so a symlink cycle terminates (pytest
+    itself terminates on cycles via OS traversal limits, and so must
+    the walk). Entries reached via a symlinked directory are returned
+    under BOTH their walk spelling and their resolved spelling, so the
+    existing spelling machinery keys the association either way; entries
+    under plain directories come back exactly as rglob yields them, so
+    plain-tree (no symlinks) digests stay byte-identical. Unreadable or
+    unresolvable entries contribute nothing, mirroring rglob.
+    """
+    try:
+        if not root.is_dir():
+            return []
+        root_stat = root.stat()
+        root_is_link = root.is_symlink()
+    except OSError:
+        return []
+    visited: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+    found: list[Path] = []
+
+    def _walk(directory: Path, via_link: bool) -> None:
+        try:
+            with os.scandir(directory) as iterator:
+                entries = list(iterator)
+        except OSError:
+            return
+        for entry in entries:
+            try:
+                is_link = entry.is_symlink()
+            except OSError:
+                continue
+            if fnmatch.fnmatch(entry.name, pattern):
+                spelling = Path(entry.path)
+                found.append(spelling)
+                if via_link:
+                    try:
+                        resolved = spelling.resolve()
+                    except (OSError, RuntimeError):
+                        resolved = None
+                    if resolved is not None and resolved != spelling:
+                        found.append(resolved)
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                continue
+            if not is_dir:
+                continue
+            try:
+                identity = entry.stat(follow_symlinks=True)
+            except OSError:
+                continue
+            key = (identity.st_dev, identity.st_ino)
+            if key in visited:
+                continue
+            visited.add(key)
+            _walk(Path(entry.path), via_link or is_link)
+
+    _walk(root, root_is_link)
+    return found
+
+
+class _AmbiguousConfigManifestError(Exception):
+    """The config layer cannot name one manifest (W2-F2): bypass, never stale."""
+
+
 def _manifest_path_from_args(args: list[str]) -> str | None:
     """Resolve the effective ``--p11-manifest`` value from pytest-style args.
 
@@ -100,31 +172,151 @@ def _manifest_path_from_args(args: list[str]) -> str | None:
     return found
 
 
-def _capability_digest_part(pytest_args: list[str], addopts_args: list[str]) -> str:
+def _manifest_config_candidates(
+    target_files: list[Path],
+    flag_files: list[Path],
+    positional_files: list[Path],
+) -> list[Path]:
+    """In-scope config files whose addopts the digest scans (W2-F2/S141).
+
+    The -c files, the positional-discovered configs, and the
+    discovered-config names among the target files, deduped by identical
+    (directory spelling, filename) pairs only -- distinct filenames
+    sharing one target select different pytest loaders and all stay
+    candidates (R3 F2). Shared by the response-file scan and the
+    config-manifest scan so both reason about the same in-scope set.
+    """
+    candidates = list(flag_files)
+    candidates.extend(positional_files)
+    candidates.extend(path for path in target_files if path.name in _DISCOVERED_CONFIG_NAMES)
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+    return unique
+
+
+def _config_layer_manifest(
+    pytest_args: list[str],
+    addopts_args: list[str],
+    config_files: list[Path],
+) -> str | None:
+    """The ``--p11-manifest`` value at the config layer, None when unnamed.
+
+    Consulted only when the CLI args and env addopts name no manifest
+    (both win over this layer by pytest's last-wins argv order). Votes
+    come from every in-scope config file's addopts plus every
+    ``-o/--override-ini addopts=...`` value in the env/CLI streams (which
+    pytest's determine_setup applies to the loaded inicfg BEFORE the
+    addopts are prepended to argv, so an override replaces the file
+    addopts in the manifest-bearing argv). An override is voted as an
+    additional candidate rather than a replacement: agreement resolves,
+    disagreement bypasses, so a loose -o reading can only cold-miss,
+    never serve stale. ``-o`` inside FILE addopts has no argv effect
+    (applied post-prepend) and stays out.
+
+    Raises :class:`_AmbiguousConfigManifestError` when the layer cannot name
+    one manifest: disagreeing sources, an unreadable/unparseable source,
+    or a dangling flag whose value pytest would consume across stream
+    boundaries. Callers bypass the cache (fresh collection follows
+    pytest's own resolution); a falsy-but-present value (``--p11-manifest=``)
+    is a legitimate vote for the live probe, matching the child.
+    """
+    votes: list[str] = []
+    for stream in (addopts_args, pytest_args):
+        for value in _override_ini_values(stream):
+            key, sep, rest = value.partition("=")
+            if not sep or key != "addopts":
+                # Another ini key (no addopts effect), or a value without
+                # "=" (the child dies with UsageError: doomed either way).
+                continue
+            tokens = _try_split_options(rest)
+            if tokens is None:
+                raise _AmbiguousConfigManifestError(
+                    f"unparseable -o/--override-ini addopts value: {value!r}"
+                )
+            try:
+                vote = _manifest_path_from_args(tokens)
+            except ValueError:
+                raise _AmbiguousConfigManifestError(
+                    f"dangling --p11-manifest in -o/--override-ini addopts: {value!r}"
+                ) from None
+            if vote is not None:
+                votes.append(vote)
+    for path in config_files:
+        tokens = _config_addopts_tokens(path)
+        if tokens is None:
+            raise _AmbiguousConfigManifestError(f"unreadable config addopts: {path}")
+        try:
+            vote = _manifest_path_from_args(tokens)
+        except ValueError:
+            raise _AmbiguousConfigManifestError(
+                f"dangling --p11-manifest in config addopts: {path}"
+            ) from None
+        if vote is not None:
+            votes.append(vote)
+    if len(set(votes)) > 1:
+        raise _AmbiguousConfigManifestError(
+            f"in-scope configs disagree on --p11-manifest: {sorted(set(votes))}"
+        )
+    return votes[0] if votes else None
+
+
+def _capability_digest_part(
+    pytest_args: list[str],
+    addopts_args: list[str],
+    config_files: list[Path],
+) -> str | None:
     """Digest part keying the named capability manifest's CONTENT (CI1).
 
-    Addopts are searched before CLI args (pytest prepends addopts, so a CLI
-    ``--p11-manifest`` wins). A named manifest that is missing, malformed, or
-    not ``ok`` raises ``ValueError`` -- it can never drive collection, so it
-    must fail here rather than serve an old cache entry or bypass to a child
-    that fails less clearly. No named manifest yields the explicit
-    ``capability=none`` part (a live-probing child: cache hits across live
-    probes are a pre-existing accepted residual, not a regression).
+    The effective manifest resolves CLI args > env addopts > in-scope
+    config addopts (W2-F2): pytest builds the manifest-bearing argv as
+    ini-addopts + PYTEST_ADDOPTS + CLI, and the store action resolves
+    last-wins. A CLI/env manifest that is missing, malformed, or not
+    ``ok`` raises ``ValueError`` -- it can never drive collection, so it
+    must fail here rather than serve an old cache entry or bypass to a
+    child that fails less clearly. A CONFIG-layer manifest that cannot
+    drive the digest (ambiguous sources, or missing/malformed/not-ok
+    content in a file pytest may not even load) returns None instead:
+    the run bypasses to a fresh child, which follows pytest's own
+    resolution and fails loud when the loaded manifest is unusable.
+    No named manifest -- or an explicitly EMPTY value, which the child
+    treats as falsy (live probe) -- yields the explicit
+    ``capability=none`` part (a live-probing child: cache hits across
+    live probes are a pre-existing accepted residual, not a regression).
+    Relative manifest paths resolve against the CWD exactly like the
+    child (plain ``Path(value)``, never against the config directory).
     """
     # Localised seam like the testcases.data import below: keeps a
     # core<->preflight module-load edge out of the collection helper path.
     from pkcs11_check.core.preflight import capability_identity_v1, load_manifest
 
-    manifest_path = _manifest_path_from_args([*addopts_args, *pytest_args])
-    if manifest_path is None:
+    cli_env_path = _manifest_path_from_args([*addopts_args, *pytest_args])
+    from_config = cli_env_path is None
+    if from_config:
+        try:
+            manifest_path = _config_layer_manifest(pytest_args, addopts_args, config_files)
+        except _AmbiguousConfigManifestError:
+            return None
+    else:
+        manifest_path = cli_env_path
+    if not manifest_path:
         return "capability=none"
     try:
         manifest = load_manifest(Path(manifest_path))
     except (OSError, ValueError, TypeError) as exc:
+        if from_config:
+            return None
         raise ValueError(
             f"capability manifest {manifest_path!r} is missing or malformed: {exc}"
         ) from exc
     if manifest.status != "ok":
+        if from_config:
+            return None
         raise ValueError(
             f"capability manifest {manifest_path!r} cannot drive collection: "
             f"preflight status {manifest.status!r} ({manifest.error or 'no detail'})"
@@ -132,6 +324,8 @@ def _capability_digest_part(pytest_args: list[str], addopts_args: list[str]) -> 
     try:
         identity = capability_identity_v1(manifest)
     except ValueError as exc:
+        if from_config:
+            return None
         raise ValueError(f"capability manifest {manifest_path!r} is malformed: {exc}") from exc
     return f"capability={identity.digest()}"
 
@@ -144,19 +338,21 @@ def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
     `_collection_inputs_digest`): the digest runs in the parent but collection
     runs in the child, so the walked tree must be the child's effective one.
     """
-    files = list(_PACKAGE_DIR.rglob("*.py"))
+    files = _rglob_follow_symlinked_dirs(_PACKAGE_DIR, "*.py")
     # Packaged vector JSONs drive parametrization (e.g. test_kat reads
     # testcases/data/sha256.json at collection time), so they are collection
     # inputs too -- the *.py walk alone missed a refreshed bundled corpus.
     packaged_data = _PACKAGE_DIR / "testcases" / "data"
     if packaged_data.is_dir():
-        files.extend(p for p in packaged_data.rglob("*.json") if p.is_file())
+        files.extend(
+            p for p in _rglob_follow_symlinked_dirs(packaged_data, "*.json") if p.is_file()
+        )
     if data_dir_override:
         # Child resolves vendor data elsewhere: walk the effective tree (whole
         # dir, layout-agnostic) so content changes there invalidate the cache.
         override = Path(data_dir_override)
         if override.exists():
-            files.extend(p for p in override.rglob("*") if p.is_file())
+            files.extend(p for p in _rglob_follow_symlinked_dirs(override, "*") if p.is_file())
         return files
     # Deliberate lazy import of the test-vector data roots: the collection cache must know
     # which data dirs affect collection to invalidate correctly (an inherent cache<->data
@@ -171,7 +367,7 @@ def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
 
     for data_dir in (WYCHEPROOF_DIR, ACVP_DIR, CCTV_DIR, X509_LIMBO_DIR):
         if data_dir.exists():
-            files.extend(p for p in data_dir.rglob("*") if p.is_file())
+            files.extend(p for p in _rglob_follow_symlinked_dirs(data_dir, "*") if p.is_file())
     return files
 
 
@@ -238,7 +434,9 @@ def _iter_target_files(targets: list[str]) -> list[Path]:
     target otherwise reuses a stale cache entry (M3b then refuses a
     runnable test). Directories contribute their ``*.py`` files, nodeids
     their file part; missing targets contribute nothing (their path
-    string already keys them, and collection fails loudly). Ancestor
+    string already keys them, and collection fails loudly). Directory
+    walks descend symlinked subdirectories with a cycle guard (W2-F1),
+    like pytest's own collection. Ancestor
     conftest/config files ride along: pytest loads them above the target,
     so editing one must rekey just like editing the target itself. Both
     spellings are walked (S141 F2): a config above a directory-symlink
@@ -258,7 +456,9 @@ def _iter_target_files(targets: list[str]) -> list[Path]:
             seen_configs: set[str] = set()
             for spelling in existing:
                 if spelling.is_dir():
-                    files.extend(p for p in spelling.rglob("*.py") if p.is_file())
+                    files.extend(
+                        p for p in _rglob_follow_symlinked_dirs(spelling, "*.py") if p.is_file()
+                    )
                     anchor = spelling
                 else:
                     files.append(spelling)
@@ -630,18 +830,8 @@ def _uses_pytest_argfile(
     for stream in streams:
         if any(token.startswith("@") for token in stream):
             return True
-    candidates = list(flag_files)
-    candidates.extend(positional_files)
-    candidates.extend(path for path in target_files if path.name in _DISCOVERED_CONFIG_NAMES)
-    seen: set[str] = set()
+    candidates = _manifest_config_candidates(target_files, flag_files, positional_files)
     for path in candidates:
-        # Dedup only identical (directory spelling, filename) pairs (R3 F2):
-        # distinct filenames sharing one target select different loaders,
-        # so each spelling must be scanned under its own loader.
-        key = str(path)
-        if key in seen:
-            continue
-        seen.add(key)
         tokens = _config_addopts_tokens(path)
         if tokens is None:
             return True
@@ -683,15 +873,24 @@ def _collection_inputs_digest(
     manifest resolution so an expandable manifest path follows pytest's own
     expansion in a fresh child instead of failing here.
 
-    Raises ``ValueError`` (never a silent bypass) when the args name a
-    capability manifest that is missing, malformed, or not ``ok``: such a
-    manifest can never drive collection, so neither a stale hit nor a
-    doomed child run is acceptable.
+    Raises ``ValueError`` (never a silent bypass) when the CLI/env args
+    name a capability manifest that is missing, malformed, or not ``ok``:
+    such a manifest can never drive collection, so neither a stale hit
+    nor a doomed child run is acceptable. A config-layer manifest that
+    cannot drive the digest bypasses instead (None): the in-scope set is
+    an over-approximation, so a missing file there must not fail a run
+    pytest itself would complete.
+
+    An empty targets list bypasses (W2-M1): pytest then falls back to
+    CWD configs the target walk cannot see, so any digest would be
+    CWD-independent and stale-prone.
 
     JSON inputs are content-hashed (`_input_digest_part`) so a same-size,
     same-timestamp corpus refresh invalidates the cache; other inputs keep
     stat identity.
     """
+    if not targets:
+        return None
     try:
         addopts_args = shlex.split(pytest_addopts) if pytest_addopts else []
     except ValueError:
@@ -707,6 +906,13 @@ def _collection_inputs_digest(
     try:
         from pkcs11_check import __version__ as pkg_version
 
+        capability_part = _capability_digest_part(
+            pytest_args,
+            addopts_args,
+            _manifest_config_candidates(target_files, flag_files, positional_files),
+        )
+        if capability_part is None:
+            return None
         parts = [
             f"fmt={_CACHE_FORMAT}",
             f"py={sys.hexversion}",
@@ -721,7 +927,7 @@ def _collection_inputs_digest(
             f"args={_digest_args(pytest_args)}",
             f"data_dir={data_dir_override or ''}",
             f"addopts={pytest_addopts}",
-            _capability_digest_part(pytest_args, addopts_args),
+            capability_part,
         ]
         stats: list[str] = []
         for path in _iter_input_files(data_dir_override):

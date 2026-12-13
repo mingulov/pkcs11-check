@@ -1770,3 +1770,147 @@ def test_refuse_ambiguous_items_binds_head_ownership(tmp_path: Path) -> None:
                 CollectedPytestItem("test_demo.py::test_b", str(right), []),
             ]
         )
+
+
+# -- W2-F1: the digest walk descends symlinked directories (pytest collects
+# them, so a walk that never keys them serves stale plans) --
+
+
+def _w2_link_scene(tmp_path: Path) -> tuple[Path, Path]:
+    """Suite with a nested symlinked subdir: suite/linksub -> real/sub/.
+
+    Returns (suite, hidden test file). Skips where directory symlinks
+    need privileges the environment does not grant (same convention as
+    the symlinked-config tests).
+    """
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_top.py").write_text("def test_top(): pass\n", encoding="utf-8")
+    real = tmp_path / "real" / "sub"
+    real.mkdir(parents=True)
+    hidden = real / "test_hidden.py"
+    hidden.write_text("def test_hidden(): pass\n", encoding="utf-8")
+    try:
+        (suite / "linksub").symlink_to(real, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    return suite, hidden
+
+
+def test_w2_nested_symlinked_subdir_edit_rekeys_parent_target(tmp_path: Path) -> None:
+    """W2-F1: editing a test under a nested symlinked dir rekeys the digest."""
+    suite, hidden = _w2_link_scene(tmp_path)
+    before = col._collection_inputs_digest([str(suite)], [])
+    assert before is not None
+    hidden.write_text("def test_hidden(): pass\ndef test_hidden2(): pass\n", encoding="utf-8")
+    assert col._collection_inputs_digest([str(suite)], []) != before
+
+
+def test_w2_nested_symlinked_subdir_edit_rekeys_link_target(tmp_path: Path) -> None:
+    """W2-F1: the same edit rekeys when the linked dir itself is the target."""
+    suite, hidden = _w2_link_scene(tmp_path)
+    link = suite / "linksub"
+    before = col._collection_inputs_digest([str(link)], [])
+    assert before is not None
+    hidden.write_text("def test_hidden(): pass\ndef test_hidden2(): pass\n", encoding="utf-8")
+    assert col._collection_inputs_digest([str(link)], []) != before
+
+
+def test_w2_symlinked_subdir_edit_serves_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-F1 end-to-end: a warm hit after a linksub edit matches fresh."""
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    suite, hidden = _w2_link_scene(tmp_path)
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    warm1, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    assert sorted(item.nodeid for item in warm1) == [
+        "suite/linksub/test_hidden.py::test_hidden",
+        "suite/test_top.py::test_top",
+    ]
+    hidden.write_text("def test_hidden(): pass\ndef test_hidden2(): pass\n", encoding="utf-8")
+    warm2, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    fresh_env = dict(env, PKCS11_CHECK_NO_COLLECTION_CACHE="1")
+    fresh2, _ = collect_pytest_items_with_skips(["suite"], [], env=fresh_env)
+    assert [item.nodeid for item in warm2] == [item.nodeid for item in fresh2]
+    assert "suite/linksub/test_hidden.py::test_hidden2" in [item.nodeid for item in warm2]
+
+
+def test_w2_symlink_cycle_walk_terminates(tmp_path: Path) -> None:
+    """W2-F1: the digest walk terminates on a directory-symlink cycle."""
+    suite = tmp_path / "suite"
+    sub = suite / "sub"
+    sub.mkdir(parents=True)
+    (suite / "test_t.py").write_text("def test_t(): pass\n", encoding="utf-8")
+    (sub / "test_s.py").write_text("def test_s(): pass\n", encoding="utf-8")
+    try:
+        (sub / "cycle").symlink_to(suite, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    found = col._rglob_follow_symlinked_dirs(suite, "*.py")
+    assert {p.name for p in found} == {"test_t.py", "test_s.py"}
+    digest = col._collection_inputs_digest([str(suite)], [])
+    assert digest is not None
+
+
+def test_w2_symlink_cycle_serves_consistent_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-F1 end-to-end: a cycle terminates and warm matches fresh."""
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    suite = tmp_path / "suite"
+    sub = suite / "sub"
+    sub.mkdir(parents=True)
+    (suite / "test_t.py").write_text("def test_t(): pass\n", encoding="utf-8")
+    (sub / "test_s.py").write_text("def test_s(): pass\n", encoding="utf-8")
+    try:
+        (sub / "cycle").symlink_to(suite, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    warm, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    fresh_env = dict(env, PKCS11_CHECK_NO_COLLECTION_CACHE="1")
+    fresh, _ = collect_pytest_items_with_skips(["suite"], [], env=fresh_env)
+    assert [item.nodeid for item in warm] == [item.nodeid for item in fresh]
+    assert "suite/test_t.py::test_t" in [item.nodeid for item in warm]
+    assert "suite/sub/test_s.py::test_s" in [item.nodeid for item in warm]
+
+
+def test_w2_walk_matches_rglob_on_plain_tree(tmp_path: Path) -> None:
+    """W2-F1: without symlinked dirs the walk equals rglob (plain-identical).
+
+    Covers odd names (a directory named *.py, hidden files, mixed case)
+    plus a hardlinked file: same SET as rglob for every pattern the
+    digest uses, so plain-tree digests are byte-identical to today.
+    """
+    root = tmp_path / "tree"
+    (root / "sub" / "deep").mkdir(parents=True)
+    (root / "test_a.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "sub" / "test_b.py").write_text("x = 2\n", encoding="utf-8")
+    (root / "sub" / "deep" / "data.json").write_text("{}\n", encoding="utf-8")
+    (root / ".hidden.py").write_text("x = 3\n", encoding="utf-8")
+    (root / "UPPER.PY").write_text("x = 4\n", encoding="utf-8")
+    odd = root / "odd.py"
+    odd.mkdir()
+    (odd / "test_inside.py").write_text("x = 5\n", encoding="utf-8")
+    (root / "notes.txt").write_text("plain\n", encoding="utf-8")
+    try:
+        os.link(root / "test_a.py", root / "sub" / "test_a_hardlink.py")
+    except OSError as exc:
+        pytest.skip(f"hardlinks unavailable in this environment: {exc}")
+    for pattern in ("*.py", "*.json", "*"):
+        assert set(col._rglob_follow_symlinked_dirs(root, pattern)) == set(root.rglob(pattern)), (
+            pattern
+        )

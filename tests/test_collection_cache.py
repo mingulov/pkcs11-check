@@ -570,3 +570,353 @@ def test_unusable_revalidation_skips_cache_publication(
     collected, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
     assert collected == items
     assert not (cache_dir / "digest-a.json").exists()
+
+
+# -- W2-F2: a --p11-manifest from in-scope config addopts drives the child
+# (plugin generate_tests), so the digest must key it too --
+#
+# Pytest builds the manifest-bearing argv as ini-addopts + PYTEST_ADDOPTS +
+# CLI (Config.parse prepends env first, then the -o-adjusted ini addopts),
+# and store actions resolve last-wins, hence CLI > env > config. The child
+# resolves a relative manifest against its CWD (plain Path(value), never
+# against the config file's directory) and treats an empty value as falsy
+# (live probe, capability none). The tests below pin each leg.
+
+
+def _w2_mech_manifest(mechs: list[str]) -> dict[str, Any]:
+    """Manifest payload driving mech_any_entry parametrization (no provider)."""
+    return {
+        "status": "ok",
+        "module_path": "/nonexistent.so",
+        "requested_interface": "auto",
+        "interface_version": None,
+        "slot_index": 0,
+        "slot_count": 1,
+        "mechanisms": list(mechs),
+        "functions": [],
+        "error": None,
+        "reason": None,
+        "mechanism_info": {m: {"flags": 0, "min_key_size": 16, "max_key_size": 32} for m in mechs},
+        "process_observation": None,
+    }
+
+
+def _w2_config_with_manifest(
+    tmp_path: Path, name: str, manifest: Path, *, separated: bool = True
+) -> Path:
+    """A pytest.ini whose addopts name the manifest (separated/attached form)."""
+    flag = "--p11-manifest" if separated else f"--p11-manifest={manifest}"
+    if separated:
+        body = f"[pytest]\naddopts = {flag} {manifest}\n"
+    else:
+        body = f"[pytest]\naddopts = {flag}\n"
+    config = tmp_path / name
+    config.write_text(body, encoding="utf-8")
+    return config
+
+
+def test_w2_config_addopts_manifest_edit_rekeys_digest(tmp_path: Path) -> None:
+    """W2-F2: editing a config-named manifest rekeys (separated/attached)."""
+    for index, separated in enumerate((True, False)):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        target = case / "test_x.py"
+        target.write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
+        manifest = case / "m.json"
+        manifest.write_text(
+            json.dumps(_w2_mech_manifest(["CKM_AES_CBC", "CKM_AES_GCM"])), encoding="utf-8"
+        )
+        _w2_config_with_manifest(case, "pytest.ini", manifest, separated=separated)
+        before = _collection_inputs_digest([str(target)], _ARGS)
+        assert before is not None
+        manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+        assert _collection_inputs_digest([str(target)], _ARGS) != before
+
+
+def test_w2_config_manifest_serves_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-F2 end-to-end: warm after a config-manifest edit matches fresh."""
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "test_mech.py").write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
+    manifest = tmp_path / "m.json"
+    manifest.write_text(
+        json.dumps(_w2_mech_manifest(["CKM_AES_CBC", "CKM_AES_GCM"])), encoding="utf-8"
+    )
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\naddopts = --p11-manifest m.json\n", encoding="utf-8"
+    )
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    args = [*_ARGS, "--p11-module", "/nonexistent.so"]
+
+    def _tails(fresh: bool) -> list[str]:
+        probe_env = dict(env, PKCS11_CHECK_NO_COLLECTION_CACHE="1") if fresh else env
+        items = collect_pytest_item_metadata(["."], args, env=probe_env)
+        return sorted(item.nodeid.partition("::")[2] for item in items)
+
+    assert _tails(fresh=False) == ["test_x[CKM_AES_CBC]", "test_x[CKM_AES_GCM]"]
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    assert _tails(fresh=False) == ["test_x[CKM_AES_CBC]"]
+    assert _tails(fresh=False) == _tails(fresh=True)
+
+
+def test_w2_manifest_precedence_cli_over_env_over_config(tmp_path: Path) -> None:
+    """W2-F2: effective manifest resolves CLI args > env > config addopts."""
+    manifest_a = _write_manifest(
+        tmp_path,
+        "a.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x400)),
+    )
+    manifest_b = _write_manifest(
+        tmp_path,
+        "b.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x100)),
+    )
+    manifest_c = _write_manifest(
+        tmp_path,
+        "c.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x000)),
+    )
+    part = col._capability_digest_part
+    cli_only = part(["--p11-manifest", str(manifest_a)], [], [])
+    env_only = part([], ["--p11-manifest", str(manifest_b)], [])
+    assert cli_only != env_only
+    # CLI wins over env and config; env wins over config; config alone keys.
+    both = part(["--p11-manifest", str(manifest_a)], ["--p11-manifest", str(manifest_b)], [])
+    assert both == cli_only
+    config = _w2_config_with_manifest(tmp_path, "pytest.ini", manifest_c)
+    assert (
+        part(["--p11-manifest", str(manifest_a)], ["--p11-manifest", str(manifest_b)], [config])
+        == cli_only
+    )
+    assert part([], ["--p11-manifest", str(manifest_b)], [config]) == env_only
+    config_only = part([], [], [config])
+    assert config_only is not None and config_only != "capability=none"
+    assert config_only != cli_only and config_only != env_only
+    assert part([], [], []) == "capability=none"
+
+
+def test_w2_config_manifest_disagreement_bypasses_digest(tmp_path: Path) -> None:
+    """W2-F2: two in-scope configs naming different manifests bypass."""
+    case = tmp_path / "case"
+    target_dir = case / "a"
+    target_dir.mkdir(parents=True)
+    target = target_dir / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    manifest_c = case / "mc.json"
+    manifest_c.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    manifest_o = case / "mo.json"
+    manifest_o.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    _w2_config_with_manifest(target_dir, "pytest.ini", manifest_c)
+    other = case / "other"
+    other.mkdir()
+    _w2_config_with_manifest(other, "pytest.ini", manifest_o)
+    assert _collection_inputs_digest([str(target)], [*_ARGS, str(other)]) is None
+
+
+def test_w2_config_manifest_agreement_keys_digest(tmp_path: Path) -> None:
+    """W2-F2 control: agreeing in-scope configs key one manifest, not bypass."""
+    case = tmp_path / "case"
+    target_dir = case / "a"
+    target_dir.mkdir(parents=True)
+    target = target_dir / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    manifest = case / "m.json"
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    _w2_config_with_manifest(target_dir, "pytest.ini", manifest)
+    other = case / "other"
+    other.mkdir()
+    _w2_config_with_manifest(other, "pytest.ini", manifest)
+    before = _collection_inputs_digest([str(target)], [*_ARGS, str(other)])
+    assert before is not None
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    assert _collection_inputs_digest([str(target)], [*_ARGS, str(other)]) != before
+
+
+def test_w2_empty_manifest_value_means_live_probe(tmp_path: Path) -> None:
+    """W2-F2: --p11-manifest= (attached/separated empty) keys capability none."""
+    target = tmp_path / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    plain = _collection_inputs_digest([str(target)], _ARGS)
+    assert plain is not None
+    assert _collection_inputs_digest([str(target)], [*_ARGS, "--p11-manifest="]) == plain
+    assert _collection_inputs_digest([str(target)], [*_ARGS, "--p11-manifest", ""]) == plain
+    # Non-empty missing/malformed still raises as today.
+    with pytest.raises(ValueError, match="capability manifest"):
+        _collection_inputs_digest(
+            [str(target)], [*_ARGS, "--p11-manifest", str(tmp_path / "absent.json")]
+        )
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="capability manifest"):
+        _collection_inputs_digest([str(target)], [*_ARGS, "--p11-manifest", str(bad)])
+
+
+def test_w2_child_empty_manifest_takes_live_probe_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-F2: the child treats a falsy manifest option as a live probe.
+
+    Pins the plugin contract the digest aligns with: "" behaves like
+    None (live probe via resolve_cli_settings + run_preflight_subprocess,
+    load_manifest never called); a named path loads the file instead.
+    """
+    import pkcs11_check._plugin_selection as selection
+
+    ok_payload = _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x400))
+    ok_manifest = CapabilityManifest(**ok_payload)
+    calls: dict[str, int] = {"load": 0, "probe": 0}
+
+    def fake_load(path: Path) -> CapabilityManifest:
+        calls["load"] += 1
+        return ok_manifest
+
+    class _Merged:
+        interface: str | None = "auto"
+        slot: int = 0
+
+    def fake_probe(*args: object, **kwargs: object) -> CapabilityManifest:
+        calls["probe"] += 1
+        return ok_manifest
+
+    monkeypatch.setattr(selection, "load_manifest", fake_load)
+    monkeypatch.setattr(selection, "resolve_cli_settings", lambda *a: _Merged())
+    monkeypatch.setattr(selection, "run_preflight_subprocess", fake_probe)
+
+    class _Config:
+        def __init__(self, manifest_option: str | None) -> None:
+            self.stash: dict[object, object] = {selection._MANIFEST_KEY: None}
+            self._manifest_option = manifest_option
+
+        def getoption(self, name: str, default: object = None) -> object:
+            if name == "p11_module":
+                return "/fake/p11.so"
+            if name == "p11_manifest":
+                return self._manifest_option
+            return default
+
+    for falsy in (None, ""):
+        before = dict(calls)
+        assert selection._ensure_manifest(_Config(falsy)) is ok_manifest  # type: ignore[arg-type]
+        assert calls["probe"] == before["probe"] + 1
+        assert calls["load"] == before["load"]
+    manifest_file = _write_manifest(tmp_path, "m.json", ok_payload)
+    assert selection._ensure_manifest(_Config(str(manifest_file))) is ok_manifest  # type: ignore[arg-type]
+    assert calls["load"] == 1
+
+
+def test_w2_relative_config_manifest_resolves_from_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W2-F2: a relative config manifest resolves against CWD in both legs.
+
+    The digest and the child must agree: a/pytest.ini naming bare
+    "m.json" means <cwd>/m.json, never a/m.json. Distinct catalogs at
+    the two spellings prove which file each leg read.
+    """
+    case = tmp_path / "case"
+    sub = case / "a"
+    sub.mkdir(parents=True)
+    (sub / "test_mech.py").write_text("def test_x(mech_any_entry): pass\n", encoding="utf-8")
+    (sub / "pytest.ini").write_text("[pytest]\naddopts = --p11-manifest m.json\n", encoding="utf-8")
+    root_manifest = case / "m.json"
+    root_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    sub_manifest = sub / "m.json"
+    sub_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    monkeypatch.chdir(case)
+    before = _collection_inputs_digest(["a/test_mech.py"], _ARGS)
+    assert before is not None
+    # The CWD spelling drives the digest; the config-dir spelling is inert.
+    root_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) != before
+    root_manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) == before
+    sub_manifest.write_text(
+        json.dumps(_w2_mech_manifest(["CKM_AES_GCM", "CKM_AES_CBC"])), encoding="utf-8"
+    )
+    assert _collection_inputs_digest(["a/test_mech.py"], _ARGS) == before
+    # The child reads the same CWD spelling: GCM tails, never CBC-only.
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))  # win32 cache root
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    items = collect_pytest_item_metadata(
+        ["a/test_mech.py"], [*_ARGS, "--p11-module", "/nonexistent.so"], env=env
+    )
+    assert sorted(item.nodeid.partition("::")[2] for item in items) == ["test_x[CKM_AES_GCM]"]
+
+
+def test_w2_override_ini_addopts_replaces_file_manifest(tmp_path: Path) -> None:
+    """W2-F2: -o addopts=... replaces file addopts, so a clash bypasses."""
+    case = tmp_path / "case"
+    case.mkdir()
+    target = case / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    manifest_file = case / "file.json"
+    manifest_file.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    manifest_o = case / "o.json"
+    manifest_o.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    _w2_config_with_manifest(case, "pytest.ini", manifest_file)
+    override = [f"--override-ini=addopts=--p11-manifest {manifest_o}"]
+    assert _collection_inputs_digest([str(target)], [*_ARGS, *override]) is None
+
+
+def test_w2_override_ini_addopts_alone_keys_manifest(tmp_path: Path) -> None:
+    """W2-F2: -o addopts naming a manifest keys it when the file is silent."""
+    case = tmp_path / "case"
+    case.mkdir()
+    target = case / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    manifest = case / "o.json"
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    (case / "pytest.ini").write_text("[pytest]\naddopts = -k test_x\n", encoding="utf-8")
+    override = ["-o", f"addopts=--p11-manifest {manifest}"]
+    before = _collection_inputs_digest([str(target)], [*_ARGS, *override])
+    assert before is not None
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    assert _collection_inputs_digest([str(target)], [*_ARGS, *override]) != before
+
+
+def test_w2_override_ini_other_key_leaves_file_manifest(tmp_path: Path) -> None:
+    """W2-F2: -o for a non-addopts key leaves the file manifest standing."""
+    case = tmp_path / "case"
+    case.mkdir()
+    target = case / "test_x.py"
+    target.write_text("def test_x(): pass\n", encoding="utf-8")
+    manifest = case / "m.json"
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
+    _w2_config_with_manifest(case, "pytest.ini", manifest)
+    override = ["-o", "cache_dir=/tmp/w2-other-key"]
+    before = _collection_inputs_digest([str(target)], [*_ARGS, *override])
+    assert before is not None
+    manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")
+    assert _collection_inputs_digest([str(target)], [*_ARGS, *override]) != before
+
+
+# -- W2-M1: no targets means pytest falls back to CWD configs the digest
+# cannot see, so bypass rather than key a CWD-independent digest --
+
+
+def test_w2_empty_targets_bypass_cache(tmp_path: Path) -> None:
+    """W2-M1: an empty targets list never takes a cache digest."""
+    assert _collection_inputs_digest([], []) is None
+    assert _collection_inputs_digest([], _ARGS) is None
+    manifest = _write_manifest(
+        tmp_path,
+        "m.json",
+        _synthetic_manifest(mechanisms=["CKM_SHA256"], mechanism_info=_digest_flags(0x400)),
+    )
+    assert _collection_inputs_digest([], [*_ARGS, "--p11-manifest", str(manifest)]) is None
+    assert (
+        _collection_inputs_digest([], [*_ARGS, "--p11-manifest", str(tmp_path / "absent.json")])
+        is None
+    )
