@@ -2148,13 +2148,12 @@ def test_export_fifo_vanishing_before_open_probes_parent(
             return os.stat_result(tuple(vals))
         return real_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "stat", _fifo_stat)
-    result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
-    assert result.exit_code == 1, result.output
-    assert "duplicate" in result.output
-    # The stub reports the ledger present; undo it so the absence
-    # check below reads the real filesystem.
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "stat", _fifo_stat)
+        result = runner.invoke(app, ["evidence-export", str(report), str(ledger), "--lane", "soft"])
+        assert result.exit_code == 1, result.output
+        assert "duplicate" in result.output
+    # Without the temporary FIFO stub, the ledger must still be absent.
     assert not ledger.exists()
 
 

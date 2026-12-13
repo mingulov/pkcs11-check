@@ -720,6 +720,105 @@ def _parse_test_results(
     return counts
 
 
+def validate_results_input(results_path: Path) -> Mapping[str, Any]:
+    """Read an explicitly requested results file once and shape-check it.
+
+    Raises ``ValueError`` with a user-facing message when the file is
+    unreadable, is not JSON, is not a JSON object, or carries none of the
+    recognized historical shapes (unified test-run, pytest-json-report,
+    isolated run). Callers turn that into a handled command diagnostic;
+    it is never a provider finding.
+    """
+    try:
+        text = results_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read results file {results_path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"results file {results_path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, Mapping):
+        raise ValueError(
+            f"results file {results_path} must contain a JSON object, not {type(data).__name__}"
+        )
+    if data.get("kind") == "test-run":
+        units = data.get("units", [])
+        if not isinstance(units, list):
+            raise ValueError(f"results file {results_path}: test-run units must be a list")
+        return data
+    # Historical partial summaries (e.g. kind="partial-run") still carry a
+    # units list and stay useful; only wholly unrecognized documents fail.
+    for key in ("tests", "results", "units"):
+        if key in data:
+            if not isinstance(data[key], list):
+                raise ValueError(f"results file {results_path}: {key!r} must be a list")
+            return data
+    raise ValueError(
+        f"results file {results_path} has an unsupported shape: expected a "
+        "test-run document or legacy pytest/isolated results"
+    )
+
+
+def _sources_section(
+    payload: Mapping[str, Any] | None,
+    module_path: str,
+    requested_slot: int,
+    *,
+    results_unavailable: bool = False,
+) -> dict[str, Any]:
+    """Label the two evidence sources in a report: saved run vs live probe.
+
+    Historical rows and current inventory are never one unlabeled
+    snapshot: the recorded module identity and selected slot travel
+    alongside the probe's, and any disagreement is named in
+    ``differences``. A difference is a scope change, not proof of a
+    different token.
+    """
+    from pkcs11_check.provenance import module_file_identity
+
+    current_file = module_file_identity(module_path)
+    recorded_file: dict[str, Any] | None = None
+    recorded_slot: int | None = None
+    state = "omitted"
+    if payload is not None:
+        state = "usable"
+        provenance = payload.get("provenance")
+        if isinstance(provenance, Mapping):
+            module_block = provenance.get("module")
+            if isinstance(module_block, Mapping):
+                file_block = module_block.get("file")
+                if isinstance(file_block, Mapping):
+                    recorded_file = dict(file_block)
+        run = payload.get("run")
+        if isinstance(run, Mapping):
+            selection = run.get("selection")
+            if isinstance(selection, Mapping):
+                slot_value = selection.get("slot_index")
+                if isinstance(slot_value, int) and not isinstance(slot_value, bool):
+                    recorded_slot = slot_value
+    elif results_unavailable:
+        state = "unavailable"
+    differences: list[str] = []
+    if (
+        recorded_file is not None
+        and current_file is not None
+        and recorded_file.get("sha256") is not None
+        and recorded_file.get("sha256") != current_file.get("sha256")
+    ):
+        differences.append("module_file")
+    if recorded_slot is not None and recorded_slot != requested_slot:
+        differences.append("slot_index")
+    return {
+        "probe": {"module_file": current_file, "slot_index": requested_slot},
+        "results": {
+            "state": state,
+            "module_file": recorded_file,
+            "slot_index": recorded_slot,
+        },
+        "differences": differences,
+    }
+
+
 def _json_mapping(path: Path) -> Mapping[str, Any] | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1751,8 +1850,9 @@ def generate_report(
             given; required otherwise.
         test_results_path: Optional path to a JSON test results file
             (pytest-json-report or pkcs11-check isolated run format).
-        slot_index: Which slot to probe for mechanisms (default 0). Only used
-            with a live ``module``; a probe already carries its slot's data.
+        slot_index: Slot requested for this report (default 0). Used with a
+            live ``module`` for mechanism collection, and always recorded in
+            the ``sources`` section against the saved run's selection.
         module_probe: Plain-data probe from :func:`collect_compliance_module_probe`
             (collected in an isolated child by the CLI). Preferred over a live
             module: callers holding untrusted native code must not pass it in.
@@ -1838,8 +1938,23 @@ def generate_report(
     ckr_tested = ckr_coverage["tested"]
     ckr_pct = round(ckr_tested / ckr_total * 100, 1) if ckr_total > 0 else 0.0
 
+    sources_payload: Mapping[str, Any] | None = None
+    results_unavailable = False
+    if test_results_path is not None:
+        if test_results_path.exists():
+            sources_payload = _json_mapping(test_results_path)
+            results_unavailable = sources_payload is None
+        else:
+            results_unavailable = True
+
     return {
         "module": module_path,
+        "sources": _sources_section(
+            sources_payload,
+            module_path,
+            slot_index,
+            results_unavailable=results_unavailable,
+        ),
         "interface_version": interface_version,
         "timestamp": datetime.now(UTC).isoformat(),
         "mechanisms": mechanisms,

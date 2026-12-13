@@ -54,10 +54,10 @@ def test_helper_patches_every_is_holder(
     new = object()
     facade.target = original
     leaf.target = original
-    fakes.patch_durability(monkeypatch, "target", new)
-    assert facade.target is new
-    assert leaf.target is new
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        fakes.patch_durability(scoped, "target", new)
+        assert facade.target is new
+        assert leaf.target is new
     assert facade.target is original
     assert leaf.target is original
 
@@ -85,9 +85,9 @@ def test_helper_owner_binding_when_facade_lacks_it(
     original = object()
     new = object()
     leaf.only_on_leaf = original
-    fakes.patch_durability(monkeypatch, "only_on_leaf", new)
-    assert leaf.only_on_leaf is new
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        fakes.patch_durability(scoped, "only_on_leaf", new)
+        assert leaf.only_on_leaf is new
     assert leaf.only_on_leaf is original
 
 
@@ -126,8 +126,8 @@ def test_helper_shadow_teardown_removes_injection(
     family: tuple[types.ModuleType, types.ModuleType], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     facade, leaf = family
-    fakes.patch_durability(monkeypatch, "open", object())
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        fakes.patch_durability(scoped, "open", object())
     assert not hasattr(facade, "open")
     assert not hasattr(leaf, "open")
 
@@ -158,10 +158,10 @@ def test_helper_leaf_bound_builtin_patches_holders_only(
     original = object()
     new = object()
     leaf.open = original  # a real module-global named 'open' on the leaf only
-    fakes.patch_durability(monkeypatch, "open", new)
-    assert leaf.open is new
-    assert not hasattr(facade, "open")
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        fakes.patch_durability(scoped, "open", new)
+        assert leaf.open is new
+        assert not hasattr(facade, "open")
     assert leaf.open is original
     assert not hasattr(facade, "open")
 

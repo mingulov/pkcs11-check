@@ -11,7 +11,11 @@ from rich.table import Table
 
 from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.cli.info_cmd import InfoQueryCrashError, InfoQueryError, _run_isolated
-from pkcs11_check.compliance_report import collect_compliance_module_probe, generate_report
+from pkcs11_check.compliance_report import (
+    collect_compliance_module_probe,
+    generate_report,
+    validate_results_input,
+)
 
 console = Console()
 
@@ -30,6 +34,20 @@ def compliance_report_command(
         console.print(f"[red]Error:[/red] Module not found: {module}")
         raise typer.Exit(code=3)
 
+    # An explicitly requested results file is read and shape-checked once,
+    # before probing: unavailable or unreadable input is a command input
+    # failure (usage exit), never silently inventory-only and never a
+    # provider finding. Omitting --results stays a supported inventory run.
+    if results is not None:
+        if not results.exists():
+            console.print(f"[red]Error:[/red] Results file not found: {results}")
+            raise typer.Exit(code=2)
+        try:
+            validate_results_input(results)
+        except ValueError as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+
     # H-11: probe via info's spawn helper, like every sibling command. The
     # untrusted module is loaded only in the child; a segfault there is a
     # reported finding (exit 3), never a dead CLI process.
@@ -46,6 +64,7 @@ def compliance_report_command(
         module_path=str(module),
         module_probe=probe,
         test_results_path=results,
+        slot_index=slot,
     )
 
     if output == "json":

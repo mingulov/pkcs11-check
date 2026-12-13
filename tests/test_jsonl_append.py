@@ -157,24 +157,24 @@ def test_no_crlf_translation(tmp_path: Path) -> None:
 def test_cached_pid_tracks_getpid_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
     """The pid cache keys on the getpid implementation, never stale."""
     assert cached_pid() == os.getpid()
-    monkeypatch.setattr(os, "getpid", lambda: 424242)
-    assert cached_pid() == 424242
-    monkeypatch.setattr(os, "getpid", lambda: 434343)
-    assert cached_pid() == 434343
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "getpid", lambda: 424242)
+        assert cached_pid() == 424242
+        scoped.setattr(os, "getpid", lambda: 434343)
+        assert cached_pid() == 434343
     assert cached_pid() == os.getpid()
 
 
 def test_cached_pid_reset_forces_reread(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fork hook's reset drops the cache so the next read is fresh."""
     assert cached_pid() == os.getpid()
-    monkeypatch.setattr(os, "getpid", lambda: 424242)
-    assert cached_pid() == 424242
-    _reset_pid_cache()
-    monkeypatch.setattr(os, "getpid", lambda: 434343)
-    assert cached_pid() == 434343
-    _reset_pid_cache()
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "getpid", lambda: 424242)
+        assert cached_pid() == 424242
+        _reset_pid_cache()
+        scoped.setattr(os, "getpid", lambda: 434343)
+        assert cached_pid() == 434343
+        _reset_pid_cache()
     assert cached_pid() == os.getpid()
 
 
