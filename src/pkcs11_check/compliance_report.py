@@ -834,11 +834,7 @@ class _ArtifactAssociation:
     fixed-name sidecars (``report.jsonl``, ``coverage.json``). Sibling
     evidence is therefore only attributed to the selected run when it is
     demonstrably related to it: a log record's nodeid (or its file) must
-    appear in the summary's own units. The file alone suffices only
-    where the summary does not enumerate the file's tests: in a fully
-    tallied file (its recorded tests exactly account for its counts,
-    the same authority the outcome check below rests on) an unrecorded
-    nodeid is foreign even when its file is known. Association is
+    appear in the summary's own units. Association is
     membership, not identity proof -- for older reports without
     embedded bindings it stays unverified -- but demonstrably unrelated
     evidence is refused instead of silently changing the selected run's
@@ -895,12 +891,6 @@ class _ArtifactAssociation:
         self.sidecar_logical_outcomes = sidecar_logical_outcomes
         self.known_called_functions = known_called_functions
         self.inventory_complete = inventory_complete
-        # Files whose tests are fully enumerated in the summary (the
-        # tally-gated logical outcomes): an unrecorded nodeid in one of
-        # these files is foreign even though its file is known.
-        self._enumerated_files = frozenset(
-            nodeid.split("::")[0] for nodeid in logical_outcomes if "::" in nodeid
-        )
 
     def function_is_inconsistent(self, fn: str) -> bool:
         """Whether the embedded called set proves this run never called ``fn``.
@@ -920,11 +910,10 @@ class _ArtifactAssociation:
             return None
         nodeid = str(record.get("nodeid") or "")
         file_part = nodeid.split("::")[0] if nodeid else ""
-        if not _path_associated(nodeid, self.known_nodeids):
-            if not _path_associated(file_part, self.known_files):
-                return "foreign_report_record"
-            if _path_associated(file_part, self._enumerated_files):
-                return "foreign_report_record"
+        if not _path_associated(nodeid, self.known_nodeids) and not _path_associated(
+            file_part, self.known_files
+        ):
+            return "foreign_report_record"
         traced = _record_traced_functions(record)
         if (
             traced
