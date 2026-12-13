@@ -73,7 +73,12 @@ function or lambda keeps never inheriting outer bindings. A def or class
 name binds only after its header (decorators, defaults, annotations,
 bases) executes, a loop target only after its iterable, and an except
 as-target only after the handler's type expression, so calls in those
-spans still see the prior binding of the same name.
+spans still see the prior binding of the same name. A later plain
+handler type, handler body, or else block resolves without the earlier
+handlers' targets of the same try; except* type and body spans keep the
+taint. Loop-carryover is not tracked: a loop that binds an except target
+on one iteration and reaches an exempt span on the next still reads the
+prior binding.
 Assignments after the call are irrelevant, and nested
 scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
@@ -135,9 +140,10 @@ _CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos, bool]
 #: except targets the span ignores). A plain-try handler type span and a
 #: plain-try handler body span ignore every earlier handler of the same
 #: try; the else span ignores all of them. Those spans run only when the
-#: ignored handlers did not bind their targets. except* type spans get
-#: no exemption: an earlier matched handler deletes its target before a
-#: later type is evaluated, so the value there is uncertain.
+#: ignored handlers did not bind their targets. except* type and body
+#: spans get no exemption: several handlers can run for subgroups, and
+#: an earlier matched handler deletes its target before a later type or
+#: body runs, so the value there is uncertain.
 _TryExempt = tuple[_Pos, _Pos, frozenset[int]]
 
 #: Except-target owner: (scope id, name, taint pos) -> handler id.
@@ -235,8 +241,9 @@ def _collect_bindings(
     handler body and post-try uncertainty: ``except_owner`` maps each
     target taint to its handler, and ``try_exempts`` marks each
     plain-try handler type span, each plain-try handler body span, and
-    the else span with the set of earlier (else: all) handlers of the
-    same try, so a call there resolves without those handlers' targets
+    the else span of either try kind with the set of earlier (else:
+    all) handlers of the same try, so a call there resolves without
+    those handlers' targets
     (those paths run only when the ignored handlers did not bind). A
     handler's own target still taints its own body. A call inside a
     generator expression lazy region resolves unknown before any
@@ -2338,8 +2345,8 @@ def test_detector_lazy_genexp_handler_exemption_withheld() -> None:
     not where it is written, so a call in the lazy region (the span
     excluding its own outermost iterable) sees the mode binding at
     consumption time. In a later plain handler type or body, or in the
-    else block, the exemption must therefore be withheld and the
-    ordinary intervening except-target taint decides (unknown, clean).
+    else block, a lazy call therefore resolves unknown before any
+    exemption or binding is consulted.
     Eager shapes keep the exemption: an immediate list or set
     comprehension in a later body, and a call in a generator
     outermost iterable, still observe the prior text mode and flag.
