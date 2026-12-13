@@ -192,6 +192,20 @@ _COLLECTION_CONFIG_NAMES: tuple[str, ...] = (
 )
 
 
+def _anchor_spellings(anchor: Path, resolved_anchor: Path) -> list[Path]:
+    """Both spellings walked for ancestor discovery: resolved, plus lexical.
+
+    Pytest's absolutepath never resolves symlinks, so a config above a
+    directory-symlink junction is visible through the lexical path even
+    when no resolved ancestor holds it (S141 F2). The lexical spelling
+    uses abspath normalization only, never resolution.
+    """
+    lexical_anchor = Path(os.path.abspath(str(anchor)))
+    if lexical_anchor == resolved_anchor:
+        return [resolved_anchor]
+    return [resolved_anchor, lexical_anchor]
+
+
 def _iter_target_files(targets: list[str]) -> list[Path]:
     """Target files whose content affects collection (R19-2).
 
@@ -201,7 +215,10 @@ def _iter_target_files(targets: list[str]) -> list[Path]:
     their file part; missing targets contribute nothing (their path
     string already keys them, and collection fails loudly). Ancestor
     conftest/config files ride along: pytest loads them above the target,
-    so editing one must rekey just like editing the target itself.
+    so editing one must rekey just like editing the target itself. Both
+    spellings are walked (S141 F2): a config above a directory-symlink
+    junction is visible through the lexical target path even when no
+    resolved ancestor holds it.
     """
     files: list[Path] = []
     for target in targets:
@@ -216,12 +233,23 @@ def _iter_target_files(targets: list[str]) -> list[Path]:
             else:
                 continue
             resolved_anchor = anchor.resolve()
+            spellings = _anchor_spellings(anchor, resolved_anchor)
         except OSError:
             continue
-        for directory in (resolved_anchor, *resolved_anchor.parents):
-            for name in _COLLECTION_CONFIG_NAMES:
-                conf = directory / name
-                if conf.is_file():
+        seen_configs: set[str] = set()
+        for walk_anchor in spellings:
+            for directory in (walk_anchor, *walk_anchor.parents):
+                for name in _COLLECTION_CONFIG_NAMES:
+                    conf = directory / name
+                    if not conf.is_file():
+                        continue
+                    try:
+                        key = str(conf.resolve())
+                    except OSError:
+                        key = str(conf)
+                    if key in seen_configs:
+                        continue
+                    seen_configs.add(key)
                     files.append(conf)
     return files
 
@@ -462,8 +490,15 @@ def _iter_positional_config_files(
     exactly like _iter_target_files but config names only.
     Over-approximation is safe: an option value resembling a path
     (pytest's own check is equally naive) only adds scan/key material.
+
+    Both spellings are walked (S141 F2): pytest's absolutepath never
+    resolves symlinks, so a config above a directory-symlink junction
+    is visible through the lexical path even when no resolved ancestor
+    holds it. The lexical walk uses abspath normalization only; the
+    union is deduped by resolved identity.
     """
     files: list[Path] = []
+    seen: set[str] = set()
     for stream in (pytest_args, addopts_args):
         for token in stream:
             if token.startswith("-") or token.startswith("@"):
@@ -482,10 +517,20 @@ def _iter_positional_config_files(
                 resolved_anchor = anchor.resolve()
             except OSError:
                 continue
-            for directory in (resolved_anchor, *resolved_anchor.parents):
-                for name in _DISCOVERED_CONFIG_NAMES:
-                    conf = directory / name
-                    if conf.is_file():
+            anchors = _anchor_spellings(anchor, resolved_anchor)
+            for walk_anchor in anchors:
+                for directory in (walk_anchor, *walk_anchor.parents):
+                    for name in _DISCOVERED_CONFIG_NAMES:
+                        conf = directory / name
+                        if not conf.is_file():
+                            continue
+                        try:
+                            key = str(conf.resolve())
+                        except OSError:
+                            key = str(conf)
+                        if key in seen:
+                            continue
+                        seen.add(key)
                         files.append(conf)
     return files
 
