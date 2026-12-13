@@ -51,6 +51,46 @@ def _find_vector_dir(algorithm: str) -> Path | None:
     return None
 
 
+def _file_suffix(path: Path, prefix: str) -> str:
+    return path.stem.removeprefix(prefix)
+
+
+def _pair_files(vec_dir: Path, algorithm: str) -> list[tuple[Path, Path]]:
+    prompt_files = sorted(vec_dir.glob("prompt*.json"))
+    result_files = sorted(vec_dir.glob("expectedResults*.json"))
+    if not prompt_files and not result_files:
+        return []
+    prompts = {_file_suffix(pf, "prompt"): pf for pf in prompt_files}
+    results = {_file_suffix(rf, "expectedResults"): rf for rf in result_files}
+    if prompts.keys() != results.keys():
+        raise ValueError(
+            f"ACVP prompt/expectedResults file mismatch for {algorithm}: "
+            f"prompt suffixes {sorted(prompts)} do not match "
+            f"expectedResults suffixes {sorted(results)}"
+        )
+    return [
+        (prompts[suffix], results[suffix])
+        for suffix in sorted(prompts, key=lambda s: prompts[s].name)
+    ]
+
+
+def _index_by_id(
+    entries: list[dict[str, Any]], id_key: str, *, algorithm: str, context: str
+) -> dict[Any, dict[str, Any]]:
+    index: dict[Any, dict[str, Any]] = {}
+    for entry in entries:
+        entry_id = entry.get(id_key)
+        if entry_id is None:
+            raise ValueError(
+                f"ACVP {id_key} missing in {context} for {algorithm}: prompt/expectedResults "
+                "entries must carry a unique identifier to pair by identity"
+            )
+        if entry_id in index:
+            raise ValueError(f"ACVP duplicate {id_key}={entry_id!r} in {context} for {algorithm}")
+        index[entry_id] = entry
+    return index
+
+
 def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     """Load ACVP vectors for an algorithm.
 
@@ -59,35 +99,81 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     - 'expected': the expected result
     - 'group': the test group metadata
     - 'algorithm': algorithm name
+
+    Prompt and expectedResults files, test groups (tgId) and tests (tcId)
+    are paired by identity, preserving prompt order. A mismatched, partial
+    or duplicated pair raises ValueError instead of silently presenting a
+    wrong reference answer; an absent algorithm directory returns [].
     """
     vec_dir = _find_vector_dir(algorithm)
     if vec_dir is None:
         return []
 
-    # Find prompt and expected results
-    prompt_files = sorted(vec_dir.glob("prompt*.json"))
-    result_files = sorted(vec_dir.glob("expectedResults*.json"))
-
-    if not prompt_files or not result_files:
-        return []
-
-    vectors = []
-    for pf, rf in zip(prompt_files, result_files):
+    vectors: list[dict[str, Any]] = []
+    for pf, rf in _pair_files(vec_dir, algorithm):
         prompt = load_json_cached(pf)
         results = load_json_cached(rf)
 
-        # Merge prompt test groups with expected results
-        p_groups = prompt.get("testGroups", [])
-        r_groups = results.get("testGroups", [])
+        for field in ("algorithm", "revision"):
+            if field in prompt and field in results and prompt[field] != results[field]:
+                raise ValueError(
+                    f"ACVP vector-set mismatch for {algorithm}: {field} "
+                    f"{prompt[field]!r} in prompt {pf.name} != {results[field]!r} "
+                    f"in {rf.name}"
+                )
 
-        for pg, rg in zip(p_groups, r_groups):
-            p_tests = pg.get("tests", [])
-            r_tests = rg.get("tests", [])
+        p_groups: list[dict[str, Any]] = prompt.get("testGroups", [])
+        r_groups: list[dict[str, Any]] = results.get("testGroups", [])
+        expected_groups = _index_by_id(
+            r_groups, "tgId", algorithm=algorithm, context=f"expectedResults {rf.name}"
+        )
+        seen_groups: set[Any] = set()
+        for pg in p_groups:
+            tg_id = pg.get("tgId")
+            if tg_id is None:
+                raise ValueError(f"ACVP tgId missing in prompt {pf.name} for {algorithm}")
+            if tg_id in seen_groups:
+                raise ValueError(
+                    f"ACVP duplicate tgId={tg_id!r} in prompt {pf.name} for {algorithm}"
+                )
+            seen_groups.add(tg_id)
+            rg = expected_groups.get(tg_id)
+            if rg is None:
+                raise ValueError(
+                    f"ACVP tgId={tg_id!r} in prompt {pf.name} has no expectedResults "
+                    f"mate in {rf.name} for {algorithm}"
+                )
             # Merge metadata from both prompt and results groups
             group_meta = {k: v for k, v in pg.items() if k != "tests"}
             group_meta.update({k: v for k, v in rg.items() if k != "tests" and k not in group_meta})
 
-            for pt, rt in zip(p_tests, r_tests):
+            p_tests: list[dict[str, Any]] = pg.get("tests", [])
+            r_tests: list[dict[str, Any]] = rg.get("tests", [])
+            expected_tests = _index_by_id(
+                r_tests,
+                "tcId",
+                algorithm=algorithm,
+                context=f"expectedResults {rf.name} tgId={tg_id!r}",
+            )
+            seen_tests: set[Any] = set()
+            for pt in p_tests:
+                tc_id = pt.get("tcId")
+                if tc_id is None:
+                    raise ValueError(
+                        f"ACVP tcId missing in prompt {pf.name} tgId={tg_id!r} for {algorithm}"
+                    )
+                if tc_id in seen_tests:
+                    raise ValueError(
+                        f"ACVP duplicate tcId={tc_id!r} in prompt {pf.name} "
+                        f"tgId={tg_id!r} for {algorithm}"
+                    )
+                seen_tests.add(tc_id)
+                rt = expected_tests.get(tc_id)
+                if rt is None:
+                    raise ValueError(
+                        f"ACVP tcId={tc_id!r} in prompt {pf.name} tgId={tg_id!r} "
+                        f"has no expectedResults mate in {rf.name} for {algorithm}"
+                    )
                 merged: dict[str, Any] = {
                     "input": pt,
                     "expected": rt,
@@ -97,6 +183,18 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                 merged["_source"] = f"acvp:{algorithm}"
                 merged["_vector_id"] = f"tcId={pt.get('tcId')}"
                 vectors.append(merged)
+            unused_tests = set(expected_tests) - seen_tests
+            if unused_tests:
+                raise ValueError(
+                    f"ACVP tcId values {sorted(unused_tests, key=repr)} in expectedResults "
+                    f"{rf.name} tgId={tg_id!r} have no prompt mate for {algorithm}"
+                )
+        unused_groups = set(expected_groups) - seen_groups
+        if unused_groups:
+            raise ValueError(
+                f"ACVP tgId values {sorted(unused_groups, key=repr)} in expectedResults "
+                f"{rf.name} have no prompt mate for {algorithm}"
+            )
 
     return vectors
 

@@ -479,6 +479,7 @@ def _hkdf_derive(rs: Any, base_key: int, salt: bytes, info: bytes) -> int:
         attrs={
             CKA_CLASS: CKO_SECRET_KEY,
             CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+            CKA_VALUE_LEN: 32,
             CKA_SENSITIVE: False,
             CKA_EXTRACTABLE: True,
             CKA_TOKEN: False,

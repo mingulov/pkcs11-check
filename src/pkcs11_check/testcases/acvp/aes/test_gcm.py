@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, set_mechanism, set_params, xfail_as
+from pkcs11_check.raw.extensions import lookup_mechanism_id
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_gcm
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single, sign_single
@@ -155,6 +156,20 @@ _GCM_SIV_DECRYPT_VECTORS: list[tuple[str, dict[str, Any]]]
 _GCM_SIV_ENCRYPT_VECTORS, _GCM_SIV_DECRYPT_VECTORS = _load_gcm_siv_vectors()
 
 
+def _gcm_siv_mechanism_id() -> int:
+    """Resolve the GCM-SIV selector at call time.
+
+    A vendor-registered AES_GCM_SIV id (via --p11-vendor-mechanism) wins so
+    the id the name gate advertised is the id actually exercised; without a
+    registration the customary constant from base_runner_aead is used.
+    Resolving per call (not at import) keeps registration order irrelevant.
+    """
+    vendor_id = lookup_mechanism_id("AES_GCM_SIV")
+    if vendor_id is not None:
+        return int(vendor_id)
+    return int(CKM_AES_GCM_SIV)
+
+
 def _gcm_siv_operability(rs: Any) -> OperabilityResult:
     """Probe one valid GCM-SIV decrypt before accepting invalid-vector rejects."""
 
@@ -168,7 +183,8 @@ def _gcm_siv_operability(rs: Any) -> OperabilityResult:
                 Operability.INCONCLUSIVE, "no valid AES-GCM-SIV decrypt vector available"
             )
 
-        param = mech_gcm(CKM_AES_GCM_SIV, canonical["iv"], aad=canonical.get("aad"), tag_bits=128)
+        mechanism_id = _gcm_siv_mechanism_id()
+        param = mech_gcm(mechanism_id, canonical["iv"], aad=canonical.get("aad"), tag_bits=128)
         key = 0
         try:
             try:
@@ -183,7 +199,7 @@ def _gcm_siv_operability(rs: Any) -> OperabilityResult:
                     rs.raw,
                     rs.sh,
                     key,
-                    CKM_AES_GCM_SIV,
+                    mechanism_id,
                     canonical["ct"] + canonical["tag"],
                     mech_param=param,
                 )
@@ -216,7 +232,8 @@ def test_acvp_aes_gcm_siv_encrypt(
     if not rs.has_mechanism("AES_GCM_SIV"):
         pytest.skip("AES_GCM_SIV not supported")
     set_params({"aes_bits": str(len(vec.get("key") or b"") * 8)})
-    param = mech_gcm(CKM_AES_GCM_SIV, vec["iv"], aad=vec.get("aad"), tag_bits=128)
+    mechanism_id = _gcm_siv_mechanism_id()
+    param = mech_gcm(mechanism_id, vec["iv"], aad=vec.get("aad"), tag_bits=128)
     key = 0
     try:
         try:
@@ -229,9 +246,7 @@ def test_acvp_aes_gcm_siv_encrypt(
             )
             raise
         try:
-            result = encrypt_single(
-                rs.raw, rs.sh, key, CKM_AES_GCM_SIV, vec["pt"], mech_param=param
-            )
+            result = encrypt_single(rs.raw, rs.sh, key, mechanism_id, vec["pt"], mech_param=param)
         except CkrAssertionError as exc:
             xfail_if_known_ckr(
                 exc,
@@ -274,7 +289,8 @@ def test_acvp_aes_gcm_siv_decrypt(
     if not rs.has_mechanism("AES_GCM_SIV"):
         pytest.skip("AES_GCM_SIV not supported")
     set_params({"aes_bits": str(len(vec.get("key") or b"") * 8)})
-    param = mech_gcm(CKM_AES_GCM_SIV, vec["iv"], aad=vec.get("aad"), tag_bits=128)
+    mechanism_id = _gcm_siv_mechanism_id()
+    param = mech_gcm(mechanism_id, vec["iv"], aad=vec.get("aad"), tag_bits=128)
     key = 0
     try:
         try:
@@ -288,7 +304,7 @@ def test_acvp_aes_gcm_siv_decrypt(
             raise
         try:
             pt = decrypt_single(
-                rs.raw, rs.sh, key, CKM_AES_GCM_SIV, vec["ct"] + vec["tag"], mech_param=param
+                rs.raw, rs.sh, key, mechanism_id, vec["ct"] + vec["tag"], mech_param=param
             )
         except CkrAssertionError as exc:
             if not vec["test_passed"] and is_known_error(exc, _GCM_SIV_DATA_REJECT_RVS):

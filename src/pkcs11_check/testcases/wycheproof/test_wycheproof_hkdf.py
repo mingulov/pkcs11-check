@@ -117,7 +117,6 @@ def test_hkdf(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None
             int(CKK_GENERIC_SECRET),
             ikm,
             attrs={
-                CKA_VALUE_LEN: len(ikm),
                 CKA_DERIVE: True,
                 CKA_TOKEN: False,
                 CKA_SENSITIVE: False,

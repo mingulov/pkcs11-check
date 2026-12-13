@@ -267,6 +267,7 @@ class TestHKDF:
                 attrs={
                     CKA_CLASS: CKO_SECRET_KEY,
                     CKA_KEY_TYPE: CKK_GENERIC_SECRET,
+                    CKA_VALUE_LEN: 32,
                     CKA_SENSITIVE: False,
                     CKA_EXTRACTABLE: True,
                     CKA_TOKEN: False,

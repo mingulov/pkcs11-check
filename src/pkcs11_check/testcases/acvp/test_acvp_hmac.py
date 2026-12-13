@@ -209,12 +209,24 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
             exp = vec["expected"]
             key_hex = inp.get("key", "")
             key_len_bits = inp.get("keyLen", 0)
-            msg_hex = inp.get("msg", "")
+            tc_id = inp.get("tcId", 0)
+            # An explicit empty msg (msgLen=0) is a positive vector; an absent
+            # or non-string msg, or an empty msg whose stated length is not
+            # zero, is an inconsistent fixture, never a synthesized input.
+            if "msg" not in inp or not isinstance(inp.get("msg"), str):
+                raise ValueError(
+                    f"ACVP HMAC msg missing or not a string for {alg_name} tcId={tc_id}"
+                )
+            msg_hex: str = inp["msg"]
+            if not msg_hex and inp.get("msgLen") != 0:
+                raise ValueError(
+                    f"ACVP HMAC empty msg with msgLen={inp.get('msgLen')!r} "
+                    f"for {alg_name} tcId={tc_id}"
+                )
             mac_len_bits = inp.get("macLen", 256)
             mac_expected_hex = exp.get("mac", "")
-            tc_id = inp.get("tcId", 0)
 
-            if not key_hex or not msg_hex or not mac_expected_hex:
+            if not key_hex or not mac_expected_hex:
                 continue
 
             merged = {
