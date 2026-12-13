@@ -101,6 +101,9 @@ def _load_pair(
     return acvp_loader.load_acvp_vectors(ALGORITHM)
 
 
+_ABSENT: Any = object()
+
+
 def _minimal_pair(
     *,
     tg_prompt: Any = 7,
@@ -109,6 +112,10 @@ def _minimal_pair(
     tc_expected: Any = 2,
     vs_prompt: Any = 3,
     vs_expected: Any = 3,
+    mode_prompt: Any = _ABSENT,
+    mode_expected: Any = _ABSENT,
+    is_sample_prompt: Any = _ABSENT,
+    is_sample_expected: Any = _ABSENT,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     prompt: dict[str, Any] = {
         "algorithm": "SHA2-256",
@@ -122,6 +129,14 @@ def _minimal_pair(
         "vsId": vs_expected,
         "testGroups": [{"tgId": tg_expected, "tests": [{"tcId": tc_expected, "md": "00"}]}],
     }
+    if mode_prompt is not _ABSENT:
+        prompt["mode"] = mode_prompt
+    if mode_expected is not _ABSENT:
+        answer["mode"] = mode_expected
+    if is_sample_prompt is not _ABSENT:
+        prompt["isSample"] = is_sample_prompt
+    if is_sample_expected is not _ABSENT:
+        answer["isSample"] = is_sample_expected
     return prompt, answer
 
 
@@ -247,5 +262,84 @@ def test_absent_vsid_does_not_raise(
         del prompt["vsId"]
     if side in {"expected", "both"}:
         del answer["vsId"]
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize(
+    "mode_prompt,mode_expected",
+    [
+        ("sigGen", "sigVer"),
+        ("sigGen", 1),
+        (1, "1"),
+        (1, 1.0),
+        (True, 1),
+        (None, "sigGen"),
+    ],
+)
+def test_conflicting_mode_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode_prompt: Any,
+    mode_expected: Any,
+) -> None:
+    prompt, answer = _minimal_pair(mode_prompt=mode_prompt, mode_expected=mode_expected)
+    with pytest.raises(ValueError, match="mode"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_matching_mode_does_not_raise(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair(mode_prompt="sigVer", mode_expected="sigVer")
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("side", ["prompt", "expected", "both"])
+def test_absent_mode_does_not_raise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, side: str
+) -> None:
+    prompt, answer = _minimal_pair(
+        mode_prompt=_ABSENT if side == "prompt" else "sigGen",
+        mode_expected=_ABSENT if side == "expected" else "sigGen",
+    )
+    if side == "both":
+        prompt, answer = _minimal_pair()
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize(
+    "sample_prompt,sample_expected",
+    [(True, False), (False, True), (1, True), (True, 1), ("true", True)],
+)
+def test_conflicting_is_sample_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sample_prompt: Any,
+    sample_expected: Any,
+) -> None:
+    prompt, answer = _minimal_pair(
+        is_sample_prompt=sample_prompt, is_sample_expected=sample_expected
+    )
+    with pytest.raises(ValueError, match="isSample"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_matching_is_sample_does_not_raise(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair(is_sample_prompt=True, is_sample_expected=True)
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize("side", ["prompt", "expected", "both"])
+def test_absent_is_sample_does_not_raise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, side: str
+) -> None:
+    prompt, answer = _minimal_pair(
+        is_sample_prompt=_ABSENT if side == "prompt" else True,
+        is_sample_expected=_ABSENT if side == "expected" else True,
+    )
+    if side == "both":
+        prompt, answer = _minimal_pair()
     rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
     assert len(rows) == 1

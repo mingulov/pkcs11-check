@@ -138,7 +138,8 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     wrong reference answer; an absent algorithm directory returns []. Each
     paired file must carry a present testGroups list and each group a present
     tests list; tgId/tcId must be true ints (bool/float/str ids never pair),
-    and conflicting vector-set ids (vsId) between the paired files raise.
+    and conflicting vector-set headers (algorithm, revision, vsId, mode,
+    isSample) present on both paired files raise.
     """
     vec_dir = _find_vector_dir(algorithm)
     if vec_dir is None:
@@ -154,7 +155,7 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                 f"for {algorithm}: {pf.name} / {rf.name}"
             )
 
-        for field in ("algorithm", "revision", "vsId"):
+        for field in ("algorithm", "revision", "vsId", "mode", "isSample"):
             if (
                 field in prompt
                 and field in results
