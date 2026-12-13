@@ -36,6 +36,9 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.report_log import (
+    SessionCompletionTracker as _SessionCompletionTracker,
+)
+from pkcs11_check.core.report_log import (
     iter_classification_occurrences as _iter_classification_occurrences,
 )
 from pkcs11_check.core.report_log import (
@@ -205,11 +208,15 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
     counts when :func:`pkcs11_check.core.report_log.iter_classification_occurrences`
     reads at least one classification occurrence from it, or when the
     record is a well-formed execution -- setup/call/teardown phase,
-    non-empty ``nodeid``, terminal ``outcome`` -- which proves a test ran
+    non-blank ``nodeid``, terminal ``outcome`` -- which proves a test ran
     with a result even with zero classifications. That shape is the
     ``TestReport`` validity gate of
     :class:`pkcs11_check.core.report_log.SessionCompletionTracker` minus
-    its active-session requirement, which headerless old logs cannot meet.
+    its active-session requirement, which headerless old logs cannot meet,
+    with the tracker's non-empty ``nodeid`` check tightened to non-blank:
+    a blank ``nodeid`` names no test, so it proves no execution. The
+    classification arm above is untouched -- the shared occurrence reader
+    interprets a classified record whatever its ``nodeid`` holds.
     Anything else -- a bare ``{}``, a lone ``{"when": "call"}`` fragment,
     session bookends on their own, attribution markers, auxiliary reports
     (coverage, provenance, counters) -- is parsed but uninterpretable as
@@ -222,10 +229,11 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
         return False
     if any(True for _ in _iter_classification_occurrences([record])):
         return True
+    nodeid = record.get("nodeid")
     return (
         record.get("when") in ("setup", "call", "teardown")
-        and isinstance(record.get("nodeid"), str)
-        and bool(record.get("nodeid"))
+        and isinstance(nodeid, str)
+        and bool(nodeid.strip())
         and record.get("outcome") in ("passed", "failed", "skipped")
     )
 
@@ -234,25 +242,26 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
     Returns ``(invalid, None)`` when the log holds at least one record
-    the report reader can interpret as evidence, or an ordered
-    ``SessionStart``/``SessionFinish`` pair framing a valid completed
-    session with zero classifications -- a lone bookend proves no
-    session completed, so it satisfies nothing on its own -- and no
-    modern session header is mandated for old logs (their well-formed
-    ``TestReport`` records count directly) -- else ``(0, diagnostic)``
-    naming the provider and input kind. Parsed-but-uninterpretable
-    objects (a bare ``{}``, a ``when``-only fragment) satisfy nothing
-    and are ignored beside real evidence. The stream is read through
-    the shared tolerant iterator, so open errors and malformed lines
-    are distinguished without changing its behavior.
+    the report reader can interpret as evidence, or bookends satisfying
+    the :class:`pkcs11_check.core.report_log.SessionCompletionTracker`
+    completion rule -- a lone bookend proves no session completed, and a
+    finish without an integer ``exitstatus`` is rejected exactly as the
+    tracker rejects it -- and no modern session header is mandated for
+    old logs (their well-formed ``TestReport`` records count directly) --
+    else ``(0, diagnostic)`` naming the provider and input kind.
+    Parsed-but-uninterpretable objects (a bare ``{}``, a ``when``-only
+    fragment) satisfy nothing and are ignored beside real evidence. Only
+    the bookend records reach the tracker, so headerless logs and stray
+    objects keep the records-arm behavior above. The stream is read
+    through the shared tolerant iterator, so open errors and malformed
+    lines are distinguished without changing its behavior.
     """
     state: dict[str, Any] = {
         "records": 0,
         "invalid": 0,
         "open_error": None,
-        "saw_start": False,
-        "completed_session": False,
     }
+    completion = _SessionCompletionTracker()
 
     def _on_open_error(exc: OSError) -> None:
         state["open_error"] = exc
@@ -263,15 +272,12 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     for record in _iter_report_records(path, on_invalid=_on_invalid, on_open_error=_on_open_error):
         if _is_evidence_record(record):
             state["records"] += 1
-        bookend = record.get("$report_type")
-        if bookend == "SessionStart":
-            state["saw_start"] = True
-        elif bookend == "SessionFinish" and state["saw_start"]:
-            state["completed_session"] = True
+        if record.get("$report_type") in ("SessionStart", "SessionFinish"):
+            completion.observe(record)
     exc = state["open_error"]
     if exc is not None:
         return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
-    if state["records"] == 0 and not state["completed_session"]:
+    if state["records"] == 0 and not completion.complete:
         return 0, (
             f"provider {provider!r}: report-log {str(path)!r} "
             "holds no interpretable evidence records"
