@@ -279,14 +279,17 @@ def populate(registry: dict[int, MechConfig]) -> None:
     )
 
     registry[CKM_XEDDSA] = MechConfig(
-        key_type=CKK_EC_EDWARDS,
-        keygen_mech=CKM_EC_EDWARDS_KEY_PAIR_GEN,
+        key_type=CKK_EC_MONTGOMERY,
+        keygen_mech=CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
         key_sizes=(),
         is_keypair=True,
         multi_part_supported=False,
-        keygen_recipe=_ec_edwards,
+        param_required=True,
+        param_recipe=ParamRecipe("xedds", {"hash_mech": "CKM_SHA512"}),
+        keygen_recipe=_ec_montgomery,
         expected_flags=_SIG_VER,
-        notes="XEdDSA sign/verify (Signal protocol); "
+        notes="XEdDSA sign/verify (Signal protocol) on Montgomery keys; "
+        "CK_XEDDSA_PARAMS carries an explicit hash (default SHA-512); "
         "no KAT vectors linked (eddsa.json rows are CKM_EDDSA)",
     )
 
