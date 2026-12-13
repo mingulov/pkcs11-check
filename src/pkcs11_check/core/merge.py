@@ -151,6 +151,11 @@ def _rv_trace_props(record: dict[str, Any]) -> list[list[Any]]:
         if not isinstance(prop, (list, tuple)) or len(prop) != 2:
             continue
         name, value = prop
+        if not isinstance(name, str):
+            # A non-string name (a list, a dict, ...) can never be a trace
+            # tag; skipping it here also keeps the set-membership test below
+            # from hashing an unhashable name (TypeError aborts the merge).
+            continue
         if name in {"pkcs11_rv_trace", "pkcs11_rv_trace_dropped"}:
             props.append([name, value])
             if name == "pkcs11_rv_trace":
