@@ -34,7 +34,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import shutil
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -61,6 +60,9 @@ from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
+from pkcs11_check.core.report_log import (
+    parse_report_log_line as _parse_report_log_line,
+)
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
 from pkcs11_check.core.run_metrics import (
     RESULT_OUTCOME_KEYS,
@@ -74,32 +76,57 @@ from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 _SUMMARY_KEYS = RESULT_OUTCOME_KEYS
 
 
-def _concat_jsonl(paths: list[Path], output_path: Path) -> None:
+def _concat_jsonl(paths: list[Path], output_path: Path) -> frozenset[int]:
     """Non-destructively concatenate JSONL files into ``output_path``.
 
     Unlike ``file_runner.write_report_jsonl`` this does NOT delete the sources
     (they are shard artifacts we want to keep), and it ensures a trailing
     newline between files so records never run together.
+
+    Returns the cumulative yielded-record offsets at which each source file
+    ends (all but the last existing source), counted in this same single
+    read pass that copies the bytes: a source mutated after concatenation
+    cannot move its boundary. The counting mirrors the shared record
+    iterator exactly (blank-bytes lines skipped, then
+    :func:`parse_report_log_line`), so the offsets match the yielded-record
+    positions the coverage extractor enumerates over the merged stream,
+    including the newline guard between files. The hollow-pass oracle
+    treats each offset as a session boundary (R4 finding 4): claims before
+    any SessionStart of their own file are unmeasured and never inherit a
+    prior file's telemetry. The offsets travel out-of-band; the merged
+    bytes stay a pure concatenation.
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    counts: list[int] = []
     with output_path.open("wb") as out_fh:
         for src in paths:
             if not src.exists():
-                continue
+                continue  # mirror the historical skip of an absent shard file
+            count = 0
+            written = 0
+            last_byte = b""
             with src.open("rb") as in_fh:
-                shutil.copyfileobj(in_fh, out_fh)
-            # Guard against a source file that does not end in a newline.
-            if src.stat().st_size and not _ends_with_newline(src):
+                for raw_line in in_fh:
+                    out_fh.write(raw_line)
+                    written += len(raw_line)
+                    if raw_line:
+                        last_byte = raw_line[-1:]
+                    if not raw_line.strip():
+                        continue
+                    if _parse_report_log_line(raw_line) is not None:
+                        count += 1
+            counts.append(count)
+            # Guard against a source file that does not end in a newline,
+            # judged from the bytes just copied (never a re-read).
+            if written and last_byte != b"\n":
                 out_fh.write(b"\n")
-
-
-def _ends_with_newline(path: Path) -> bool:
-    with path.open("rb") as fh:
-        try:
-            fh.seek(-1, 2)
-        except OSError:
-            return True  # empty file
-        return fh.read(1) == b"\n"
+    boundaries: set[int] = set()
+    total = 0
+    for count in counts[:-1]:
+        total += count
+        if total > 0:
+            boundaries.add(total)
+    return frozenset(boundaries)
 
 
 def _record_needs_rv_trace(record: dict[str, Any]) -> bool:
@@ -146,35 +173,6 @@ def _stream_records(jsonl_path: Path) -> Iterator[dict[str, Any]]:
     yield from _iter_report_log_records(jsonl_path)
 
 
-def _shard_record_boundaries(paths: list[Path]) -> frozenset[int]:
-    """Cumulative yielded-record offsets of shard file boundaries in a concatenation.
-
-    The hollow-pass oracle's session accounting (R4 finding 4) must treat a
-    source-file boundary exactly like a session boundary: claims before any
-    SessionStart of their own file are unmeasured and never inherit a prior
-    file's telemetry. The merged report.jsonl itself stays a pure byte
-    concatenation (no inserted markers, so the byte-exact merge contract is
-    untouched); the offsets travel out-of-band with the same shared iterator
-    the extractor reads with, so malformed lines (skipped, never yielded, in
-    both passes) cannot misalign the positions. The promotion repair between
-    concatenation and extraction only edits TestReport properties in place and
-    drops unparseable lines, so the yielded-record sequence it leaves behind
-    keeps these offsets exact.
-    """
-    counts: list[int] = []
-    for src in paths:
-        if not src.exists():
-            continue  # mirror _concat_jsonl's skip of an absent shard file
-        counts.append(sum(1 for _ in _stream_records(src)))
-    boundaries: set[int] = set()
-    total = 0
-    for count in counts[:-1]:
-        total += count
-        if total > 0:
-            boundaries.add(total)
-    return frozenset(boundaries)
-
-
 def _apply_trace_promotion(
     record: dict[str, Any], trace_by_node: dict[str, list[list[Any]]]
 ) -> bool:
@@ -210,7 +208,7 @@ def _apply_trace_promotion(
     return changed
 
 
-def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> None:
+def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
     """Copy teardown-only RV traces onto failed/xfail reports for old shard artifacts.
 
     Streamed in at most two passes so the full record set is never held in
@@ -219,6 +217,23 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> None:
     anything actually changed. The temp is renamed over the original only if a
     promotion was applied, otherwise it is discarded (original left untouched).
     Output is byte-identical to the previous detect-then-rewrite implementation.
+
+    Returns the yielded-record offsets at which the rewrite dropped a
+    boundary-significant line (R5 finding 1). The rewrite drops every line
+    the shared iterator does not yield, as before, so its bytes are
+    unchanged for every input; but a non-blank line that fails to parse is
+    exactly a line the iterator answers with its invalid hook, and the
+    coverage extractor opens a fresh unmeasured segment there (a destroyed
+    SessionStart may stand where the damage is). Dropping such a line
+    silently would erase that split and let later claims inherit the
+    earlier segment's telemetry. Reporting the next yielded index lets the
+    caller pass it as an out-of-band boundary (the same channel shard-file
+    boundaries already travel), so extraction splits identically while the
+    byte-exact merge contract keeps holding for well-formed streams and
+    the historical drop behavior stays pinned. Blank-bytes lines never
+    fire the invalid hook downstream, so they report no break. When no
+    rewrite replaces the file, the damaged lines survive in place and the
+    extractor's own hook splits, so the returned set is empty.
     """
     trace_by_node: dict[str, list[list[Any]]] = {}
     for record in _stream_records(jsonl_path):
@@ -235,20 +250,32 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> None:
             trace_by_node[nodeid] = props
 
     if not trace_by_node:
-        return
+        return frozenset()
 
     tmp_path = jsonl_path.with_suffix(jsonl_path.suffix + ".tmp")
     changed = False
-    # newline="\n": shard jsonl keeps LF-exact bytes on every platform.
-    with tmp_path.open("w", encoding="utf-8", newline="\n") as out_fh:
-        for record in _stream_records(jsonl_path):
-            if _apply_trace_promotion(record, trace_by_node):
+    breaks: set[int] = set()
+    yielded = 0
+    # Raw binary pass: the classification blank/damaged/valid must mirror
+    # the shared iterator line for line. Binary mode keeps LF-exact bytes
+    # on every platform and never decodes a damaged line as a whole.
+    with jsonl_path.open("rb") as in_fh, tmp_path.open("wb") as out_fh:
+        for raw_line in in_fh:
+            if not raw_line.strip():
+                continue
+            parsed_record = _parse_report_log_line(raw_line)
+            if parsed_record is None:
+                breaks.add(yielded)
+                continue
+            if _apply_trace_promotion(parsed_record, trace_by_node):
                 changed = True
-            out_fh.write(json.dumps(record) + "\n")
+            out_fh.write((json.dumps(parsed_record) + "\n").encode("utf-8"))
+            yielded += 1
     if changed:
         tmp_path.replace(jsonl_path)
-    else:
-        tmp_path.unlink(missing_ok=True)
+        return frozenset(breaks)
+    tmp_path.unlink(missing_ok=True)
+    return frozenset()
 
 
 def _stamp_selection_batch_id(
@@ -1321,8 +1348,14 @@ def merge_shard_dirs(
     # repaired, no-longer-authoritative stream look "complete". Pooled quality always
     # regenerates from these raw sources -- never from summed shard quality.json counts.
     quality_report_evidence = extract_quality_report_evidence_from_jsonl(report_paths)
-    _concat_jsonl(report_paths, merged_report)
-    _promote_rv_traces_to_outcome_reports(merged_report)
+    # Boundaries are counted during the concatenation copy itself (R5
+    # finding 2), never by re-reading the live sources afterwards.
+    shard_boundaries = _concat_jsonl(report_paths, merged_report)
+    # The promotion rewrite reports the yielded offsets where it dropped a
+    # boundary-significant line (R5 finding 1); those indexes count the
+    # same yielded sequence the concatenation counted, so both offset sets
+    # feed the extractor in one out-of-band channel.
+    promotion_breaks = _promote_rv_traces_to_outcome_reports(merged_report)
 
     # The concatenated stream carries explicit file boundaries into the coverage
     # extractor (R4 finding 4): without them an interrupted shard's leading
@@ -1330,7 +1363,7 @@ def merge_shard_dirs(
     # passes an empty set and reads exactly like a standalone stream.
     coverage = (
         extract_coverage_from_jsonl(
-            merged_report, shard_boundaries=_shard_record_boundaries(report_paths)
+            merged_report, shard_boundaries=shard_boundaries | promotion_breaks
         )
         if merged_report.exists()
         else None
