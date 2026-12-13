@@ -20,7 +20,7 @@ def extract_imports_from_file(file_path: Path) -> set[str]:
     """Extract all symbols imported from pkcs11_check.raw in a file."""
     imports = set()
     try:
-        content = file_path.read_text()
+        content = file_path.read_text(encoding="utf-8")
     except Exception:
         return imports
 
@@ -54,7 +54,7 @@ def get_all_imports(source_dir: Path) -> set[str]:
 def get_exported_symbols(init_file: Path) -> set[str]:
     """Get all symbols exported in __all__ from __init__.py."""
     try:
-        content = init_file.read_text()
+        content = init_file.read_text(encoding="utf-8")
     except Exception as e:
         print(f"Error reading {init_file}: {e}", file=sys.stderr)
         return set()

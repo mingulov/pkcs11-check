@@ -61,7 +61,7 @@ def main() -> int:
     output = "".join(f"{nodeid}\n" for nodeid in candidates)
 
     if args.output is not None:
-        args.output.write_text(output)
+        args.output.write_text(output, encoding="utf-8")
     else:
         sys.stdout.write(output)
 
@@ -77,7 +77,7 @@ def main() -> int:
             "records": [asdict(record) for record in review_records],
             "manual_review": manual_review,
         }
-        review_output.write_text(json.dumps(review_payload, indent=2) + "\n")
+        review_output.write_text(json.dumps(review_payload, indent=2) + "\n", encoding="utf-8")
 
     for line in manual_review:
         print(line, file=sys.stderr)

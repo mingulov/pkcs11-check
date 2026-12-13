@@ -768,14 +768,16 @@ def _render_metadata_module(
 
 
 def _load_inputs(header: Path) -> tuple[str, str]:
-    root_text = header.read_text()
+    root_text = header.read_text(encoding="utf-8")
     header_dir = header.parent
     type_header = header_dir / "pkcs11t.h"
     function_header = header_dir / "pkcs11f.h"
     # Multi-file OASIS headers: pkcs11.h + pkcs11t.h + pkcs11f.h
     if type_header.is_file():
-        types_text = f"{type_header.read_text()}\n{root_text}"
-        functions_text = function_header.read_text() if function_header.is_file() else root_text
+        types_text = f"{type_header.read_text(encoding='utf-8')}\n{root_text}"
+        functions_text = (
+            function_header.read_text(encoding="utf-8") if function_header.is_file() else root_text
+        )
         return types_text, functions_text
     # Single-file public-domain header: everything in pkcs11.h
     return root_text, root_text
@@ -814,14 +816,16 @@ def generate_raw_standard(*, header: Path, out_types: Path, out_metadata: Path) 
             callbacks=callbacks,
             functions=functions,
             optional_functions=optional_functions,
-        )
+        ),
+        encoding="utf-8",
     )
     out_metadata.write_text(
         _render_metadata_module(
             symbols=symbols,
             functions=functions,
             optional_functions=optional_functions,
-        )
+        ),
+        encoding="utf-8",
     )
 
     # Format generated files with ruff if available

@@ -31,7 +31,7 @@ def _scan_test_references() -> dict[str, set[str]]:
 
     for f in sorted(_TESTCASES_DIR.rglob("*.py")):
         try:
-            text = f.read_text()
+            text = f.read_text(encoding="utf-8")
         except OSError:
             continue
         rel = str(f.relative_to(_TESTCASES_DIR.parent.parent.parent))
