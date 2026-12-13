@@ -336,10 +336,15 @@ def test_ckr_coverage_does_not_count_all_skipped_ckr_file_as_tested() -> None:
     assert summary["untested"] == summary["total_specs"] - summary["untestable"]
 
 
-def test_ckr_coverage_counts_executed_ckr_file_spec_group_only() -> None:
+def test_ckr_coverage_caps_family_credit_by_executed_cases() -> None:
     # 38 = len(CKR_ENCRYPT): 37 after H-2 removed the 3 inverted empty-input
     # entries (data_empty, data_invalid_cbc_padding, data_gcm_aad_only),
-    # plus B4's ctr_counter_overflow.
+    # plus B4's ctr_counter_overflow. One executed case credits at most
+    # one spec (S3): the uncapped family size survives only as
+    # ``family_reach``, never as ``tested``.
+    from pkcs11_check.testcases.ckr import _ckr_spec
+
+    testable = sum(1 for expectation in _ckr_spec.CKR_ENCRYPT.values() if expectation.testable)
     summary = _ckr_coverage_summary(
         {
             "test_ckr_encrypt": {
@@ -356,8 +361,9 @@ def test_ckr_coverage_counts_executed_ckr_file_spec_group_only() -> None:
         }
     )
 
-    assert summary["tested"] == 38
-    assert summary["untested"] == summary["total_specs"] - summary["untestable"] - 38
+    assert summary["tested"] == 1
+    assert summary["family_reach"] == testable
+    assert summary["untested"] == summary["total_specs"] - summary["untestable"] - 1
 
 
 class TestComplianceNoteIsolation:

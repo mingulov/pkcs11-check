@@ -293,11 +293,19 @@ STANDARD_MECHANISMS: list[str] = [
 # Standard PKCS#11 C_* functions
 # ---------------------------------------------------------------------------
 
+# The full declared standard set: every name in
+# ``raw.metadata_std.FUNCTION_INDICES`` (104 names, OASIS v3.2 header),
+# so a directly observed standard call is never dropped by the legacy
+# 79-name projection table. Keep this list in sync with the generated
+# metadata; a test pins the set equality. Names without keyword
+# mappings below simply receive no filename-fallback credit.
 STANDARD_FUNCTIONS: list[str] = [
     # General-purpose
     "C_Initialize",
     "C_Finalize",
     "C_GetInfo",
+    "C_GetFunctionList",
+    "C_GetFunctionStatus",
     # Slot and token management
     "C_GetSlotList",
     "C_GetSlotInfo",
@@ -312,6 +320,7 @@ STANDARD_FUNCTIONS: list[str] = [
     "C_CloseSession",
     "C_CloseAllSessions",
     "C_GetSessionInfo",
+    "C_GetSessionValidationFlags",
     "C_GetOperationState",
     "C_SetOperationState",
     "C_Login",
@@ -351,17 +360,28 @@ STANDARD_FUNCTIONS: list[str] = [
     "C_Verify",
     "C_VerifyUpdate",
     "C_VerifyFinal",
+    "C_VerifySignatureInit",
+    "C_VerifySignature",
+    "C_VerifySignatureUpdate",
+    "C_VerifySignatureFinal",
     # Key management
     "C_GenerateKey",
     "C_GenerateKeyPair",
     "C_WrapKey",
     "C_UnwrapKey",
+    "C_WrapKeyAuthenticated",
+    "C_UnwrapKeyAuthenticated",
     "C_DeriveKey",
     # Random
     "C_SeedRandom",
     "C_GenerateRandom",
     # Misc
     "C_WaitForSlotEvent",
+    # Async
+    "C_CancelFunction",
+    "C_AsyncComplete",
+    "C_AsyncGetID",
+    "C_AsyncJoin",
     # v3.0+
     "C_LoginUser",
     "C_SessionCancel",
@@ -370,12 +390,24 @@ STANDARD_FUNCTIONS: list[str] = [
     # v3.0 message-based
     "C_MessageEncryptInit",
     "C_EncryptMessage",
+    "C_EncryptMessageBegin",
+    "C_EncryptMessageNext",
+    "C_MessageEncryptFinal",
     "C_MessageDecryptInit",
     "C_DecryptMessage",
+    "C_DecryptMessageBegin",
+    "C_DecryptMessageNext",
+    "C_MessageDecryptFinal",
     "C_MessageSignInit",
     "C_SignMessage",
+    "C_SignMessageBegin",
+    "C_SignMessageNext",
+    "C_MessageSignFinal",
     "C_MessageVerifyInit",
     "C_VerifyMessage",
+    "C_VerifyMessageBegin",
+    "C_VerifyMessageNext",
+    "C_MessageVerifyFinal",
     # v3.2 KEM
     "C_EncapsulateKey",
     "C_DecapsulateKey",
@@ -570,6 +602,23 @@ def _collect_mechanisms(module: Any, slot_index: int = 0) -> dict[str, str]:
     return result
 
 
+def _file_base(label: str) -> str:
+    """Legacy projection key for one recorded label: its file stem.
+
+    Only the portion before the first ``::`` is a path. That head is
+    folded to forward slashes (either separator spelling, on any host),
+    reduced to its final component, and a terminal ``.py`` removed.
+    The selector after ``::`` is never rewritten, so a backslash inside
+    a parametrization id cannot leak into the file identity, and a
+    parent directory named like a test family never matches. The stem
+    is only this legacy projection's key -- never an owner, provenance,
+    or deduplication identity.
+    """
+    head = label.split("::", 1)[0].replace("\\", "/")
+    base = head.rsplit("/", 1)[-1]
+    return base[:-3] if base.endswith(".py") else base
+
+
 def _parse_test_results(
     results_path: Path,
 ) -> dict[str, dict[str, int]]:
@@ -585,7 +634,7 @@ def _parse_test_results(
     if data.get("kind") == "test-run":
         for unit in data.get("units", []):
             target = unit.get("target", "")
-            base = target.split("::")[0].split("/")[-1].replace(".py", "")
+            base = _file_base(str(target))
             if not base:
                 continue
             base_counts = _counts_for_base(counts, base)
@@ -650,7 +699,7 @@ def _parse_test_results(
             target = r.get("target", "")
             status = r.get("status", "")
             # Extract base filename
-            base = target.split("::")[0].split("/")[-1].replace(".py", "")
+            base = _file_base(str(target))
             if not base:
                 continue
             status_text = str(status)
@@ -662,7 +711,7 @@ def _parse_test_results(
         nodeid = test.get("nodeid", "")
         outcome = test.get("outcome", "")
         # Extract base filename
-        base = nodeid.split("::")[0].split("/")[-1].replace(".py", "")
+        base = _file_base(str(nodeid))
         if not base:
             continue
         report_outcome = _outcome_from_pytest_report(str(outcome), test.get("wasxfail"))
@@ -882,6 +931,7 @@ class _ArtifactAssociation:
         sidecar_logical_outcomes: dict[str, str],
         known_called_functions: frozenset[str] | None = None,
         inventory_complete: bool = True,
+        owns_sidecars: bool = True,
     ) -> None:
         self.enforce = enforce
         self.known_nodeids = known_nodeids
@@ -891,6 +941,7 @@ class _ArtifactAssociation:
         self.sidecar_logical_outcomes = sidecar_logical_outcomes
         self.known_called_functions = known_called_functions
         self.inventory_complete = inventory_complete
+        self.owns_sidecars = owns_sidecars
 
     def function_is_inconsistent(self, fn: str) -> bool:
         """Whether the embedded called set proves this run never called ``fn``.
@@ -908,6 +959,8 @@ class _ArtifactAssociation:
         """Return why a report-log record must not be attributed, or None."""
         if not self.enforce:
             return None
+        if not self.owns_sidecars:
+            return "refused_summary_sidecar"
         nodeid = str(record.get("nodeid") or "")
         file_part = nodeid.split("::")[0] if nodeid else ""
         if not _path_associated(nodeid, self.known_nodeids) and not _path_associated(
@@ -943,10 +996,17 @@ def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
     """
     if not candidate:
         return False
-    if candidate in knowns:
+
+    def _fold(value: str) -> str:
+        head, sep, tail = value.partition("::")
+        return head.replace("\\", "/") + sep + tail
+
+    folded = _fold(candidate)
+    if folded in {_fold(known) for known in knowns}:
         return True
     for known in knowns:
-        if candidate.endswith("/" + known) or known.endswith("/" + candidate):
+        folded_known = _fold(known)
+        if folded.endswith("/" + folded_known) or folded_known.endswith("/" + folded):
             return True
     return False
 
@@ -1045,6 +1105,72 @@ def _called_functions_from_payload(payload: Mapping[str, Any] | None) -> frozens
     return frozenset(called)
 
 
+def _run_summary_from_payload(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Project the selected summary's own run totals, additively.
+
+    Only keys the saved summary actually carries are projected: an
+    omitted legacy field stays absent (unknown), never a fabricated
+    zero. ``incomplete`` falls back to the writers' health rule
+    (``run_is_incomplete``) over the summary and its units when the
+    summary itself does not carry the flag. Totals are read from the
+    selected file only -- never derived from per-function rows or
+    neighboring artifacts.
+    """
+    if payload is None or payload.get("kind") != "test-run":
+        return None
+    summary = payload.get("summary")
+    if not isinstance(summary, Mapping):
+        return None
+    projected: dict[str, Any] = {}
+    for key in _OUTCOME_KEYS:
+        if key in summary:
+            projected[key] = _count_value(summary.get(key))
+    if "total" in summary:
+        projected["total"] = _count_value(summary.get("total"))
+    incomplete = summary.get("incomplete")
+    if isinstance(incomplete, bool):
+        projected["incomplete"] = incomplete
+    else:
+        units = payload.get("units")
+        mapping_units = (
+            [unit for unit in units if isinstance(unit, Mapping)] if isinstance(units, list) else []
+        )
+        try:
+            projected["incomplete"] = run_is_incomplete(summary, mapping_units)
+        except (TypeError, ValueError):
+            pass
+    return projected
+
+
+def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
+    """Whether this summary by content owns no sibling artifacts.
+
+    A refused cross-provider collection failure is written to a
+    separate ``*.refused`` summary (one ``<collection>`` unit, marked
+    incomplete) while the requested path keeps the prior run's summary
+    and its fixed-name sidecars. Those sidecars belong to the prior
+    run, so the refused summary must not borrow them -- regardless of
+    its filename, which a successful run may legitimately share. A
+    test-run summary with no units at all likewise records no test
+    evidence of its own. Content already inside the selected file
+    (embedded coverage or notes) is owned by definition and unaffected.
+    """
+    if payload is None or payload.get("kind") != "test-run":
+        return False
+    units = payload.get("units")
+    if not isinstance(units, list):
+        return False
+    if not units:
+        return True
+    summary = payload.get("summary")
+    if not (isinstance(summary, Mapping) and summary.get("incomplete") is True):
+        return False
+    return all(
+        isinstance(unit, Mapping) and str(unit.get("target") or "") == "<collection>"
+        for unit in units
+    )
+
+
 def _inventory_complete(summary: Any, units: list[Any]) -> bool:
     """Whether the summary's own fields prove its call inventory complete.
 
@@ -1127,6 +1253,7 @@ def _resolve_artifact_association(
         sidecar_logical_outcomes=sidecar_logical_outcomes,
         known_called_functions=_called_functions_from_payload(payload),
         inventory_complete=_inventory_complete(summary, units),
+        owns_sidecars=not _summary_owns_no_sidecars(payload),
     )
 
 
@@ -1366,7 +1493,9 @@ def _load_observed_function_coverage(
     as the sidecar, so a differing sibling is another run's evidence and
     is ignored (recorded as a mismatch when a list is supplied). The
     sibling is only consulted when the summary carries no embedded
-    coverage mapping at all.
+    coverage mapping at all. A summary that by content owns no
+    sidecars (see ``_summary_owns_no_sidecars``) borrows neither the
+    sibling coverage nor the report stream.
     """
     observed: dict[str, dict[str, int]] = {}
 
@@ -1381,6 +1510,16 @@ def _load_observed_function_coverage(
             if embedded_counts:
                 observed.update(embedded_counts)
 
+    if association is None:
+        association = _resolve_artifact_association(results_path, payload)
+    if not association.owns_sidecars:
+        # A refused (or unit-less) summary owns no fixed-name siblings:
+        # the coverage/report sidecars beside it are a prior run's
+        # evidence. Coverage embedded in the selected file itself was
+        # already honored above; nothing is borrowed from beside it.
+        _append_mismatch(mismatches, "refused_summary_sidecar")
+        return observed or None
+
     sibling_coverage = _json_mapping(results_path.parent / "coverage.json")
     if sibling_coverage is not None:
         coverage = _coverage_mapping_from_payload(sibling_coverage)
@@ -1392,8 +1531,6 @@ def _load_observed_function_coverage(
             elif sibling_counts:
                 observed.update(sibling_counts)
 
-    if association is None:
-        association = _resolve_artifact_association(results_path, payload)
     report_counts = _counts_from_report_jsonl(
         results_path.parent / "report.jsonl", association, mismatches
     )
@@ -1479,9 +1616,10 @@ def _ckr_test_base_for_spec(attr_name: str) -> str:
     return f"test_{attr_name.lower()}"
 
 
-def _ckr_file_has_executed_tests(counts: Mapping[str, int]) -> bool:
-    return any(
-        _count_value(counts.get(key)) > 0
+def _ckr_executed_count(counts: Mapping[str, int]) -> int:
+    """Executed cases recorded for one file (skips never execute)."""
+    return sum(
+        _count_value(counts.get(key))
         for key in ("passed", "failed", "xfailed", "xpassed", "error", "crashed", "timeout")
     )
 
@@ -1489,30 +1627,52 @@ def _ckr_file_has_executed_tests(counts: Mapping[str, int]) -> bool:
 def _ckr_coverage_summary(
     test_counts: Mapping[str, Mapping[str, int]] | None = None,
 ) -> dict[str, int]:
-    """Count CKR spec expectations and tested coverage."""
+    """Count CKR spec expectations and tested coverage.
+
+    ``untestable`` honors each expectation's catalog ``testable`` flag
+    (``testable=False`` conditions need NULL-pointer/C-memory semantics
+    this harness cannot exercise), so the partition
+    ``tested + untested + untestable == total_specs`` always holds.
+
+    ``tested`` is an executed-count-capped family reach, not proof that
+    distinct catalog conditions ran: one executed case in a family file
+    can credit at most one spec, however large the family. The uncapped
+    legacy number (every testable entry of a family with any executed
+    case) is reported separately as ``family_reach`` and must never be
+    read as checks executed. Exact per-condition coverage needs stable
+    catalog keys recorded where each expectation is evaluated; until
+    that evidence exists, ``tested`` stays a conservative proxy.
+    """
     try:
         from pkcs11_check.testcases.ckr import _ckr_spec
     except ImportError:
-        return {"total_specs": 0, "tested": 0, "untestable": 0, "untested": 0}
+        return {"total_specs": 0, "tested": 0, "untestable": 0, "untested": 0, "family_reach": 0}
 
     total = 0
     tested = 0
     untestable = 0
+    family_reach = 0
     for attr_name in dir(_ckr_spec):
         attr = getattr(_ckr_spec, attr_name)
         if isinstance(attr, dict) and attr_name.startswith("CKR_"):
             total += len(attr)
             testable_entries = 0
             for _key, expectation in attr.items():
-                if getattr(expectation, "untestable", False):
+                if getattr(expectation, "testable", True) is False or getattr(
+                    expectation, "untestable", False
+                ):
                     untestable += 1
                     continue
                 testable_entries += 1
             if test_counts is None:
                 continue
             file_counts = test_counts.get(_ckr_test_base_for_spec(attr_name))
-            if file_counts is not None and _ckr_file_has_executed_tests(file_counts):
-                tested += testable_entries
+            if file_counts is None:
+                continue
+            executed = _ckr_executed_count(file_counts)
+            if executed > 0:
+                family_reach += testable_entries
+                tested += min(testable_entries, executed)
     # fw#123 misuse 1: with no results there is no evidence, so tested stays
     # zero (every testable item reports untested). The old None-only loop
     # counted each testable spec as tested, exporting 100% coverage
@@ -1525,6 +1685,7 @@ def _ckr_coverage_summary(
         "tested": tested,
         "untestable": untestable,
         "untested": max(total - untestable - tested, 0),
+        "family_reach": family_reach,
     }
 
 
@@ -1650,6 +1811,12 @@ def generate_report(
     # CKR coverage
     ckr_coverage = _ckr_coverage_summary(test_counts)
 
+    # Saved-run totals from the selected summary itself (additive;
+    # None when the selected file carries no test-run summary).
+    run_summary: dict[str, Any] | None = None
+    if test_results_path and test_results_path.exists():
+        run_summary = _run_summary_from_payload(_json_mapping(test_results_path))
+
     # Compliance notes
     artifact_compliance_notes: list[dict[str, str]] = []
     harness_errors: list[dict[str, str]] = []
@@ -1677,6 +1844,7 @@ def generate_report(
         "timestamp": datetime.now(UTC).isoformat(),
         "mechanisms": mechanisms,
         "functions": functions,
+        "run_summary": run_summary,
         "ckr_coverage": ckr_coverage,
         "compliance_notes": compliance_notes,
         "harness_errors": harness_errors,
