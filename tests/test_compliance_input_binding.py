@@ -1228,3 +1228,209 @@ def test_looped_coverage_named_selected_repaired_keeps_exclusion(
     )
     _assert_validated_version(report)
     assert report["functions"]["C_GetInfo"]["tests"] == 0
+
+
+# --- Wide-sweep lane W1: compliance input hardening ---
+# Selected-file shape errors are a handled ValueError family on the
+# direct path and a handled exit 2 on the CLI, never AttributeError,
+# TypeError, or RecursionError tracebacks.
+
+
+def _direct_generate(path: Path, module_path: str = "stub.so") -> dict[str, Any]:
+    from pkcs11_check.compliance_report import generate_report
+
+    return generate_report(
+        module_path=module_path,
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=path,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("[]", "JSON object"),
+        ('"x"', "JSON object"),
+        ("null", "JSON object"),
+        ("5", "JSON object"),
+        ('{"tests": 5}', "must be a list"),
+        ('{"tests": "abc"}', "must be a list"),
+        ('{"tests": {}}', "must be a list"),
+        ('{"tests": [1]}', "rows must be objects"),
+        ('{"results": 5}', "must be a list"),
+        ('{"results": [1]}', "rows must be objects"),
+        ('{"units": 5}', "must be a list"),
+        ('{"kind": "partial-run", "units": 5}', "must be a list"),
+        ('{"units": null}', "must be a list"),
+        ('{"kind": "test-run", "units": 5}', "units must be a list"),
+    ],
+)
+def test_direct_bad_shapes_raise_value_error(tmp_path: Path, text: str, match: str) -> None:
+    summary = tmp_path / "results.json"
+    summary.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        _direct_generate(summary)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"tests": [1]}', '{"results": [1]}', '{"units": 5}', '{"tests": {}}'],
+)
+def test_cli_bad_shapes_are_handled_exit_2(module: Path, tmp_path: Path, text: str) -> None:
+    summary = tmp_path / "results.json"
+    summary.write_text(text, encoding="utf-8")
+    result = _run(module, summary)
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)
+    assert result.output.strip()
+
+
+def test_deep_nesting_selected_file_is_value_error_not_recursion(tmp_path: Path) -> None:
+    from pkcs11_check.compliance_report import validate_results_input
+
+    summary = tmp_path / "results.json"
+    summary.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        validate_results_input(summary)
+    with pytest.raises(ValueError, match="not valid JSON"):
+        _direct_generate(summary)
+
+
+def test_cli_deep_nesting_selected_file_is_handled_exit_2(module: Path, tmp_path: Path) -> None:
+    summary = tmp_path / "results.json"
+    summary.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    result = _run(module, summary)
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)
+    assert result.output.strip()
+
+
+def test_payload_without_path_is_never_silently_ignored(tmp_path: Path) -> None:
+    from pkcs11_check.compliance_report import generate_report
+
+    with pytest.raises(ValueError, match="test_results_payload requires test_results_path"):
+        generate_report(
+            module_path="stub.so",
+            module_probe={"interface_version": "3.2", "mechanisms": {}},
+            test_results_payload=_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"),
+        )
+
+
+def _write_run(tmp_path: Path, payload: dict[str, Any]) -> Path:
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    return summary
+
+
+def test_coverage_invalid_utf8_is_treated_as_absent(tmp_path: Path) -> None:
+    summary = _write_run(tmp_path, _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    (tmp_path / "coverage.json").write_bytes(b"\xff\xfe{}")
+    report = _direct_generate(summary)
+    assert report["functions"]["C_Digest"]["status"] == "FAIL"
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def test_coverage_deep_nesting_is_treated_as_absent(tmp_path: Path) -> None:
+    summary = _write_run(tmp_path, _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    (tmp_path / "coverage.json").write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    report = _direct_generate(summary)
+    assert report["functions"]["C_Digest"]["status"] == "FAIL"
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def _note_line(description: str) -> str:
+    nodeid = _DIGEST_TARGET + "::test_d"
+    return json.dumps(
+        {
+            "$report_type": "TestReport",
+            "nodeid": nodeid,
+            "when": "call",
+            "outcome": "failed",
+            "user_properties": [
+                [
+                    "pkcs11_compliance_notes",
+                    [{"level": "vendor", "description": description, "nodeid": nodeid}],
+                ]
+            ],
+        }
+    )
+
+
+def test_report_jsonl_invalid_utf8_line_skipped_neighbors_kept(tmp_path: Path) -> None:
+    summary = _write_run(tmp_path, _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    (tmp_path / "report.jsonl").write_bytes(
+        _note_line("n1").encode("utf-8")
+        + b"\n\xff\xfe\n"
+        + _note_line("n2").encode("utf-8")
+        + b"\n"
+    )
+    report = _direct_generate(summary)
+    descriptions = [
+        note["description"]
+        for note in report["compliance_notes"]
+        if note.get("description") in {"n1", "n2"}
+    ]
+    assert descriptions == ["n1", "n2"]
+
+
+def test_incomplete_one_reads_incomplete_for_sidecar_ownership(tmp_path: Path) -> None:
+    from pkcs11_check.compliance_report import _summary_owns_no_sidecars
+
+    payload: dict[str, Any] = {
+        "kind": "test-run",
+        "summary": {"total": 1, "error": 1, "incomplete": 1},
+        "units": [{"target": "<collection>", "status": "error", "counts": {"error": 1}}],
+    }
+    assert _summary_owns_no_sidecars(payload) is True
+    summary = _write_run(tmp_path, payload)
+    (tmp_path / "coverage.json").write_text(
+        json.dumps(
+            {
+                "function_coverage": {
+                    "called_names": ["C_GetInfo"],
+                    "called_counts": {"C_GetInfo": 77},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = _direct_generate(summary)
+    assert report["run_summary"]["incomplete"] is True
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
+    assert "refused_summary_sidecar" in {entry["kind"] for entry in report["artifact_mismatches"]}
+
+
+def _payload_with_module_sha(sha256: str, module_name: str = "offline.so") -> dict[str, Any]:
+    payload = _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")
+    payload["provenance"] = {
+        "module": {"file": {"basename": module_name, "size_bytes": 9, "sha256": sha256}}
+    }
+    return payload
+
+
+def test_sources_recorded_sha_with_missing_current_module_is_unknown(
+    module: Path, tmp_path: Path
+) -> None:
+    sha = hashlib.sha256(b"fixture-A").hexdigest()
+    summary = _write_run(tmp_path, _payload_with_module_sha(sha, module.name))
+    report = _direct_generate(summary, module_path=str(tmp_path / "missing.so"))
+    assert report["sources"]["differences"] == ["module_file_unknown"]
+
+
+def test_sources_uppercase_recorded_sha_of_same_module_is_verified_same(
+    module: Path, tmp_path: Path
+) -> None:
+    sha = hashlib.sha256(b"fixture-A").hexdigest().upper()
+    summary = _write_run(tmp_path, _payload_with_module_sha(sha, module.name))
+    report = _direct_generate(summary, module_path=str(module))
+    assert report["sources"]["differences"] == []
+
+
+def test_sources_same_sha_verified_and_different_sha_differs(module: Path, tmp_path: Path) -> None:
+    same = hashlib.sha256(b"fixture-A").hexdigest()
+    summary = _write_run(tmp_path, _payload_with_module_sha(same, module.name))
+    assert _direct_generate(summary, module_path=str(module))["sources"]["differences"] == []
+    other = hashlib.sha256(b"fixture-B").hexdigest()
+    summary = _write_run(tmp_path, _payload_with_module_sha(other, module.name))
+    report = _direct_generate(summary, module_path=str(module))
+    assert report["sources"]["differences"] == ["module_file"]
