@@ -1,5 +1,103 @@
 # Changelog
 
+## [0.3.12] - 2026-12-13
+
+Evidence-honesty release. Thirty-five review findings land as fixes:
+each one corrects a case where a report, a count, a coverage figure
+or a vector verdict was decided from evidence that did not belong to
+it -- another run's files, another operation's direction, a missing
+measurement read as zero, or a key size converted in the wrong unit.
+
+### Fixed
+
+- Compliance reports now count only what was actually observed: CKR
+  coverage counts testable conditions only and never credits a whole
+  family to a single executed case (family reach is kept as its own
+  number); saved run totals sit beside the per-function rows, with
+  expected failures kept visible next to failures; the projected
+  function surface is the full standard set, so observed calls such
+  as session-validation no longer fall out of the report; path
+  spellings and parent directories no longer change which family a
+  result belongs to; a refused, never-collected run no longer borrows
+  a previous run's coverage or traces; and an explicitly requested
+  results file is validated before probing -- a missing or unreadable
+  one is a usage error, never a silent inventory-only report, and
+  the report names where its probe and saved results differ.
+- The evidence report keeps distinct observations distinct: passing
+  tests can no longer be relabelled as known issues, sanctioned
+  refusals are grouped by the return code actually observed,
+  known-issue files match providers and symbols as whole tokens, a
+  node seen in several phases keeps each distinct outcome, the
+  never-passed audit ignores fixture-only phases, hollow coverage is
+  flagged only when a measured call domain exists (unmeasured is no
+  longer read as zero), a single return-code name is no longer
+  shredded into characters, byte and type mismatches report their
+  own kind, and in-range evidence is counted exactly instead of by
+  one representative member.
+- Capability claims follow the operation under test: validation
+  presence is refreshed when discovery restarts, AES key-wrap
+  vectors run only in the wrap/unwrap direction the module actually
+  advertises (the gap stays one metadata signal), `info` keeps a
+  partial mechanism inventory with the refused rows named and exits
+  distinctly, XOF tests pack the declared mechanism ID instead of a
+  placeholder, and public metadata that cannot be delivered in the
+  state it claims is reported instead of passed over.
+- Mechanism setup follows declared contracts: XEdDSA uses
+  Montgomery keys with an explicit hash selector, byte-unit key
+  mechanisms convert their advertised ranges correctly and a
+  generated key size must lie in both the operation and generator
+  ranges, fallback key generation respects the declared generator
+  length unit, ACVP vectors pair prompts to expected results by
+  their test-group and test-case identities (a reordered or partial
+  corpus now fails loudly instead of mis-scoring), the 22 positive
+  empty-message HMAC vectors are restored, AES-GCM-SIV uses the
+  registered vendor selector, and key templates put an explicit
+  length only where the operation creates length (generation and
+  expansion) and not where it imports a value.
+- Selection and collection honour the request as written: the
+  selection cache keys the ordered selector list, edits reached
+  through response files or pytest configuration refresh the plan
+  instead of replaying a stale one, shard rosters round-trip
+  through the lines format and spread zero-load units, disabled
+  tests keep one identity across listing, execution and the
+  deselection banner (which now reports actual removals), a failure
+  to persist call counters during capability probing is a harness
+  error rather than a successful probe, and snapshot retention
+  survives a warnings-as-errors policy.
+- The test harness itself: the no-data guard can no longer be
+  satisfied by filtering the failing sibling out of its own check,
+  and durability tests scope their patches so fixture state (such
+  as the exact-flush counter pin) is no longer stripped mid-test.
+
+### Verdict changes
+
+Compared to 0.3.11, verdicts change only where the previous verdict
+rested on borrowed, missing, or mis-converted evidence: reports
+that credited unexecuted families, merged distinct outcomes, read
+unmeasured counters as zero, admitted unadvertised wrap directions,
+requested out-of-range key sizes, or scored vectors against the
+wrong expected results. Runs decided on sound evidence report as
+before, except that the compliance function total now counts the
+full standard surface (104 functions).
+
+### Known limitations
+
+- Two runs whose summaries and coverage files are byte-identical
+  can still have their traced findings swapped between functions;
+  binding a trace stream to its producer run is deferred to a
+  follow-up release.
+- The CKR "tested" count is a conservative proxy capped by executed
+  cases per family; exact per-condition counting from recorded
+  catalog keys is deferred.
+- A disabled-tests entry written in another install layout does not
+  exclude its twin in non-isolated mode; listing and the banner now
+  report this truthfully, and the exclusion itself is deferred.
+- Byte-unit key-size conversion covers the mechanisms whose size
+  units have been verified against the specification; sibling modes
+  keep the previous size selection until their units are verified.
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.11] - 2026-12-13
 
 Verdict-honesty release. Twenty-seven review findings land as fixes
