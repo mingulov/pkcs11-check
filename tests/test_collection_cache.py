@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 from typing import Any
@@ -605,9 +606,11 @@ def _w2_config_with_manifest(
     tmp_path: Path, name: str, manifest: Path, *, separated: bool = True
 ) -> Path:
     """A pytest.ini whose addopts name the manifest (separated/attached form)."""
-    flag = "--p11-manifest" if separated else f"--p11-manifest={manifest}"
+    # R23-4: quote the path: shlex would eat raw Windows backslashes.
+    quoted = shlex.quote(str(manifest))
+    flag = "--p11-manifest" if separated else f"--p11-manifest={quoted}"
     if separated:
-        body = f"[pytest]\naddopts = {flag} {manifest}\n"
+        body = f"[pytest]\naddopts = {flag} {quoted}\n"
     else:
         body = f"[pytest]\naddopts = {flag}\n"
     config = tmp_path / name
@@ -866,7 +869,8 @@ def test_w2_override_ini_addopts_replaces_file_manifest(tmp_path: Path) -> None:
     manifest_o = case / "o.json"
     manifest_o.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
     _w2_config_with_manifest(case, "pytest.ini", manifest_file)
-    override = [f"--override-ini=addopts=--p11-manifest {manifest_o}"]
+    # R23-4: quote the path: shlex would eat raw Windows backslashes.
+    override = [f"--override-ini=addopts=--p11-manifest {shlex.quote(str(manifest_o))}"]
     assert _collection_inputs_digest([str(target)], [*_ARGS, *override]) is None
 
 
@@ -879,7 +883,8 @@ def test_w2_override_ini_addopts_alone_keys_manifest(tmp_path: Path) -> None:
     manifest = case / "o.json"
     manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_GCM"])), encoding="utf-8")
     (case / "pytest.ini").write_text("[pytest]\naddopts = -k test_x\n", encoding="utf-8")
-    override = ["-o", f"addopts=--p11-manifest {manifest}"]
+    # R23-4: quote the path: shlex would eat raw Windows backslashes.
+    override = ["-o", f"addopts=--p11-manifest {shlex.quote(str(manifest))}"]
     before = _collection_inputs_digest([str(target)], [*_ARGS, *override])
     assert before is not None
     manifest.write_text(json.dumps(_w2_mech_manifest(["CKM_AES_CBC"])), encoding="utf-8")

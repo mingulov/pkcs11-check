@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -2099,13 +2100,15 @@ def test_x2_addopts_positional_target_rekeys_on_edit_and_removal(tmp_path: Path,
         token = str(external.parent)
     else:
         token = f"{external}::test_hidden"
-    before = col._collection_inputs_digest([str(suite)], [], None, token)
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    addopts = shlex.join([token])
+    before = col._collection_inputs_digest([str(suite)], [], None, addopts)
     assert before is not None
     external.write_text("def test_hidden(): pass\n\ndef test_hidden2(): pass\n", encoding="utf-8")
-    edited = col._collection_inputs_digest([str(suite)], [], None, token)
+    edited = col._collection_inputs_digest([str(suite)], [], None, addopts)
     assert edited is not None and edited != before
     external.unlink()
-    removed = col._collection_inputs_digest([str(suite)], [], None, token)
+    removed = col._collection_inputs_digest([str(suite)], [], None, addopts)
     assert removed is not None and removed != edited and removed != before
 
 
@@ -2113,8 +2116,6 @@ def test_x2_addopts_external_target_removal_matches_fresh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """X2-8 end-to-end: removing the addopts target errors warm and fresh."""
-    import shlex
-
     cache_home = tmp_path / "cache-home"
     cache_home.mkdir()
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))

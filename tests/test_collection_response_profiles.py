@@ -220,8 +220,10 @@ def test_positional_selected_config_response_file_bypasses_digest(
     (other / "pytest.ini").write_text(
         f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8"
     )
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    selector = shlex.join([str(other)])
     if route == "addopts":
-        assert _collection_inputs_digest([str(local)], [], None, str(other)) is None
+        assert _collection_inputs_digest([str(local)], [], None, selector) is None
     else:
         assert route == "args"
         assert _collection_inputs_digest([str(local)], [str(other)], None, "") is None
@@ -236,10 +238,12 @@ def test_positional_selected_config_without_response_file_keys_digest(tmp_path: 
     other.mkdir()
     config = other / "pytest.ini"
     config.write_text("[pytest]\naddopts = -k sample\n", encoding="utf-8")
-    before = _collection_inputs_digest([str(local)], [], None, str(other))
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    selector = shlex.join([str(other)])
+    before = _collection_inputs_digest([str(local)], [], None, selector)
     assert before is not None
     config.write_text("[pytest]\naddopts = -k other_sample\n", encoding="utf-8")
-    assert _collection_inputs_digest([str(local)], [], None, str(other)) != before
+    assert _collection_inputs_digest([str(local)], [], None, selector) != before
 
 
 def _symlink_scene(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -319,8 +323,10 @@ def test_symlinked_positional_config_response_file_bypasses_digest(
     config = (lex / "pytest.ini").resolve()
     found = {path.resolve() for path in _iter_positional_config_files([str(alias)], [])}
     assert config in found
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    selector = shlex.join([str(alias)])
     if route == "addopts":
-        assert _collection_inputs_digest([str(local)], [], None, str(alias)) is None
+        assert _collection_inputs_digest([str(local)], [], None, selector) is None
     else:
         assert route == "args"
         assert _collection_inputs_digest([str(local)], [str(alias)], None, "") is None
@@ -331,10 +337,12 @@ def test_symlinked_positional_config_edit_rekeys_digest(tmp_path: Path) -> None:
     local, alias, lex = _symlink_scene(tmp_path)
     config = lex / "pytest.ini"
     config.write_text("[pytest]\naddopts = -k test_peach\n", encoding="utf-8")
-    before = _collection_inputs_digest([str(local)], [], None, str(alias))
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    selector = shlex.join([str(alias)])
+    before = _collection_inputs_digest([str(local)], [], None, selector)
     assert before is not None
     config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
-    assert _collection_inputs_digest([str(local)], [], None, str(alias)) != before
+    assert _collection_inputs_digest([str(local)], [], None, selector) != before
 
 
 def _explicit_symlink_scene(tmp_path: Path) -> tuple[Path, Path]:
