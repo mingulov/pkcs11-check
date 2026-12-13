@@ -122,16 +122,25 @@ def observe() -> dict[str, Any]:
         (Path(tmp) / "acvp/gen-val/json-files").mkdir(parents=True)
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
         env.update(HOME=tmp, PYTHONPATH=str(root / "src"), PKCS11_CHECK_DATA_DIR=tmp)
-        output = subprocess.run(
-            [sys.executable, "-B", "-m", "tests.test_kw_claim_gate"],
-            cwd=root,
-            env=env,
-            capture_output=True,
-            check=True,
-            text=True,
-            encoding="utf-8",
-            timeout=30,
-        )
+        try:
+            output = subprocess.run(
+                [sys.executable, "-B", "-m", "tests.test_kw_claim_gate"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                check=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+        except subprocess.CalledProcessError as exc:
+            # Surface the child's streams: a bare exit status hides the
+            # traceback on platforms the author cannot run locally.
+            raise AssertionError(
+                "kw claim-gate matrix child failed "
+                f"(exit {exc.returncode});\n"
+                f"--- stdout ---\n{exc.stdout}\n--- stderr ---\n{exc.stderr}"
+            ) from exc
         return json.loads(output.stdout)
 
 
