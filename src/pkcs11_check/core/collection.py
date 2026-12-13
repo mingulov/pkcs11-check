@@ -198,12 +198,37 @@ def _anchor_spellings(anchor: Path, resolved_anchor: Path) -> list[Path]:
     Pytest's absolutepath never resolves symlinks, so a config above a
     directory-symlink junction is visible through the lexical path even
     when no resolved ancestor holds it (S141 F2). The lexical spelling
-    uses abspath normalization only, never resolution.
+    uses abspath+normpath normalization only (collapsing ``.``/``..``
+    lexically, never resolving), mirroring pytest (R3 F2).
     """
-    lexical_anchor = Path(os.path.abspath(str(anchor)))
+    lexical_anchor = Path(os.path.normpath(os.path.abspath(str(anchor))))
     if lexical_anchor == resolved_anchor:
         return [resolved_anchor]
     return [resolved_anchor, lexical_anchor]
+
+
+def _existing_candidate_spellings(candidate: Path) -> list[Path]:
+    """Existing spellings of a target token: lexical-normalized first (R3 F2).
+
+    Pytest's absolutepath normpaths ``.``/``..`` lexically before any
+    existence check, so ``jump/../dot/test_x.py`` names
+    ``dot/test_x.py`` even when ``jump`` is a symlink (the OS would
+    resolve ``..`` under the symlink target's parent instead, missing
+    the lexical file and its config). Check the normpath spelling
+    first; keep the raw spelling too when it alone exists, so a path
+    reachable only through OS resolution still contributes (superset).
+    """
+    normalized = Path(os.path.normpath(str(candidate)))
+    spellings: list[Path] = []
+    for spelling in (normalized, candidate):
+        if spelling in spellings:
+            continue
+        try:
+            if spelling.is_dir() or spelling.is_file():
+                spellings.append(spelling)
+        except OSError:
+            continue
+    return spellings
 
 
 def _iter_target_files(targets: list[str]) -> list[Path]:
@@ -218,39 +243,45 @@ def _iter_target_files(targets: list[str]) -> list[Path]:
     so editing one must rekey just like editing the target itself. Both
     spellings are walked (S141 F2): a config above a directory-symlink
     junction is visible through the lexical target path even when no
-    resolved ancestor holds it.
+    resolved ancestor holds it. Tokens are normpath-normalized lexically
+    before existence checks (R3 F2), and config dedup keys identical
+    (directory spelling, filename) pairs only -- never a resolved target
+    shared by distinct filenames.
     """
     files: list[Path] = []
     for target in targets:
         candidate = Path(target.split("::", 1)[0])
+        existing = _existing_candidate_spellings(candidate)
+        if not existing:
+            continue
         try:
-            if candidate.is_dir():
-                files.extend(p for p in candidate.rglob("*.py") if p.is_file())
-                anchor = candidate
-            elif candidate.is_file():
-                files.append(candidate)
-                anchor = candidate.parent
-            else:
-                continue
-            resolved_anchor = anchor.resolve()
-            spellings = _anchor_spellings(anchor, resolved_anchor)
+            seen_configs: set[str] = set()
+            for spelling in existing:
+                if spelling.is_dir():
+                    files.extend(p for p in spelling.rglob("*.py") if p.is_file())
+                    anchor = spelling
+                else:
+                    files.append(spelling)
+                    anchor = spelling.parent
+                resolved_anchor = anchor.resolve()
+                for walk_anchor in _anchor_spellings(anchor, resolved_anchor):
+                    for directory in (walk_anchor, *walk_anchor.parents):
+                        for name in _COLLECTION_CONFIG_NAMES:
+                            conf = directory / name
+                            if not conf.is_file():
+                                continue
+                            # Dedup only identical (directory spelling,
+                            # filename) pairs (R3 F2): distinct filenames
+                            # sharing one target (pytest.ini -> setup.cfg)
+                            # select different pytest loaders, so every
+                            # spelling stays a candidate.
+                            key = str(conf)
+                            if key in seen_configs:
+                                continue
+                            seen_configs.add(key)
+                            files.append(conf)
         except OSError:
             continue
-        seen_configs: set[str] = set()
-        for walk_anchor in spellings:
-            for directory in (walk_anchor, *walk_anchor.parents):
-                for name in _COLLECTION_CONFIG_NAMES:
-                    conf = directory / name
-                    if not conf.is_file():
-                        continue
-                    try:
-                        key = str(conf.resolve())
-                    except OSError:
-                        key = str(conf)
-                    if key in seen_configs:
-                        continue
-                    seen_configs.add(key)
-                    files.append(conf)
     return files
 
 
@@ -494,8 +525,10 @@ def _iter_positional_config_files(
     Both spellings are walked (S141 F2): pytest's absolutepath never
     resolves symlinks, so a config above a directory-symlink junction
     is visible through the lexical path even when no resolved ancestor
-    holds it. The lexical walk uses abspath normalization only; the
-    union is deduped by resolved identity.
+    holds it. Tokens are normpath-normalized lexically before
+    existence checks, and the union is deduped only by identical
+    (directory spelling, filename) pairs -- distinct filenames sharing
+    one target select different loaders and all stay candidates (R3 F2).
     """
     files: list[Path] = []
     seen: set[str] = set()
@@ -507,31 +540,24 @@ def _iter_positional_config_files(
             if not raw:
                 continue
             candidate = Path(raw)
-            try:
-                if candidate.is_dir():
-                    anchor = candidate
-                elif candidate.is_file():
-                    anchor = candidate.parent
-                else:
+            for spelling in _existing_candidate_spellings(candidate):
+                try:
+                    anchor = spelling if spelling.is_dir() else spelling.parent
+                    resolved_anchor = anchor.resolve()
+                except OSError:
                     continue
-                resolved_anchor = anchor.resolve()
-            except OSError:
-                continue
-            anchors = _anchor_spellings(anchor, resolved_anchor)
-            for walk_anchor in anchors:
-                for directory in (walk_anchor, *walk_anchor.parents):
-                    for name in _DISCOVERED_CONFIG_NAMES:
-                        conf = directory / name
-                        if not conf.is_file():
-                            continue
-                        try:
-                            key = str(conf.resolve())
-                        except OSError:
+                anchors = _anchor_spellings(anchor, resolved_anchor)
+                for walk_anchor in anchors:
+                    for directory in (walk_anchor, *walk_anchor.parents):
+                        for name in _DISCOVERED_CONFIG_NAMES:
+                            conf = directory / name
+                            if not conf.is_file():
+                                continue
                             key = str(conf)
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        files.append(conf)
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            files.append(conf)
     return files
 
 
@@ -569,10 +595,10 @@ def _uses_pytest_argfile(
     candidates.extend(path for path in target_files if path.name in _DISCOVERED_CONFIG_NAMES)
     seen: set[str] = set()
     for path in candidates:
-        try:
-            key = str(path.resolve())
-        except OSError:
-            key = str(path)
+        # Dedup only identical (directory spelling, filename) pairs (R3 F2):
+        # distinct filenames sharing one target select different loaders,
+        # so each spelling must be scanned under its own loader.
+        key = str(path)
         if key in seen:
             continue
         seen.add(key)

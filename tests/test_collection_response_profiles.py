@@ -14,6 +14,7 @@ from pkcs11_check.core.collection import (
     _collection_inputs_digest,
     _iter_positional_config_files,
     _iter_target_files,
+    collect_pytest_items_with_skips,
 )
 from pkcs11_check.core.file_runner import discover_auto_isolation_units
 
@@ -447,3 +448,262 @@ def test_ordinary_at_signs_keep_cache_digest(tmp_path: Path) -> None:
     assert (
         _collection_inputs_digest([str(suite)], ["-k", "test_user@example"], None, "") is not None
     )
+
+
+def _cache_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "cache"
+    cache.mkdir(exist_ok=True)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache))
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+
+
+def _dotdot_scene(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Lexical ``jump/../dot/test_x.py`` token naming ``dot/test_x.py`` (R3 F2).
+
+    ``jump`` symlinks to ``real/other/``, so the OS resolves
+    ``jump/../dot/`` under ``real/`` (no such file), while pytest's
+    absolutepath normpaths lexically to ``dot/`` -- which holds the
+    target, its pytest.ini, and the selection profile.
+    """
+    dot = tmp_path / "dot"
+    dot.mkdir()
+    (dot / "test_x.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    other = tmp_path / "real" / "other"
+    other.mkdir(parents=True)
+    jump = tmp_path / "jump"
+    try:
+        jump.symlink_to(other, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    token = tmp_path / "jump" / ".." / "dot" / "test_x.py"
+    profile = dot / "selection.txt"
+    (dot / "pytest.ini").write_text(
+        f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8"
+    )
+    return dot, token, profile
+
+
+@_REQUIRES_ARGFILE
+def test_dotdot_explicit_target_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit ``jump/../dot`` target must not serve a stale plan (R3 F2).
+
+    Pytest normpaths ``..`` lexically before existence/config discovery,
+    so ``dot/pytest.ini`` (addopts=@selection) governs the target.
+    Editing the response file must rekey/bypass exactly like fresh.
+
+    Exercised at the collection layer (the cache path under repair):
+    the discover layer validates targets by OS path before collection,
+    which is a separate, louder failure for ``..`` tokens.
+    """
+    dot, token, profile = _dotdot_scene(tmp_path)
+    _cache_env(tmp_path, monkeypatch)
+    config = (dot / "pytest.ini").resolve()
+    assert config in {path.resolve() for path in _iter_target_files([str(token)])}
+    assert _collection_inputs_digest([str(token)], [], None, "") is None
+
+    def collect(fresh: bool = False) -> list[str]:
+        env = dict(os.environ, PYTEST_ADDOPTS="", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+        if fresh:
+            env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
+        items, _skips = collect_pytest_items_with_skips([str(token)], [], env=env)
+        return [item.nodeid.split("::")[-1] for item in items]
+
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = collect()
+    assert initial == ["test_peach"]
+    assert collect() == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = collect(fresh=True)
+    assert requested == ["test_plum"]
+    assert collect() == requested
+
+
+@_REQUIRES_ARGFILE
+def test_dotdot_positional_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``jump/../dot`` positional token must not serve a stale plan (R3 F2).
+
+    The positional in PYTEST_ADDOPTS selects ``dot/pytest.ini`` through
+    pytest's lexical normalization, exactly like the explicit route.
+    """
+    dot, token, profile = _dotdot_scene(tmp_path)
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_a.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    _cache_env(tmp_path, monkeypatch)
+    config = (dot / "pytest.ini").resolve()
+    assert config in {path.resolve() for path in _iter_positional_config_files([str(token)], [])}
+    selector = shlex.join([str(token)])
+    assert _collection_inputs_digest([str(local)], [], None, selector) is None
+
+    # The positional file arg is itself collected, so the selected test
+    # name appears once per file; assert the selected set, then exact
+    # warm==fresh parity after the profile edit.
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = _plan(local, selector)
+    assert initial[0] == ["test_a.py"]
+    assert set(initial[1]) == {"test_peach"}
+    assert _plan(local, selector) == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = _plan(local, selector, fresh=True)
+    assert set(requested[1]) == {"test_plum"}
+    assert _plan(local, selector) == requested
+
+
+@pytest.mark.parametrize("route", ["explicit", "positional"])
+def test_dotdot_config_edit_rekeys_digest(tmp_path: Path, route: str) -> None:
+    """An inline addopts edit in the ``..``-reachable config rekeys (R3 F2)."""
+    dot, token, _profile = _dotdot_scene(tmp_path)
+    config = dot / "pytest.ini"
+    config.write_text("[pytest]\naddopts = -k test_peach\n", encoding="utf-8")
+    if route == "explicit":
+        before = _collection_inputs_digest([str(token)], [], None, "")
+        config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
+        after = _collection_inputs_digest([str(token)], [], None, "")
+    else:
+        assert route == "positional"
+        before = _collection_inputs_digest([str(dot)], [], None, str(token))
+        config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
+        after = _collection_inputs_digest([str(dot)], [], None, str(token))
+    assert before is not None
+    assert after is not None
+    assert after != before
+
+
+def _config_symlink_scene(
+    tmp_path: Path, *, link_name: str, real_name: str, real_content: str
+) -> tuple[Path, Path]:
+    """Config dir whose two discovered filenames share one target file (R3 F2)."""
+    conf = tmp_path / "confalias"
+    conf.mkdir()
+    (conf / "test_a.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    (conf / real_name).write_text(real_content, encoding="utf-8")
+    try:
+        (conf / link_name).symlink_to(conf / real_name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"file symlinks unavailable in this environment: {exc}")
+    return conf, conf / "selection.txt"
+
+
+def _two_spelling_content(*, pytest_section: str, tool_section: str) -> str:
+    return f"[pytest]\naddopts = {pytest_section}\n[tool:pytest]\naddopts = {tool_section}\n"
+
+
+@pytest.mark.parametrize(
+    ("link_name", "real_name", "at_in_pytest"),
+    [
+        ("pytest.ini", "setup.cfg", True),
+        ("setup.cfg", "pytest.ini", False),
+    ],
+    ids=["pytest-ini-link", "setup-cfg-link"],
+)
+def test_symlinked_config_file_both_spellings_scanned(
+    tmp_path: Path, link_name: str, real_name: str, at_in_pytest: bool
+) -> None:
+    """Distinct config filenames sharing a target are never deduped (R3 F2).
+
+    Pytest picks the loader by the filename spelling it finds, so the
+    ``[pytest]`` section (pytest.ini spelling) and the ``[tool:pytest]``
+    section (setup.cfg spelling) of one shared file are different
+    profiles. Every spelling that exists is a candidate for argfile
+    scanning: exactly one section carries the @response here, in
+    either direction, and the digest must bypass.
+    """
+    conf = tmp_path / "confalias"
+    profile = conf / "selection.txt"
+    at_token = shlex.quote(f"@{profile}")
+    content = _two_spelling_content(
+        pytest_section=at_token if at_in_pytest else "-k test_peach",
+        tool_section="-k test_peach" if at_in_pytest else at_token,
+    )
+    conf, profile = _config_symlink_scene(
+        tmp_path, link_name=link_name, real_name=real_name, real_content=content
+    )
+    profile.write_text("-k test_peach\n", encoding="utf-8")
+    expected = {"pytest.ini", "setup.cfg"}
+    target_names = {p.name for p in _iter_target_files([str(conf)])} & expected
+    positional_names = {p.name for p in _iter_positional_config_files([str(conf)], [])} & expected
+    assert target_names == expected
+    assert positional_names == expected
+    assert _collection_inputs_digest([str(conf)], [], None, "") is None
+    assert _collection_inputs_digest([str(conf)], [], None, str(conf)) is None
+
+
+@_REQUIRES_ARGFILE
+def test_symlinked_pytest_ini_config_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``pytest.ini -> setup.cfg`` with @ only in ``[pytest]``: no stale plan.
+
+    Pytest finds the pytest.ini spelling and reads ``[pytest]``; the
+    shared file's ``[tool:pytest]`` section carries only an inline
+    selector. Editing the response file must change the warm plan.
+    """
+    conf = tmp_path / "confalias"
+    profile = conf / "selection.txt"
+    content = _two_spelling_content(
+        pytest_section=shlex.quote(f"@{profile}"),
+        tool_section="-k test_peach",
+    )
+    conf, profile = _config_symlink_scene(
+        tmp_path, link_name="pytest.ini", real_name="setup.cfg", real_content=content
+    )
+    _cache_env(tmp_path, monkeypatch)
+
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = _plan(conf, "")
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(conf, "") == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = _plan(conf, "", fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(conf, "") == requested
+
+
+@_REQUIRES_ARGFILE
+def test_symlinked_tox_ini_config_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reverse loader: ``tox.ini -> setup.cfg`` with @ only in ``[tool:pytest]``.
+
+    Pytest skips the tox.ini spelling (no ``[pytest]`` section yields
+    no config) and reads setup.cfg's ``[tool:pytest]`` addopts.
+    Scanning only the tox.ini spelling would miss the response file
+    and serve the previous profile warm.
+    """
+    conf = tmp_path / "confalias"
+    profile = conf / "selection.txt"
+    content = f"[tool:pytest]\naddopts = {shlex.quote(f'@{profile}')}\n"
+    conf, profile = _config_symlink_scene(
+        tmp_path, link_name="tox.ini", real_name="setup.cfg", real_content=content
+    )
+    _cache_env(tmp_path, monkeypatch)
+
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = _plan(conf, "")
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(conf, "") == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = _plan(conf, "", fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(conf, "") == requested
