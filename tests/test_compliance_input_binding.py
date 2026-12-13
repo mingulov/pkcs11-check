@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -657,3 +658,190 @@ def test_hardlinked_sidecar_replaced_after_read_direct_does_not_remix(
     )
     _assert_validated_version(report)
     assert sidecar_opens() == 0
+
+
+def _loop_or_skip(link: Path) -> None:
+    # A real self-referential symlink loop; environments without
+    # symlink support skip with a reason instead of simulating it.
+    # Never resolve the link here: a loop raises instead of returning.
+    try:
+        link.symlink_to(link.name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert link.is_symlink()
+
+
+def _two_link_loop_or_skip(first: Path, second: Path) -> None:
+    # A real two-link symlink loop (first <-> second); skip where
+    # symlinks are unsupported. Never resolve either link here.
+    try:
+        first.symlink_to(second.name)
+        try:
+            second.symlink_to(first.name)
+        except (OSError, NotImplementedError):
+            first.unlink()
+            raise
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert first.is_symlink() and second.is_symlink()
+
+
+def _dangling_or_skip(link: Path, target_name: str) -> None:
+    # A real dangling symlink (target absent); skip where symlinks
+    # are unsupported.
+    try:
+        link.symlink_to(target_name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert link.is_symlink()
+
+
+def _zero_unit_run() -> dict[str, Any]:
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "run": {"mode": "fresh", "isolation": "file", "selection": {"slot_index": 0}},
+        "summary": {"total": 0, "incomplete": False},
+        "units": [],
+    }
+
+
+def _direct(module: Path, results: Path) -> dict[str, Any]:
+    import pkcs11_check.compliance_report as report_mod
+
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=results,
+    )
+    report.pop("timestamp", None)
+    return report
+
+
+def _loop_pair(tmp_path: Path, payload: str) -> tuple[Path, Path]:
+    looped = tmp_path / "looped"
+    plain = tmp_path / "plain"
+    looped.mkdir()
+    plain.mkdir()
+    (looped / "results.json").write_text(payload, encoding="utf-8")
+    (plain / "results.json").write_text(payload, encoding="utf-8")
+    return looped / "results.json", plain / "results.json"
+
+
+def test_symlink_loop_beside_zero_unit_summary_cli_matches_absent(
+    module: Path, tmp_path: Path
+) -> None:
+    # Codex R5 (F5): a self-referential coverage.json loop beside a
+    # zero-unit summary must not abort generation; the CLI report
+    # matches the loop-absent report exactly.
+    looped, plain = _loop_pair(tmp_path, json.dumps(_zero_unit_run()))
+    _loop_or_skip(looped.parent / "coverage.json")
+    code, body = _visible(_run(module, looped))
+    assert code == 0
+    assert body == _visible(_run(module, plain))[1]
+
+
+def test_symlink_loop_beside_zero_unit_summary_direct_matches_absent(
+    module: Path, tmp_path: Path
+) -> None:
+    # Codex R5 (F5): direct generate_report() over the same
+    # zero-unit-plus-loop shape matches the loop-absent report.
+    looped, plain = _loop_pair(tmp_path, json.dumps(_zero_unit_run()))
+    _loop_or_skip(looped.parent / "coverage.json")
+    assert _direct(module, looped) == _direct(module, plain)
+
+
+def test_two_link_loop_on_report_jsonl_cli_contributes_nothing(
+    module: Path, tmp_path: Path
+) -> None:
+    # Codex R5 (F5): an evidence-bearing summary beside a two-link
+    # loop (report.jsonl <-> blob.json): no crash, and the looping
+    # sidecar contributes nothing -- the CLI report matches both the
+    # loop-absent report and the dangling (unreadable today) sidecar
+    # report.
+    payload = json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    looped, plain = _loop_pair(tmp_path, payload)
+    _two_link_loop_or_skip(looped.parent / "report.jsonl", looped.parent / "blob.json")
+    dangling = tmp_path / "dangling"
+    dangling.mkdir()
+    (dangling / "results.json").write_text(payload, encoding="utf-8")
+    _dangling_or_skip(dangling / "report.jsonl", "missing-target.json")
+    code, body = _visible(_run(module, looped))
+    assert code == 0
+    _assert_validated_version(body)
+    assert body == _visible(_run(module, plain))[1]
+    assert body == _visible(_run(module, dangling / "results.json"))[1]
+
+
+def test_two_link_loop_on_report_jsonl_direct_contributes_nothing(
+    module: Path, tmp_path: Path
+) -> None:
+    # Codex R5 (F5): direct generate_report() over the two-link loop
+    # shape matches the loop-absent report; the validated failure
+    # version is intact.
+    payload = json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    looped, plain = _loop_pair(tmp_path, payload)
+    _two_link_loop_or_skip(looped.parent / "report.jsonl", looped.parent / "blob.json")
+    report = _direct(module, looped)
+    _assert_validated_version(report)
+    assert report == _direct(module, plain)
+
+
+def test_dangling_selected_symlink_keeps_prior_behavior(module: Path, tmp_path: Path) -> None:
+    # Codex R5 (F5): the selected file itself reached through a
+    # dangling symlink keeps its prior behavior -- a handled CLI
+    # diagnostic exactly like a missing file, and an inventory-only
+    # direct report exactly like a missing file.
+    link = tmp_path / "dangling-summary.json"
+    _dangling_or_skip(link, "missing-target.json")
+    missing = tmp_path / "missing.json"
+    code, _ = _visible(_run(module, link))
+    assert code != 0
+    assert code == _visible(_run(module, missing))[0]
+    assert _direct(module, link) == _direct(module, missing)
+
+
+def _resolve_312_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Force the Python 3.12 Path.resolve() shape on any interpreter:
+    # 3.12 raises RuntimeError on symlink loops while 3.13+ non-strict
+    # resolve returns, so a real loop alone cannot pin the crash path
+    # where it no longer raises. The wrapper re-raises the 3.12
+    # RuntimeError exactly when the path stats as a loop (ELOOP);
+    # every other path keeps the real behavior.
+    real_resolve = Path.resolve
+
+    def _raising(self: Path, *args: Any, **kwargs: Any) -> Path:
+        resolved = real_resolve(self, *args, **kwargs)
+        try:
+            self.stat()
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeError(f"Symlink loop from '{self}'") from exc
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", _raising)
+
+
+def test_symlink_loop_with_312_resolve_shape_cli_matches_absent(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R5 (F5): the 3.12 RuntimeError-from-resolve shape must not
+    # abort the CLI either; the report matches the loop-absent one.
+    _resolve_312_shape(monkeypatch)
+    looped, plain = _loop_pair(tmp_path, json.dumps(_zero_unit_run()))
+    _loop_or_skip(looped.parent / "coverage.json")
+    code, body = _visible(_run(module, looped))
+    assert code == 0
+    assert body == _visible(_run(module, plain))[1]
+
+
+def test_symlink_loop_with_312_resolve_shape_direct_matches_absent(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R5 (F5): direct generate_report() under the 3.12 resolve
+    # shape matches the loop-absent report.
+    _resolve_312_shape(monkeypatch)
+    looped, plain = _loop_pair(tmp_path, json.dumps(_zero_unit_run()))
+    _loop_or_skip(looped.parent / "coverage.json")
+    assert _direct(module, looped) == _direct(module, plain)
