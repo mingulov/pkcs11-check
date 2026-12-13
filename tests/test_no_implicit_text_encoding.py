@@ -59,7 +59,18 @@ Comprehension targets
 bind only inside the comprehension: they never taint the enclosing scope,
 and a call inside a comprehension that uses a target name sees the loop
 value (unknown). A receiver name bound as a comprehension target is an
-unknown receiver inside that span, never the outer Path binding.
+unknown receiver inside that span, never the outer Path binding -- and
+the same shadowing disables the special module receivers (``io``,
+``gzip``, ``tarfile``, ``os``, ``tempfile`` and archive-like names), which
+fall through to the unknown-receiver rule instead of their module
+contract. A call inside a comprehension directly in a class body resolves
+a bare mode name without the class namespace (comprehensions skip class
+scopes at runtime), in the enclosing function or module scope, while a
+direct class-body call still uses the class binding and a nested
+function or lambda keeps never inheriting outer bindings. A def or class
+name binds only after its header (decorators, defaults, annotations,
+bases) executes, and a loop target only after its iterable, so calls in
+those spans still see the prior binding of the same name.
 Assignments after the call are irrelevant, and nested
 scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
@@ -149,6 +160,8 @@ def _collect_bindings(
     dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
     dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     list[tuple[_Pos, _Pos]],
+    dict[int, int | None],
+    set[int],
 ]:
     """Per-scope bindings for receiver checks and binding-at-use mode checks.
 
@@ -192,7 +205,15 @@ def _collect_bindings(
     annotation -- so ``offenders_in`` can skip any call inside them
     outright instead of resolving it against a prior binding. Without
     the future import, argument/return annotations are visited in the
-    enclosing scope, where they execute at def time.
+    enclosing scope, where they execute at def time. A def/class name taint
+    sits at the END of the whole definition and a loop-target taint at the
+    end of the iterable, because those bindings take effect only after the
+    header defaults/decorators (or bases) and the iterable have executed.
+    ``scope_parent`` and ``class_scopes`` record the scope chain so a call
+    inside a comprehension directly in a class body can skip the class
+    scope(s) and resolve mode names in the enclosing function/module scope,
+    mirroring the comprehension's own runtime scope (the span approximation
+    also covers the outermost iterable, as for comp target shadows).
     """
     bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
     tainted: dict[int, set[str]] = {}
@@ -203,6 +224,8 @@ def _collect_bindings(
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]] = {}
     unevaluated: list[tuple[_Pos, _Pos]] = []
     function_scopes: set[int] = set()
+    scope_parent: dict[int, int | None] = {}
+    class_scopes: set[int] = set()
     future_annotations = any(
         isinstance(stmt, ast.ImportFrom)
         and stmt.module == "__future__"
@@ -255,7 +278,10 @@ def _collect_bindings(
         if isinstance(node, ast.Call):
             call_scope[id(node)] = scope_id
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            taint(scope_id, node.name, _node_pos(node))
+            # The def/class name binds only after its header (decorators,
+            # defaults, annotations, bases) has executed, so a call in the
+            # header still sees the prior binding of the same name.
+            taint(scope_id, node.name, _node_end(node))
             for dec in node.decorator_list:
                 visit(dec, scope_id, False)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -288,6 +314,7 @@ def _collect_bindings(
                 new_scope = id(node)
                 bindings.setdefault(new_scope, {})
                 tainted.setdefault(new_scope, set())
+                scope_parent[new_scope] = scope_id
                 taint_params(new_scope, node.args, _node_pos(node))
                 function_scopes.add(new_scope)
             else:
@@ -298,6 +325,8 @@ def _collect_bindings(
                 new_scope = id(node)
                 bindings.setdefault(new_scope, {})
                 tainted.setdefault(new_scope, set())
+                scope_parent[new_scope] = scope_id
+                class_scopes.add(new_scope)
             for stmt in node.body:
                 visit(stmt, new_scope, True)
             return
@@ -310,6 +339,7 @@ def _collect_bindings(
             new_scope = id(node)
             bindings.setdefault(new_scope, {})
             tainted.setdefault(new_scope, set())
+            scope_parent[new_scope] = scope_id
             taint_params(new_scope, node.args, _node_pos(node))
             visit(node.body, new_scope, False)
             return
@@ -368,8 +398,10 @@ def _collect_bindings(
             for name in _target_names(node.target):
                 taint(scope_id, name, _node_pos(node))
         elif isinstance(node, (ast.For, ast.AsyncFor)):
+            # The loop target binds only once the iterable produces items,
+            # so a call in the iterable sees the prior binding.
             for name in _target_names(node.target):
-                taint(scope_id, name, _node_pos(node))
+                taint(scope_id, name, _node_end(node.iter))
         elif isinstance(node, (ast.With, ast.AsyncWith)):
             for item in node.items:
                 if item.optional_vars is not None:
@@ -390,16 +422,16 @@ def _collect_bindings(
             for gen in node.generators:
                 for name in _target_names(gen.target):
                     shadowed.add(name)
-            if shadowed:
-                comp_shadows.setdefault(scope_id, []).append(
-                    (_node_pos(node), _node_end(node), frozenset(shadowed))
-                )
+            comp_shadows.setdefault(scope_id, []).append(
+                (_node_pos(node), _node_end(node), frozenset(shadowed))
+            )
         for child in ast.iter_child_nodes(node):
             visit(child, scope_id, False)
 
     root_scope = id(tree)
     bindings.setdefault(root_scope, {})
     tainted.setdefault(root_scope, set())
+    scope_parent[root_scope] = None
     for stmt in tree.body:
         visit(stmt, root_scope, True)
     return (
@@ -411,6 +443,8 @@ def _collect_bindings(
         comp_shadows,
         post_events,
         unevaluated,
+        scope_parent,
+        class_scopes,
     )
 
 
@@ -446,6 +480,51 @@ def _comp_shadowed(
     )
 
 
+def _in_comp_span(
+    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    scope_id: int,
+    pos: _Pos,
+) -> bool:
+    """True when pos sits inside any comprehension span recorded for scope."""
+    return any(start <= pos <= end for start, end, _ in comp_shadows.get(scope_id, []))
+
+
+def _resolve_mode_in_scope(
+    literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
+    taint_events: dict[int, dict[str, list[_Pos]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
+    name: str,
+    scope_id: int,
+    before_pos: _Pos,
+) -> tuple[bool, str | None]:
+    """Per-scope mode resolution: (found, literal) for one scope only.
+
+    ``found`` is False only when the scope carries no applicable binding
+    evidence for the name at the call (no literal or post-store entry), so
+    a class-skipping walk may continue to an enclosing scope; a taint or a
+    non-literal store founds an unknown (None) verdict in this scope.
+    """
+    for start, end, post_name, post_value, window_start in post_events.get(scope_id, []):
+        if post_name != name or not start <= before_pos <= end:
+            continue
+        for event_pos in taint_events.get(scope_id, {}).get(name, []):
+            if window_start <= event_pos < before_pos:
+                return (True, None)
+        return (True, post_value)
+    entries = [
+        (pos, value)
+        for pos, value in literal_bindings.get(scope_id, {}).get(name, [])
+        if pos < before_pos
+    ]
+    if not entries:
+        return (False, None)
+    last_pos, last_value = max(entries)
+    for event_pos in taint_events.get(scope_id, {}).get(name, []):
+        if last_pos < event_pos < before_pos:
+            return (True, None)
+    return (True, last_value)
+
+
 def _resolve_mode_binding(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
@@ -454,6 +533,8 @@ def _resolve_mode_binding(
     name: str,
     scope_id: int,
     before_pos: _Pos,
+    scope_parent: dict[int, int | None] | None = None,
+    class_scopes: set[int] | None = None,
 ) -> str | None:
     """Last direct literal assignment to name strictly before the call.
 
@@ -469,29 +550,41 @@ def _resolve_mode_binding(
     store) decides, unless a walrus rebinds the name after the taint
     window starts and before the call (the window starts at the
     statement's first target for a chained assignment, else at the span
-    itself).
+    itself). One more scope rule: a call inside a comprehension directly
+    in a class body resolves in the enclosing scopes with every CLASS
+    scope skipped (comprehensions cannot see the class namespace), while
+    a nested function or lambda scope keeps the no-inheritance rule.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
-    for start, end, post_name, post_value, window_start in post_events.get(scope_id, []):
-        if post_name != name or not start <= before_pos <= end:
-            continue
-        for event_pos in taint_events.get(scope_id, {}).get(name, []):
-            if window_start <= event_pos < before_pos:
-                return None
-        return post_value
-    entries = [
-        (pos, value)
-        for pos, value in literal_bindings.get(scope_id, {}).get(name, [])
-        if pos < before_pos
-    ]
-    if not entries:
-        return None
-    last_pos, last_value = max(entries)
-    for event_pos in taint_events.get(scope_id, {}).get(name, []):
-        if last_pos < event_pos < before_pos:
+    candidates: list[int] = [scope_id]
+    if (
+        scope_parent is not None
+        and class_scopes is not None
+        and scope_id in class_scopes
+        and _in_comp_span(comp_shadows, scope_id, before_pos)
+    ):
+        candidates = []
+        parent = scope_parent.get(scope_id)
+        while parent is not None:
+            if parent not in class_scopes:
+                candidates.append(parent)
+            parent = scope_parent.get(parent)
+    for candidate in candidates:
+        found, value = _resolve_mode_in_scope(
+            literal_bindings, taint_events, post_events, name, candidate, before_pos
+        )
+        if found:
+            return value
+        # A walked enclosing function that binds the name anywhere makes
+        # it a local there, so the walk must not fall through to an outer
+        # literal when this scope yields no temporal verdict.
+        if len(candidates) > 1 and (
+            literal_bindings.get(candidate, {}).get(name)
+            or taint_events.get(candidate, {}).get(name)
+        ):
             return None
-    return last_value
+    return None
 
 
 def _call_has_unpacking(call: ast.Call) -> bool:
@@ -509,6 +602,8 @@ def _resolved_mode_value(
     expr: ast.expr,
     scope_id: int,
     call_pos: _Pos,
+    scope_parent: dict[int, int | None] | None = None,
+    class_scopes: set[int] | None = None,
 ) -> tuple[str, str | None]:
     """("known", literal) for a literal or resolved Name, else ("unknown", None)."""
     lit = _const_str(expr)
@@ -516,7 +611,15 @@ def _resolved_mode_value(
         return ("known", lit)
     if isinstance(expr, ast.Name):
         bound = _resolve_mode_binding(
-            literal_bindings, taint_events, comp_shadows, post_events, expr.id, scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            expr.id,
+            scope_id,
+            call_pos,
+            scope_parent,
+            class_scopes,
         )
         if bound is not None:
             return ("known", bound)
@@ -531,6 +634,8 @@ def _resolved_mode(
     call: ast.Call,
     index: int,
     scope_id: int,
+    scope_parent: dict[int, int | None] | None = None,
+    class_scopes: set[int] | None = None,
 ) -> tuple[str, str | None]:
     """Mode at one callee's receiver-correct position.
 
@@ -558,6 +663,8 @@ def _resolved_mode(
             mode.value,
             scope_id,
             call_pos,
+            scope_parent,
+            class_scopes,
         )
     if len(call.args) > index:
         return _resolved_mode_value(
@@ -568,6 +675,8 @@ def _resolved_mode(
             call.args[index],
             scope_id,
             call_pos,
+            scope_parent,
+            class_scopes,
         )
     return ("absent", None)
 
@@ -692,6 +801,8 @@ def _unknown_open_mode(
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     call: ast.Call,
     scope_id: int,
+    scope_parent: dict[int, int | None] | None = None,
+    class_scopes: set[int] | None = None,
 ) -> tuple[str, str | None]:
     """Visible mode for an ``.open`` receiver of unknown type.
 
@@ -710,7 +821,15 @@ def _unknown_open_mode(
     call_pos = _node_pos(call)
     if _kwarg(call, "mode") is not None:
         return _resolved_mode(
-            literal_bindings, taint_events, comp_shadows, post_events, call, 1, scope_id
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            call,
+            1,
+            scope_id,
+            scope_parent,
+            class_scopes,
         )
     if len(call.args) >= 2:
         first_state, first = _resolved_mode_value(
@@ -721,6 +840,8 @@ def _unknown_open_mode(
             call.args[0],
             scope_id,
             call_pos,
+            scope_parent,
+            class_scopes,
         )
         second_state, second = _resolved_mode_value(
             literal_bindings,
@@ -730,6 +851,8 @@ def _unknown_open_mode(
             call.args[1],
             scope_id,
             call_pos,
+            scope_parent,
+            class_scopes,
         )
         first_is_mode = first_state == "known" and first is not None and _looks_like_mode(first)
         second_is_mode = second_state == "known" and second is not None and _looks_like_mode(second)
@@ -745,6 +868,8 @@ def _unknown_open_mode(
             call.args[0],
             scope_id,
             call_pos,
+            scope_parent,
+            class_scopes,
         )
         if state == "known" and only is not None and _looks_like_mode(only):
             return (state, only)
@@ -775,6 +900,8 @@ def offenders_in(source: str, label: str) -> list[str]:
         comp_shadows,
         post_events,
         unevaluated,
+        scope_parent,
+        class_scopes,
     ) = _collect_bindings(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -794,6 +921,13 @@ def offenders_in(source: str, label: str) -> list[str]:
         name = node.func.id if isinstance(node.func, ast.Name) else attr
         receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
         receiver_name = receiver.id if isinstance(receiver, ast.Name) else None
+        # A receiver name bound as a comprehension target is the loop
+        # value, never the outer module/object binding, so every
+        # name-special-cased receiver branch below must skip it and fall
+        # through to the unknown-receiver rule.
+        receiver_shadowed = receiver_name is not None and _comp_shadowed(
+            comp_shadows, scope_id, receiver_name, call_pos
+        )
 
         if attr in _PATH_TEXT_METHODS:
             found.append(f"{label}:{node.lineno}  .{attr}() without encoding=")
@@ -801,20 +935,36 @@ def offenders_in(source: str, label: str) -> list[str]:
             # Builtin open(file, mode): mode is second; a missing mode means
             # text mode, so it needs an encoding unless the mode is binary.
             state, mode = _resolved_mode(
-                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+                literal_bindings,
+                taint_events,
+                comp_shadows,
+                post_events,
+                node,
+                1,
+                scope_id,
+                scope_parent,
+                class_scopes,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  open() in text mode without encoding=")
         elif attr == "fdopen" or (isinstance(node.func, ast.Name) and name == "fdopen"):
             # os.fdopen(fd, mode): same text-by-default contract as builtin open.
             state, mode = _resolved_mode(
-                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+                literal_bindings,
+                taint_events,
+                comp_shadows,
+                post_events,
+                node,
+                1,
+                scope_id,
+                scope_parent,
+                class_scopes,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
-        elif (attr in _TEMPFILE_FUNCS and receiver_name == "tempfile") or (
-            isinstance(node.func, ast.Name) and name in _TEMPFILE_FUNCS
-        ):
+        elif (
+            attr in _TEMPFILE_FUNCS and receiver_name == "tempfile" and not receiver_shadowed
+        ) or (isinstance(node.func, ast.Name) and name in _TEMPFILE_FUNCS):
             # tempfile factories default to binary ('w+b'), so only a KNOWN
             # text mode without an encoding flags; an absent or unknown mode
             # stays clean. Mode position follows the callee (first for
@@ -829,24 +979,42 @@ def offenders_in(source: str, label: str) -> list[str]:
                 node,
                 _TEMPFILE_MODE_INDEX[func or ""],
                 scope_id,
+                scope_parent,
+                class_scopes,
             )
             if state == "known" and mode is not None and not _is_binary_literal(mode):
                 found.append(f"{label}:{node.lineno}  tempfile() in text mode without encoding=")
-        elif (attr == "popen" and receiver_name == "os") or (
+        elif (attr == "popen" and receiver_name == "os" and not receiver_shadowed) or (
             isinstance(node.func, ast.Name) and name == "popen"
         ):
             # os.popen(cmd, mode): text default ('r') like builtin open, and
             # it takes no encoding at all, so every text read flags.
             state, mode = _resolved_mode(
-                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+                literal_bindings,
+                taint_events,
+                comp_shadows,
+                post_events,
+                node,
+                1,
+                scope_id,
+                scope_parent,
+                class_scopes,
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  popen() in text mode without encoding=")
         elif attr == "open" and receiver is not None:
-            if receiver_name in _BYTES_MODULES:
+            if receiver_name in _BYTES_MODULES and not receiver_shadowed:
                 # gzip/bz2/lzma .open(file, mode): binary unless mode says text.
                 state, mode = _resolved_mode(
-                    literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+                    literal_bindings,
+                    taint_events,
+                    comp_shadows,
+                    post_events,
+                    node,
+                    1,
+                    scope_id,
+                    scope_parent,
+                    class_scopes,
                 )
                 if (
                     state == "known"
@@ -855,12 +1023,22 @@ def offenders_in(source: str, label: str) -> list[str]:
                     and not _is_binary_literal(mode)
                 ):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
-            elif receiver_name in _BINARY_MODULES or receiver_name == "io":
+            elif (
+                receiver_name in _BINARY_MODULES or receiver_name == "io"
+            ) and not receiver_shadowed:
                 # tarfile/zipfile module opens and os.open (raw fds) take no
                 # encoding; io.open is builtin open under another name.
                 if receiver_name == "io":
                     state, mode = _resolved_mode(
-                        literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
+                        literal_bindings,
+                        taint_events,
+                        comp_shadows,
+                        post_events,
+                        node,
+                        1,
+                        scope_id,
+                        scope_parent,
+                        class_scopes,
                     )
                     if _flags_text(state, mode):
                         found.append(
@@ -879,19 +1057,34 @@ def offenders_in(source: str, label: str) -> list[str]:
                 # the second position is never judged as the mode. An absent
                 # mode flags (text default); an unknown mode does not.
                 state, mode = _resolved_mode(
-                    literal_bindings, taint_events, comp_shadows, post_events, node, 0, scope_id
+                    literal_bindings,
+                    taint_events,
+                    comp_shadows,
+                    post_events,
+                    node,
+                    0,
+                    scope_id,
+                    scope_parent,
+                    class_scopes,
                 )
                 if _flags_text(state, mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
-            elif _receiver_is_archive_like(receiver):
+            elif _receiver_is_archive_like(receiver) and not receiver_shadowed:
                 # Zip/tar member stream: always binary, takes no encoding.
                 pass
             else:
                 # Unknown receiver: flag only on a known text mode (never on
                 # an absent or unknown one); a bare call may be a binary
-                # member stream.
+                # member stream. A shadowed special module name lands here.
                 state, mode = _unknown_open_mode(
-                    literal_bindings, taint_events, comp_shadows, post_events, node, scope_id
+                    literal_bindings,
+                    taint_events,
+                    comp_shadows,
+                    post_events,
+                    node,
+                    scope_id,
+                    scope_parent,
+                    class_scopes,
                 )
                 if state == "known" and mode is not None and not _is_binary_literal(mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
@@ -1434,6 +1627,117 @@ def test_detector_tempfile_and_popen_text_modes() -> None:
         "import tempfile\ntempfile.NamedTemporaryFile(get_mode())\n",
         "import os\nos.popen('ls', 'rb')\n",
         "import os\nos.popen(cmd, get_mode())\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_class_comprehension_skips_class_scope() -> None:
+    """A comprehension in a class body cannot see the class namespace.
+
+    Comprehensions create their own scope and resolve names in the enclosing
+    function or module scope, skipping every enclosing CLASS scope (nested
+    classes included), while a direct class-body call still sees the class
+    binding and a method's comprehension still sees only the method scope
+    (nested functions never inherit). Only mode-name resolution skips.
+    """
+    flagged = [
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\nclass C:\n    xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    xs = {open('n', mode) for _ in range(1)}\n",
+        "def f():\n    mode = 'r'\n    class C:\n        mode = 'rb'\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\nclass Outer:\n    mode = 'rb'\n    class Inner:\n        mode = 'wb'\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n    open('n', mode)\n",
+        "class C:\n    mode = 'r'\n    def m(self):\n        mode = 'r2'\n"
+        "        return [open('n', mode) for _ in range(1)]\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n    xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'rb'\nclass C:\n    xs = [open('n', mode) for _ in range(1)]\n",
+        "def f():\n    mode = 'rb'\n    class C:\n        mode = 'r'\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'rb'\nclass Outer:\n    mode = 'r'\n    class Inner:\n        mode = 'w'\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    open('n', mode)\n",
+        "class C:\n    mode = 'rb'\n    def m(self):\n        mode = 'rb'\n"
+        "        return [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\ndef f():\n    mode = compute()\n    class C:\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n",
+        "mode = 'r'\ndef f():\n    class C:\n        mode = 'rb'\n"
+        "        xs = [open('n', mode) for _ in range(1)]\n    mode = 'r'\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_special_module_receiver_shadow() -> None:
+    """A shadowed special module name is an unknown receiver, not that module.
+
+    ``io``/``gzip``/``bz2``/``lzma``/``tarfile``/``zipfile``/``os`` receiver
+    names bound as comprehension targets are loop values inside the span:
+    the module special cases must not fire there. The call falls through to
+    the unknown-receiver rule (flags only a known text mode), while the same
+    receiver unshadowed keeps its module contract.
+    """
+    flagged = [
+        "archive = object()\nxs = [io.open('name') for other in (archive,)]\n",
+        "xs = [gzip.open(f, 'rt') for gzip in archives]\n",
+        "xs = [bz2.open(f, 'rt') for bz2 in archives]\n",
+        "xs = [zipfile.open('f', 'w') for zipfile in archives]\n",
+        "xs = [tarfile.open('f', 'w') for tarfile in archives]\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "archive = object()\nxs = [io.open('name') for io in (archive,)]\n",
+        "xs = [io.open('name', 'rb') for io in archives]\n",
+        "xs = [gzip.open(f) for gzip in archives]\n",
+        "xs = [gzip.open(f, 'r') for other in archives]\n",
+        "xs = [tarfile.open('f', 'r:gz') for tarfile in archives]\n",
+        "xs = [os.open('name', 0) for os in archives]\n",
+        "xs = [[io.open('name') for io in arc] for arc in arcs]\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_def_and_loop_targets_bind_after_header() -> None:
+    """Def names and loop targets bind after defaults, decorators, iterable.
+
+    A function or class name is bound only once its header has executed, and
+    a ``for`` target only once its iterable has produced items, so a call in
+    a default, decorator, base list, or iterable still sees the prior
+    binding of the same name. After the header or iterable, the new binding
+    taints the name as before.
+    """
+    flagged = [
+        "mode = 'r'\ndef mode(handle=open('notes', mode)):\n    pass\n",
+        "mode = 'r'\nasync def mode(handle=open('notes', mode)):\n    pass\n",
+        "mode = 'r'\n@wrap(open('notes', mode).read())\ndef mode():\n    pass\n",
+        "mode = 'r'\ndef mode(*, handle=open('notes', mode)):\n    pass\n",
+        "mode = 'r'\nclass mode(Base(open('notes', mode).read())):\n    pass\n",
+        "mode = 'r'\ndef mode(x: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\nfor mode in (open('notes', mode),):\n    pass\n",
+        "mode = 'r'\nfor mode, other in (open('notes', mode),):\n    pass\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "mode = 'rb'\ndef mode(handle=open('notes', mode)):\n    pass\n",
+        "mode = 'rb'\nfor mode in (open('notes', mode),):\n    pass\n",
+        "mode = 'r'\ndef mode():\n    pass\nopen('notes', mode)\n",
+        "mode = 'r'\nfor mode in modes:\n    pass\nopen('notes', mode)\n",
+        "def mode(handle=open('notes', mode)):\n    pass\n",
     ]
     for sample in clean:
         found = offenders_in(sample, "clean.py")

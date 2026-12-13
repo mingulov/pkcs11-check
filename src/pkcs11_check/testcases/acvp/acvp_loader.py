@@ -123,6 +123,17 @@ def _index_by_id(
     return index
 
 
+def _is_valid_header_value(field: str, value: Any) -> bool:
+    """True when a paired vector-set header carries a scalar of its kind."""
+    if field in ("algorithm", "revision", "mode"):
+        return isinstance(value, str)
+    if field == "vsId":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if field == "isSample":
+        return isinstance(value, bool)
+    return False
+
+
 def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     """Load ACVP vectors for an algorithm.
 
@@ -139,7 +150,9 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     paired file must carry a present testGroups list and each group a present
     tests list; tgId/tcId must be true ints (bool/float/str ids never pair),
     and conflicting vector-set headers (algorithm, revision, vsId, mode,
-    isSample) present on both paired files raise.
+    isSample) present on both paired files raise; a paired header must also
+    be a valid scalar of its kind on each side (strings, a non-bool int
+    vsId, a bool isSample) before equality is judged.
     """
     vec_dir = _find_vector_dir(algorithm)
     if vec_dir is None:
@@ -156,19 +169,23 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
             )
 
         for field in ("algorithm", "revision", "vsId", "mode", "isSample"):
-            if (
-                field in prompt
-                and field in results
-                and (
-                    type(prompt[field]) is not type(results[field])
+            if field in prompt and field in results:
+                # A paired header must be a valid scalar on EACH side before
+                # equality is judged: matching lists/dicts/None pair equal
+                # today without ever being a real header value.
+                valid = _is_valid_header_value(field, prompt[field]) and _is_valid_header_value(
+                    field, results[field]
+                )
+                if (
+                    not valid
+                    or type(prompt[field]) is not type(results[field])
                     or prompt[field] != results[field]
-                )
-            ):
-                raise ValueError(
-                    f"ACVP vector-set mismatch for {algorithm}: {field} "
-                    f"{prompt[field]!r} in prompt {pf.name} != {results[field]!r} "
-                    f"in {rf.name}"
-                )
+                ):
+                    raise ValueError(
+                        f"ACVP vector-set mismatch for {algorithm}: {field} "
+                        f"{prompt[field]!r} in prompt {pf.name} != {results[field]!r} "
+                        f"in {rf.name}"
+                    )
 
         p_groups = _require_entries(
             prompt, "testGroups", algorithm=algorithm, context=f"prompt {pf.name}"
