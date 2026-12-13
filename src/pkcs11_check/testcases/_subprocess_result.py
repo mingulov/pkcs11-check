@@ -25,8 +25,10 @@ PROCESS_DISPOSITION_REASONS = frozenset({"harness_error", "probe_incomplete"})
 #: Admitted crash phases for the ``crash_phase`` extension (#116). ``None``
 #: (default) keeps the legacy headlines byte-identical for every existing
 #: caller; a named phase selects that phase's headline ONLY. A phase asserts
-#: an OBSERVED lifecycle position (markers), never a cause.
-CRASH_PHASES = frozenset({"setup", "post_finalize", "unknown"})
+#: an OBSERVED lifecycle position (markers), never a cause: ``post_finalize``
+#: requires an observed Finalize return, ``finalize`` is ENTER-without-return
+#: (the child died inside the call).
+CRASH_PHASES = frozenset({"setup", "finalize", "post_finalize", "unknown"})
 
 _MISSING_FUNCTION_ERROR = re.compile(
     r"AttributeError: C_[A-Za-z0-9_]+ not available in this module"
@@ -198,6 +200,11 @@ def _crash_headline(
                 f"{context}: module hung -- worker threads did not exit within the "
                 f"join bound after C_Finalize returned\n{streams}"
             )
+        if crash_phase == "finalize":
+            return (
+                f"{context}: module hung -- subprocess timed out inside C_Finalize "
+                f"(FINALIZE_ENTER observed, no return observed)\n{streams}"
+            )
         return (
             f"{context}: module hung -- subprocess timed out without returning "
             f"(no phase evidence)\n{streams}"
@@ -214,6 +221,12 @@ def _crash_headline(
                 f"{context}: module terminated the calling process with exit code {rc} "
                 f"with no phase evidence -- the child never reached its own exit "
                 f"path\n{streams}"
+            )
+        if crash_phase == "finalize":
+            return (
+                f"{context}: module terminated the calling process with exit code {rc} "
+                f"inside C_Finalize (FINALIZE_ENTER observed, no return observed) "
+                f"-- the child never reached its own exit path\n{streams}"
             )
         # The child never reached its own exit path -- CPython finalization did not
         # run, so the module called exit()/_exit() from inside the PKCS#11 call.

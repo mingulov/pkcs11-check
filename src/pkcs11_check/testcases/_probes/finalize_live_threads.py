@@ -10,8 +10,8 @@ stimulus support (main thread) -> N workers (session -> login -> GenerateRandom
 crypto barrier (logout is token-wide: none before ALL crypto is done) ->
 logout + close per worker -> idle barrier (alive, idle, zero calls in
 flight) -> ``FINALIZE_ENTER`` + ``C_Finalize`` + ``FINALIZE_RV`` (main leg)
-or release + join first (join-first control) -> join with 10 s bound
-(``THREAD_TIMEOUT`` on miss) -> terminal ``OK``.
+or release + join first (join-first control) -> join against one shared
+deadline (``THREAD_TIMEOUT`` on miss) -> terminal ``OK``.
 
 The child prints DATA only (I4): every terminal state is a marker line and
 exit 0, except child-reported stuck workers (exit 3, already attributed by
@@ -26,9 +26,11 @@ import ctypes
 import os
 import sys
 import threading
+import time
 from contextlib import suppress
 from typing import Any, NoReturn
 
+from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     get_slot_ids,
@@ -58,9 +60,11 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CANT_LOCK,
+    CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
+    CKR_RANDOM_NO_RNG,
     CKR_TEMPLATE_INCONSISTENT,
     CKU_USER,
 )
@@ -74,9 +78,23 @@ THROWAWAY_TEST_PIN = b"1234"
 #: RSA stimulus size: widest acceptance (incl. FIPS-minimum tokens).
 RSA_STIMULUS_BITS = 2048
 
-#: Join bound (adopted) + second-chance grace before STILL_ALIVE.
+#: Join bound (adopted) + second-chance grace before STILL_ALIVE. Each is ONE
+#: shared deadline for the whole worker set per pass (never per-thread: N=4
+#: would bill 160 s and N=16 640 s against the 120 s outer budget, and the
+#: launcher would kill the child before its exit-3 proof).
 JOIN_BOUND_SECONDS = 10
 REJOIN_GRACE_SECONDS = 30
+
+#: Round-robin join slice inside one shared deadline: each alive thread waits
+#: at most this long per round, so a stuck thread can never starve healthy
+#: siblings out of the pass (which would misreport them STILL_ALIVE).
+_JOIN_POLL_SLICE_SECONDS = 0.1
+
+#: Random-probe refusals that positively establish an RNG-less token (same
+#: pair as ``recipes._RNG_ABSENCE_RVS`` and
+#: ``conftest.skip_unless_generate_random_supported``): anything else leaves
+#: the RNG precondition unestablished instead of skipping.
+_RNG_ABSENCE_RVS = frozenset({int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)})
 
 #: Stimulus-op refusals shaped as capability (bits/params), not findings.
 _RSA_CAPABILITY_RVS = frozenset(
@@ -203,10 +221,21 @@ def _worker(
         crypto_barrier.abort()
         idle_barrier.abort()
     except Exception as exc:
-        # Worker state must reach the parent as data, never as a bare crash.
-        with errors_lock:
-            errors.append(f"worker{idx}:{op}:{type(exc).__name__}:internal")
-        _say(f"WORKER_FAILED:{idx}:{op}:{type(exc).__name__}")
+        # A Windows access violation arrives here as OSError (ctypes
+        # translates the AV instead of dying), so the generic FAILURE shape
+        # would misrecord a crash as wrong_result. Detect it exactly like the
+        # quiet teardown helpers do and report it as a crash with its
+        # NTSTATUS code; anything else stays a worker failure.
+        av_code = ctypes_access_violation_code(exc)
+        if av_code is not None:
+            with errors_lock:
+                errors.append(f"worker{idx}:{op}:0x{av_code:08x}:crash")
+            _say(f"WORKER_CRASH:{idx}:{op}:0x{av_code:08x}")
+        else:
+            # Worker state must reach the parent as data, never as a bare crash.
+            with errors_lock:
+                errors.append(f"worker{idx}:{op}:{type(exc).__name__}:internal")
+            _say(f"WORKER_FAILED:{idx}:{op}:{type(exc).__name__}")
         crypto_barrier.abort()
         idle_barrier.abort()
 
@@ -254,16 +283,46 @@ def _exit_still_alive(ctx: ProbeContext, stuck: list[str]) -> NoReturn:
     os._exit(3)
 
 
+def _join_pass(threads: list[threading.Thread], bound: float) -> None:
+    """Wait for threads up to ONE shared deadline, round-robin (bounded).
+
+    Total wall time never exceeds ``bound`` for any worker count: every join
+    is clamped to the remaining budget, and the loop re-checks the deadline
+    each round. Finished threads cost nothing (their join returns at once);
+    stuck threads each burn at most one slice per round, so healthy siblings
+    behind a stuck one still get joined instead of starved.
+    """
+    deadline = time.monotonic() + bound
+    while True:
+        alive = [thread for thread in threads if thread.is_alive()]
+        if not alive:
+            return
+        if deadline - time.monotonic() <= 0:
+            return
+        for thread in alive:
+            if not thread.is_alive():
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            thread.join(timeout=min(_JOIN_POLL_SLICE_SECONDS, remaining))
+
+
 def _join_workers(
     threads: list[threading.Thread],
 ) -> list[str]:
-    for thread in threads:
-        thread.join(timeout=JOIN_BOUND_SECONDS)
+    """Join every worker against one shared deadline per pass (bounded).
+
+    Costs at most JOIN_BOUND_SECONDS + REJOIN_GRACE_SECONDS for ANY worker
+    count, so THREAD_TIMEOUT/STILL_ALIVE always fires inside the outer
+    budget. A miss on the first pass is recorded and retried in grace; only
+    threads still alive after grace are reported stuck.
+    """
+    _join_pass(threads, JOIN_BOUND_SECONDS)
     missed = [thread.name for thread in threads if thread.is_alive()]
     if missed:
         _say(f"THREAD_TIMEOUT:{','.join(missed)}")
-        for thread in threads:
-            thread.join(timeout=REJOIN_GRACE_SECONDS)
+        _join_pass([thread for thread in threads if thread.is_alive()], REJOIN_GRACE_SECONDS)
     return [thread.name for thread in threads if thread.is_alive()]
 
 
@@ -341,9 +400,25 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
             return
         probe_buf = (ctypes.c_ubyte * 8)()
         probe_rv = int(raw.C_GenerateRandom(probe_sh, probe_buf, 8))
-        raw.C_CloseSession(probe_sh)
-        if probe_rv != int(CKR_OK):
+        probe_close_rv = int(raw.C_CloseSession(probe_sh))
+        if probe_close_rv != int(CKR_OK):
+            # The close is an independent observation: a refused close of a
+            # valid probe session is a cleanup finding in its own right, and
+            # wins over whatever the random probe said (the random outcome
+            # rides along for forensics -- it cannot take a second marker,
+            # which would contradict this terminal).
+            _say(f"CLEANUP_FAILED:close:0x{probe_close_rv:08x}:random=0x{probe_rv:08x}")
+            return
+        if probe_rv == int(CKR_OK):
+            # The flag lies but the RNG works: the legs can run.
+            pass
+        elif probe_rv in _RNG_ABSENCE_RVS:
             _say(f"SKIP_NO_RNG:CKF_RNG unset, GenerateRandom refused with 0x{probe_rv:08x}")
+            return
+        else:
+            _say(
+                f"SETUP_XFAIL:C_GenerateRandom refused with 0x{probe_rv:08x} ({ckr_name(probe_rv)})"
+            )
             return
 
     crypto_barrier = threading.Barrier(workers)

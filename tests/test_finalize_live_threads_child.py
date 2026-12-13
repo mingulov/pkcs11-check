@@ -24,7 +24,22 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.testcases._probes.finalize_live_threads import _harness_side_error, _worker
+from pkcs11_check.raw.types_std import (
+    CK_SESSION_HANDLE,
+    CK_TOKEN_INFO,
+    CK_ULONG,
+    CKR_DEVICE_ERROR,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_RANDOM_NO_RNG,
+)
+from pkcs11_check.testcases._probes import finalize_live_threads as child_probe
+from pkcs11_check.testcases._probes.finalize_live_threads import (
+    _harness_side_error,
+    _join_workers,
+    _run_case,
+    _worker,
+)
 
 _STILL_ALIVE_DRIVER = (
     "import threading\n"
@@ -140,3 +155,414 @@ def test_harness_side_error_scan() -> None:
     )
     mixed = ["worker0:random:0x00000030", "worker1:destroy:destroy_no_provider_rv"]
     assert _harness_side_error(mixed) == "worker1:destroy:destroy_no_provider_rv"
+
+
+class _FakeClock:
+    """Controllable monotonic clock: joins consume their full timeout, instantly."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += max(0.0, seconds)
+
+
+class _StuckThread:
+    """Duck-typed stuck worker: alive forever, each join burns its timeout."""
+
+    def __init__(self, name: str, clock: _FakeClock) -> None:
+        self.name = name
+        self._clock = clock
+
+    def join(self, timeout: float | None = None) -> None:
+        self._clock.advance(timeout or 0.0)
+
+    def is_alive(self) -> bool:
+        return True
+
+
+class _FinishingThread:
+    """Duck-typed worker that finishes after a fixed number of join calls."""
+
+    def __init__(self, name: str, clock: _FakeClock, joins_to_finish: int) -> None:
+        self.name = name
+        self._clock = clock
+        self._joins = 0
+        self._joins_to_finish = joins_to_finish
+
+    def join(self, timeout: float | None = None) -> None:
+        self._joins += 1
+        self._clock.advance(timeout or 0.0)
+
+    def is_alive(self) -> bool:
+        return self._joins < self._joins_to_finish
+
+
+@pytest.mark.parametrize("workers", [4, 16])
+def test_join_workers_bounded_by_one_shared_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], workers: int
+) -> None:
+    """Joining N stuck workers costs one bound + one grace, never N x bound.
+
+    Serial per-thread joins bill 160 s at N=4 and 640 s at N=16 against the
+    120 s outer budget, so the launcher kills the child before its exit-3
+    proof. The real join loop must report every stuck worker within a single
+    shared deadline per pass.
+    """
+    clock = _FakeClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    threads = [_StuckThread(f"flive-w{i}", clock) for i in range(workers)]
+    stuck = _join_workers(threads)  # type: ignore[arg-type]
+    assert sorted(stuck) == sorted(f"flive-w{i}" for i in range(workers))
+    assert "THREAD_TIMEOUT:" in capsys.readouterr().out
+    elapsed = clock.now - 1000.0
+    bound = child_probe.JOIN_BOUND_SECONDS + child_probe.REJOIN_GRACE_SECONDS
+    assert elapsed <= bound + 1.0
+
+
+def test_join_workers_shared_deadline_never_sticks_healthy_siblings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stuck thread must not starve a healthy sibling out of the budget.
+
+    Guards the naive shared-deadline shape (stop joining once the budget is
+    spent): the stuck thread would burn the whole pass and the healthy one
+    would be misreported STILL_ALIVE. Round-robin slices join both.
+    """
+    clock = _FakeClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    threads = [
+        _StuckThread("flive-w0", clock),
+        _FinishingThread("flive-w1", clock, joins_to_finish=2),
+    ]
+    stuck = _join_workers(threads)  # type: ignore[arg-type]
+    assert stuck == ["flive-w0"]
+    assert "THREAD_TIMEOUT:" in capsys.readouterr().out
+
+
+def test_join_workers_wall_time_bounded_for_stuck_threads(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Live proof through the real loop: 4 stuck threads cost ~2 slices."""
+    monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.2)
+    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 0.2)
+    release = threading.Event()  # never set: every thread stays stuck
+    threads = [
+        threading.Thread(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    start = time.monotonic()
+    stuck = _join_workers(threads)
+    elapsed = time.monotonic() - start
+    assert sorted(stuck) == [f"flive-w{i}" for i in range(4)]
+    assert "THREAD_TIMEOUT:" in capsys.readouterr().out
+    # Serial joins need 4 x (0.2 + 0.2) = 1.6 s minimum; a shared deadline
+    # needs ~0.4 s. Either side has 2x+ margin against scheduling jitter.
+    assert elapsed < 1.0
+
+
+def test_join_workers_healthy_threads_join_without_timeout(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Control: exited threads join clean with no THREAD_TIMEOUT marker."""
+    release = threading.Event()
+    release.set()
+    threads = [
+        threading.Thread(target=release.wait, daemon=True, name=f"flive-w{i}") for i in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    assert _join_workers(threads) == []
+    assert "THREAD_TIMEOUT" not in capsys.readouterr().out
+
+
+def test_join_workers_late_join_within_grace_returns_clean(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: a miss on the first pass that joins in grace is not stuck."""
+    monkeypatch.setattr(child_probe, "JOIN_BOUND_SECONDS", 0.15)
+    monkeypatch.setattr(child_probe, "REJOIN_GRACE_SECONDS", 2.0)
+    release = threading.Event()
+    thread = threading.Thread(
+        target=lambda: release.wait(timeout=0.4), daemon=True, name="flive-w0"
+    )
+    thread.start()
+    assert _join_workers([thread]) == []
+    assert "THREAD_TIMEOUT:flive-w0" in capsys.readouterr().out
+
+
+class _AccessViolationRaw:
+    """C_* surface whose GenerateRandom dies like a Windows ctypes AV."""
+
+    def C_OpenSession(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        import ctypes
+
+        handle_ptr = args[4]
+        ctypes.cast(handle_ptr, ctypes.POINTER(CK_SESSION_HANDLE)).contents.value = 7
+        return 0
+
+    def C_GenerateRandom(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        raise OSError("Exception: access violation reading 0x0000000000000000")
+
+
+class _OrdinaryFailureRaw(_AccessViolationRaw):
+    """Same shape, but the worker dies of a plain Python error (control)."""
+
+    def C_GenerateRandom(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        raise RuntimeError("boom")
+
+
+def test_worker_access_violation_reports_crash_not_failure(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A Windows ctypes AV in a worker is a crash marker, never wrong_result.
+
+    ctypes translates the access violation to OSError, which the generic
+    handler used to record as WORKER_FAILED (parent: wrong_result),
+    bypassing the Windows crash classifier. The AV shape must surface as
+    WORKER_CRASH with the NTSTATUS code.
+    """
+    errors: list[str] = []
+    _worker(
+        0,
+        _AccessViolationRaw(),
+        1,
+        None,
+        {"aes": False, "rsa": False, "digest": False},
+        threading.Barrier(1),
+        threading.Barrier(2),
+        threading.Event(),
+        errors,
+        threading.Lock(),
+    )
+    assert errors == ["worker0:random:0xc0000005:crash"]
+    out = capsys.readouterr().out
+    assert "WORKER_CRASH:0:random:0xc0000005" in out
+    assert "WORKER_FAILED" not in out
+
+
+def test_worker_ordinary_exception_stays_worker_failed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Control: a plain Python error keeps the WORKER_FAILED shape."""
+    errors: list[str] = []
+    _worker(
+        0,
+        _OrdinaryFailureRaw(),
+        1,
+        None,
+        {"aes": False, "rsa": False, "digest": False},
+        threading.Barrier(1),
+        threading.Barrier(2),
+        threading.Event(),
+        errors,
+        threading.Lock(),
+    )
+    assert errors == ["worker0:random:RuntimeError:internal"]
+    out = capsys.readouterr().out
+    assert "WORKER_FAILED:0:random:RuntimeError" in out
+    assert "WORKER_CRASH" not in out
+
+
+class _ScriptedRngRaw:
+    """C_* surface scripting the RNG-probe legs of the child main line.
+
+    Token flags, the probe GenerateRandom RV, and the probe C_CloseSession
+    RV are scripted; every other call succeeds. The probe session is the
+    first opened (handle 11); worker sessions take later handles.
+    """
+
+    def __init__(self, *, token_flags: int, probe_random_rv: int, probe_close_rv: int) -> None:
+        self._token_flags = token_flags
+        self._probe_random_rv = probe_random_rv
+        self._probe_close_rv = probe_close_rv
+        self._opens = 0
+
+    def C_Initialize(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        return 0
+
+    def C_Finalize(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        return 0
+
+    def C_GetSlotList(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        import ctypes
+
+        count_ptr = args[2]
+        ctypes.cast(count_ptr, ctypes.POINTER(CK_ULONG)).contents.value = 1
+        if args[1] is not None:
+            args[1][0] = 7
+        return 0
+
+    def C_GetMechanismInfo(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        return int(CKR_MECHANISM_INVALID)
+
+    def C_GetTokenInfo(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        import ctypes
+
+        info_ptr = args[1]
+        ctypes.cast(info_ptr, ctypes.POINTER(CK_TOKEN_INFO)).contents.flags = self._token_flags
+        return 0
+
+    def C_OpenSession(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        import ctypes
+
+        self._opens += 1
+        handle = 10 + self._opens
+        session_ptr = args[4]
+        ctypes.cast(session_ptr, ctypes.POINTER(CK_SESSION_HANDLE)).contents.value = handle
+        return 0
+
+    def C_GenerateRandom(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        if args[2] == 8:
+            return self._probe_random_rv
+        return 0
+
+    def C_CloseSession(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        if args[0] == 11:
+            return self._probe_close_rv
+        return 0
+
+    def C_Logout(self, *args: Any) -> int:  # noqa: N802 - mirrors the C_* API name
+        return 0
+
+
+def _run_rng_child(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    token_flags: int,
+    probe_random_rv: int,
+    probe_close_rv: int,
+) -> list[str]:
+    """Run the child main line with a scripted RNG probe; return marker lines."""
+    from types import SimpleNamespace
+
+    monkeypatch.delenv("_P11CHECK_PIN", raising=False)
+    raw = _ScriptedRngRaw(
+        token_flags=token_flags,
+        probe_random_rv=probe_random_rv,
+        probe_close_rv=probe_close_rv,
+    )
+    ctx = SimpleNamespace(raw=raw, slot_id=0)
+    _run_case(ctx, {"workers": 1})
+    return capsys.readouterr().out.splitlines()
+
+
+def test_rng_probe_close_failure_preserved_with_random_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """DEVICE_ERROR from both the random probe and its close is not a skip.
+
+    The close RV used to be discarded and any random-probe refusal became
+    SKIP_NO_RNG. The independent close failure must survive as its own
+    cleanup record.
+    """
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=int(CKR_DEVICE_ERROR),
+        probe_close_rv=int(CKR_DEVICE_ERROR),
+    )
+    assert any(line.startswith("CLEANUP_FAILED:close:") for line in lines)
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_non_absence_refusal_is_setup_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A non-absence random-probe refusal (DEVICE_ERROR) must not skip.
+
+    Only an absence-specific status (RANDOM_NO_RNG / FUNCTION_NOT_SUPPORTED)
+    earns SKIP_NO_RNG; anything else leaves the precondition unestablished.
+    """
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=int(CKR_DEVICE_ERROR),
+        probe_close_rv=0,
+    )
+    assert any(line.startswith("SETUP_XFAIL:") for line in lines)
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_close_failure_preserved_after_ok_random(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused probe close after a working RNG is still its own record."""
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=0,
+        probe_close_rv=int(CKR_DEVICE_ERROR),
+    )
+    assert any(line.startswith("CLEANUP_FAILED:close:") for line in lines)
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_close_failure_wins_over_absence_skip(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An absence refusal plus a refused close records the close, not a skip."""
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=int(CKR_RANDOM_NO_RNG),
+        probe_close_rv=int(CKR_DEVICE_ERROR),
+    )
+    assert any(line.startswith("CLEANUP_FAILED:close:") for line in lines)
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_absence_random_no_rng_skips(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: RANDOM_NO_RNG with a clean close still skips."""
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=int(CKR_RANDOM_NO_RNG),
+        probe_close_rv=0,
+    )
+    assert any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_absence_function_not_supported_skips(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: FUNCTION_NOT_SUPPORTED with a clean close still skips."""
+    lines = _run_rng_child(
+        monkeypatch,
+        capsys,
+        token_flags=0,
+        probe_random_rv=int(CKR_FUNCTION_NOT_SUPPORTED),
+        probe_close_rv=0,
+    )
+    assert any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert "OK" not in lines
+
+
+def test_rng_probe_ok_random_runs_legs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Control: a working RNG despite the unset flag runs the full leg."""
+    lines = _run_rng_child(monkeypatch, capsys, token_flags=0, probe_random_rv=0, probe_close_rv=0)
+    assert "WORKER_DONE:0" in lines
+    assert "FINALIZE_ENTER" in lines
+    assert "FINALIZE_RV=0x00000000" in lines
+    assert "OK" in lines
+    assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
+    assert not any(line.startswith("CLEANUP_FAILED:") for line in lines)

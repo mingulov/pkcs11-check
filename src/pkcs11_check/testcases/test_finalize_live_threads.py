@@ -45,7 +45,9 @@ pytestmark = [pytest.mark.destructive]
 
 #: Outer run_probe budget: setup + workload + finalize + join bound (Task 0 pin).
 OUTER_BUDGET_SECONDS = 120
-#: Per-worker join bound inside the child (adopted contract).
+#: Shared first-pass join deadline inside the child (adopted contract): the
+#: whole worker set shares this bound, so the join can never outrun the
+#: outer budget at any worker count.
 JOIN_BOUND_SECONDS = 10
 #: Worker counts for the N=4 and N=16 legs (REDESIGN: plain task parameters).
 N4_WORKERS = 4
@@ -77,6 +79,7 @@ class ChildRecords:
     worker_done: list[int] = field(default_factory=list)
     stimulus_skipped: list[str] = field(default_factory=list)
     worker_failed: list[str] = field(default_factory=list)
+    worker_crash: list[str] = field(default_factory=list)
     barrier_broken: list[str] = field(default_factory=list)
     cleanup_failed: list[str] = field(default_factory=list)
     finalize_enter: bool = False
@@ -96,6 +99,7 @@ _MARKER_PREFIXES = (
     "WORKER_DONE:",
     "STIMULUS_SKIPPED:",
     "WORKER_FAILED:",
+    "WORKER_CRASH:",
     "BARRIER_BROKEN:",
     "CLEANUP_FAILED:",
     "FINALIZE_RV=",
@@ -136,6 +140,8 @@ def parse_child_records(stdout: str) -> ChildRecords:
             records.stimulus_skipped.append(line.removeprefix("STIMULUS_SKIPPED:").strip())
         elif line.startswith("WORKER_FAILED:"):
             records.worker_failed.append(line.removeprefix("WORKER_FAILED:").strip())
+        elif line.startswith("WORKER_CRASH:"):
+            records.worker_crash.append(line.removeprefix("WORKER_CRASH:").strip())
         elif line.startswith("BARRIER_BROKEN:"):
             records.barrier_broken.append(line.removeprefix("BARRIER_BROKEN:").strip())
         elif line.startswith("CLEANUP_FAILED:"):
@@ -162,12 +168,16 @@ def parse_child_records(stdout: str) -> ChildRecords:
 def crash_phase_from_records(records: ChildRecords) -> str:
     """Map observed markers to the crash-helper phase (pure).
 
-    ``post_finalize`` only when FINALIZE_ENTER was observed (established, never
-    assumed); ``setup`` when any pre-finalize marker exists; ``unknown`` when
-    the child left no phase evidence at all.
+    ``post_finalize`` only when a FINALize return was OBSERVED (an RV line --
+    ENTER alone proves the call started, never that it returned); ``finalize``
+    when ENTER was observed with no return (the child died inside the call);
+    ``setup`` when any pre-finalize marker exists; ``unknown`` when the child
+    left no phase evidence at all.
     """
-    if records.finalize_enter:
+    if records.finalize_rv_lines:
         return "post_finalize"
+    if records.finalize_enter:
+        return "finalize"
     if (
         records.worker_done
         or records.stimulus_skipped
@@ -176,6 +186,7 @@ def crash_phase_from_records(records: ChildRecords) -> str:
         or records.skip_no_rng
         or records.setup_lines
         or records.worker_failed
+        or records.worker_crash
         or records.barrier_broken
         or records.cleanup_failed
     ):
@@ -270,7 +281,10 @@ def _protocol_errors(
     if records.ok and not records.finalize_rv_lines:
         errors.append("OK without FINALIZE_RV")
     failure_markers = bool(
-        records.worker_failed or records.barrier_broken or records.cleanup_failed
+        records.worker_failed
+        or records.worker_crash
+        or records.barrier_broken
+        or records.cleanup_failed
     )
     if records.ok and failure_markers:
         errors.append("OK contradicts failure markers")
@@ -307,10 +321,10 @@ def decide_finalize_outcome(
     """Decide the #116 verdict from parsed child records (pure).
 
     Order: child-protocol integrity first (our bugs are harness_error, never
-    provider verdicts), then skip rows, then setup refusal, then worker/cleanup
-    failures (which preempt the observation), then stuck threads, then the
-    finalize-RV classification. Crash rows never reach here: the shared gate
-    raises first (crash precedence).
+    provider verdicts), then skip rows, then setup refusal, then worker
+    crashes, then worker/cleanup failures (which preempt the observation),
+    then stuck threads, then the finalize-RV classification. Process-crash
+    rows never reach here: the shared gate raises first (crash precedence).
     """
     errors, finalize_rv = _protocol_errors(
         records, workers=workers, join_first=join_first, throwaway=throwaway
@@ -340,6 +354,26 @@ def decide_finalize_outcome(
             reason="not_operational",
             summary=f"{context}: {records.setup_lines[0]}",
             detail={"protocol_marker": "SETUP_XFAIL"},
+        )
+    if records.worker_crash:
+        first = records.worker_crash[0]
+        rest = f" (+{len(records.worker_crash) - 1} more)" if len(records.worker_crash) > 1 else ""
+        if records.finalize_rv_lines:
+            crash_phase = "post_finalize"
+        elif records.finalize_enter:
+            crash_phase = "finalize"
+        else:
+            crash_phase = "setup"
+        return OutcomeDecision(
+            outcome="fail",
+            reason="crash",
+            kind="lifecycle",
+            summary=f"{context}: worker thread crashed: {first}{rest}",
+            detail={
+                "phase": crash_phase,
+                "worker_crash": list(records.worker_crash),
+                "markers": list(records.marker_lines),
+            },
         )
     failures = [*records.worker_failed, *records.barrier_broken, *records.cleanup_failed]
     if failures:

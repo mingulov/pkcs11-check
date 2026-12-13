@@ -386,6 +386,128 @@ def test_finalize_late_join_passes_with_bound_miss_recorded() -> None:
     assert decision.detail.get("workers_joined") == "4/4"
 
 
+def test_finalize_worker_crash_verdicts_lifecycle_crash() -> None:
+    """A worker access violation is a crash, never wrong_result.
+
+    The child reports a ctypes-translated Windows AV as WORKER_CRASH; the
+    decision must route it to the crash classifier (fail/crash/lifecycle),
+    not to the generic worker-failure row.
+    """
+    stdout = (
+        "TOKEN_KIND:configured\nWORKERS:4\nJOIN_FIRST:0\n"
+        "WORKER_CRASH:0:random:0xc0000005\n"
+        "BARRIER_BROKEN:worker0:random:0xc0000005:crash\n"
+    )
+    decision = _decide(stdout)
+    assert decision.outcome == "fail"
+    assert decision.reason == "crash" and decision.kind == "lifecycle"
+    assert decision.detail is not None and decision.detail.get("phase") == "setup"
+    assert decision.detail.get("worker_crash") == ["0:random:0xc0000005"]
+
+
+def test_finalize_worker_crash_contradicts_ok() -> None:
+    """WORKER_CRASH alongside OK is a child-protocol violation."""
+    decision = _decide(_CLEAN_PREFIX + "WORKER_CRASH:1:random:0xc0000005\n")
+    assert decision.outcome == "fail"
+    assert decision.reason == "harness_error"
+
+
+def test_finalize_timeout_inside_finalize_names_finalize_phase() -> None:
+    """ENTER without RV + outer kill: hung INSIDE C_Finalize, not after it.
+
+    Claiming "after C_Finalize returned" from FINALIZE_ENTER alone is false:
+    no return was observed. The headline must state the observed sequence.
+    """
+    classification.clear()
+    try:
+        stdout = (
+            "TOKEN_KIND:configured\nWORKERS:4\nJOIN_FIRST:0\n"
+            "WORKER_DONE:0\nWORKER_DONE:1\nWORKER_DONE:2\nWORKER_DONE:3\n"
+            "FINALIZE_ENTER\n"
+        )
+        records = _records(stdout)
+        assert records.finalize_enter and not records.finalize_rv_lines
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            check_child_completed(
+                124,
+                stdout,
+                "_P11CHECK_SUBPROCESS_TIMEOUT:120s",
+                context=CTX,
+                observation=_observation("timeout", 124),
+                records=records,
+            )
+        assert "inside C_Finalize" in str(excinfo.value)
+        assert "after C_Finalize returned" not in str(excinfo.value)
+        record = classification.get_records()[-1]
+        assert record.reason == "crash"
+        assert record.detail is not None and record.detail.get("phase") == "finalize"
+    finally:
+        classification.clear()
+
+
+def test_finalize_abrupt_exit_inside_finalize_names_finalize_phase() -> None:
+    """ENTER without RV + abrupt exit: died INSIDE C_Finalize, not after it."""
+    classification.clear()
+    try:
+        stdout = (
+            "TOKEN_KIND:configured\nWORKERS:4\nJOIN_FIRST:0\n"
+            "WORKER_DONE:0\nWORKER_DONE:1\nWORKER_DONE:2\nWORKER_DONE:3\n"
+            "FINALIZE_ENTER\n"
+        )
+        records = _records(stdout)
+        assert records.finalize_enter and not records.finalize_rv_lines
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            check_child_completed(
+                5,
+                stdout,
+                "exited",
+                context=CTX,
+                observation=_observation("abrupt_exit", 5),
+                records=records,
+            )
+        assert "inside C_Finalize" in str(excinfo.value)
+        assert "after C_Finalize returned" not in str(excinfo.value)
+        record = classification.get_records()[-1]
+        assert record.reason == "crash"
+        assert record.detail is not None and record.detail.get("phase") == "finalize"
+    finally:
+        classification.clear()
+
+
+def test_finalize_timeout_after_observed_return_keeps_post_finalize() -> None:
+    """Control: ENTER + observed RV + outer kill still reads post_finalize."""
+    classification.clear()
+    try:
+        stdout = _CLEAN_PREFIX.replace("OK\n", "") + "THREAD_TIMEOUT:flive-w2\n"
+        records = _records(stdout)
+        assert records.finalize_enter and records.finalize_rv_lines
+        with pytest.raises(pytest.fail.Exception) as excinfo:
+            check_child_completed(
+                124,
+                stdout,
+                "_P11CHECK_SUBPROCESS_TIMEOUT:120s",
+                context=CTX,
+                observation=_observation("timeout", 124),
+                records=records,
+            )
+        assert "after C_Finalize returned" in str(excinfo.value)
+        record = classification.get_records()[-1]
+        assert record.detail is not None and record.detail.get("phase") == "post_finalize"
+    finally:
+        classification.clear()
+
+
+def test_finalize_probe_close_failure_is_wrong_result() -> None:
+    """The RNG-probe close record the child emits maps to wrong_result."""
+    decision = _decide(
+        "TOKEN_KIND:configured\nWORKERS:1\nJOIN_FIRST:0\n"
+        "CLEANUP_FAILED:close:0x00000030:random=0x00000030\n",
+        workers=1,
+    )
+    assert decision.outcome == "fail"
+    assert decision.reason == "wrong_result"
+
+
 def test_finalize_harness_destroy_failure_is_harness_error() -> None:
     """F-H2: harness-side destroy (no provider RV) -> fail harness_error, loud.
 
