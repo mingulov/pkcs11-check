@@ -11,6 +11,7 @@ from collections.abc import Callable
 from ctypes import byref
 from typing import Any
 
+from pkcs11_check.core._durability_io import CounterPersistenceError
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import attr_bytes, mech_bytes, mech_simple, mech_ulong
 from pkcs11_check.raw.pack_mechanisms import (
@@ -151,7 +152,8 @@ def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
     info-query failure; callers fall back to the operation entry range. A
     refused or unreadable generator record never skips the test here --
     absence is handled downstream by _skip_if_keygen_mechanism_absent and
-    the keygen-reject guards.
+    the keygen-reject guards. Counter accounting failures are the one
+    exception: they propagate so no provider call runs unrecorded.
     """
     if int(keygen_mech) not in _MECH_INFO_BYTES_UNIT:
         return None
@@ -161,6 +163,8 @@ def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
         return None
     try:
         info = get_mechanism_info(raw, slot_id, int(keygen_mech))
+    except CounterPersistenceError:
+        raise
     except Exception:  # noqa: BLE001 - any query failure means "unknown range"
         return None
     max_bits = info["max_key_size"] * 8 if info["max_key_size"] != 0 else 0xFFFFFFFF
