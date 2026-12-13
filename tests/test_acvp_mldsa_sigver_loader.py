@@ -79,9 +79,9 @@ def _write_sigver_pair(tmp_path: Path, cases: list[tuple[int, str]]) -> None:
         for tc_id, alg in cases
     ]
     expected_tests = [{"tcId": tc_id, "testPassed": True} for tc_id, _ in cases]
-    group = {"parameterSet": "ML-DSA-44", "preHash": "preHash", "tests": prompt_tests}
+    group = {"tgId": 1, "parameterSet": "ML-DSA-44", "preHash": "preHash", "tests": prompt_tests}
     prompt = {"testGroups": [group]}
-    expected = {"testGroups": [{"tests": expected_tests}]}
+    expected = {"testGroups": [{"tgId": 1, "tests": expected_tests}]}
     (vec_dir / "prompt.json").write_text(json.dumps(prompt), encoding="utf-8")
     (vec_dir / "expectedResults.json").write_text(json.dumps(expected), encoding="utf-8")
 

@@ -379,7 +379,6 @@ def _create_generic_secret(rs: Any, size: int = 48) -> int:
             CKA_CLASS: CKO_SECRET_KEY,
             CKA_KEY_TYPE: CKK_GENERIC_SECRET,
             CKA_VALUE: value[:size],
-            CKA_VALUE_LEN: size,
             CKA_DERIVE: True,
             CKA_TOKEN: False,
             CKA_SENSITIVE: False,
