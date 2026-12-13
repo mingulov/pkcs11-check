@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -163,3 +164,141 @@ def test_paused_info_fetch_does_not_publish_under_other_context(
     assert seen_b["value"] is False
     fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=3)
     assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False
+
+
+class _PausingToken(int):
+    """Epoch token for session A that pauses its holder at the publish compare.
+
+    The publish path compares the shared context token to the token captured
+    before the fetch (``_DISCOVERY_CONTEXT_TOKEN == token``). When armed, the
+    first such comparison signals ``paused`` and waits for ``release`` -- the
+    exact interleaving where B switches context and publishes its own cache
+    entry before A publishes. The wait is bounded: once publication is atomic
+    under a lock, B cannot run until A finishes, so the wait simply expires and
+    B proceeds afterwards. Either way the final cache must be B's, never A's.
+    """
+
+    def __new__(
+        cls,
+        value: int,
+        *,
+        armed: threading.Event,
+        paused: threading.Event,
+        release: threading.Event,
+    ) -> _PausingToken:
+        obj = super().__new__(cls, value)
+        obj._armed = armed
+        obj._paused = paused
+        obj._release = release
+        return obj
+
+    paused: threading.Event
+    _armed: threading.Event
+    _release: threading.Event
+
+    def __eq__(self, other: object) -> bool:
+        if self._armed.is_set() and not self._paused.is_set():
+            self._paused.set()
+            self._release.wait(timeout=0.75)
+        return isinstance(other, int) and int(self) == int(other)
+
+    __hash__ = int.__hash__  # type: ignore[assignment]
+
+
+def _pausing_setup(
+    monkeypatch: pytest.MonkeyPatch, raw_a: Any, slot_a: int
+) -> tuple[threading.Event, threading.Event, threading.Event]:
+    armed = threading.Event()
+    paused = threading.Event()
+    release = threading.Event()
+    token = _PausingToken(10**9, armed=armed, paused=paused, release=release)
+    key = (id(raw_a), fixtures._DISCOVERY_GENERATION, slot_a)
+    monkeypatch.setattr(fixtures, "_EPOCH_TOKENS", {**fixtures._EPOCH_TOKENS, key: (raw_a, token)})
+    monkeypatch.setattr(fixtures, "_DISCOVERY_CONTEXT_TOKEN", None)
+    return armed, paused, release
+
+
+def _run_paused_a(fn: Any, paused: threading.Event, release: threading.Event) -> dict[str, Any]:
+    """Run ``fn`` on a thread, pause it at publish, run B, then release it."""
+    outcome: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # surfaced to the asserting thread below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    assert paused.wait(timeout=10), "session A never reached the publish comparison"
+    return {"thread": thread, "outcome": outcome, "_release": release}
+
+
+def _finish_paused_a(handle: dict[str, Any], release: threading.Event) -> Any:
+    release.set()
+    handle["thread"].join(timeout=10)
+    assert not handle["thread"].is_alive()
+    assert "error" not in handle["outcome"], handle["outcome"].get("error")
+    return handle["outcome"]["value"]
+
+
+def test_paused_at_publish_compare_mechanisms_do_not_overwrite_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=4)
+    armed, paused, release = _pausing_setup(monkeypatch, raw_a, 3)
+
+    def mechanisms(_raw: Any, slot: int) -> list[int]:
+        if slot == 3:
+            armed.set()  # A's fetch is done; its next token comparison pauses
+            return [int(CKM_AES_CBC)]
+        return [int(CKM_SHA256)]
+
+    monkeypatch.setattr(recipes, "get_mechanism_list", mechanisms)
+    handle = _run_paused_a(lambda: session_a.mechanisms, paused, release)
+    # B switches the shared context and publishes SHA-256 while A is paused.
+    assert "SHA256" in session_b.mechanisms
+    a_value = _finish_paused_a(handle, release)
+    # A's own view is its fetched inventory either way.
+    assert "AES_CBC" in a_value
+    assert "SHA256" not in a_value
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=4)
+    assert "SHA256" in fresh_b.mechanisms
+    assert "AES_CBC" not in fresh_b.mechanisms, "A overwrote B's published cache after the compare"
+
+
+def test_paused_at_publish_compare_mech_info_does_not_overwrite_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=3)
+    armed, paused, release = _pausing_setup(monkeypatch, raw_a, 3)
+
+    def mechanisms(_raw: Any, _slot: int) -> list[int]:
+        return [int(CKM_AES_CBC)]
+
+    def info(raw: Any, _slot: int, mechanism: int) -> dict[str, int]:
+        assert mechanism == CKM_AES_CBC
+        if raw is raw_a:
+            armed.set()
+            return {"flags": int(CKF_ENCRYPT)}
+        assert raw is raw_b
+        return {"flags": 0}
+
+    monkeypatch.setattr(recipes, "get_mechanism_list", mechanisms)
+    monkeypatch.setattr(recipes, "get_mechanism_info", info)
+    handle = _run_paused_a(
+        lambda: session_a.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)), paused, release
+    )
+    assert session_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False
+    a_value = _finish_paused_a(handle, release)
+    assert a_value is True
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=3)
+    assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False, (
+        "A overwrote B's published mech-info after the compare"
+    )

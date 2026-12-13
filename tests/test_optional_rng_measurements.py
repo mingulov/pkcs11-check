@@ -25,6 +25,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 from pkcs11_check.testcases.test_buffers import TestRandomBufferSizes
+from pkcs11_check.testcases.test_slot import TestSessionManagement
 from tests.test_input_random_bytes import _ScriptedRaw
 
 GENERATORS = (
@@ -240,3 +241,48 @@ def test_1_byte_node_skips_clean_absence() -> None:
     raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
     with pytest.raises(pytest.skip.Exception):
         TestRandomBufferSizes().test_1_byte(_buffer_size_session(raw))
+
+
+class _SequenceRngRaw:
+    """Advertised RNG returning a scripted fill per C_GenerateRandom call."""
+
+    def __init__(self, fills: list[bytes]) -> None:
+        self.fills = list(fills)
+        self.lengths: list[int] = []
+
+    def C_GetTokenInfo(self, _slot_id: int, info: object) -> int:  # noqa: N802
+        info._obj.flags = int(CKF_RNG)  # type: ignore[attr-defined]
+        return int(CKR_OK)
+
+    def C_GenerateRandom(self, _sh: int, buf: object, length: int) -> int:  # noqa: N802
+        self.lengths.append(length)
+        fill = self.fills.pop(0)
+        assert len(fill) == length
+        for i in range(length):
+            buf[i] = fill[i]  # type: ignore[index]
+        return int(CKR_OK)
+
+
+def test_slot_nonzero_measures_first_draw_zeros() -> None:
+    # The capability probe at the claimed 32-byte size is the first draw; a
+    # token returning zeros there must fail the nonzero check even when a
+    # later draw is nonzero. Discarding the probe made this pass.
+    raw = _SequenceRngRaw([bytes(32), b"\x01" * 32])
+    with pytest.raises(AssertionError):
+        TestSessionManagement().test_generate_random(_buffer_size_session(raw))
+
+
+def test_slot_uniqueness_measures_first_two_draws() -> None:
+    # Identical first and second draws must fail uniqueness even when a third
+    # draw differs. Discarding the probe compared draws two and three.
+    raw = _SequenceRngRaw([b"\xaa" * 32, b"\xaa" * 32, b"\xbb" * 32])
+    with pytest.raises(AssertionError):
+        TestSessionManagement().test_generate_random_different_each_time(_buffer_size_session(raw))
+
+
+def test_slot_rng_nodes_pass_on_sound_sequence() -> None:
+    raw = _SequenceRngRaw([b"\x01" * 32, b"\x02" * 32, b"\x03" * 32])
+    session = _buffer_size_session(raw)
+    TestSessionManagement().test_generate_random(session)
+    TestSessionManagement().test_generate_random_different_each_time(session)
+    assert raw.lengths == [32, 32, 32]  # probe-as-sample, then one draw per node
