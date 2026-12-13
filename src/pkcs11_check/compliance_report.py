@@ -642,7 +642,10 @@ def _counts_from_results_data(data: Any) -> dict[str, dict[str, int]]:
 
     # Unified format: {"kind": "test-run", "units": [{"target": ..., "counts": ...}]}
     if data.get("kind") == "test-run":
-        for unit in data.get("units", []):
+        units = data.get("units", [])
+        if units is None:
+            units = []
+        for unit in units:
             target = unit.get("target", "")
             base = _file_base(str(target))
             if not base:
@@ -1118,6 +1121,21 @@ def _folded_knowns(knowns: frozenset[str]) -> frozenset[str]:
     return frozenset(_fold_nodeid(known) for known in knowns)
 
 
+@functools.lru_cache(maxsize=16)
+def _suffixes_of_knowns(knowns: frozenset[str]) -> frozenset[str]:
+    """Every '/' boundary suffix of each folded known, cached per set."""
+    suffixes: set[str] = set()
+    for folded_known in _folded_knowns(knowns):
+        start = 0
+        while True:
+            suffixes.add(folded_known[start:])
+            slash = folded_known.find("/", start)
+            if slash == -1:
+                break
+            start = slash + 1
+    return frozenset(suffixes)
+
+
 def _folded_outcome_map(outcomes: Mapping[str, str]) -> dict[str, str]:
     """Fold recorded outcomes by nodeid, dropping separator-ambiguous rows.
 
@@ -1164,9 +1182,9 @@ def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
     Writer units carry repo-relative targets while older or synthetic
     summaries may carry bare filenames; either side may be the longer
     path. Suffix matching on a ``/`` boundary keeps ``test_digest.py``
-    from matching ``test_ckr_digest.py``. The folded inventory is cached
-    per knowns set: rebuilding it on every lookup is quadratic across
-    a report.
+    from matching ``test_ckr_digest.py``. The folded inventory and its
+    suffix index are cached per knowns set, so exact, suffix, and miss
+    lookups are all near O(depth).
     """
     if not candidate:
         return False
@@ -1174,10 +1192,12 @@ def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
     folded_knowns = _folded_knowns(knowns)
     if folded in folded_knowns:
         return True
-    for folded_known in folded_knowns:
-        if folded.endswith("/" + folded_known) or folded_known.endswith("/" + folded):
+    slash = folded.find("/")
+    while slash != -1:
+        if folded[slash + 1 :] in folded_knowns:
             return True
-    return False
+        slash = folded.find("/", slash + 1)
+    return folded in _suffixes_of_knowns(knowns)
 
 
 def _append_mismatch(mismatches: list[dict[str, str]] | None, kind: str, nodeid: str = "") -> None:
@@ -1408,19 +1428,21 @@ def _resolve_artifact_association(
     logical_outcomes = _logical_outcomes_from_units(units, summary_incomplete=summary_incomplete)
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
-    for record in iter_report_log_records(results_path.parent / "report.jsonl"):
-        if record.get("$report_type", "TestReport") != "TestReport":
-            continue
-        nodeid = str(record.get("nodeid") or "")
-        if not nodeid:
-            continue
-        if record.get("when") in (None, "call"):
-            call_counts[nodeid] = call_counts.get(nodeid, 0) + 1
-        effective = _phase_effective_outcome(record, map_report_record_outcome(record))
-        if effective is not None and _trace_outcome_is_higher(
-            effective, sidecar_logical_outcomes.get(nodeid)
-        ):
-            sidecar_logical_outcomes[nodeid] = effective
+    sidecar_log = results_path.parent / "report.jsonl"
+    if sidecar_log != results_path:
+        for record in iter_report_log_records(sidecar_log):
+            if record.get("$report_type", "TestReport") != "TestReport":
+                continue
+            nodeid = str(record.get("nodeid") or "")
+            if not nodeid:
+                continue
+            if record.get("when") in (None, "call"):
+                call_counts[nodeid] = call_counts.get(nodeid, 0) + 1
+            effective = _phase_effective_outcome(record, map_report_record_outcome(record))
+            if effective is not None and _trace_outcome_is_higher(
+                effective, sidecar_logical_outcomes.get(nodeid)
+            ):
+                sidecar_logical_outcomes[nodeid] = effective
     return _ArtifactAssociation(
         enforce=True,
         known_nodeids=frozenset(known_nodeids),
@@ -1532,10 +1554,10 @@ def _load_artifact_compliance_notes(
     if association is None:
         association = _resolve_artifact_association(results_path, data)
 
-    for note in _compliance_notes_from_report_jsonl(
-        results_path.parent / "report.jsonl", association, mismatches
-    ):
-        _append_unique_compliance_note(notes, seen, note)
+    sidecar_log = results_path.parent / "report.jsonl"
+    if sidecar_log != results_path:
+        for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
+            _append_unique_compliance_note(notes, seen, note)
 
     return notes
 
@@ -1639,7 +1661,7 @@ def _counts_from_report_jsonl(
                     continue
                 _add_outcome(_counts_for_base(counts, fn), mapped)
             continue
-        key = (nodeid, current_attempt, session_scope)
+        key = (_fold_nodeid(nodeid), current_attempt, session_scope)
         for entry in trace:
             fn = entry.get("fn")
             if isinstance(fn, str) and fn.startswith("C_"):
@@ -1702,22 +1724,24 @@ def _load_observed_function_coverage(
         _append_mismatch(mismatches, "refused_summary_sidecar")
         return observed or None
 
-    sibling_coverage = _json_mapping(results_path.parent / "coverage.json")
-    if sibling_coverage is not None:
-        coverage = _coverage_mapping_from_payload(sibling_coverage)
-        if coverage is not None:
-            sibling_counts = _counts_from_coverage_payload(coverage)
-            if embedded_present:
-                if sibling_counts and sibling_counts != embedded_counts:
-                    _append_mismatch(mismatches, "coverage_sibling_ignored")
-            elif sibling_counts:
-                observed.update(sibling_counts)
+    sibling_path = results_path.parent / "coverage.json"
+    if sibling_path != results_path:
+        sibling_coverage = _json_mapping(sibling_path)
+        if sibling_coverage is not None:
+            coverage = _coverage_mapping_from_payload(sibling_coverage)
+            if coverage is not None:
+                sibling_counts = _counts_from_coverage_payload(coverage)
+                if embedded_present:
+                    if sibling_counts and sibling_counts != embedded_counts:
+                        _append_mismatch(mismatches, "coverage_sibling_ignored")
+                elif sibling_counts:
+                    observed.update(sibling_counts)
 
-    report_counts = _counts_from_report_jsonl(
-        results_path.parent / "report.jsonl", association, mismatches
-    )
-    if report_counts:
-        observed.update(report_counts)
+    sidecar_log = results_path.parent / "report.jsonl"
+    if sidecar_log != results_path:
+        report_counts = _counts_from_report_jsonl(sidecar_log, association, mismatches)
+        if report_counts:
+            observed.update(report_counts)
 
     return observed or None
 
@@ -1968,15 +1992,20 @@ def generate_report(
     artifact_association: _ArtifactAssociation | None = None
     artifact_mismatches: list[dict[str, str]] = []
     selected_summary: Mapping[str, Any] | None = None
-    if test_results_path and test_results_path.exists():
-        if test_results_payload is not None:
-            selected: Any = test_results_payload
-        else:
-            # The selected summary is read exactly once: every section
-            # below shares this payload, so a mid-report replacement
-            # cannot mix versions.
-            selected = json.loads(test_results_path.read_text(encoding="utf-8"))
+    selected: Any = None
+    have_selected = False
+    if test_results_payload is not None and test_results_path is not None:
+        selected = test_results_payload
         selected_summary = selected if isinstance(selected, Mapping) else None
+        have_selected = True
+    elif test_results_path is not None and test_results_path.exists():
+        # The selected summary is read exactly once: every section
+        # below shares this payload, so a mid-report replacement
+        # cannot mix versions.
+        selected = json.loads(test_results_path.read_text(encoding="utf-8"))
+        selected_summary = selected if isinstance(selected, Mapping) else None
+        have_selected = True
+    if have_selected and test_results_path is not None:
         test_counts = _counts_from_results_data(selected)
         artifact_association = _resolve_artifact_association(test_results_path, selected_summary)
         observed_function_counts = _load_observed_function_coverage(
@@ -2011,14 +2040,14 @@ def generate_report(
     # Saved-run totals from the selected summary itself (additive;
     # None when the selected file carries no test-run summary).
     run_summary: dict[str, Any] | None = None
-    if test_results_path and test_results_path.exists():
+    if have_selected:
         run_summary = _run_summary_from_payload(selected_summary)
 
     # Compliance notes
     artifact_compliance_notes: list[dict[str, str]] = []
     harness_errors: list[dict[str, str]] = []
     incomplete_units: list[dict[str, str]] = []
-    if test_results_path and test_results_path.exists():
+    if have_selected and test_results_path is not None:
         artifact_compliance_notes = _load_artifact_compliance_notes(
             test_results_path, artifact_association, artifact_mismatches, selected_summary
         )
@@ -2037,12 +2066,11 @@ def generate_report(
 
     sources_payload: Mapping[str, Any] | None = None
     results_unavailable = False
-    if test_results_path is not None:
-        if test_results_path.exists():
-            sources_payload = selected_summary
-            results_unavailable = sources_payload is None
-        else:
-            results_unavailable = True
+    if have_selected:
+        sources_payload = selected_summary
+        results_unavailable = sources_payload is None
+    elif test_results_path is not None:
+        results_unavailable = True
 
     return {
         "module": module_path,

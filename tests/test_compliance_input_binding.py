@@ -224,3 +224,70 @@ def test_replacement_mid_report_does_not_mix_versions(
     code, body = _visible(_run(module, path))
     assert code == 0
     _assert_validated_version(body)
+
+
+def test_deletion_between_validation_and_generation_keeps_validated_version(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S77 round 2 (F5): the file is deleted after CLI validation
+    # but before report generation. Every section must still use the
+    # validated snapshot, not an erased inventory-only report.
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+
+    def _probe_and_delete(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        path.unlink()
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_delete)
+    code, body = _visible(_run(module, path))
+    assert code == 0
+    _assert_validated_version(body)
+
+
+def test_coverage_json_named_summary_does_not_borrow_replacement(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S77 round 2 (F5): the selected summary itself is named
+    # coverage.json. A replacement planted before generation must not be
+    # re-read as the sibling coverage sidecar (no count 77 borrowing),
+    # and the selected path is read exactly once (validation only).
+    path = tmp_path / "coverage.json"
+    path.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    replacement = json.dumps(
+        {
+            "function_coverage": {
+                "available": 1,
+                "called": 1,
+                "called_names": ["C_GetInfo"],
+                "called_counts": {"C_GetInfo": 77},
+                "uncalled_names": [],
+            }
+        }
+    )
+    real_read_text = Path.read_text
+    reads = 0
+
+    def _counting(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        if self == path:
+            reads += 1
+        return real_read_text(self, *args, **kwargs)
+
+    def _probe_and_swap(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        path.write_text(replacement, encoding="utf-8")
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(Path, "read_text", _counting)
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_swap)
+    code, body = _visible(_run(module, path))
+    assert code == 0
+    assert reads == 1
+    _assert_validated_version(body)
+    assert body["functions"]["C_GetInfo"]["tests"] == 0

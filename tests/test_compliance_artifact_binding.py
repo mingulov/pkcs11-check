@@ -778,3 +778,60 @@ def test_path_association_reuses_folded_inventory() -> None:
     info = _folded_knowns.cache_info()
     assert info.misses == 1
     assert info.hits >= 1
+
+
+def test_alias_call_pass_with_teardown_fail_reduces_to_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S77 round 2 (F3): phase reduction must fold the same way
+    # refusal does. A passing call with a digest trace plus a failing
+    # teardown under a separator-only alias is one logical node with
+    # outcome error, not a passing node plus an untraced error.
+    alias = _separator_alias(_DIGEST)
+    assert alias != _DIGEST
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="error",
+        counts={"error": 1},
+        records=[
+            _trace_record(_DIGEST, "call", "passed", "C_Digest"),
+            _trace_record(alias, "teardown", "failed"),
+        ],
+    )
+    assert report["functions"]["C_Digest"]["error"] == 1
+    assert report["functions"]["C_Digest"]["passed"] == 0
+    assert report["functions"]["C_Digest"]["tests"] == 1
+    assert report["functions"]["C_Digest"]["status"] == "ERROR"
+
+
+def test_path_association_suffix_and_miss_large_inventory() -> None:
+    # Codex S77 round 2 (F8): suffix and miss lookups must stay correct
+    # on a large inventory (indexed, not a per-lookup linear scan).
+    from pkcs11_check.compliance_report import _path_associated
+
+    knowns = frozenset(f"src/pkg/test_{index}.py::test_x" for index in range(2000))
+    assert _path_associated("src/pkg/test_5.py::test_x", knowns)
+    assert _path_associated("checkout/src/pkg/test_5.py::test_x", knowns)
+    assert _path_associated("test_5.py::test_x", knowns)
+    assert _path_associated("src\\pkg\\test_5.py::test_x", knowns)
+    assert _path_associated("checkout\\src/pkg\\test_5.py::test_x", knowns)
+    assert not _path_associated("src/pkg/test_other.py::test_x", knowns)
+    assert not _path_associated("test_other.py::test_x", knowns)
+    assert not _path_associated("src/pkg/test_5.py::test_other", knowns)
+    assert not _path_associated("src/pkg/test_5.py_extra::test_x", knowns)
+    assert not _path_associated("", knowns)
+
+
+def test_path_association_suffix_index_is_cached() -> None:
+    # Codex S77 round 2 (F8): the suffix index must be built once per
+    # knowns set, so suffix and miss lookups stay near O(depth).
+    from pkcs11_check.compliance_report import _path_associated, _suffixes_of_knowns
+
+    knowns = frozenset(f"src/pkg/test_{index}.py::test_x" for index in range(2000))
+    _suffixes_of_knowns.cache_clear()
+    assert _path_associated("test_7.py::test_x", knowns)
+    assert not _path_associated("test_other.py::test_x", knowns)
+    info = _suffixes_of_knowns.cache_info()
+    assert info.misses == 1
+    assert info.hits >= 1

@@ -313,3 +313,44 @@ def test_legacy_pytest_shape_without_units_keeps_sidecar_attribution(
     report = _read_full(module, summary)
     assert report["functions"]["C_Sign"]["passed"] == 1
     assert report["functions"]["C_Sign"]["status"] == "PASS"
+
+
+def test_null_units_direct_owns_no_sidecars(tmp_path: Path) -> None:
+    # Codex S77 round 2 (F4): direct generate_report() on units:null must
+    # not crash and must refuse foreign sidecars like omitted/empty.
+    from pkcs11_check.compliance_report import generate_report
+
+    summary = tmp_path / "results.json"
+    payload: dict[str, Any] = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+        "units": None,
+    }
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=summary,
+    )
+    _assert_no_borrowed_sidecars(report)
+
+
+def test_null_units_cli_stays_strict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pin: the CLI keeps rejecting units:null with a handled exit 2.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload: dict[str, Any] = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+        "units": None,
+    }
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    result = PlainCliRunner().invoke(
+        app, ["compliance-report", "--module", str(module), "--results", str(summary)]
+    )
+    assert result.exit_code == 2
