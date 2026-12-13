@@ -757,16 +757,18 @@ class _SelectedFileSnapshot:
     retargets or replacements must not change which candidates count
     as the selected file itself, so sidecar self-exclusion compares
     against this snapshot instead of live paths. A component is
-    ``None`` when it could not be captured, except that an
-    unresolvable path (for example a symlink loop, where
-    ``resolve()`` raises ``RuntimeError`` on Python 3.12) records
-    the degraded identity -- its unresolved absolute spelling -- in
-    the resolved slot, so comparison for that candidate falls back
-    to spelling equality without ever widening the match. Each entry
-    also records whether capture was degraded (resolution failed),
-    distinct from a merely missing or unstatable file whose
-    resolution succeeded; degraded entries compare by captured
-    spelling only and never fall back to live resolution.
+    ``None`` when it could not be captured, except that a
+    degraded path (identity undetermined for any reason other than
+    plain non-existence: ``resolve()`` raised, as for a symlink loop
+    where it raises ``RuntimeError`` on Python 3.12, or ``stat()``
+    failed with an errno other than ENOENT/ENOTDIR) records the
+    degraded identity -- its own lexical absolute spelling -- in the
+    resolved slot, so comparison for that candidate falls back to
+    spelling equality without ever widening the match. Each entry
+    also records whether capture was degraded, distinct from a
+    merely missing file whose resolution succeeded; degraded entries
+    compare by captured spelling only and never fall back to live
+    resolution.
     """
 
     selected_resolved: Path | None
@@ -782,7 +784,7 @@ def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None, boo
     degraded = False
     try:
         resolved: Path | None = path.resolve()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         # Unresolvable (for example a symlink loop, where resolve()
         # raises RuntimeError on Python 3.12): record the degraded
         # identity -- the unresolved absolute spelling -- and
@@ -791,21 +793,36 @@ def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None, boo
         degraded = True
         try:
             resolved = path.absolute()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             resolved = None
     try:
         stat_result = path.stat()
         identity: tuple[int, int] | None = (stat_result.st_dev, stat_result.st_ino)
     except OSError as exc:
         identity = None
-        if exc.errno == errno.ELOOP:
-            # A symlink loop whose resolve() returned the unresolved
-            # spelling (Python 3.13+ non-strict resolve) is degraded
-            # too: resolution did not really succeed. A merely
-            # missing or dangling path (ENOENT) stays non-degraded.
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR):
+            # Identity is undetermined for any reason other than
+            # plain non-existence: a symlink loop whose resolve()
+            # returned the loop endpoint (Python 3.13+ non-strict
+            # resolve raises ELOOP here), an inaccessible
+            # intermediate (EACCES with a partially resolved path
+            # from resolve()), EIO, and the rest are all degraded.
+            # A merely missing or dangling path (ENOENT/ENOTDIR)
+            # stays non-degraded and keeps the live fallback.
             degraded = True
-    except RuntimeError:
+    except (RuntimeError, ValueError):
         identity = None
+        degraded = True
+    if degraded and resolved is not None:
+        # A degraded entry's spelling is the candidate's own lexical
+        # absolute spelling, never a resolve() result: distinct links
+        # into one shared loop share the same non-strict endpoint,
+        # which would falsely match them. Non-degraded entries keep
+        # the true resolved path; missing-file behavior is unchanged.
+        try:
+            resolved = path.absolute()
+        except (OSError, RuntimeError, ValueError):
+            resolved = None
     return resolved, identity, degraded
 
 

@@ -1017,3 +1017,214 @@ def test_degraded_selected_snapshot_stays_spelling_based(
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"symlinks unavailable: {exc}")
     assert not report_mod._is_same_selected_file(report_log, coverage, snapshot)
+
+
+def _stat_eacces_at_capture(monkeypatch: pytest.MonkeyPatch, target: Path) -> list[bool]:
+    # OS-boundary style like _resolve_312_shape: while the flag is
+    # set, stat() of exactly the target raises EACCES (an
+    # inaccessible intermediate lets resolve() succeed with a
+    # partially resolved path while identity stays undetermined).
+    # Clearing the flag restores the real stat. Returns the flag cell.
+    real_stat = Path.stat
+    live = [True]
+
+    def _raising(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if live[0] and self == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", _raising)
+    return live
+
+
+def _r7_eacces_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+    # Summary A lives in original.json; selected.json links to it and
+    # coverage.json is a real sidecar file (77 calls) that is only
+    # made unstatable (EACCES) during capture.
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    original = run_dir / "original.json"
+    original.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    selected = run_dir / "selected.json"
+    _link_or_skip(original, selected)
+    coverage = run_dir / "coverage.json"
+    coverage.write_text(_coverage_replacement(), encoding="utf-8")
+    return original, selected, coverage
+
+
+def _shared_loop_layout(run_dir: Path) -> tuple[Path, Path]:
+    # selected.json and coverage.json are DIFFERENT links into one
+    # shared loop hub: on 3.13+ non-strict resolve() returns the same
+    # hub endpoint for both while stat() raises ELOOP on each.
+    hub = run_dir / "loop"
+    _loop_or_skip(hub)
+    selected = run_dir / "selected.json"
+    coverage = run_dir / "coverage.json"
+    for link in (selected, coverage):
+        try:
+            link.symlink_to(hub.name)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        assert link.is_symlink()
+    return selected, coverage
+
+
+def test_eacces_coverage_restored_and_selected_retargeted_cli(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R7 (F5.1): coverage.json stats as EACCES at capture
+    # (resolve succeeds, identity undetermined) but access is
+    # restored and selected.json is retargeted to the sidecar after
+    # the read. The EACCES capture is degraded, so the sidecar must
+    # NOT be excluded via live resolution: its 77 calls stay present
+    # beside summary A's validated sections.
+    _original, selected, coverage = _r7_eacces_layout(tmp_path)
+    live = _stat_eacces_at_capture(monkeypatch, coverage)
+
+    def _probe_and_restore(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        live[0] = False
+        _retarget_or_skip(selected, coverage.name)
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_restore)
+    code, body = _visible(_run(module, selected))
+    assert code == 0
+    assert body["run_summary"]["failed"] == 1
+    assert body["run_summary"]["total"] == 1
+    assert body["sources"]["results"]["slot_index"] == 0
+    assert body["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_eacces_coverage_restored_and_selected_retargeted_direct(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R7 (F5.1): direct generate_report() over the same EACCES
+    # capture, restored and retargeted after the snapshot read. The
+    # repaired sidecar's calls stay present.
+    import pkcs11_check.compliance_report as report_mod
+
+    _original, selected, coverage = _r7_eacces_layout(tmp_path)
+    live = _stat_eacces_at_capture(monkeypatch, coverage)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _restore_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        live[0] = False
+        _retarget_or_skip(selected, coverage.name)
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _restore_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=selected,
+    )
+    assert report["run_summary"]["failed"] == 1
+    assert report["run_summary"]["total"] == 1
+    assert report["sources"]["results"]["slot_index"] == 0
+    assert report["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_eacces_coverage_restored_only_cli_keeps_sidecar_present(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R7 (F5.1) control: EACCES at capture, restored after the
+    # read, but selected.json is NOT retargeted. The sidecar's 77
+    # calls are present on any tree.
+    _original, selected, coverage = _r7_eacces_layout(tmp_path)
+    live = _stat_eacces_at_capture(monkeypatch, coverage)
+
+    def _probe_and_restore(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        live[0] = False
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_restore)
+    code, body = _visible(_run(module, selected))
+    assert code == 0
+    assert body["run_summary"]["failed"] == 1
+    assert body["run_summary"]["total"] == 1
+    assert body["sources"]["results"]["slot_index"] == 0
+    assert body["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_two_links_into_shared_loop_repaired_to_different_files_direct(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R7 (F5.2): selected.json and coverage.json are DIFFERENT
+    # links into one shared loop on the direct caller-payload path.
+    # Storing the resolve() loop endpoint as the degraded "spelling"
+    # falsely matches them; degraded spelling is each candidate's own
+    # lexical absolute spelling, so after repair to different files
+    # the sidecar is NOT excluded. On 3.12 resolve() raises and the
+    # spellings already differ, so there this is a pin.
+    import pkcs11_check.compliance_report as report_mod
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    selected, coverage = _shared_loop_layout(run_dir)
+    payload = json.loads(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    )
+    real_snapshot = report_mod._snapshot_selected_file
+
+    def _snap_then_repair(path: Path) -> Any:
+        snapshot = real_snapshot(path)
+        selected.unlink()
+        selected.write_text(json.dumps(payload), encoding="utf-8")
+        coverage.unlink()
+        coverage.write_text(_coverage_replacement(), encoding="utf-8")
+        return snapshot
+
+    monkeypatch.setattr(report_mod, "_snapshot_selected_file", _snap_then_repair)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=selected,
+        test_results_payload=payload,
+    )
+    assert report["run_summary"]["failed"] == 1
+    assert report["run_summary"]["total"] == 1
+    assert report["sources"]["results"]["slot_index"] == 0
+    assert report["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_looped_coverage_named_selected_repaired_keeps_exclusion(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R7 control: the selected summary itself is named
+    # coverage.json and is looped at capture, so its degraded lexical
+    # spelling is exactly the candidate's spelling. After repair the
+    # file is still the selected file itself and stays excluded (0
+    # calls), with the validated version intact.
+    import pkcs11_check.compliance_report as report_mod
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    coverage = run_dir / "coverage.json"
+    _loop_or_skip(coverage)
+    payload = json.loads(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    )
+    real_snapshot = report_mod._snapshot_selected_file
+
+    def _snap_then_repair(path: Path) -> Any:
+        snapshot = real_snapshot(path)
+        coverage.unlink()
+        coverage.write_text(_coverage_replacement(), encoding="utf-8")
+        return snapshot
+
+    monkeypatch.setattr(report_mod, "_snapshot_selected_file", _snap_then_repair)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=coverage,
+        test_results_payload=payload,
+    )
+    _assert_validated_version(report)
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
