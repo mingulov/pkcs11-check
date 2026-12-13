@@ -82,7 +82,7 @@ def _mc(coverage: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("mc", [None, [], 5, "CKM_X", True])
-def test_f1_non_mapping_mechanism_coverage_reads_absent(tmp_path: Path, mc: Any) -> None:
+def test_non_mapping_mechanism_coverage_reads_absent(tmp_path: Path, mc: Any) -> None:
     coverage = _extract(
         tmp_path,
         [{"$report_type": "SessionStart"}, *_claims("C_Sign", 1), _covrow(mc=mc)],
@@ -93,7 +93,7 @@ def test_f1_non_mapping_mechanism_coverage_reads_absent(tmp_path: Path, mc: Any)
 
 
 @pytest.mark.parametrize("bad_names", ["CKM_X", 5, None, True, {"CKM_X": 1}])
-def test_f1_bare_string_or_scalar_names_never_become_chars(tmp_path: Path, bad_names: Any) -> None:
+def test_bare_string_or_scalar_names_never_become_chars(tmp_path: Path, bad_names: Any) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -106,7 +106,7 @@ def test_f1_bare_string_or_scalar_names_never_become_chars(tmp_path: Path, bad_n
     assert _mc(coverage)["advertised_names"] == []
 
 
-def test_f1_non_str_name_item_makes_whole_field_absent(tmp_path: Path) -> None:
+def test_non_str_name_item_makes_whole_field_absent(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -118,7 +118,7 @@ def test_f1_non_str_name_item_makes_whole_field_absent(tmp_path: Path) -> None:
     assert _mc(coverage)["invoked_names"] == []
 
 
-def test_f1_advertised_and_attempted_fallbacks_use_validated_names(tmp_path: Path) -> None:
+def test_advertised_and_attempted_fallbacks_use_validated_names(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -143,7 +143,7 @@ def test_f1_advertised_and_attempted_fallbacks_use_validated_names(tmp_path: Pat
         None,
     ],
 )
-def test_f1_malformed_invoked_counts_drop_whole_map(tmp_path: Path, bad_counts: Any) -> None:
+def test_malformed_invoked_counts_drop_whole_map(tmp_path: Path, bad_counts: Any) -> None:
     # Whole-map precedent (mirrors the fc ok_counts rule): any malformed entry
     # drops the map, never keeps it verbatim.
     coverage = _extract(
@@ -157,7 +157,7 @@ def test_f1_malformed_invoked_counts_drop_whole_map(tmp_path: Path, bad_counts: 
     assert _mc(coverage)["invoked_detail_counts"] == {}
 
 
-def test_f1_wellformed_mechanism_coverage_unchanged(tmp_path: Path) -> None:
+def test_wellformed_mechanism_coverage_unchanged(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -193,7 +193,7 @@ def _write_shard(directory: Path, rows: list[dict[str, Any]], passed: int) -> No
     )
 
 
-def test_f1_one_bad_shard_does_not_abort_merge(tmp_path: Path) -> None:
+def test_one_bad_shard_does_not_abort_merge(tmp_path: Path) -> None:
     shard0 = tmp_path / "s0"
     shard1 = tmp_path / "s1"
     _write_shard(
@@ -216,9 +216,7 @@ def test_f1_one_bad_shard_does_not_abort_merge(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("bad_props", [5, True, 1.5, "raw-string"])
-def test_f2_non_list_user_properties_extracts_without_claims(
-    tmp_path: Path, bad_props: Any
-) -> None:
+def test_non_list_user_properties_extracts_without_claims(tmp_path: Path, bad_props: Any) -> None:
     bad = {
         "$report_type": "TestReport",
         "when": "call",
@@ -230,7 +228,7 @@ def test_f2_non_list_user_properties_extracts_without_claims(
     assert _fc(coverage)["ok_counts_measured_claims"] == {}
 
 
-def test_f2_non_list_user_properties_audit_silent() -> None:
+def test_non_list_user_properties_audit_silent() -> None:
     bad = {
         "$report_type": "TestReport",
         "when": "call",
@@ -246,14 +244,14 @@ def test_f2_non_list_user_properties_audit_silent() -> None:
 
 
 @pytest.mark.parametrize("bad_props", [5, True])
-def test_f2_report_log_readers_never_raise(bad_props: Any) -> None:
+def test_report_log_readers_never_raise(bad_props: Any) -> None:
     record: dict[str, Any] = {"user_properties": bad_props}
     assert user_property(record, "pkcs11_claimed_op") is None
     assert user_property_values(record, "pkcs11_claimed_op") == []
     assert user_property_names(record) == set()
 
 
-def test_f2_malformed_entries_skipped_not_fatal(tmp_path: Path) -> None:
+def test_malformed_entries_skipped_not_fatal(tmp_path: Path) -> None:
     record = {
         "$report_type": "TestReport",
         "when": "call",
@@ -281,7 +279,7 @@ def test_f2_malformed_entries_skipped_not_fatal(tmp_path: Path) -> None:
         ({"checks": 2.9, "duration_s": 2}, 2, 2.0),
     ],
 )
-def test_f3_health_accepts_only_real_numerics(
+def test_health_accepts_only_real_numerics(
     tmp_path: Path, health: Any, checks: int, duration: float
 ) -> None:
     coverage = _extract(
@@ -300,7 +298,7 @@ def test_f3_health_accepts_only_real_numerics(
 
 
 @pytest.mark.parametrize("bad_op", [5, ["C_Sign"], {"op": "C_Sign"}, True, 1.5])
-def test_f4_non_string_op_is_no_claim_in_extractor(tmp_path: Path, bad_op: Any) -> None:
+def test_non_string_op_is_no_claim_in_extractor(tmp_path: Path, bad_op: Any) -> None:
     coverage = _extract(
         tmp_path,
         [{"$report_type": "SessionStart"}, *_claims(bad_op, 25), _covrow(ok={})],
@@ -309,7 +307,7 @@ def test_f4_non_string_op_is_no_claim_in_extractor(tmp_path: Path, bad_op: Any) 
 
 
 @pytest.mark.parametrize("bad_op", [5, ["C_Sign"], {"op": "C_Sign"}])
-def test_f4_non_string_op_is_no_claim_in_legacy_audit(bad_op: Any) -> None:
+def test_non_string_op_is_no_claim_in_legacy_audit(bad_op: Any) -> None:
     audit = build_quality_audit(
         coverage={"function_coverage": {"ok_counts": {}}},
         report_log_records=_claims(bad_op, 25),
@@ -320,7 +318,7 @@ def test_f4_non_string_op_is_no_claim_in_legacy_audit(bad_op: Any) -> None:
 # --- W3-F7: negative called/bootstrap counts ---------------------------------
 
 
-def test_f7_negative_called_and_bootstrap_counts_dropped(tmp_path: Path) -> None:
+def test_negative_called_and_bootstrap_counts_dropped(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -345,7 +343,7 @@ def test_f7_negative_called_and_bootstrap_counts_dropped(tmp_path: Path) -> None
 # --- W3-F8: build_quality_audit(coverage=[]) ---------------------------------
 
 
-def test_f8_non_mapping_coverage_and_results_read_empty() -> None:
+def test_non_mapping_coverage_and_results_read_empty() -> None:
     audit = build_quality_audit(coverage=[], report_log_records=_claims("C_Sign", 25))
     assert audit["hollow_coverage"] == []
     audit = build_quality_audit(results=[], coverage=[])
@@ -373,7 +371,7 @@ def _dup_claims(first: Any, second: Any, count: int) -> list[dict[str, Any]]:
     ]
 
 
-def test_f6_extractor_counts_first_duplicate_once(tmp_path: Path) -> None:
+def test_extractor_counts_first_duplicate_once(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
         [
@@ -385,7 +383,7 @@ def test_f6_extractor_counts_first_duplicate_once(tmp_path: Path) -> None:
     assert _fc(coverage)["ok_counts_measured_claims"] == {"C_Sign": 13}
 
 
-def test_f6_legacy_audit_counts_first_duplicate_once() -> None:
+def test_legacy_audit_counts_first_duplicate_once() -> None:
     audit = build_quality_audit(
         coverage={"function_coverage": {"ok_counts": {"C_Sign": 1}}},
         report_log_records=_dup_claims("C_Sign", "C_Sign", 25),
@@ -396,7 +394,7 @@ def test_f6_legacy_audit_counts_first_duplicate_once() -> None:
     assert findings[0]["claimed_passes"] == 25
 
 
-def test_f6_legacy_audit_duplicate_distinct_ops_first_only() -> None:
+def test_legacy_audit_duplicate_distinct_ops_first_only() -> None:
     audit = build_quality_audit(
         coverage={"function_coverage": {"ok_counts": {}}},
         report_log_records=_dup_claims("C_Sign", "C_Digest", 25),
@@ -404,7 +402,7 @@ def test_f6_legacy_audit_duplicate_distinct_ops_first_only() -> None:
     assert [f["operation"] for f in audit["hollow_coverage"]] == ["C_Sign"]
 
 
-def test_f6_invalid_first_duplicate_then_valid_counts_valid(tmp_path: Path) -> None:
+def test_invalid_first_duplicate_then_valid_counts_valid(tmp_path: Path) -> None:
     # Scan rule (extractor precedent): pairs without a non-empty str value are
     # skipped; the first valid claimed_op pair is the record's one claim.
     coverage = _extract(
@@ -426,7 +424,7 @@ def test_f6_invalid_first_duplicate_then_valid_counts_valid(tmp_path: Path) -> N
 # --- W3-F5: SessionFinish segments a standalone stream -----------------------
 
 
-def test_f5_post_finish_claims_unmeasured(tmp_path: Path) -> None:
+def test_post_finish_claims_unmeasured(tmp_path: Path) -> None:
     rows = [
         {"$report_type": "SessionStart"},
         *_claims("C_Sign", 1),
@@ -438,7 +436,7 @@ def test_f5_post_finish_claims_unmeasured(tmp_path: Path) -> None:
     assert _fc(coverage)["ok_counts_measured_claims"] == {"C_Sign": 1}
 
 
-def test_f5_finish_then_start_unchanged(tmp_path: Path) -> None:
+def test_finish_then_start_unchanged(tmp_path: Path) -> None:
     rows = [
         {"$report_type": "SessionStart"},
         *_claims("C_Sign", 1),
@@ -452,7 +450,7 @@ def test_f5_finish_then_start_unchanged(tmp_path: Path) -> None:
     assert _fc(coverage)["ok_counts_measured_claims"] == {"C_Sign": 26}
 
 
-def test_f5_post_finish_coverage_rearms(tmp_path: Path) -> None:
+def test_post_finish_coverage_rearms(tmp_path: Path) -> None:
     rows = [
         {"$report_type": "SessionStart"},
         *_claims("C_Sign", 1),
@@ -465,7 +463,7 @@ def test_f5_post_finish_coverage_rearms(tmp_path: Path) -> None:
     assert _fc(coverage)["ok_counts_measured_claims"] == {"C_Sign": 26}
 
 
-def test_f5_stream_without_finish_unchanged(tmp_path: Path) -> None:
+def test_stream_without_finish_unchanged(tmp_path: Path) -> None:
     rows = [
         {"$report_type": "SessionStart"},
         *_claims("C_Sign", 25),
@@ -475,7 +473,7 @@ def test_f5_stream_without_finish_unchanged(tmp_path: Path) -> None:
     assert _fc(coverage)["ok_counts_measured_claims"] == {"C_Sign": 25}
 
 
-def test_f5_merged_stream_unchanged(tmp_path: Path) -> None:
+def test_merged_stream_unchanged(tmp_path: Path) -> None:
     shard0 = tmp_path / "s0"
     shard1 = tmp_path / "s1"
     _write_shard(
