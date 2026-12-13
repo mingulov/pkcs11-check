@@ -459,3 +459,214 @@ def test_non_list_units_cli_stays_handled_exit_2(
         app, ["compliance-report", "--module", str(module), "--results", str(summary)]
     )
     assert result.exit_code == 2
+
+
+def _junk_only_run() -> dict[str, Any]:
+    # Codex R3 (F4): a units list with no well-formed Mapping entry
+    # records zero units of evidence -- counting already skips the junk
+    # rows, and sidecar ownership must treat the list as empty.
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+        "units": [None, "wrong"],
+    }
+
+
+def test_junk_only_units_cli_owns_no_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R3 (F4): units=[null, "wrong"] on a zero-outcome summary must
+    # refuse the foreign coverage sibling and trace exactly like
+    # omitted/empty units -- no borrowed call counts, no foreign note.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_junk_only_run()), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    _assert_no_borrowed_sidecars(_read_full(module, summary))
+
+
+def test_junk_only_units_direct_owns_no_sidecars(tmp_path: Path) -> None:
+    # Codex R3 (F4): same ownership refusal through direct
+    # generate_report(), which shares the ownership predicate.
+    from pkcs11_check.compliance_report import generate_report
+
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_junk_only_run()), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=summary,
+    )
+    _assert_no_borrowed_sidecars(report)
+
+
+def test_mixed_junk_and_valid_unit_keeps_sidecar_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: a list with at least one well-formed unit keeps current
+    # behavior exactly -- the same-node trace beside it is attributed
+    # (C_Sign PASS) and no refused-ownership mismatch is recorded.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload = _junk_only_run()
+    payload["units"] = [
+        None,
+        "wrong",
+        {"target": "src/pkcs11_check/testcases/test_sign.py", "status": "passed"},
+    ]
+    payload["summary"] = {"total": 1, "passed": 1, "incomplete": False}
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert not any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )
+
+
+def _contentless_run(units: list[Any]) -> dict[str, Any]:
+    # Tier-1 residual: a units list whose Mapping entries carry no
+    # remembered evidence -- no target file base, no tests nodeids, no
+    # compliance_notes nodeids. Counting already skips these rows, and
+    # sidecar ownership must treat the list as empty, exactly like junk.
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+        "units": units,
+    }
+
+
+_CONTENTLESS_UNITS: list[Any] = [
+    [{}],
+    [{"foo": 1}],
+    [{"target": ""}],
+    [{"status": "passed"}],
+    [{}, None],
+]
+
+_CONTENTLESS_IDS = [
+    "empty-mapping",
+    "unknown-keys-only",
+    "empty-target",
+    "status-only",
+    "contentless-plus-junk",
+]
+
+
+@pytest.mark.parametrize("units", _CONTENTLESS_UNITS, ids=_CONTENTLESS_IDS)
+def test_contentless_mapping_units_cli_own_no_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, units: list[Any]
+) -> None:
+    # Each contentless shape refuses the foreign coverage sibling and
+    # trace exactly like omitted/empty/junk units -- no borrowed call
+    # counts, no foreign note.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_contentless_run(units)), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    _assert_no_borrowed_sidecars(_read_full(module, summary))
+
+
+@pytest.mark.parametrize("units", _CONTENTLESS_UNITS, ids=_CONTENTLESS_IDS)
+def test_contentless_mapping_units_direct_own_no_sidecars(tmp_path: Path, units: list[Any]) -> None:
+    # Same ownership refusal through direct generate_report(), which
+    # shares the ownership predicate.
+    from pkcs11_check.compliance_report import generate_report
+
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_contentless_run(units)), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=summary,
+    )
+    _assert_no_borrowed_sidecars(report)
+
+
+@pytest.mark.parametrize("units", _CONTENTLESS_UNITS, ids=_CONTENTLESS_IDS)
+def test_contentless_mapping_units_count_no_outcomes(units: list[Any]) -> None:
+    # Premise pin: counting skips contentless mappings (no target file
+    # base), so the ownership refusal below matches zero counted evidence.
+    from pkcs11_check.compliance_report import _counts_from_results_data
+
+    assert _counts_from_results_data(_contentless_run(units)) == {}
+
+
+def test_contentless_plus_target_unit_keeps_sidecar_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: one target-bearing unit beside contentless rows keeps
+    # current behavior exactly -- the same-file trace is attributed
+    # (C_Sign PASS) and no refused-ownership mismatch is recorded.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload = _contentless_run([{}, {"foo": 1}])
+    payload["units"].append(
+        {"target": "src/pkcs11_check/testcases/test_sign.py", "status": "passed"}
+    )
+    payload["summary"] = {"total": 1, "passed": 1, "incomplete": False}
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert not any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )
+
+
+def test_tests_nodeid_only_unit_keeps_sidecar_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: a unit with no target but a remembered tests nodeid is
+    # evidence-bearing -- the same-node trace stays attributed exactly
+    # as today, with no refused-ownership mismatch.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload = _contentless_run([{"tests": [{"nodeid": _FOREIGN_NODE, "outcome": "passed"}]}])
+    payload["summary"] = {"total": 1, "passed": 1, "incomplete": False}
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert not any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )
+
+
+def test_notes_nodeid_only_unit_keeps_sidecar_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: a unit with no target but a remembered compliance_notes
+    # nodeid is evidence-bearing -- ownership is kept exactly as today.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload = _contentless_run(
+        [
+            {
+                "compliance_notes": [
+                    {
+                        "level": "vendor",
+                        "description": "own note",
+                        "nodeid": _FOREIGN_NODE,
+                    }
+                ]
+            }
+        ]
+    )
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert not any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )

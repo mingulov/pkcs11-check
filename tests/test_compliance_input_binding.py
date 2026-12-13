@@ -291,3 +291,194 @@ def test_coverage_json_named_summary_does_not_borrow_replacement(
     assert reads == 1
     _assert_validated_version(body)
     assert body["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def _link_or_skip(target: Path, link: Path) -> None:
+    # A real filesystem symlink; environments without symlink support
+    # skip with a reason instead of simulating the alias.
+    try:
+        link.symlink_to(target.name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert link.is_symlink()
+    assert link.resolve() == target.resolve()
+
+
+def _passing_digest_trace() -> str:
+    # Version B for a report.jsonl target: a passing C_Digest trace for a
+    # node under the validated summary's own digest file, so membership
+    # cannot refuse it -- only self-exclusion keeps it out.
+    node = _DIGEST_TARGET + "::test_digests"
+    rows = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": node,
+            "when": "call",
+            "outcome": "passed",
+            "user_properties": [["pkcs11_rv_trace", [{"fn": "C_Digest", "rv": 0}]]],
+        },
+    ]
+    return "".join(json.dumps(row) + "\n" for row in rows)
+
+
+def _coverage_replacement() -> str:
+    return json.dumps(
+        {
+            "function_coverage": {
+                "available": 1,
+                "called": 1,
+                "called_names": ["C_GetInfo"],
+                "called_counts": {"C_GetInfo": 77},
+                "uncalled_names": [],
+            }
+        }
+    )
+
+
+def _count_target_read_opens(monkeypatch: pytest.MonkeyPatch, target: Path) -> Any:
+    # Count read-mode opens of one underlying file whatever the spelling:
+    # read_text/read_bytes/open all funnel through Path.open, and the
+    # comparison is on the resolved path so an alias counts too. Writes
+    # (the planted replacement) are excluded.
+    real_open = Path.open
+    target_real = target.resolve()
+    reads = 0
+
+    def _counting(self: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        raw_mode = args[0] if args else kwargs.get("mode", "r")
+        if "r" in str(raw_mode) or "+" in str(raw_mode):
+            try:
+                same = self.resolve() == target_real
+            except OSError:
+                same = False
+            if same:
+                reads += 1
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _counting)
+    return lambda: reads
+
+
+def test_symlink_to_report_jsonl_does_not_remix_replacement_cli(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R3 (F5): the selected summary is reached through a symlink
+    # whose target is the reserved report.jsonl name. Literal-name
+    # self-exclusion misses the alias and re-reads the replaced target
+    # as a sidecar (digest PASS beside the saved failure). Identity
+    # comparison must skip it: the target is read exactly once.
+    target = tmp_path / "report.jsonl"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _passing_digest_trace()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+
+    def _probe_and_swap(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        target.write_text(version_b, encoding="utf-8")
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_swap)
+    code, body = _visible(_run(module, link))
+    assert code == 0
+    assert read_opens() == 1
+    _assert_validated_version(body)
+
+
+def test_symlink_to_coverage_json_does_not_borrow_replacement_cli(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R3 (F5): same alias shape against the coverage.json target:
+    # without identity self-exclusion the replacement's 77 calls are
+    # borrowed as this run's evidence.
+    target = tmp_path / "coverage.json"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _coverage_replacement()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+
+    def _probe_and_swap(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        target.write_text(version_b, encoding="utf-8")
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_swap)
+    code, body = _visible(_run(module, link))
+    assert code == 0
+    assert read_opens() == 1
+    _assert_validated_version(body)
+    assert body["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def test_symlink_to_report_jsonl_does_not_remix_replacement_direct(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R3 (F5): direct generate_report() reads the selected summary
+    # once, then the aliased target is replaced before sidecar loading.
+    # The report must reflect the snapshot only, with one target read.
+    import pkcs11_check.compliance_report as report_mod
+
+    target = tmp_path / "report.jsonl"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _passing_digest_trace()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _swap_then_resolve(results_path: Path, payload: Any = None) -> Any:
+        target.write_text(version_b, encoding="utf-8")
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=link,
+    )
+    assert read_opens() == 1
+    _assert_validated_version(report)
+
+
+def test_symlink_to_coverage_json_does_not_borrow_replacement_direct(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R3 (F5): direct coverage.json alias -- the replacement's 77
+    # calls must not be borrowed after the snapshot read.
+    import pkcs11_check.compliance_report as report_mod
+
+    target = tmp_path / "coverage.json"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _coverage_replacement()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _swap_then_resolve(results_path: Path, payload: Any = None) -> Any:
+        target.write_text(version_b, encoding="utf-8")
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=link,
+    )
+    assert read_opens() == 1
+    _assert_validated_version(report)
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
