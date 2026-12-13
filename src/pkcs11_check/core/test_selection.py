@@ -225,6 +225,35 @@ def prepare_disabled_matcher(
     )
 
 
+def prepare_selection_matcher(
+    disabled_nodeids: set[str],
+    item_forms: Iterable[tuple[str, str]],
+    units: Iterable[str] | None = None,
+) -> DisabledMatcher:
+    """Freeze the S44 disabled decision over collected forms plus scheduled units.
+
+    Single owner of the freeze rule shared by the isolated plan builder, the
+    M3b gate, and ``list-tests``: every collected identity form (raw plus
+    canonical per item) plus the ``::``-unit forms the planner schedules
+    freeze once through :func:`prepare_disabled_matcher`, never per shard
+    or per file. A ``::`` unit backed by a collected item adds nothing (its
+    canonical and raws are already item forms); a stale resume unit's exact
+    hit still owns its entry out of the tail and alias fallbacks (CX8a,
+    pinned). ``list-tests`` passes no units: it lists from fresh collection,
+    so its freeze covers exactly the collected forms.
+    """
+    pairs = list(item_forms)
+    raw_by_canonical: dict[str, set[str]] = {}
+    for raw, canonical in pairs:
+        raw_by_canonical.setdefault(canonical, set()).add(raw)
+    index_sets: list[set[str]] = [{raw, canonical} for raw, canonical in pairs]
+    for unit in units or ():
+        if "::" in unit:
+            canonical_unit = normalize_nodeid(unit)
+            index_sets.append({canonical_unit} | raw_by_canonical.get(canonical_unit, set()))
+    return prepare_disabled_matcher(disabled_nodeids, index_sets)
+
+
 def build_disabled_selection_plan(
     *,
     units: list[str],
@@ -249,7 +278,7 @@ def build_disabled_selection_plan(
     physical-alias fallback below likewise only sees entries no collected form owns.
     ``matched_items`` counts every collected item (test units plus file members,
     including fully excluded files) the baseline removed. The decision itself
-    is shared with ``list-tests`` through :func:`prepare_disabled_matcher`
+    is shared with ``list-tests`` through :func:`prepare_selection_matcher`
     (S44), so the listing matches what ``test`` runs.
     """
     planned_units: list[str] = []
@@ -258,7 +287,7 @@ def build_disabled_selection_plan(
 
     items_by_file: dict[str, list[tuple[str, str]]] = {}
     raw_nodeids_by_unit: dict[str, set[str]] = {}
-    tail_form_sets: list[set[str]] = []
+    item_forms: list[tuple[str, str]] = []
     if collected_items is not None:
         for item in collected_items:
             file_key = str(Path(item.file_path).resolve())
@@ -266,14 +295,8 @@ def build_disabled_selection_plan(
             canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
             items_by_file.setdefault(file_key, []).append((raw_nodeid, canonical_nodeid))
             raw_nodeids_by_unit.setdefault(canonical_nodeid, set()).add(raw_nodeid)
-            tail_form_sets.append({raw_nodeid, canonical_nodeid})
-    for unit in units:
-        if "::" in unit:
-            canonical_nodeid = normalize_nodeid(unit)
-            tail_form_sets.append(
-                {canonical_nodeid} | raw_nodeids_by_unit.get(canonical_nodeid, set())
-            )
-    matcher = prepare_disabled_matcher(disabled_nodeids, tail_form_sets)
+            item_forms.append((raw_nodeid, canonical_nodeid))
+    matcher = prepare_selection_matcher(disabled_nodeids, item_forms, units)
 
     for unit in units:
         if "::" in unit:
@@ -338,28 +361,18 @@ def all_matched_items_disabled(
     """
     if not collected_items or not disabled_nodeids:
         return False
-    form_sets: list[set[str]] = []
+    item_forms: list[tuple[str, str]] = []
     identity_keys: list[tuple[str, str]] = []
-    raw_by_canonical: dict[str, set[str]] = {}
     for item in collected_items:
         file_key = str(Path(item.file_path).resolve())
         raw_nodeid = normalize_nodeid(item.nodeid)
         canonical_nodeid = normalize_nodeid(_absolute_nodeid(file_key, item.nodeid))
-        raw_by_canonical.setdefault(canonical_nodeid, set()).add(raw_nodeid)
-        form_sets.append({raw_nodeid, canonical_nodeid})
+        item_forms.append((raw_nodeid, canonical_nodeid))
         identity_keys.append((file_key, raw_nodeid.partition("::")[2]))
-    index_sets = list(form_sets)
-    if units is not None:
-        for unit in units:
-            if "::" in unit:
-                canonical_nodeid = normalize_nodeid(unit)
-                index_sets.append(
-                    {canonical_nodeid} | raw_by_canonical.get(canonical_nodeid, set())
-                )
-    matcher = prepare_disabled_matcher(disabled_nodeids, index_sets)
+    matcher = prepare_selection_matcher(disabled_nodeids, item_forms, units)
     return all(
         matcher.matches(forms, file_key=file_key, tail=tail)
-        for forms, (file_key, tail) in zip(form_sets, identity_keys)
+        for forms, (file_key, tail) in zip(item_forms, identity_keys)
     )
 
 

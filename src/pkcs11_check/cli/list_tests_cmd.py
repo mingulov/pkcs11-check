@@ -18,7 +18,7 @@ from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.nodeids import normalize_nodeid
-from pkcs11_check.core.test_selection import prepare_disabled_matcher
+from pkcs11_check.core.test_selection import prepare_selection_matcher
 
 _err = Console(stderr=True)
 
@@ -79,7 +79,10 @@ def enumerate_nodeids(
     fallbacks, frozen over the full listed set), applied to each item's
     (display id, canonical id, proven file) before projecting to printable
     ids -- so a baseline entry excludes here exactly when it excludes in
-    ``test`` (S44).
+    ``test`` (S44), for the same matcher inputs. The listing has no
+    resume-state input, so where the planner additionally applies its
+    stale resume-unit suppression the two can still differ on that
+    corner alone.
     """
     collect_targets = targets or [_TESTCASES_DIR]
     args = _build_list_selection_args(
@@ -104,18 +107,20 @@ def enumerate_nodeids(
     if not disabled:
         return sorted({display_id for display_id, _proven_file in pairs})
     prepared: list[tuple[str, str, str, str]] = []
-    form_sets: list[set[str]] = []
+    item_forms: list[tuple[str, str]] = []
     for display_id, proven_file in pairs:
         display = normalize_nodeid(display_id)
         file_key = str(Path(proven_file).resolve())
         canonical = normalize_nodeid(_absolute_nodeid(file_key, display))
         prepared.append((display, canonical, file_key, display.partition("::")[2]))
-        form_sets.append({display, canonical})
-    matcher = prepare_disabled_matcher(disabled, form_sets)
+        item_forms.append((display, canonical))
+    matcher = prepare_selection_matcher(disabled, item_forms)
     return sorted(
-        display
-        for display, canonical, file_key, tail in prepared
-        if not matcher.matches((display, canonical), file_key=file_key, tail=tail)
+        {
+            display
+            for display, canonical, file_key, tail in prepared
+            if not matcher.matches((display, canonical), file_key=file_key, tail=tail)
+        }
     )
 
 

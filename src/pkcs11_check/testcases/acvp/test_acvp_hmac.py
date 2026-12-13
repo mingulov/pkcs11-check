@@ -207,7 +207,6 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
         for vec in vecs:
             inp = vec["input"]
             exp = vec["expected"]
-            key_hex = inp.get("key", "")
             key_len_bits = inp.get("keyLen", 0)
             tc_id = inp.get("tcId", 0)
             # An explicit empty msg (msgLen=0) is a positive vector; an absent
@@ -223,11 +222,24 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                     f"ACVP HMAC empty msg with msgLen={inp.get('msgLen')!r} "
                     f"for {alg_name} tcId={tc_id}"
                 )
+            # Key and mac get the same loud contract as msg: unlike msg, an
+            # empty key or mac is never a restored positive vector, so it is
+            # malformed too. Silent drops here would hide fixture corruption.
+            if "key" not in inp or not isinstance(inp.get("key"), str):
+                raise ValueError(
+                    f"ACVP HMAC key missing or not a string for {alg_name} tcId={tc_id}"
+                )
+            key_hex: str = inp["key"]
+            if not key_hex:
+                raise ValueError(f"ACVP HMAC empty key for {alg_name} tcId={tc_id}")
+            if "mac" not in exp or not isinstance(exp.get("mac"), str):
+                raise ValueError(
+                    f"ACVP HMAC mac missing or not a string for {alg_name} tcId={tc_id}"
+                )
+            mac_expected_hex: str = exp["mac"]
+            if not mac_expected_hex:
+                raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
             mac_len_bits = inp.get("macLen", 256)
-            mac_expected_hex = exp.get("mac", "")
-
-            if not key_hex or not mac_expected_hex:
-                continue
 
             merged = {
                 "alg": alg_name,

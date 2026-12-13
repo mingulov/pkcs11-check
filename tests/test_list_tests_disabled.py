@@ -106,6 +106,104 @@ def test_list_tests_can_include_disabled(tmp_path: Path, monkeypatch) -> None:
     assert nodeids == ["x/test_a.py::test_one", "x/test_b.py::test_two"]
 
 
+def test_list_tests_baseline_path_dedups_duplicate_nodeids(tmp_path: Path, monkeypatch) -> None:
+    """The baseline path keeps the sorted-and-de-duplicated contract (W4-L1).
+
+    Duplicate collected pairs (overlapping targets) must collapse here just
+    like on the include-disabled path; the docstring promises de-duplication
+    for the whole command.
+    """
+    from pkcs11_check.cli import list_tests_cmd
+
+    path = _baseline(tmp_path, "x/test_b.py::test_two")
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(path))
+    monkeypatch.setattr(
+        list_tests_cmd,
+        "collect_pytest_nodeids_with_files",
+        lambda *a, **k: [
+            ("x/test_a.py::test_one", "x/test_a.py"),
+            ("x/test_a.py::test_one", "x/test_a.py"),
+            ("x/test_b.py::test_two", "x/test_b.py"),
+        ],
+    )
+
+    nodeids = list_tests_cmd.enumerate_nodeids(
+        [],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    )
+
+    assert nodeids == ["x/test_a.py::test_one"]
+
+
+def test_list_tests_matches_planner_for_same_selection(tmp_path: Path, monkeypatch) -> None:
+    """S44 parity: listing excludes exactly what the planner deselects (W4-L2).
+
+    Same collected identities, same baseline, no stale resume units: an
+    exact-form entry and a src-form entry tail-matching an installed-layout
+    item both disappear from the listing while the planner deselects the
+    same two items and keeps the file scheduled.
+    """
+    from pkcs11_check.cli import list_tests_cmd
+    from pkcs11_check.core.collection import CollectedPytestItem
+    from pkcs11_check.core.test_selection import build_disabled_selection_plan
+
+    inst_file = tmp_path / "inst" / "site-packages" / "pkcs11_check" / "testcases" / "test_par.py"
+    inst = inst_file.as_posix()
+    drop_tail = f"{inst}::test_drop_tail"
+    drop_exact = f"{inst}::test_drop_exact"
+    keep = f"{inst}::test_keep"
+    entries = [
+        "src/pkcs11_check/testcases/test_par.py::test_drop_tail",
+        drop_exact,
+    ]
+    path = _baseline(tmp_path, *entries)
+    monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(path))
+    monkeypatch.setattr(
+        list_tests_cmd,
+        "collect_pytest_nodeids_with_files",
+        lambda *a, **k: [
+            (drop_tail, inst),
+            (drop_exact, inst),
+            (keep, inst),
+        ],
+    )
+
+    nodeids = list_tests_cmd.enumerate_nodeids(
+        [],
+        match=None,
+        marker=None,
+        category=None,
+        skip_slow=False,
+        only_slow=False,
+        module=None,
+        interface="auto",
+        slot=0,
+    )
+
+    plan = build_disabled_selection_plan(
+        units=[inst],
+        disabled_nodeids=set(entries),
+        baseline_fingerprint="fp-par",
+        collected_items=[
+            CollectedPytestItem(nodeid=drop_tail, file_path=inst, markers=[]),
+            CollectedPytestItem(nodeid=drop_exact, file_path=inst, markers=[]),
+            CollectedPytestItem(nodeid=keep, file_path=inst, markers=[]),
+        ],
+    )
+
+    assert nodeids == [keep]
+    assert plan.units == [inst]
+    assert plan.deselect_by_file == {inst: {drop_tail, drop_exact}}
+    assert plan.matched_items == 2
+
+
 def test_selection_config_reads_the_toml_key(tmp_path: Path, monkeypatch) -> None:
     """The TOML key must work, not only the env var (four-layer config, GH #3/#6)."""
     from pkcs11_check.config import SelectionConfig
