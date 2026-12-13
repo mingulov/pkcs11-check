@@ -35,6 +35,7 @@ class ParamRecipe:
         "pss"          -- CK_RSA_PKCS_PSS_PARAMS with hash_mech, mgf, salt_len
         "oaep"         -- CK_RSA_PKCS_OAEP_PARAMS with hash_mech, mgf
         "eddsa"        -- CK_EDDSA_PARAMS (phFlag=0, no context)
+        "xedds"        -- CK_XEDDSA_PARAMS hash id (default CKM_SHA512)
         "ecdh"         -- CK_ECDH1_DERIVE_PARAMS (needs peer public key at runtime)
         "hkdf"         -- CK_HKDF_PARAMS (needs salt/info at runtime)
         "mac_general"  -- CK_MAC_GENERAL_PARAMS (mac_len as CK_ULONG)

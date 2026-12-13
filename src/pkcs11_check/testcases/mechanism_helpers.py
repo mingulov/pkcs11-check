@@ -36,6 +36,7 @@ from pkcs11_check.raw.pack_mechanisms import (
 from pkcs11_check.raw.recipes import (
     gen_keypair,
     gen_rsa_keypair,
+    get_mechanism_info,
     pack_attrs,
     sign_multipart,
     sign_single,
@@ -67,11 +68,14 @@ from pkcs11_check.raw.types_std import (
     CKK_RSA,
     CKK_SEED,
     CKM,
+    CKM_AES_CBC,
+    CKM_AES_ECB,
     CKM_AES_KEY_GEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_GENERIC_SECRET_KEY_GEN,
     CKM_PKCS5_PBKD2,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SHA256_KEY_GEN,
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
@@ -111,6 +115,132 @@ FIXED_LENGTH_KEY_TYPES: frozenset[int] = frozenset(
 
 # EC key types that need CKA_EC_PARAMS
 EC_KEY_TYPES: frozenset[int] = frozenset([int(CKK_EC), int(CKK_EC_EDWARDS), int(CKK_EC_MONTGOMERY)])
+
+# Mechanisms whose CK_MECHANISM_INFO key-size range is expressed in bytes.
+# Registry key_sizes are bits, so the selector converts these ranges to bits
+# before comparing (OASIS PKCS#11 v3.2: AES key generation, ECB, CBC and
+# XTS key generation all state byte ranges). Mechanisms absent here keep the
+# legacy raw comparison (bits assumed); their units need independent checks
+# before they may join this set.
+_MECH_INFO_BYTES_UNIT: frozenset[int] = frozenset(
+    [
+        int(CKM_AES_KEY_GEN),
+        int(CKM_AES_ECB),
+        int(CKM_AES_CBC),
+        *([_CKM_AES_XTS_KEY_GEN_VAL] if _CKM_AES_XTS_KEY_GEN_VAL != -1 else []),
+    ]
+)
+
+
+def _entry_bit_range(entry: MechEntry) -> tuple[int, int] | None:
+    """Advertised key-size range in bits, or None when the unit is unknown.
+
+    A zero ulMaxKeySize keeps the historical open-ended reading (matching
+    pick_key_size); a zero minimum is kept as zero, also matching it.
+    """
+    if int(entry.mech_id) not in _MECH_INFO_BYTES_UNIT:
+        return None
+    max_bits = entry.max_key_size * 8 if entry.max_key_size != 0 else 0xFFFFFFFF
+    return (entry.min_key_size * 8, max_bits)
+
+
+def _generator_bit_range(rs: Any, keygen_mech: int) -> tuple[int, int] | None:
+    """Live generator key-size range in bits, or None when not knowable.
+
+    None covers unknown units, an unreachable session/raw handle, and any
+    info-query failure; callers fall back to the operation entry range. A
+    refused or unreadable generator record never skips the test here --
+    absence is handled downstream by _skip_if_keygen_mechanism_absent and
+    the keygen-reject guards.
+    """
+    if int(keygen_mech) not in _MECH_INFO_BYTES_UNIT:
+        return None
+    slot_id = getattr(rs, "slot_id", None)
+    raw = getattr(rs, "raw", None)
+    if slot_id is None or raw is None:
+        return None
+    try:
+        info = get_mechanism_info(raw, slot_id, int(keygen_mech))
+    except Exception:  # noqa: BLE001 - any query failure means "unknown range"
+        return None
+    max_bits = info["max_key_size"] * 8 if info["max_key_size"] != 0 else 0xFFFFFFFF
+    return (info["min_key_size"] * 8, max_bits)
+
+
+def _pick_generated_key_size(
+    rs: Any, entry: MechEntry, config: MechConfig, keygen_mech: int
+) -> int | None:
+    """Pick registry bits for a generated setup key on the operation path.
+
+    Where the operation range and the live generator range are both known
+    (same unit table), the choice is constrained to their intersection so
+    the request fits the route that will actually generate it. Disjoint
+    known ranges skip as a setup constraint (not exercised): withholding
+    the request is not a provider failure and claims no missing support.
+    Unknown generator metadata falls back to the operation entry range.
+    """
+    import pytest
+
+    op_range = _entry_bit_range(entry)
+    if op_range is None or int(keygen_mech) == int(entry.mech_id):
+        return pick_key_size(entry, config)
+    gen_range = _generator_bit_range(rs, int(keygen_mech))
+    if gen_range is None:
+        return pick_key_size(entry, config)
+    low = max(op_range[0], gen_range[0])
+    high = min(op_range[1], gen_range[1])
+    if low > high:
+        gen_name = MECHANISM_NAMES.get(int(keygen_mech), f"0x{int(keygen_mech):x}")
+        pytest.skip(
+            f"{entry.mech_name}: no common key size between operation range "
+            f"{op_range[0]}-{op_range[1]} bits and {gen_name} range "
+            f"{gen_range[0]}-{gen_range[1]} bits (setup constraint; not exercised)"
+        )
+    for size in sorted(config.key_sizes):
+        if low <= size <= high:
+            return size
+    return pick_key_size(entry, config)
+
+
+def _fallback_generator_key_size(entry: MechEntry) -> int:
+    """Whole-byte key size in bits for open-ended generator registries.
+
+    Some variable-length secret-key generators intentionally leave registry
+    sizes open-ended; the request then derives from the advertised range
+    instead of self-skipping advertised coverage. GENERIC_SECRET limits are
+    bits (v3.2 section 6.8.3) while its CKA_VALUE_LEN is bytes (Table 103);
+    SHA256_KEY_GEN limits and length are both bytes (section 6.22.6). For
+    these two, convert to bytes (minimum rounded up, maximum down), prefer
+    32 bytes inside the interval, else take the nearer bound. A range with
+    no whole-byte length skips as a setup constraint. Missing or inverted
+    bounds keep the legacy floor so uninformative metadata neither invents
+    support nor fails the provider.
+    """
+    import pytest
+
+    if int(entry.mech_id) == int(CKM_GENERIC_SECRET_KEY_GEN):
+        scale = 1
+    elif int(entry.mech_id) == int(CKM_SHA256_KEY_GEN):
+        scale = 8
+    else:
+        scale = 0
+    if scale and 0 < entry.min_key_size <= entry.max_key_size:
+        min_bytes = -(-entry.min_key_size * scale // 8)
+        max_bytes = entry.max_key_size * scale // 8
+        if min_bytes > max_bytes:
+            pytest.skip(
+                f"{entry.mech_name}: no whole-byte CKA_VALUE_LEN within "
+                f"advertised range {entry.min_key_size}-{entry.max_key_size} "
+                "(setup constraint; not exercised)"
+            )
+        if min_bytes <= 32 <= max_bytes:
+            return 256
+        if max_bytes < 32:
+            return max_bytes * 8
+        return min_bytes * 8
+    min_bits = entry.min_key_size * 8 if entry.min_key_size > 0 else 0
+    return max(256, min_bits)
+
 
 _KEYGEN_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -388,6 +518,11 @@ def build_test_params(mech_id: int, recipe: ParamRecipe) -> Any:
         )
     elif style == "eddsa":
         return mech_eddsa(CKM(mech_id))
+    elif style == "xedds":
+        # CK_XEDDSA_PARAMS is one CK_ULONG hash identifier; zero is not a
+        # defined value (OS v3.2 section 6.3.16, Table 76), so the recipe
+        # default names an explicit hash instead of leaving NULL/zero.
+        return mech_ulong(CKM(mech_id), _resolve_const(d.get("hash_mech", "CKM_SHA512")))
     elif style == "mac_general":
         mac_len = d.get("mac_len", 8)
         return mech_ulong(CKM(mech_id), mac_len)
@@ -615,14 +750,23 @@ def pick_key_size(entry: MechEntry, config: MechConfig) -> int | None:
     Returns None for fixed-length key types (DES/SEED), curve-based or
     parameter-set types with no bit sizes defined, or when no registry
     size fits the module's reported range.
+
+    Registry sizes are bits; ranges listed in _MECH_INFO_BYTES_UNIT are
+    converted to bits before comparing. All other mechanisms keep the
+    legacy raw comparison.
     """
     if config.key_type is not None and int(config.key_type) in FIXED_LENGTH_KEY_TYPES:
         return None
     if not config.key_sizes:
         return None
-    max_size = entry.max_key_size if entry.max_key_size != 0 else 0xFFFFFFFF
+    bit_range = _entry_bit_range(entry)
+    if bit_range is not None:
+        min_size, max_size = bit_range
+    else:
+        min_size = entry.min_key_size
+        max_size = entry.max_key_size if entry.max_key_size != 0 else 0xFFFFFFFF
     for size in sorted(config.key_sizes):
-        if entry.min_key_size <= size <= max_size:
+        if min_size <= size <= max_size:
             return size
     # Fallback: use first registry size even if out of module range
     return config.key_sizes[0]
@@ -685,11 +829,7 @@ def gen_symmetric_key(
     if not is_fixed:
         key_size = pick_key_size(entry, config)
         if key_size is None:
-            # Some variable-length secret-key generators intentionally leave
-            # registry sizes open-ended. Fall back to the mechanism's reported
-            # minimum size instead of self-skipping advertised coverage.
-            min_bits = entry.min_key_size * 8 if entry.min_key_size > 0 else 0
-            key_size = max(256, min_bits)
+            key_size = _fallback_generator_key_size(entry)
         packed.append(attr_ulong(CKA_VALUE_LEN, key_size // 8))
         packed.extend(pack_attrs(attrs, skip={CKA_VALUE_LEN}))
     else:
@@ -958,7 +1098,10 @@ def generate_key_from_recipe(
 
         packed: list[Any] = []
         if not is_fixed:
-            key_size = pick_key_size(entry, config)
+            # The operation entry range constrains the choice; where the
+            # generator range is also known it is intersected, and disjoint
+            # known ranges skip as a setup constraint (not exercised).
+            key_size = _pick_generated_key_size(rs, entry, config, int(keygen_mech))
             if key_size is None:
                 if style in ("symmetric", "generic"):
                     # Use at least the module's reported minimum key size.

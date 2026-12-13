@@ -57,6 +57,7 @@ from pkcs11_check.raw.types_std import (
     CKM_ECDH1_COFACTOR_DERIVE,
     CKM_ECDH1_DERIVE,
     CKM_ECMQV_DERIVE,
+    CKM_SHA512,
     CKM_XEDDSA,
     CKO_SECRET_KEY,
     CKR_ARGUMENTS_BAD,
@@ -874,8 +875,9 @@ class TestXEdDSA:
 
         try:
             data = b"XEdDSA test message for signing"
-            # XEdDSA param is the hash type; 0 = SHA-512 per spec
-            xeddsa_param = mech_ulong(CKM_XEDDSA, 0)
+            # XEdDSA param is the hash identifier; Table 76 lists defined
+            # hashes (0x270 = SHA-512) and zero is not one of them.
+            xeddsa_param = mech_ulong(CKM_XEDDSA, CKM_SHA512)
             try:
                 sig = sign_single(
                     rs.raw,
@@ -892,7 +894,7 @@ class TestXEdDSA:
                 raise
             assert len(sig) > 0
             # Verify the just-produced signature with the same key.
-            xeddsa_v = mech_ulong(CKM_XEDDSA, 0)
+            xeddsa_v = mech_ulong(CKM_XEDDSA, CKM_SHA512)
             try:
                 result = verify_single(
                     rs.raw,
@@ -941,7 +943,7 @@ class TestXEdDSA:
 
         try:
             data = b"XEdDSA bad signature test"
-            xeddsa_param = mech_ulong(CKM_XEDDSA, 0)
+            xeddsa_param = mech_ulong(CKM_XEDDSA, CKM_SHA512)
             try:
                 sig = sign_single(
                     rs.raw,
@@ -964,7 +966,7 @@ class TestXEdDSA:
                 bad_sig_arr[0] ^= 0xFF
                 bad_sig = bytes(bad_sig_arr)
 
-                xeddsa_v = mech_ulong(CKM_XEDDSA, 0)
+                xeddsa_v = mech_ulong(CKM_XEDDSA, CKM_SHA512)
                 result = verify_single(
                     rs.raw,
                     rs.sh,
