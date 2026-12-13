@@ -158,6 +158,98 @@ def test_uninterpretable_singletons_are_not_evidence(
     _expect_rejection(tmp_path, "--report-log", f"demo={log}")
 
 
+@pytest.mark.parametrize("nodeid", [" ", "\t"], ids=["space", "tab"])
+def test_blank_nodeid_singleton_is_not_evidence(tmp_path: Path, nodeid: str) -> None:
+    """S33 round 3: a blank nodeid names no test, so the execution arm must not count it."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text(
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": nodeid,
+                "when": "call",
+                "outcome": "passed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _expect_rejection(tmp_path, "--report-log", f"demo={log}")
+
+
+@pytest.mark.parametrize(
+    "finish",
+    [
+        {"$report_type": "SessionFinish"},
+        {"$report_type": "SessionFinish", "exitstatus": "0"},
+    ],
+    ids=["missing-exitstatus", "string-exitstatus"],
+)
+def test_bookends_without_int_exitstatus_are_not_a_completed_session(
+    tmp_path: Path, finish: dict[str, Any]
+) -> None:
+    """S33 round 3: bookend evidence must satisfy the tracker completion rule."""
+    log = tmp_path / "raw.jsonl"
+    rows = [{"$report_type": "SessionStart"}, finish]
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    _expect_rejection(tmp_path, "--report-log", f"demo={log}")
+
+
+def test_headerless_valid_singleton_still_publishes(tmp_path: Path) -> None:
+    """S33 round 3 guard: the bookend tightening must not leak into the records arm."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text(
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_demo.py::test_colour",
+                "when": "call",
+                "outcome": "passed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, "--report-log", f"demo={log}") == 0
+    assert (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8").strip() == ""
+
+
+def test_blank_nodeid_with_classification_still_publishes(tmp_path: Path) -> None:
+    """S33 round 3 guard: the reader interprets classified records whatever the nodeid."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text(
+        json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": " ",
+                "when": "call",
+                "outcome": "failed",
+                "user_properties": [
+                    [
+                        "pkcs11_classification",
+                        [
+                            {
+                                "outcome": "fail",
+                                "reason": "wrong_result",
+                                "kind": "metadata",
+                                "severity": "MEDIUM",
+                                "summary": "Slot display differs",
+                            }
+                        ],
+                    ]
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, "--report-log", f"demo={log}") == 0
+    assert (
+        json.loads((tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8"))["outcome"]
+        == "fail"
+    )
+
+
 def test_unrecognized_objects_beside_evidence_still_publish(tmp_path: Path) -> None:
     """S33: stray non-evidence objects do not taint a valid session."""
     log = Path(_report(tmp_path, "ok", state="empty"))
