@@ -44,7 +44,12 @@ def compliance_report_command(
     # mid-report replacement cannot mix summary versions.
     validated_results: Mapping[str, Any] | None = None
     if results is not None:
-        if not results.exists():
+        try:
+            results_present = results.exists()
+        except OSError as exc:
+            console.print(f"[red]Error:[/red] cannot read results file {results}: {exc}")
+            raise typer.Exit(code=2) from exc
+        if not results_present:
             console.print(f"[red]Error:[/red] Results file not found: {results}")
             raise typer.Exit(code=2)
         try:
@@ -65,13 +70,17 @@ def compliance_report_command(
         console.print(f"[red]Error loading module:[/red] {exc}")
         raise typer.Exit(code=3) from exc
 
-    report = generate_report(
-        module_path=str(module),
-        module_probe=probe,
-        test_results_path=results,
-        slot_index=slot,
-        test_results_payload=validated_results,
-    )
+    try:
+        report = generate_report(
+            module_path=str(module),
+            module_probe=probe,
+            test_results_path=results,
+            slot_index=slot,
+            test_results_payload=validated_results,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
 
     if output == "json":
         typer.echo(json.dumps(report, indent=2))

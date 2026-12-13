@@ -10,6 +10,7 @@ import dataclasses
 import errno
 import functools
 import json
+import math
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -632,7 +633,7 @@ def _read_results_text(results_path: Path) -> str:
 def _loads_results_json(text: str, source: Path | str) -> Any:
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, RecursionError) as exc:
+    except (RecursionError, ValueError) as exc:
         raise ValueError(f"results file {source} is not valid JSON: {exc}") from exc
 
 
@@ -834,7 +835,9 @@ class _SelectedFileSnapshot:
     also records whether capture was degraded, distinct from a
     merely missing file whose resolution succeeded; degraded entries
     compare by captured spelling only and never fall back to live
-    resolution.
+    resolution. The mapping keys are the candidates' absolute spellings
+    at capture time, so sidecar reads through a carried snapshot stay
+    anchored to the validation-time directory.
     """
 
     selected_resolved: Path | None
@@ -902,7 +905,11 @@ def _snapshot_selected_file(selected: Path) -> _SelectedFileSnapshot:
     candidates: dict[Path, tuple[Path | None, tuple[int, int] | None, bool]] = {}
     for name in _SNAPSHOT_CANDIDATE_NAMES:
         candidate = selected.parent / name
-        candidates[candidate] = _path_snapshot(candidate)
+        try:
+            key = candidate.absolute()
+        except (OSError, RuntimeError, ValueError):
+            key = candidate
+        candidates[key] = _path_snapshot(candidate)
     selected_resolved, selected_identity, selected_degraded = _path_snapshot(selected)
     return _SelectedFileSnapshot(
         selected_resolved=selected_resolved,
@@ -924,6 +931,23 @@ def _snapshot_payload(
     payload = _SnapshotResultsMapping(data)
     payload.selected_file_snapshot = snapshot
     return payload
+
+
+def _sidecar_path(results_path: Path, name: str, snapshot: _SelectedFileSnapshot | None) -> Path:
+    """Fixed-name sidecar path bound to the read-time snapshot when present.
+
+    A validated payload carries its validation-time snapshot, whose
+    captured absolute candidate paths are the only sidecar anchor: the
+    path argument may name the summary but cannot re-anchor sidecars to
+    a different directory (or to a new working directory under the same
+    relative spelling). Without a snapshot the live parent anchors,
+    exactly as before.
+    """
+    if snapshot is not None:
+        for known_path in snapshot.candidates:
+            if known_path.name == name:
+                return known_path
+    return results_path.parent / name
 
 
 def validate_results_input(results_path: Path) -> Mapping[str, Any]:
@@ -1025,11 +1049,12 @@ def _sources_section(
 
 def _json_mapping(path: Path) -> Mapping[str, Any] | None:
     # Sidecar reads degrade exactly like a bad-JSON sibling: invalid
-    # UTF-8 and over-deep nesting are unreadable (absent), never a
-    # UnicodeDecodeError/RecursionError crash of the whole report.
+    # UTF-8, over-deep nesting, and sidecar numeric errors (a ValueError
+    # such as the int digit limit, or an OverflowError) are unreadable
+    # (absent), never a crash of the whole report.
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError, RecursionError):
+    except (ValueError, OSError, UnicodeDecodeError, RecursionError, OverflowError):
         return None
     return data if isinstance(data, Mapping) else None
 
@@ -1504,6 +1529,24 @@ def _summary_flag_incomplete(summary: Any) -> bool:
     return isinstance(summary, Mapping) and bool(summary.get("incomplete", False))
 
 
+def _raise_on_nonfinite_summary_numbers(summary: Any) -> None:
+    """Reject non-finite selected-summary numerics as a handled diagnostic.
+
+    ``run_is_incomplete`` coerces ``crash_limited``/``timeout`` through
+    ``int()``, where a JSON ``1e400`` (decoded to ``inf``) raises a raw
+    ``OverflowError`` and ``nan`` a swallowed ``ValueError``. Both are
+    selected-input defects, so they surface as ``ValueError`` -- the
+    handled diagnostic family (CLI exit 2, direct ``ValueError``) --
+    never a raw traceback and never silently absorbed.
+    """
+    if not isinstance(summary, Mapping):
+        return
+    for key in ("crash_limited", "timeout"):
+        value = summary.get(key, 0)
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"summary {key!r} is not finite: {value!r}")
+
+
 def _run_summary_from_payload(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Project the selected summary's own run totals, additively.
 
@@ -1534,8 +1577,11 @@ def _run_summary_from_payload(payload: Mapping[str, Any] | None) -> dict[str, An
         mapping_units = (
             [unit for unit in units if isinstance(unit, Mapping)] if isinstance(units, list) else []
         )
+        _raise_on_nonfinite_summary_numbers(summary)
         try:
             projected["incomplete"] = run_is_incomplete(summary, mapping_units)
+        except OverflowError as exc:
+            raise ValueError(f"summary numeric overflow: {exc}") from exc
         except (TypeError, ValueError):
             pass
     return projected
@@ -1601,7 +1647,23 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
         # evidence-bearing unit keeps current behavior exactly.
         return True
     summary = payload.get("summary")
-    if not _summary_flag_incomplete(summary):
+    # The refused-collection determination reads incompleteness exactly
+    # like the run summary: the writers' health rule over the whole
+    # payload, not the raw summary flag alone, so a summary whose
+    # incompleteness is carried only by its <collection> unit still
+    # refuses foreign sidecars. Ordinary incomplete runs keep
+    # ownership via the all-<collection> check below, unchanged.
+    mapping_units = [unit for unit in units if isinstance(unit, Mapping)]
+    _raise_on_nonfinite_summary_numbers(summary)
+    try:
+        incomplete = run_is_incomplete(
+            summary if isinstance(summary, Mapping) else {}, mapping_units
+        )
+    except OverflowError as exc:
+        raise ValueError(f"summary numeric overflow: {exc}") from exc
+    except (TypeError, ValueError):
+        incomplete = _summary_flag_incomplete(summary)
+    if not incomplete:
         return False
     # Only evidence-bearing units count toward the determination:
     # appended junk rows (null, {}, status-only) remember nothing, so
@@ -1625,8 +1687,12 @@ def _inventory_complete(summary: Any, units: list[Any]) -> bool:
     incomplete -- its inventory proves nothing about absence.
     """
     mapping_units = [unit for unit in units if isinstance(unit, Mapping)]
+    summary_map = summary if isinstance(summary, Mapping) else {}
+    _raise_on_nonfinite_summary_numbers(summary_map)
     try:
-        return not run_is_incomplete(summary if isinstance(summary, Mapping) else {}, mapping_units)
+        return not run_is_incomplete(summary_map, mapping_units)
+    except OverflowError as exc:
+        raise ValueError(f"summary numeric overflow: {exc}") from exc
     except (TypeError, ValueError):
         return False
 
@@ -1777,7 +1843,7 @@ def _resolve_artifact_association(
     logical_outcomes = _logical_outcomes_from_units(units, summary_incomplete=summary_incomplete)
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
-    sidecar_log = results_path.parent / "report.jsonl"
+    sidecar_log = _sidecar_path(results_path, "report.jsonl", selected_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, selected_snapshot):
         for record in iter_report_log_records(sidecar_log):
             if record.get("$report_type", "TestReport") != "TestReport":
@@ -1900,7 +1966,7 @@ def _load_artifact_compliance_notes(
     if effective_snapshot is None:
         effective_snapshot = getattr(association, "selected_snapshot", None)
 
-    sidecar_log = results_path.parent / "report.jsonl"
+    sidecar_log = _sidecar_path(results_path, "report.jsonl", effective_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
         for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
             _append_unique_compliance_note(notes, seen, note)
@@ -1915,6 +1981,8 @@ def _rv_trace_from_user_properties(user_properties: Any) -> list[Mapping[str, An
         if not isinstance(prop, (list, tuple)) or len(prop) != 2:
             continue
         name, value = prop
+        if not isinstance(name, str):
+            continue
         if name not in {"pkcs11_rv_trace", "pkcs11_rv_trace_compact"}:
             continue
         if isinstance(value, list):
@@ -1957,8 +2025,9 @@ def _counts_from_report_jsonl(
     the testcase's logical outcome (strongest phase outcome wins) is
     associated once per function it touched, per attempt established by
     preceding IsolatedUnitReport markers, namespaced by SessionStart
-    scope so independent sessions for the same node never merge (the
-    counter reader in ``core._jsonl_extract`` scopes the same way).
+    and SessionFinish scope so independent sessions for the same node
+    never merge (the counter reader in ``core._jsonl_extract`` scopes
+    the same way).
     Records without a nodeid keep the historical per-record legacy path:
     they cannot be grouped, and grouping all missing IDs under one key
     would fabricate a testcase.
@@ -1971,6 +2040,15 @@ def _counts_from_report_jsonl(
     for record in iter_report_log_records(jsonl_path):
         report_type = record.get("$report_type", "TestReport")
         if report_type == "SessionStart":
+            session_scope += 1
+            current_attempt = None
+            continue
+        if report_type == "SessionFinish":
+            # Finish-closed, exactly like the extractor: records after an
+            # intact SessionFinish start a fresh segment, so a prior
+            # segment's verdict never carries onto functions touched only
+            # later. Finish+Start still splits; no-Finish streams group
+            # exactly as before.
             session_scope += 1
             current_attempt = None
             continue
@@ -2074,7 +2152,7 @@ def _load_observed_function_coverage(
         _append_mismatch(mismatches, "refused_summary_sidecar")
         return observed or None
 
-    sibling_path = results_path.parent / "coverage.json"
+    sibling_path = _sidecar_path(results_path, "coverage.json", effective_snapshot)
     if not _is_same_selected_file(sibling_path, results_path, effective_snapshot):
         sibling_coverage = _json_mapping(sibling_path)
         if sibling_coverage is not None:
@@ -2087,7 +2165,7 @@ def _load_observed_function_coverage(
                 elif sibling_counts:
                     observed.update(sibling_counts)
 
-    sidecar_log = results_path.parent / "report.jsonl"
+    sidecar_log = _sidecar_path(results_path, "report.jsonl", effective_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
         report_counts = _counts_from_report_jsonl(sidecar_log, association, mismatches)
         if report_counts:
@@ -2360,16 +2438,21 @@ def generate_report(
         selected_snapshot = getattr(selected, "selected_file_snapshot", None)
         if selected_snapshot is None:
             selected_snapshot = _snapshot_selected_file(test_results_path)
-    elif test_results_path is not None and test_results_path.exists():
-        # The selected summary is read exactly once: every section
-        # below shares this payload, so a mid-report replacement
-        # cannot mix versions. Its file identity (and each fixed-name
-        # candidate's) is snapshotted at the read, so a later retarget
-        # or replacement cannot change sidecar self-exclusion.
-        selected = _loads_results_json(_read_results_text(test_results_path), test_results_path)
-        selected_snapshot = _snapshot_selected_file(test_results_path)
-        selected_summary = selected if isinstance(selected, Mapping) else None
-        have_selected = True
+    elif test_results_path is not None:
+        try:
+            selected_present = test_results_path.exists()
+        except OSError as exc:
+            raise ValueError(f"cannot read results file {test_results_path}: {exc}") from exc
+        if selected_present:
+            # The selected summary is read exactly once: every section
+            # below shares this payload, so a mid-report replacement
+            # cannot mix versions. Its file identity (and each fixed-name
+            # candidate's) is snapshotted at the read, so a later retarget
+            # or replacement cannot change sidecar self-exclusion.
+            selected = _loads_results_json(_read_results_text(test_results_path), test_results_path)
+            selected_snapshot = _snapshot_selected_file(test_results_path)
+            selected_summary = selected if isinstance(selected, Mapping) else None
+            have_selected = True
     if have_selected and test_results_path is not None:
         test_counts = _counts_from_results_data(selected, source=test_results_path)
         artifact_association = _resolve_artifact_association(
