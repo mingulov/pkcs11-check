@@ -239,6 +239,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     all_detail: set[str] = set()
     all_func_counts: Counter[str] = Counter()
     all_ok_counts: Counter[str] = Counter()
+    ok_counts_measured = True
     all_bootstrap_counts: Counter[str] = Counter()
     all_module_session_health_checks = 0
     all_module_session_health_duration_s = 0.0
@@ -261,8 +262,13 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         all_func_counts.update(fc.get("called_counts", {}))
         # ok_counts (per-function CKR_OK counts) feed the hollow-pass oracle's productive
         # numerator; without carrying it here productive_ok is always empty (every claimed
-        # operation would look hollow).
-        all_ok_counts.update(fc.get("ok_counts", {}))
+        # operation would look hollow). A row without the key is legacy telemetry: its
+        # counts still merge, but the aggregate is marked unmeasured so the oracle
+        # never asserts a shortfall from absent data.
+        if "ok_counts" in fc:
+            all_ok_counts.update(fc.get("ok_counts") or {})
+        else:
+            ok_counts_measured = False
         all_bootstrap_counts.update(fc.get("bootstrap_counts", {}))
         module_session_health = fc.get("module_session_health", {})
         if isinstance(module_session_health, dict):
@@ -299,6 +305,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
             "called_names": sorted(all_called),
             "called_counts": dict(all_func_counts),
             "ok_counts": dict(all_ok_counts),
+            "ok_counts_measured": ok_counts_measured,
             "bootstrap_counts": dict(all_bootstrap_counts),
             "module_session_health": {
                 "checks": all_module_session_health_checks,

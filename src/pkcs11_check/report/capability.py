@@ -2,9 +2,9 @@
 """Per-provider capability audit: in-range advertised-but-not-operational findings.
 
 The actionable signal is the contradiction candidates -- not_operational records
-whose detail.capability_verdict == "IN_RANGE" (the module advertised the exact
-size/mechanism then refused it). The genuine-absence denominator (mechanisms not
-advertised at all) is the coverage meta-check's job and is referenced, not recomputed.
+whose detail.capability_verdict == "IN_RANGE". The operation may be the only
+dimension checked; even a recorded size does not establish a named curve.
+The coverage meta-check, not this report, accounts for unadvertised mechanisms.
 """
 
 from __future__ import annotations
@@ -17,6 +17,32 @@ from typing import Any
 _SKIP_SUFFIX_RE = re.compile(r"\s+not supported( by module)?\.?$", re.IGNORECASE)
 
 
+def in_range_counts(group: dict[str, Any]) -> tuple[int, int, int]:
+    """Tagged occurrences with/without numeric size, then legacy group weight.
+
+    The third term preserves the old helper for pre-count grouped artifacts.
+    It cannot recover exact tag prevalence in an old mixed group.
+    """
+    if group.get("reason") != "not_operational":
+        return 0, 0, 0
+    data = group.get("in_range_counts")
+    if isinstance(data, dict):
+        yes, no = data.get("size_recorded"), data.get("size_unrecorded")
+        if (
+            isinstance(yes, int)
+            and not isinstance(yes, bool)
+            and isinstance(no, int)
+            and not isinstance(no, bool)
+            and min(yes, no) >= 0
+            and 0 < yes + no <= int(group.get("count", 0))
+        ):
+            return yes, no, 0
+    detail = group.get("detail")
+    if isinstance(detail, dict) and detail.get("capability_verdict") == "IN_RANGE":
+        return 0, 0, int(group.get("count", 0))
+    return 0, 0, 0
+
+
 def capability_audit(groups: list[dict[str, Any]]) -> dict[str, int]:
     """Summarise not_operational records and the in-range contradiction subset."""
     total = 0
@@ -26,9 +52,7 @@ def capability_audit(groups: list[dict[str, Any]]) -> dict[str, int]:
             continue
         n = int(g.get("count", 0))
         total += n
-        detail = g.get("detail") or {}
-        if isinstance(detail, dict) and detail.get("capability_verdict") == "IN_RANGE":
-            claimed += n
+        claimed += sum(in_range_counts(g))
     return {"not_operational_total": total, "claimed_refused": claimed}
 
 
@@ -40,8 +64,8 @@ def render_capability_section(audit: dict[str, int]) -> str:
         "## capability audit",
         "",
         f"- advertised-but-not-operational (xfail) records: **{total}**",
-        f"- of which **claimed→refused** (in-range, contradiction candidates to investigate): "
-        f"**{claimed}**",
+        f"- claimed-refused review weight: **{claimed}** "
+        "(IN_RANGE tags; legacy groups use representative weights; size not implied)",
         "",
         "_Genuine-absence (mechanism not advertised) counts come from the coverage "
         "meta-check, not this summary._",

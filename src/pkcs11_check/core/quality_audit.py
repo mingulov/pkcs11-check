@@ -35,7 +35,8 @@ def _collect_hollow_coverage(
     claimed_passes = count of PASSED test records grouped by their declared operation
     (pkcs11_claimed_op user_property); productive_ok = per-function CKR_OK counts from
     coverage. A large claimed population with a near-zero productive ratio is a hollow
-    green (the kmsp11 pattern). Empty when either input is absent.
+    green (the kmsp11 pattern). Empty when claims are absent, and empty when the
+    productivity domain itself was never measured -- absent telemetry is not a zero.
     """
     claimed_passes: Counter[str] = Counter()
     for rec in records:
@@ -52,7 +53,13 @@ def _collect_hollow_coverage(
             ):
                 claimed_passes[str(prop[1])] += 1
     func_cov = coverage_map.get("function_coverage", {})
-    ok_raw = func_cov.get("ok_counts", {}) if isinstance(func_cov, Mapping) else {}
+    if not isinstance(func_cov, Mapping) or "ok_counts" not in func_cov:
+        # No productivity domain measured: absent telemetry is not a zero.
+        return []
+    if func_cov.get("ok_counts_measured") is False:
+        # The merge marked this aggregate unmeasured (legacy shards).
+        return []
+    ok_raw = func_cov.get("ok_counts", {})
     productive_ok = {str(k): int(v) for k, v in ok_raw.items()}
     findings = assess_hollow_coverage(
         dict(claimed_passes), productive_ok, family_map=_OP_FAMILY_MAP
@@ -747,7 +754,12 @@ def _observe_test_record(
         return False, None
     seen_record_keys.add(record_key)
 
-    outcomes_by_nodeid[nodeid].add(outcome)
+    if outcome in _PASSING_OUTCOMES and when in {"setup", "teardown"}:
+        # A passing fixture phase observes the ID but is not evidence the test
+        # itself passed: keep the node listed without a passing outcome.
+        outcomes_by_nodeid.setdefault(nodeid, set())
+    else:
+        outcomes_by_nodeid[nodeid].add(outcome)
 
     if outcome != "skipped":
         return True, None

@@ -228,6 +228,18 @@ def _accumulate(
     attempt: int | None = None,
 ) -> None:
     group["count"] += 1
+    # Tally the IN_RANGE-tagged subset before sample caps or first-member
+    # projection, so the contradiction line counts tagged occurrences rather
+    # than promoting the representative to the whole group.
+    if rec.get("reason") == "not_operational":
+        detail = rec.get("detail")
+        if isinstance(detail, dict) and detail.get("capability_verdict") == "IN_RANGE":
+            counts = group.get("in_range_counts")
+            if counts is None:
+                counts = group["in_range_counts"] = {"size_recorded": 0, "size_unrecorded": 0}
+            size = detail.get("key_size")
+            numeric = isinstance(size, int) and not isinstance(size, bool)
+            counts["size_recorded" if numeric else "size_unrecorded"] += 1
     if nodeid and len(group["nodeids"]) < _MAX_NODEIDS and nodeid not in group["nodeids"]:
         group["nodeids"].append(nodeid)
     vid = rec.get("vector_id")

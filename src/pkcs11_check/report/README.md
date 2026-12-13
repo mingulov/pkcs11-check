@@ -37,9 +37,10 @@ report.jsonl + results.json
   The migration-backlog count stays one line, keeping the report near one screen even at
   thousands of findings.
 - **correlate** (`correlate.py`) - `enrich()` annotates each group in place with a triage
-  `category` / `routing` (provider fails, including unclassified fail-closed evidence →
-  `PROVIDER_BUG`/`PROVIDER_REPORT`, xfails → reason-specific deviation routes, harness errors →
-  `HARNESS_OR_UNMIGRATED`/`HARNESS_FIX`, a known-issue match → `KNOWN_ISSUE`)
+  `category` / `routing` (provider fails, including unclassified fail-closed evidence, map to
+  `PROVIDER_BUG`/`PROVIDER_REPORT`; xfails map to reason-specific deviation routes; passes map to
+  `OBSERVATION`/`NO_ACTION`; harness errors map to
+  `HARNESS_OR_UNMIGRATED`/`HARNESS_FIX`; a known-issue match maps to `KNOWN_ISSUE`)
   and flags the soft-token padding-oracle caveat. `correlate()` finds *universal themes* - the same
   `(reason, kind, mechanism)` signature seen across two or more providers - plus single-provider
   *outliers*.

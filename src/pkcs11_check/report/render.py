@@ -26,7 +26,7 @@ from typing import Any
 from pkcs11_check.classification import HARNESS_REASONS
 from pkcs11_check.core.report_log import F11_CONTRACT_VERSION
 from pkcs11_check.report import health
-from pkcs11_check.report.capability import render_capability_gaps
+from pkcs11_check.report.capability import in_range_counts, render_capability_gaps
 from pkcs11_check.report.sanitize import sanitize_line, summarize_crash, truncate_ckr_list
 
 # How many top targets/files to surface in the classification observability section.
@@ -305,17 +305,32 @@ def _xfail_section(groups: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+def _sanctioned_line(sanctioned_groups: list[dict[str, Any]], total: int) -> str:
+    """One compliance line naming only observed refusal codes.
+
+    A single observed code keeps the ``(CODE)`` shape; mixed or unrecorded
+    codes get a per-code breakdown with an ``unrecorded`` bucket instead of
+    imputing one code for the whole total.
+    """
+    by_code: Counter[str] = Counter()
+    for group in sanctioned_groups:
+        code = group.get("actual_ckr")
+        by_code[str(code) if code else "unrecorded"] += int(group.get("count", 0))
+    if len(by_code) == 1:
+        (only, _n) = by_code.most_common(1)[0]
+        return f"- compliance: {total} sanctioned refusals ({only})"
+    breakdown = ", ".join(f"{code} x{n}" for code, n in sorted(by_code.items()))
+    return f"- compliance: {total} sanctioned refusals (by observed code: {breakdown})"
+
+
 def _appendix(groups: list[dict[str, Any]]) -> list[str]:
     """``## appendix``: sanctioned-refusal compliance + migration backlog."""
     lines: list[str] = []
-    sanctioned = sum(
-        int(g.get("count", 0)) for g in groups if g.get("reason") == "sanctioned_refusal"
-    )
+    sanctioned_groups = [g for g in groups if g.get("reason") == "sanctioned_refusal"]
+    sanctioned = sum(int(g.get("count", 0)) for g in sanctioned_groups)
     unclassified = sum(int(g.get("count", 0)) for g in groups if g.get("reason") == "unclassified")
     if sanctioned:
-        lines.append(
-            f"- compliance: {sanctioned} sanctioned refusals (CKR_OPERATION_NOT_VALIDATED)"
-        )
+        lines.append(_sanctioned_line(sanctioned_groups, sanctioned))
     if unclassified:
         lines.append(
             f"- migration backlog: {unclassified} unclassified fail/xfail (framework debt)"
@@ -367,23 +382,31 @@ def _invoked_params_section(coverage: dict[str, Any] | None) -> list[str]:
 
 
 def _in_range_contradiction_line(groups: list[dict[str, Any]]) -> str:
-    """Surface the T2 advertised-IN_RANGE-then-refused contradiction candidates.
-
-    These are not_operational records the capability gate proved advertised in-range,
-    that then cleanly refused (detail.capability_verdict == "IN_RANGE") - the subset
-    worth investigating, distinct from honest capability gaps.
-    """
-    in_range = [
-        g
-        for g in groups
-        if isinstance(g.get("detail"), dict) and g["detail"].get("capability_verdict") == "IN_RANGE"
-    ]
-    if not in_range:
+    """Distinguish IN_RANGE tags from proof of an advertised size or curve."""
+    recorded = unrecorded = legacy = 0
+    mechanisms: set[str] = set()
+    for group in groups:
+        yes, no, prior = in_range_counts(group)
+        recorded += yes
+        unrecorded += no
+        legacy += prior
+        if (yes or no or prior) and group.get("mechanism"):
+            mechanisms.add(str(group["mechanism"]))
+    total = recorded + unrecorded
+    if not (total or legacy):
         return ""
-    total = sum(int(g.get("count", 0)) for g in in_range)
-    mechs = sorted({str(g.get("mechanism")) for g in in_range if g.get("mechanism")})
-    examples = ", ".join(mechs[:6]) or "see .jsonl"
-    return f"- advertised IN-RANGE then refused (contradiction candidates): {total}: {examples}"
+    labels = []
+    if total:
+        labels.append(
+            f"IN_RANGE-tagged {total} (size recorded {recorded}, size unrecorded {unrecorded})"
+        )
+    if legacy:
+        labels.append(f"legacy representative tagged, group weight {legacy}")
+    examples = ", ".join(sorted(mechanisms)[:6]) or "see .jsonl"
+    return (
+        f"- contradiction candidates: {'; '.join(labels)}: {examples}; "
+        "not proof of size or curve support"
+    )
 
 
 def _format_observability_count(value: Any, *, lower_bound: bool) -> str:

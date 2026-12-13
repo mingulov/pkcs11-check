@@ -670,11 +670,12 @@ class RawSession:
                 label="C_GenerateRandom output length",
                 operation="C_GenerateRandom",
                 inherit_mechanism=False,
-                expected=length,
-                actual=len(data),
                 summary=(
                     f"C_GenerateRandom returned {len(data)} bytes for a {length}-byte request"
                 ),
+                # Byte counts are measurements, not return codes: keep them in
+                # detail so they are never rendered as CKR names.
+                detail={"expected_bytes": length, "actual_bytes": len(data)},
             )
         return data
 

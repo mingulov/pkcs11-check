@@ -325,10 +325,18 @@ def _load_report_log_records(path: Path) -> list[dict[str, object]]:
 
 def _collect_report_evidence(
     records: Iterable[dict[str, object]],
-) -> tuple[dict[str, str], dict[str, dict[str, set[str]]]]:
-    outcomes: dict[str, str] = {}
-    seen_call: set[str] = set()
-    setup_only: list[dict[str, object]] = []
+) -> tuple[dict[str, set[str]], dict[str, dict[str, set[str]]]]:
+    """Map each nodeid to its distinct observed report-log outcomes.
+
+    Phase-aware: every setup/call/teardown observation is normalized with the
+    shared mapper, so a setup skip with ``wasxfail`` (even ``""``) reads
+    ``xfailed`` and repeats keep each distinct outcome instead of only the
+    latest call. Fixture phases follow the same rule as the logical report
+    records: a passing fixture phase is not a test observation and adds
+    nothing, while a failed one reads ``error``. Collector handling is
+    unchanged: only a failed collector is a candidate error.
+    """
+    outcomes: dict[str, set[str]] = {}
     phases_by_file: dict[str, dict[str, set[str]]] = {}
 
     for record in records:
@@ -339,7 +347,7 @@ def _collect_report_evidence(
             # skipped collection is clean collection, not a test error.
             nodeid = str(record.get("nodeid", "")).strip()
             if nodeid and str(record.get("outcome", "")) == "failed":
-                outcomes[nodeid] = "error"
+                outcomes.setdefault(nodeid, set()).add("error")
             continue
         if report_type != "TestReport":
             continue
@@ -350,19 +358,15 @@ def _collect_report_evidence(
         if when:
             file_target = nodeid.split("::", 1)[0]
             phases_by_file.setdefault(file_target, {}).setdefault(nodeid, set()).add(when)
-
-        if when == "call":
-            seen_call.add(nodeid)
-            outcomes[nodeid] = _map_report_record_outcome(record)
-        elif when == "setup" and str(record.get("outcome", "")) in {"skipped", "failed", "error"}:
-            setup_only.append(record)
-
-    for record in setup_only:
-        nodeid = str(record.get("nodeid", "")).strip()
-        if not nodeid or nodeid in seen_call:
+        if when not in {"setup", "call", "teardown"}:
             continue
-        raw_outcome = str(record.get("outcome", ""))
-        outcomes[nodeid] = "skipped" if raw_outcome == "skipped" else "error"
+        mapped = _map_report_record_outcome(record)
+        if when != "call":
+            if mapped == "passed":
+                continue
+            if mapped not in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
+                mapped = "error"
+        outcomes.setdefault(nodeid, set()).add(mapped)
 
     return outcomes, phases_by_file
 
@@ -478,21 +482,22 @@ def collect_disabled_candidate_review_records(
             outcomes=outcomes,
         )
 
-        for nodeid, outcome in report_nodeids.items():
-            if outcome not in outcomes:
-                continue
-            file_target = nodeid.split("::", 1)[0]
-            _add_review_record(
-                review_map,
-                artifact_dir=artifact_dir,
-                nodeid=nodeid,
-                outcome=outcome,
-                file_target=file_target,
-                unit_target=file_target,
-                unit_status=None,
-                source="report.jsonl",
-                discovery_mode="explicit",
-            )
+        for nodeid, observed in report_nodeids.items():
+            for outcome in sorted(observed):
+                if outcome not in outcomes:
+                    continue
+                file_target = nodeid.split("::", 1)[0]
+                _add_review_record(
+                    review_map,
+                    artifact_dir=artifact_dir,
+                    nodeid=nodeid,
+                    outcome=outcome,
+                    file_target=file_target,
+                    unit_target=file_target,
+                    unit_status=None,
+                    source="report.jsonl",
+                    discovery_mode="explicit",
+                )
 
         for unit in results_units:
             target = str(unit.get("target", "")).strip()
