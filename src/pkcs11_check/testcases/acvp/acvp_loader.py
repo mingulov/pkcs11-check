@@ -74,17 +74,49 @@ def _pair_files(vec_dir: Path, algorithm: str) -> list[tuple[Path, Path]]:
     ]
 
 
+def _require_int_id(entry: dict[str, Any], id_key: str, *, algorithm: str, context: str) -> int:
+    entry_id = entry.get(id_key)
+    if entry_id is None:
+        raise ValueError(
+            f"ACVP {id_key} missing in {context} for {algorithm}: prompt/expectedResults "
+            "entries must carry a unique identifier to pair by identity"
+        )
+    if isinstance(entry_id, bool) or not isinstance(entry_id, int):
+        raise ValueError(
+            f"ACVP {id_key}={entry_id!r} in {context} for {algorithm} must be an int: "
+            "bool/float/str identifiers do not pair by identity"
+        )
+    return entry_id
+
+
+def _require_entries(
+    doc: dict[str, Any], key: str, *, algorithm: str, context: str
+) -> list[dict[str, Any]]:
+    if key not in doc:
+        raise ValueError(
+            f"ACVP {key} missing in {context} for {algorithm}: "
+            f"{key} must be a present list in each paired file/group"
+        )
+    value = doc[key]
+    if not isinstance(value, list):
+        raise ValueError(
+            f"ACVP {key} in {context} for {algorithm} must be a list, got {type(value).__name__}"
+        )
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"ACVP {key} entries in {context} for {algorithm} must be JSON "
+                f"objects, got {entry!r}"
+            )
+    return value
+
+
 def _index_by_id(
     entries: list[dict[str, Any]], id_key: str, *, algorithm: str, context: str
-) -> dict[Any, dict[str, Any]]:
-    index: dict[Any, dict[str, Any]] = {}
+) -> dict[int, dict[str, Any]]:
+    index: dict[int, dict[str, Any]] = {}
     for entry in entries:
-        entry_id = entry.get(id_key)
-        if entry_id is None:
-            raise ValueError(
-                f"ACVP {id_key} missing in {context} for {algorithm}: prompt/expectedResults "
-                "entries must carry a unique identifier to pair by identity"
-            )
+        entry_id = _require_int_id(entry, id_key, algorithm=algorithm, context=context)
         if entry_id in index:
             raise ValueError(f"ACVP duplicate {id_key}={entry_id!r} in {context} for {algorithm}")
         index[entry_id] = entry
@@ -103,7 +135,10 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     Prompt and expectedResults files, test groups (tgId) and tests (tcId)
     are paired by identity, preserving prompt order. A mismatched, partial
     or duplicated pair raises ValueError instead of silently presenting a
-    wrong reference answer; an absent algorithm directory returns [].
+    wrong reference answer; an absent algorithm directory returns []. Each
+    paired file must carry a present testGroups list and each group a present
+    tests list; tgId/tcId must be true ints (bool/float/str ids never pair),
+    and conflicting vector-set ids (vsId) between the paired files raise.
     """
     vec_dir = _find_vector_dir(algorithm)
     if vec_dir is None:
@@ -113,25 +148,39 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     for pf, rf in _pair_files(vec_dir, algorithm):
         prompt = load_json_cached(pf)
         results = load_json_cached(rf)
+        if not isinstance(prompt, dict) or not isinstance(results, dict):
+            raise ValueError(
+                f"ACVP prompt/expectedResults documents must be JSON objects "
+                f"for {algorithm}: {pf.name} / {rf.name}"
+            )
 
-        for field in ("algorithm", "revision"):
-            if field in prompt and field in results and prompt[field] != results[field]:
+        for field in ("algorithm", "revision", "vsId"):
+            if (
+                field in prompt
+                and field in results
+                and (
+                    type(prompt[field]) is not type(results[field])
+                    or prompt[field] != results[field]
+                )
+            ):
                 raise ValueError(
                     f"ACVP vector-set mismatch for {algorithm}: {field} "
                     f"{prompt[field]!r} in prompt {pf.name} != {results[field]!r} "
                     f"in {rf.name}"
                 )
 
-        p_groups: list[dict[str, Any]] = prompt.get("testGroups", [])
-        r_groups: list[dict[str, Any]] = results.get("testGroups", [])
+        p_groups = _require_entries(
+            prompt, "testGroups", algorithm=algorithm, context=f"prompt {pf.name}"
+        )
+        r_groups = _require_entries(
+            results, "testGroups", algorithm=algorithm, context=f"expectedResults {rf.name}"
+        )
         expected_groups = _index_by_id(
             r_groups, "tgId", algorithm=algorithm, context=f"expectedResults {rf.name}"
         )
-        seen_groups: set[Any] = set()
+        seen_groups: set[int] = set()
         for pg in p_groups:
-            tg_id = pg.get("tgId")
-            if tg_id is None:
-                raise ValueError(f"ACVP tgId missing in prompt {pf.name} for {algorithm}")
+            tg_id = _require_int_id(pg, "tgId", algorithm=algorithm, context=f"prompt {pf.name}")
             if tg_id in seen_groups:
                 raise ValueError(
                     f"ACVP duplicate tgId={tg_id!r} in prompt {pf.name} for {algorithm}"
@@ -147,21 +196,32 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
             group_meta = {k: v for k, v in pg.items() if k != "tests"}
             group_meta.update({k: v for k, v in rg.items() if k != "tests" and k not in group_meta})
 
-            p_tests: list[dict[str, Any]] = pg.get("tests", [])
-            r_tests: list[dict[str, Any]] = rg.get("tests", [])
+            p_tests = _require_entries(
+                pg,
+                "tests",
+                algorithm=algorithm,
+                context=f"prompt {pf.name} tgId={tg_id!r}",
+            )
+            r_tests = _require_entries(
+                rg,
+                "tests",
+                algorithm=algorithm,
+                context=f"expectedResults {rf.name} tgId={tg_id!r}",
+            )
             expected_tests = _index_by_id(
                 r_tests,
                 "tcId",
                 algorithm=algorithm,
                 context=f"expectedResults {rf.name} tgId={tg_id!r}",
             )
-            seen_tests: set[Any] = set()
+            seen_tests: set[int] = set()
             for pt in p_tests:
-                tc_id = pt.get("tcId")
-                if tc_id is None:
-                    raise ValueError(
-                        f"ACVP tcId missing in prompt {pf.name} tgId={tg_id!r} for {algorithm}"
-                    )
+                tc_id = _require_int_id(
+                    pt,
+                    "tcId",
+                    algorithm=algorithm,
+                    context=f"prompt {pf.name} tgId={tg_id!r}",
+                )
                 if tc_id in seen_tests:
                     raise ValueError(
                         f"ACVP duplicate tcId={tc_id!r} in prompt {pf.name} "
