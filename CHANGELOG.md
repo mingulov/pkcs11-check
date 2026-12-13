@@ -56,10 +56,14 @@ application threads are still alive.
   against the matching unwrap role.
 - Conformance tables only credit evidence that was classified first:
   runs with zero provider tests no longer show passes, retained
-  reports only draw on sidecar records that belong to the same run,
-  traced teardown no longer promotes skips to passes, and the JSON
-  inventory reports EC aliases by numeric ID and rejects negative
-  slot ordinals.
+  reports only draw on sidecar records from the summary's own tests
+  that agree with its recorded outcome, traced functions the
+  summary's embedded call inventory shows this run never called are
+  refused (summaries without that inventory keep membership-only
+  matching, and summaries without recorded units keep the
+  historical matching), traced teardown no longer promotes skips
+  to passes, and the JSON inventory reports EC aliases by numeric
+  ID and rejects negative slot ordinals.
 - Round comparison is stable across equivalent inputs: checkouts
   under a directory literally named `testcases` compare cleanly, a
   passing collection event no longer rejects an otherwise comparable

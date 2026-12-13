@@ -36,11 +36,19 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.report_log import (
+    iter_classification_occurrences as _iter_classification_occurrences,
+)
+from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_records,
 )
 from pkcs11_check.report import health
 from pkcs11_check.report.correlate import correlate, enrich
-from pkcs11_check.report.extract import extract_groups
+from pkcs11_check.report.extract import (
+    _classification_from_teardown_finalize as _teardown_finalize_finding,
+)
+from pkcs11_check.report.extract import (
+    extract_groups,
+)
 from pkcs11_check.report.render import render_provider
 
 _DISCLAIMER = (
@@ -187,41 +195,64 @@ def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | N
 
 
 def _is_evidence_record(record: dict[str, Any]) -> bool:
-    """Whether the report reader interprets this record as session evidence.
+    """Whether the report reader interprets this record as result evidence.
 
-    Mirrors the reader's own inspection gates: classification occurrences
-    are drawn from ``TestReport`` records with a setup/call/teardown phase
-    (:func:`pkcs11_check.core.report_log.iter_classification_occurrences`
-    skips every other shape), lifecycle findings from ``TeardownFinalize``
-    records, and a completed session with zero classifications is framed
-    by ``SessionStart``/``SessionFinish``. Anything else -- including a
-    bare ``{}`` -- is parsed but uninterpretable, so it must not satisfy
-    the preflight on its own. Attribution markers and auxiliary reports
-    (coverage, provenance, counters) are genuine records but not session
-    evidence either: a log holding only those proves no session ran.
+    Both arms reuse the reader's own gates rather than re-deriving them.
+    A ``TeardownFinalize`` counts exactly when
+    :func:`pkcs11_check.report.extract._classification_from_teardown_finalize`
+    turns it into a grouped lifecycle finding (a green ``ok`` record is
+    ignored downstream, so it proves nothing here either). A ``TestReport``
+    counts when :func:`pkcs11_check.core.report_log.iter_classification_occurrences`
+    reads at least one classification occurrence from it, or when the
+    record is a well-formed execution -- setup/call/teardown phase,
+    non-empty ``nodeid``, terminal ``outcome`` -- which proves a test ran
+    with a result even with zero classifications. That shape is the
+    ``TestReport`` validity gate of
+    :class:`pkcs11_check.core.report_log.SessionCompletionTracker` minus
+    its active-session requirement, which headerless old logs cannot meet.
+    Anything else -- a bare ``{}``, a lone ``{"when": "call"}`` fragment,
+    session bookends on their own, attribution markers, auxiliary reports
+    (coverage, provenance, counters) -- is parsed but uninterpretable as
+    a result, so it must not satisfy the preflight on its own.
     """
     report_type = record.get("$report_type", "TestReport")
-    if report_type in ("SessionStart", "SessionFinish", "TeardownFinalize"):
-        return True
+    if report_type == "TeardownFinalize":
+        return _teardown_finalize_finding(record) is not None
     if report_type != "TestReport":
         return False
-    return record.get("when") in ("setup", "call", "teardown")
+    if any(True for _ in _iter_classification_occurrences([record])):
+        return True
+    return (
+        record.get("when") in ("setup", "call", "teardown")
+        and isinstance(record.get("nodeid"), str)
+        and bool(record.get("nodeid"))
+        and record.get("outcome") in ("passed", "failed", "skipped")
+    )
 
 
 def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
     Returns ``(invalid, None)`` when the log holds at least one record
-    the report reader can interpret as evidence -- a valid completed
-    session with zero classifications stays legal, and no modern session
-    header is mandated for old logs (their ``TestReport`` records carry
-    a phase and count) -- else ``(0, diagnostic)`` naming the provider
-    and input kind. Parsed-but-uninterpretable objects (a bare ``{}``)
-    satisfy nothing and are ignored beside real evidence. The stream is
-    read through the shared tolerant iterator, so open errors and malformed
-    lines are distinguished without changing its behavior.
+    the report reader can interpret as evidence, or an ordered
+    ``SessionStart``/``SessionFinish`` pair framing a valid completed
+    session with zero classifications -- a lone bookend proves no
+    session completed, so it satisfies nothing on its own -- and no
+    modern session header is mandated for old logs (their well-formed
+    ``TestReport`` records count directly) -- else ``(0, diagnostic)``
+    naming the provider and input kind. Parsed-but-uninterpretable
+    objects (a bare ``{}``, a ``when``-only fragment) satisfy nothing
+    and are ignored beside real evidence. The stream is read through
+    the shared tolerant iterator, so open errors and malformed lines
+    are distinguished without changing its behavior.
     """
-    state: dict[str, Any] = {"records": 0, "invalid": 0, "open_error": None}
+    state: dict[str, Any] = {
+        "records": 0,
+        "invalid": 0,
+        "open_error": None,
+        "saw_start": False,
+        "completed_session": False,
+    }
 
     def _on_open_error(exc: OSError) -> None:
         state["open_error"] = exc
@@ -232,10 +263,15 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     for record in _iter_report_records(path, on_invalid=_on_invalid, on_open_error=_on_open_error):
         if _is_evidence_record(record):
             state["records"] += 1
+        bookend = record.get("$report_type")
+        if bookend == "SessionStart":
+            state["saw_start"] = True
+        elif bookend == "SessionFinish" and state["saw_start"]:
+            state["completed_session"] = True
     exc = state["open_error"]
     if exc is not None:
         return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
-    if state["records"] == 0:
+    if state["records"] == 0 and not state["completed_session"]:
         return 0, (
             f"provider {provider!r}: report-log {str(path)!r} "
             "holds no interpretable evidence records"
