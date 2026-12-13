@@ -622,6 +622,74 @@ def _file_base(label: str) -> str:
     return base[:-3] if base.endswith(".py") else base
 
 
+def _read_results_text(results_path: Path) -> str:
+    try:
+        return results_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read results file {results_path}: {exc}") from exc
+
+
+def _loads_results_json(text: str, source: Path | str) -> Any:
+    try:
+        return json.loads(text)
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"results file {source} is not valid JSON: {exc}") from exc
+
+
+def _validate_results_shape(
+    data: Any,
+    *,
+    source: Path | str | None = None,
+    strict_null_units: bool = False,
+) -> Mapping[str, Any]:
+    """Validate one selected-results document shape (the single owner).
+
+    Both entry paths share this rule: the CLI validator
+    (:func:`validate_results_input`, ``strict_null_units=True``) and
+    the direct readers (:func:`_counts_from_results_data` behind
+    :func:`generate_report`, strictness off). A non-mapping top level,
+    a present ``units``/``tests``/``results`` that is not a list, and
+    a non-mapping row inside ``tests``/``results`` are ``ValueError``
+    with the existing message style -- never ``AttributeError``,
+    ``TypeError``, or a silent zero-evidence report.
+
+    Two pinned divergences are preserved deliberately. Direct
+    test-run ``units: null`` stays lenient (zero units of evidence)
+    while the CLI stays strict, selected by ``strict_null_units``;
+    null units on any other shape are a list error on both paths.
+    Rows inside ``units`` are not checked here: junk and contentless
+    unit rows are pinned to record zero evidence and be skipped by
+    every consumer, so strictness there would contradict those pins.
+    """
+    prefix = f"results file {source}: " if source is not None else ""
+    if not isinstance(data, Mapping):
+        if source is not None:
+            raise ValueError(
+                f"results file {source} must contain a JSON object, not {type(data).__name__}"
+            )
+        raise ValueError(f"results data must contain a JSON object, not {type(data).__name__}")
+    is_test_run = data.get("kind") == "test-run"
+    for key in ("units", "tests", "results"):
+        if key not in data:
+            continue
+        value = data[key]
+        if key == "units" and value is None and is_test_run and not strict_null_units:
+            continue
+        if not isinstance(value, list):
+            if key == "units" and is_test_run:
+                raise ValueError(
+                    f"{prefix}test-run units must be a list, not {type(value).__name__}"
+                )
+            raise ValueError(f"{prefix}{key!r} must be a list, not {type(value).__name__}")
+        if key in ("tests", "results"):
+            for row in value:
+                if not isinstance(row, Mapping):
+                    raise ValueError(
+                        f"{prefix}{key!r} rows must be objects, not {type(row).__name__}"
+                    )
+    return data
+
+
 def _parse_test_results(
     results_path: Path,
 ) -> dict[str, dict[str, int]]:
@@ -629,7 +697,7 @@ def _parse_test_results(
 
     Returns a mapping of test file base name to outcome counts.
     """
-    data = json.loads(results_path.read_text(encoding="utf-8"))
+    data = _loads_results_json(_read_results_text(results_path), results_path)
     return _counts_from_results_data(data, source=results_path)
 
 
@@ -640,13 +708,14 @@ def _counts_from_results_data(
 
     Pure projection of :func:`_parse_test_results` over a pre-read
     payload, so report generation can read the selected summary once
-    and share it across sections. A present ``units`` value that is
-    not null and not a list is a shape error, raised as ``ValueError``
-    in the same family as :func:`validate_results_input` (naming the
-    selected file when ``source`` is known) -- never an ``AttributeError``
-    or ``TypeError`` from iterating the value, and never a silent
-    zero-unit report.
+    and share it across sections. Shape errors are raised by the
+    shared owner (:func:`_validate_results_shape`, naming the
+    selected file when ``source`` is known) as ``ValueError`` -- never
+    an ``AttributeError`` or ``TypeError`` from iterating the value,
+    and never a silent zero-unit report. The pinned direct leniency
+    for test-run ``units: null`` is preserved by the owner.
     """
+    _validate_results_shape(data, source=source)
     counts: dict[str, dict[str, int]] = {}
 
     # Unified format: {"kind": "test-run", "units": [{"target": ..., "counts": ...}]}
@@ -654,9 +723,6 @@ def _counts_from_results_data(
         units = data.get("units", [])
         if units is None:
             units = []
-        if not isinstance(units, list):
-            label = f"results file {source}: " if source is not None else ""
-            raise ValueError(f"{label}test-run units must be a list, not {type(units).__name__}")
         for unit in units:
             if not isinstance(unit, Mapping):
                 continue
@@ -869,32 +935,21 @@ def validate_results_input(results_path: Path) -> Mapping[str, Any]:
     isolated run). Callers turn that into a handled command diagnostic;
     it is never a provider finding.
     """
-    try:
-        text = results_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ValueError(f"cannot read results file {results_path}: {exc}") from exc
+    text = _read_results_text(results_path)
     # Snapshot the selected file's identity at read time, before any
     # later retarget or replacement can change the live paths.
     snapshot = _snapshot_selected_file(results_path)
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"results file {results_path} is not valid JSON: {exc}") from exc
-    if not isinstance(data, Mapping):
-        raise ValueError(
-            f"results file {results_path} must contain a JSON object, not {type(data).__name__}"
-        )
+    data = _loads_results_json(text, results_path)
+    # The CLI is the strict side of the pinned null-units divergence:
+    # test-run units:null is a handled exit 2 here while the direct
+    # readers keep their lenient zero-evidence reading (see the owner).
+    _validate_results_shape(data, source=results_path, strict_null_units=True)
     if data.get("kind") == "test-run":
-        units = data.get("units", [])
-        if not isinstance(units, list):
-            raise ValueError(f"results file {results_path}: test-run units must be a list")
         return _snapshot_payload(data, snapshot)
     # Historical partial summaries (e.g. kind="partial-run") still carry a
     # units list and stay useful; only wholly unrecognized documents fail.
     for key in ("tests", "results", "units"):
         if key in data:
-            if not isinstance(data[key], list):
-                raise ValueError(f"results file {results_path}: {key!r} must be a list")
             return _snapshot_payload(data, snapshot)
     raise ValueError(
         f"results file {results_path} has an unsupported shape: expected a "
@@ -915,7 +970,10 @@ def _sources_section(
     snapshot: the recorded module identity and selected slot travel
     alongside the probe's, and any disagreement is named in
     ``differences``. A difference is a scope change, not proof of a
-    different token.
+    different token. A recorded digest whose current identity is
+    undetermined is neither verified-same (``[]``) nor proven
+    different: it surfaces as ``module_file_unknown``. Digest
+    comparison is case-insensitive (hex spelling is not identity).
     """
     from pkcs11_check.provenance import module_file_identity
 
@@ -942,13 +1000,16 @@ def _sources_section(
     elif results_unavailable:
         state = "unavailable"
     differences: list[str] = []
-    if (
-        recorded_file is not None
-        and current_file is not None
-        and recorded_file.get("sha256") is not None
-        and recorded_file.get("sha256") != current_file.get("sha256")
-    ):
-        differences.append("module_file")
+    recorded_sha = recorded_file.get("sha256") if recorded_file is not None else None
+    if recorded_file is not None and recorded_sha is not None:
+        current_sha = current_file.get("sha256") if current_file is not None else None
+        if current_file is None or current_sha is None:
+            differences.append("module_file_unknown")
+        elif isinstance(recorded_sha, str) and isinstance(current_sha, str):
+            if recorded_sha.casefold() != current_sha.casefold():
+                differences.append("module_file")
+        elif recorded_sha != current_sha:
+            differences.append("module_file")
     if recorded_slot is not None and recorded_slot != requested_slot:
         differences.append("slot_index")
     return {
@@ -963,9 +1024,12 @@ def _sources_section(
 
 
 def _json_mapping(path: Path) -> Mapping[str, Any] | None:
+    # Sidecar reads degrade exactly like a bad-JSON sibling: invalid
+    # UTF-8 and over-deep nesting are unreadable (absent), never a
+    # UnicodeDecodeError/RecursionError crash of the whole report.
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError, RecursionError):
         return None
     return data if isinstance(data, Mapping) else None
 
@@ -1426,6 +1490,20 @@ def _called_functions_from_payload(payload: Mapping[str, Any] | None) -> frozens
     return frozenset(called)
 
 
+def _summary_flag_incomplete(summary: Any) -> bool:
+    """Read the summary ``incomplete`` flag the writers' way.
+
+    Mirrors the flag clause of ``run_is_incomplete`` (``bool(...)``
+    truthiness, so a JSON ``1`` or ``"yes"`` reads incomplete exactly
+    as :func:`_run_summary_from_payload` projects it) -- not the
+    ``is True`` identity check, which let ``incomplete: 1`` read
+    incomplete in the run summary yet own foreign sidecars. Per-unit
+    ``incomplete`` flags keep ``is True``: that is the unit clause of
+    ``run_is_incomplete`` itself.
+    """
+    return isinstance(summary, Mapping) and bool(summary.get("incomplete", False))
+
+
 def _run_summary_from_payload(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """Project the selected summary's own run totals, additively.
 
@@ -1523,7 +1601,7 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
         # evidence-bearing unit keeps current behavior exactly.
         return True
     summary = payload.get("summary")
-    if not (isinstance(summary, Mapping) and summary.get("incomplete") is True):
+    if not _summary_flag_incomplete(summary):
         return False
     # Only evidence-bearing units count toward the determination:
     # appended junk rows (null, {}, status-only) remember nothing, so
@@ -1695,7 +1773,7 @@ def _resolve_artifact_association(
                 if isinstance(note, Mapping):
                     _remember(str(note.get("nodeid") or ""))
     summary = payload.get("summary") if payload is not None else None
-    summary_incomplete = isinstance(summary, Mapping) and summary.get("incomplete") is True
+    summary_incomplete = _summary_flag_incomplete(summary)
     logical_outcomes = _logical_outcomes_from_units(units, summary_incomplete=summary_incomplete)
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
@@ -1735,31 +1813,23 @@ def _compliance_notes_from_report_jsonl(
 ) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
-    try:
-        fh = jsonl_path.open(encoding="utf-8")
-    except OSError:
-        return notes
-    with fh:
-        for line in fh:
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
+    # Binary-safe per-line decode via the shared report-log iterator:
+    # an undecodable or unparseable line is skipped and never poisons
+    # neighboring lines, exactly like the trace counter reader.
+    for record in iter_report_log_records(jsonl_path):
+        if record.get("$report_type", "TestReport") != "TestReport":
+            continue
+        if association is not None:
+            reason = association.refusal(record)
+            if reason is not None:
+                _append_mismatch(mismatches, reason, str(record.get("nodeid") or ""))
                 continue
-            if not isinstance(record, Mapping):
-                continue
-            if record.get("$report_type", "TestReport") != "TestReport":
-                continue
-            if association is not None:
-                reason = association.refusal(record)
-                if reason is not None:
-                    _append_mismatch(mismatches, reason, str(record.get("nodeid") or ""))
-                    continue
-            nodeid = str(record.get("nodeid", ""))
-            for note in _compliance_notes_from_user_properties(
-                record.get("user_properties"),
-                nodeid=nodeid,
-            ):
-                _append_unique_compliance_note(notes, seen, note)
+        nodeid = str(record.get("nodeid", ""))
+        for note in _compliance_notes_from_user_properties(
+            record.get("user_properties"),
+            nodeid=nodeid,
+        ):
+            _append_unique_compliance_note(notes, seen, note)
     return notes
 
 
@@ -2248,12 +2318,17 @@ def generate_report(
             section instead of rereading ``test_results_path``. When
             omitted the file is read exactly once and shared the same
             way, so a mid-report replacement cannot mix versions.
+            Requires ``test_results_path`` (the sidecar anchor and
+            snapshot identity); a payload without a path is a
+            ``ValueError``, never silently ignored caller data.
 
     Returns:
         A dictionary suitable for JSON serialization containing mechanism
         support, function coverage, CKR coverage, compliance notes, and
         aggregate scores.
     """
+    if test_results_payload is not None and test_results_path is None:
+        raise ValueError("test_results_payload requires test_results_path")
     if module_probe is not None:
         interface_version = str(module_probe.get("interface_version", "2.40"))
         mechanisms = dict(module_probe.get("mechanisms", {}))
@@ -2291,7 +2366,7 @@ def generate_report(
         # cannot mix versions. Its file identity (and each fixed-name
         # candidate's) is snapshotted at the read, so a later retarget
         # or replacement cannot change sidecar self-exclusion.
-        selected = json.loads(test_results_path.read_text(encoding="utf-8"))
+        selected = _loads_results_json(_read_results_text(test_results_path), test_results_path)
         selected_snapshot = _snapshot_selected_file(test_results_path)
         selected_summary = selected if isinstance(selected, Mapping) else None
         have_selected = True
