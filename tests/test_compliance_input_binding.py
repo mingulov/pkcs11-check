@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -437,8 +438,12 @@ def test_symlink_to_report_jsonl_does_not_remix_replacement_direct(
     read_opens = _count_target_read_opens(monkeypatch, target)
     real_resolve = report_mod._resolve_artifact_association
 
-    def _swap_then_resolve(results_path: Path, payload: Any = None) -> Any:
+    def _swap_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
         target.write_text(version_b, encoding="utf-8")
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
         return real_resolve(results_path, payload)
 
     monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
@@ -469,8 +474,12 @@ def test_symlink_to_coverage_json_does_not_borrow_replacement_direct(
     read_opens = _count_target_read_opens(monkeypatch, target)
     real_resolve = report_mod._resolve_artifact_association
 
-    def _swap_then_resolve(results_path: Path, payload: Any = None) -> Any:
+    def _swap_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
         target.write_text(version_b, encoding="utf-8")
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
         return real_resolve(results_path, payload)
 
     monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
@@ -482,3 +491,169 @@ def test_symlink_to_coverage_json_does_not_borrow_replacement_direct(
     assert read_opens() == 1
     _assert_validated_version(report)
     assert report["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def _retarget_or_skip(link: Path, target_name: str) -> None:
+    # Re-point an existing symlink at another name in the same directory.
+    link.unlink()
+    try:
+        link.symlink_to(target_name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+def _hardlink_or_skip(target: Path, link: Path) -> None:
+    try:
+        os.link(target, link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"hardlinks unavailable: {exc}")
+
+
+def _replace_atomically(path: Path, text: str) -> None:
+    staging = path.with_name(path.name + ".staging")
+    staging.write_text(text, encoding="utf-8")
+    os.replace(staging, path)
+
+
+def test_symlink_retarget_after_read_cli_does_not_remix_replacement(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R4 (F5): the selected summary is read through a symlink to
+    # report.jsonl, then the symlink is retargeted elsewhere and the
+    # report.jsonl name is replaced with a passing digest trace. Live
+    # path/inode comparison no longer sees the candidate as the
+    # selected file and re-reads the replacement as a sidecar; the
+    # read-time identity snapshot must keep the exclusion.
+    target = tmp_path / "report.jsonl"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(
+        json.dumps(_versioned_run(slot=2, target=_SIGN_TARGET, outcome="passed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _passing_digest_trace()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+
+    def _probe_and_retarget(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _retarget_or_skip(link, elsewhere.name)
+        target.write_text(version_b, encoding="utf-8")
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_retarget)
+    code, body = _visible(_run(module, link))
+    assert code == 0
+    assert read_opens() == 1
+    _assert_validated_version(body)
+
+
+def test_symlink_retarget_after_read_direct_does_not_remix_replacement(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R4 (F5): direct generate_report() reads the selected
+    # summary through the symlink, then the symlink is retargeted and
+    # the target replaced before sidecar loading.
+    import pkcs11_check.compliance_report as report_mod
+
+    target = tmp_path / "report.jsonl"
+    target.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text(
+        json.dumps(_versioned_run(slot=2, target=_SIGN_TARGET, outcome="passed")),
+        encoding="utf-8",
+    )
+    link = tmp_path / "linked-summary.json"
+    _link_or_skip(target, link)
+    version_b = _passing_digest_trace()
+    read_opens = _count_target_read_opens(monkeypatch, target)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _swap_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        _retarget_or_skip(link, elsewhere.name)
+        target.write_text(version_b, encoding="utf-8")
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=link,
+    )
+    assert read_opens() == 1
+    _assert_validated_version(report)
+
+
+def test_hardlinked_sidecar_replaced_after_read_cli_does_not_remix(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R4 (F5): results.json and report.jsonl start as hardlinks
+    # to one file holding the summary. After the read, report.jsonl is
+    # atomically replaced (new inode) with a passing digest trace.
+    # Live inode comparison misses the alias; the read-time snapshot
+    # must keep report.jsonl excluded as the selected file itself.
+    summary = tmp_path / "results.json"
+    summary.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    sidecar = tmp_path / "report.jsonl"
+    _hardlink_or_skip(summary, sidecar)
+    version_b = _passing_digest_trace()
+    sidecar_opens = _count_target_read_opens(monkeypatch, sidecar)
+
+    def _probe_and_replace(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _replace_atomically(sidecar, version_b)
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_replace)
+    code, body = _visible(_run(module, summary))
+    assert code == 0
+    _assert_validated_version(body)
+    assert sidecar_opens() == 0
+
+
+def test_hardlinked_sidecar_replaced_after_read_direct_does_not_remix(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R4 (F5): same hardlink-replacement shape through direct
+    # generate_report(), swapped after the snapshot read.
+    import pkcs11_check.compliance_report as report_mod
+
+    summary = tmp_path / "results.json"
+    summary.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    sidecar = tmp_path / "report.jsonl"
+    _hardlink_or_skip(summary, sidecar)
+    version_b = _passing_digest_trace()
+    sidecar_opens = _count_target_read_opens(monkeypatch, sidecar)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _swap_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        _replace_atomically(sidecar, version_b)
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _swap_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=summary,
+    )
+    _assert_validated_version(report)
+    assert sidecar_opens() == 0

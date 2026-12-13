@@ -246,7 +246,8 @@ def _read_full(module: Path, summary: Path) -> dict[str, Any]:
         app, ["compliance-report", "--module", str(module), "--results", str(summary)]
     )
     assert result.exit_code == 0, result.output
-    return json.loads(result.stdout)
+    loaded: dict[str, Any] = json.loads(result.stdout)
+    return loaded
 
 
 def _offline_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -632,6 +633,100 @@ def test_tests_nodeid_only_unit_keeps_sidecar_ownership(
     summary = tmp_path / "results.json"
     payload = _contentless_run([{"tests": [{"nodeid": _FOREIGN_NODE, "outcome": "passed"}]}])
     payload["summary"] = {"total": 1, "passed": 1, "incomplete": False}
+    summary.write_text(json.dumps(payload), encoding="utf-8")
+    _plant_foreign_sidecars(tmp_path)
+    report = _read_full(module, summary)
+    assert report["functions"]["C_Sign"]["status"] == "PASS"
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert not any(
+        entry.get("kind") == "refused_summary_sidecar" for entry in report["artifact_mismatches"]
+    )
+
+
+def _refused_collection_run(units: list[Any]) -> dict[str, Any]:
+    # Codex R4 (F4): a refused collection summary is one <collection>
+    # unit marked incomplete. Appended junk entries that remember no
+    # evidence must not defeat the ownership refusal.
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 1, "error": 1, "incomplete": True},
+        "units": units,
+    }
+
+
+_REFUSED_UNIT: dict[str, Any] = {
+    "target": "<collection>",
+    "status": "error",
+    "counts": {"error": 1},
+}
+
+_REFUSED_JUNK_UNITS: list[list[Any]] = [
+    [None],
+    [{}],
+    [{"status": "passed"}],
+    [None, {}, {"status": "passed"}],
+]
+
+_REFUSED_JUNK_IDS = ["null-entry", "empty-mapping", "status-only", "mixed-junk"]
+
+
+@pytest.mark.parametrize("junk", _REFUSED_JUNK_UNITS, ids=_REFUSED_JUNK_IDS)
+def test_refused_collection_plus_junk_cli_owns_no_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, junk: list[Any]
+) -> None:
+    # Codex R4 (F4): refused <collection> plus appended junk entries
+    # (null, {}, status-only) still owns no sidecars on the CLI path --
+    # the junk remembers nothing, so every evidence-bearing unit is
+    # the refused marker.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(
+        json.dumps(_refused_collection_run([_REFUSED_UNIT, *junk])), encoding="utf-8"
+    )
+    _plant_foreign_sidecars(tmp_path)
+    _assert_no_borrowed_sidecars(_read_full(module, summary))
+
+
+@pytest.mark.parametrize("junk", _REFUSED_JUNK_UNITS, ids=_REFUSED_JUNK_IDS)
+def test_refused_collection_plus_junk_direct_owns_no_sidecars(
+    tmp_path: Path, junk: list[Any]
+) -> None:
+    # Codex R4 (F4): same ownership refusal through direct
+    # generate_report(), which shares the ownership predicate.
+    from pkcs11_check.compliance_report import generate_report
+
+    summary = tmp_path / "results.json"
+    summary.write_text(
+        json.dumps(_refused_collection_run([_REFUSED_UNIT, *junk])), encoding="utf-8"
+    )
+    _plant_foreign_sidecars(tmp_path)
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=summary,
+    )
+    _assert_no_borrowed_sidecars(report)
+
+
+def test_refused_collection_plus_real_unit_keeps_sidecar_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: an evidence-bearing real unit beside the refused marker
+    # and junk keeps ownership exactly as today -- the same-file trace
+    # is attributed (C_Sign PASS) and no refused-ownership mismatch
+    # is recorded.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    payload = _refused_collection_run(
+        [
+            _REFUSED_UNIT,
+            None,
+            {},
+            {"target": "src/pkcs11_check/testcases/test_sign.py", "status": "passed"},
+        ]
+    )
     summary.write_text(json.dumps(payload), encoding="utf-8")
     _plant_foreign_sidecars(tmp_path)
     report = _read_full(module, summary)
