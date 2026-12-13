@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -302,3 +303,135 @@ def test_paused_at_publish_compare_mech_info_does_not_overwrite_other_context(
     assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False, (
         "A overwrote B's published mech-info after the compare"
     )
+
+
+def _install_sync_pause(
+    monkeypatch: pytest.MonkeyPatch,
+    raw_a: Any,
+    paused: threading.Event,
+    release: threading.Event,
+) -> None:
+    """Pause session A right after its discovery-context sync returns.
+
+    This is the seam between ``_sync_discovery_context`` and the cache read
+    that follows it in ``RawSession.mechanisms`` /
+    ``has_mechanism_flag``: the sync has released the discovery lock, the
+    cache snapshot has not been taken yet, so another context can switch
+    and publish its own entry into the gap. The first sync for ``raw_a``
+    pauses until ``release`` (bounded, so a broken interleaving fails the
+    assertions instead of hanging).
+    """
+    real_sync = fixtures._sync_discovery_context
+    state = {"done": False}
+
+    def pausing_sync(raw: Any, slot_id: int) -> int:
+        token = real_sync(raw, slot_id)
+        if raw is raw_a and not state["done"]:
+            state["done"] = True
+            paused.set()
+            release.wait(timeout=10)
+        return token
+
+    monkeypatch.setattr(fixtures, "_sync_discovery_context", pausing_sync)
+
+
+def _drive_sync_read_race(
+    fn: Callable[[], Any],
+    paused: threading.Event,
+    release: threading.Event,
+    run_b: Callable[[], None],
+) -> Any:
+    """Run ``fn`` on a thread paused at the sync/read seam, run B, release A.
+
+    When sync+read are atomic there is no seam to pause at: ``fn`` simply
+    finishes, ``paused`` never sets, and B runs afterwards on the main
+    thread instead. Either way B's run is ordered against A's read, and
+    the caller asserts A consumed its own context's data.
+    """
+    outcome: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["value"] = fn()
+        except BaseException as exc:  # surfaced to the asserting thread below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    while thread.is_alive() and not paused.is_set():
+        thread.join(timeout=0.02)
+    was_paused = paused.is_set()
+    if was_paused:
+        run_b()
+        release.set()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert "error" not in outcome, outcome.get("error")
+    if not was_paused:
+        run_b()
+    return outcome["value"]
+
+
+def test_paused_after_sync_mechanisms_read_does_not_consume_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=4)
+    paused = threading.Event()
+    release = threading.Event()
+    _install_sync_pause(monkeypatch, raw_a, paused, release)
+
+    def mechanisms(raw: Any, _slot: int) -> list[int]:
+        return [int(CKM_AES_CBC)] if raw is raw_a else [int(CKM_SHA256)]
+
+    monkeypatch.setattr(recipes, "get_mechanism_list", mechanisms)
+
+    def run_b() -> None:
+        assert "SHA256" in session_b.mechanisms
+        assert "AES_CBC" not in session_b.mechanisms
+
+    a_value = _drive_sync_read_race(lambda: session_a.mechanisms, paused, release, run_b)
+    assert "AES_CBC" in a_value
+    assert "SHA256" not in a_value, "A consumed B's inventory cached after A's sync"
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=4)
+    assert "SHA256" in fresh_b.mechanisms
+    assert "AES_CBC" not in fresh_b.mechanisms
+
+
+def test_paused_after_sync_mech_info_read_does_not_consume_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=3)
+    # Pre-populated advertisements keep this test on the flag-read seam only.
+    for session in (session_a, session_b):
+        session._mechanisms = frozenset({"CKM_AES_CBC", "AES_CBC"})
+        session._mechanism_ids = frozenset({int(CKM_AES_CBC)})
+    paused = threading.Event()
+    release = threading.Event()
+    _install_sync_pause(monkeypatch, raw_a, paused, release)
+
+    def info(raw: Any, _slot: int, mechanism: int) -> dict[str, int]:
+        assert mechanism == CKM_AES_CBC
+        return {"flags": int(CKF_ENCRYPT)} if raw is raw_a else {"flags": 0}
+
+    monkeypatch.setattr(recipes, "get_mechanism_info", info)
+
+    def run_b() -> None:
+        assert session_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False
+
+    a_value = _drive_sync_read_race(
+        lambda: session_a.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)),
+        paused,
+        release,
+        run_b,
+    )
+    assert a_value is True, "A consumed B's mech-info cached after A's sync"
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=3)
+    fresh_b._mechanisms = frozenset({"CKM_AES_CBC", "AES_CBC"})
+    fresh_b._mechanism_ids = frozenset({int(CKM_AES_CBC)})
+    assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False

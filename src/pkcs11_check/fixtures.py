@@ -402,10 +402,12 @@ _MECH_INFO_CACHE: dict[tuple[int, int], dict[str, int]] = {}
 # cannot be recycled while a token for it is outstanding.
 #
 # _DISCOVERY_LOCK guards every read/write of the cache globals and the context
-# token. Compare+publish at the end of a fetch and every context switch or
-# invalidation run under it, so the token comparison and the assignment are
+# token. Compare+publish at the end of a fetch, every context switch or
+# invalidation, and every sync+snapshot read run under it, so the token
+# comparison and the assignment (or the snapshot a caller consumes) are
 # one atomic step: a session paused after its comparison cannot have another
-# session's entry overwritten when it resumes, because that other session
+# session's entry overwritten when it resumes, and a session paused after
+# syncing cannot consume another session's entry, because that other session
 # cannot switch or publish until the lock is released. Fetches themselves run
 # OUTSIDE the lock -- holding it across a provider call would serialize (and
 # could deadlock) unrelated sessions. Reentrant so helpers called with the
@@ -442,17 +444,46 @@ def invalidate_discovery_caches() -> None:
         _DISCOVERY_CONTEXT_TOKEN = None
 
 
+def _sync_discovery_context_locked(raw: Any, slot_id: int) -> int:
+    """Sync the shared context to (raw, slot); caller must hold the lock."""
+    global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_CONTEXT_TOKEN
+    token = discovery_epoch_for(raw, slot_id)
+    if token != _DISCOVERY_CONTEXT_TOKEN:
+        _MECHANISM_CACHE = None
+        _MECHANISM_ID_CACHE = None
+        _MECH_INFO_CACHE.clear()
+        _DISCOVERY_CONTEXT_TOKEN = token
+    return token
+
+
 def _sync_discovery_context(raw: Any, slot_id: int) -> int:
     """Return the current epoch token, clearing caches if the context changed."""
-    global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_CONTEXT_TOKEN
     with _DISCOVERY_LOCK:
-        token = discovery_epoch_for(raw, slot_id)
-        if token != _DISCOVERY_CONTEXT_TOKEN:
-            _MECHANISM_CACHE = None
-            _MECHANISM_ID_CACHE = None
-            _MECH_INFO_CACHE.clear()
-            _DISCOVERY_CONTEXT_TOKEN = token
-        return token
+        return _sync_discovery_context_locked(raw, slot_id)
+
+
+def _sync_and_snapshot_mechanisms(
+    raw: Any, slot_id: int
+) -> tuple[int, frozenset[str] | None, frozenset[int] | None]:
+    """Sync context and snapshot the mechanism caches in one lock hold.
+
+    The snapshot a caller consumes must come from the same lock
+    acquisition that synced its context: a competing session syncing (and
+    publishing) in a gap between sync and read would otherwise hand this
+    caller the other context's inventory.
+    """
+    with _DISCOVERY_LOCK:
+        token = _sync_discovery_context_locked(raw, slot_id)
+        return token, _MECHANISM_CACHE, _MECHANISM_ID_CACHE
+
+
+def _sync_and_snapshot_mech_info(
+    raw: Any, slot_id: int, key: tuple[int, int]
+) -> tuple[int, dict[str, int] | None]:
+    """Sync context and snapshot one mech-info entry in one lock hold."""
+    with _DISCOVERY_LOCK:
+        token = _sync_discovery_context_locked(raw, slot_id)
+        return token, _MECH_INFO_CACHE.get(key)
 
 
 def _get_ckm_aliases(types_std_mod: Any, mech_int: int) -> list[str]:
@@ -496,10 +527,11 @@ class RawSession:
         """
         global _MECHANISM_CACHE, _MECHANISM_ID_CACHE
         if self._mechanisms is None:
-            token = _sync_discovery_context(self.raw, self.slot_id)
-            with _DISCOVERY_LOCK:
-                cached_mechanisms = _MECHANISM_CACHE
-                cached_ids = _MECHANISM_ID_CACHE
+            # Sync + snapshot under one lock hold, so a competing session
+            # cannot publish its inventory into the gap between them.
+            token, cached_mechanisms, cached_ids = _sync_and_snapshot_mechanisms(
+                self.raw, self.slot_id
+            )
             if cached_mechanisms is not None:
                 self._mechanisms = cached_mechanisms
                 self._mechanism_ids = cached_ids
@@ -593,10 +625,9 @@ class RawSession:
                 # name lookup would wrongly exclude advertised vendor ids.
                 return False
 
-        token = _sync_discovery_context(self.raw, self.slot_id)
         key = (self.slot_id, mech_int)
-        with _DISCOVERY_LOCK:
-            cached_info = _MECH_INFO_CACHE.get(key)
+        # Sync + snapshot under one lock hold, as in ``mechanisms``.
+        token, cached_info = _sync_and_snapshot_mech_info(self.raw, self.slot_id, key)
         if cached_info is not None:
             return bool(cached_info["flags"] & flag)
 
