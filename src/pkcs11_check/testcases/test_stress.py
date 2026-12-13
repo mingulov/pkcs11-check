@@ -249,7 +249,7 @@ class TestRapidOperations:
     def test_rapid_random_1000(self, p11_raw_session: Any) -> None:
         """1000 random generation calls."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=32)
         seen: set[bytes] = set()
         for _ in range(1000):
             data = generate_random(rs.raw, rs.sh, 32)
@@ -288,14 +288,18 @@ class TestSessionStress:
 
         for _i in range(100):
             sh = open_session(rs.raw, rs.slot_id, flags)
+            closed = False
             try:
                 # Liveness witness on the session itself: a token without an
                 # RNG must still complete open/close cycles. The close under
-                # test is checked; cleanup stays best-effort.
+                # test is checked; a successful close clears ownership so the
+                # best-effort cleanup never closes the same session twice.
                 get_session_info(rs.raw, sh)
                 expect_rv(rs.raw.C_CloseSession(sh), CKR_OK)
+                closed = True
             finally:
-                close_session_quietly(rs.raw, sh)
+                if not closed:
+                    close_session_quietly(rs.raw, sh)
 
     def test_create_destroy_cycle(self, p11_raw_session: Any) -> None:
         """Create and destroy 500 keys rapidly."""

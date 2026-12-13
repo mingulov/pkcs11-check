@@ -24,6 +24,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SEED_RANDOM_REQUIRED,
 )
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
+from pkcs11_check.testcases.test_buffers import TestRandomBufferSizes
 from tests.test_input_random_bytes import _ScriptedRaw
 
 GENERATORS = (
@@ -191,3 +192,51 @@ def test_device_error_is_not_clean_absence() -> None:
     raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_DEVICE_ERROR))
     with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
         skip_unless_generate_random_supported(SimpleNamespace(raw=raw, sh=1, slot_id=7))
+
+
+class _ClaimedSizeRaw:
+    """Advertised RNG that works only at one requested length."""
+
+    def __init__(self, ok_length: int) -> None:
+        self.ok_length = ok_length
+        self.lengths: list[int] = []
+
+    def C_GetTokenInfo(self, _slot_id: int, info: object) -> int:  # noqa: N802
+        info._obj.flags = int(CKF_RNG)  # type: ignore[attr-defined]
+        return int(CKR_OK)
+
+    def C_GenerateRandom(self, _sh: int, buf: object, length: int) -> int:  # noqa: N802
+        self.lengths.append(length)
+        if length != self.ok_length:
+            return int(CKR_DEVICE_ERROR)
+        for i in range(length):
+            buf[i] = (i * 7 + 1) % 256  # type: ignore[index]
+        return int(CKR_OK)
+
+
+def _buffer_size_session(raw: object) -> SimpleNamespace:
+    return SimpleNamespace(raw=raw, sh=1, slot_id=7)
+
+
+def test_1_byte_node_passes_when_only_1_byte_works() -> None:
+    raw = _ClaimedSizeRaw(ok_length=1)
+    try:
+        TestRandomBufferSizes().test_1_byte(_buffer_size_session(raw))
+    except pytest.xfail.Exception as exc:
+        raise AssertionError("1-byte node must not xfail when 1-byte generation works") from exc
+    assert raw.lengths == [1, 1], "applicability probe and measurement use the claimed size"
+
+
+def test_16_byte_node_xfails_when_16_bytes_refused() -> None:
+    raw = _ClaimedSizeRaw(ok_length=1)
+    with pytest.raises(pytest.xfail.Exception):
+        TestRandomBufferSizes().test_16_bytes(_buffer_size_session(raw))
+    (record,) = get_records()
+    assert record.reason == "not_operational"
+    assert raw.lengths == [16], "refusal must describe the claimed size, not a probe size"
+
+
+def test_1_byte_node_skips_clean_absence() -> None:
+    raw = _ScriptedRaw(flags=0, rng_rv=int(CKR_RANDOM_NO_RNG))
+    with pytest.raises(pytest.skip.Exception):
+        TestRandomBufferSizes().test_1_byte(_buffer_size_session(raw))

@@ -150,7 +150,9 @@ def test_stress_random_duplicates_remain_hard_failure(
     monkeypatch.setattr(test_stress, "generate_random", lambda *_args: b"\x01" * 32)
     # RNG applicability is covered by tests/test_optional_rng_measurements.py;
     # this double only exercises duplicate detection past the guard.
-    monkeypatch.setattr(test_stress, "skip_unless_generate_random_supported", lambda _rs: None)
+    monkeypatch.setattr(
+        test_stress, "skip_unless_generate_random_supported", lambda _rs, **_kw: None
+    )
     rs = _session_with_mechanisms()
 
     with pytest.raises(AssertionError, match="Random generation produced duplicates"):

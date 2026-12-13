@@ -1597,7 +1597,7 @@ class TestLogoutEffects:
         if pin_bytes is None:
             pytest.skip("No PIN configured")
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=4)
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         test_sh = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
@@ -1636,14 +1636,17 @@ class TestSessionCloseEffects:
         rs = p11_raw_session
         flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
+        s1_closed = False
         s2: int | None = None
         try:
             s2 = raw_open_session(rs.raw, rs.slot_id, flags)
             _login_user_raw(rs.raw, s1, pin_bytes)
 
             # The close under test is checked: a refused close is a finding,
-            # never a silent pass. Best-effort cleanup stays in finally.
+            # never a silent pass. A successful close clears ownership so the
+            # best-effort cleanup in finally never closes s1 a second time.
             expect_rv(rs.raw.C_CloseSession(s1), CKR_OK)
+            s1_closed = True
 
             # s2 should still work. Witness liveness on s2 itself, not via
             # C_GenerateRandom: a token may honestly have no RNG.
@@ -1653,7 +1656,8 @@ class TestSessionCloseEffects:
             if s2 is not None:
                 _logout_safe(rs.raw, s2)
                 close_session_quietly(rs.raw, s2)
-            close_session_quietly(rs.raw, s1)
+            if not s1_closed:
+                close_session_quietly(rs.raw, s1)
 
     def test_close_session_destroys_its_session_objects(
         self, p11_raw_session: Any, p11_config: Any

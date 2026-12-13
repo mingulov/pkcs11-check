@@ -17,6 +17,7 @@ from pkcs11_check.raw.types_std import (
     CKF_ENCRYPT,
     CKM_AES_CBC,
     CKM_HKDF_DATA,
+    CKM_SHA256,
     CKR_OK,
 )
 from pkcs11_check.testcases.conftest import skip_unless_mechanism, skip_unless_mechanism_flag
@@ -108,3 +109,57 @@ def test_stable_context_reuses_metadata(monkeypatch: pytest.MonkeyPatch) -> None
     for _ in range(3):
         assert _eligible(module, 3, "flag")
     assert observed == ["list", "info"]
+
+
+def test_paused_mechanism_fetch_does_not_publish_under_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=4)
+    paused = {"done": False}
+
+    def mechanisms(_raw: Any, slot: int) -> list[int]:
+        if slot == 3 and not paused["done"]:
+            paused["done"] = True
+            _ = session_b.mechanisms  # B switches the shared context mid-fetch
+            return [int(CKM_AES_CBC)]
+        return [int(CKM_SHA256)]
+
+    monkeypatch.setattr(recipes, "get_mechanism_list", mechanisms)
+    assert "AES_CBC" in session_a.mechanisms
+    assert "SHA256" not in session_a.mechanisms
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=4)
+    assert "SHA256" in fresh_b.mechanisms
+    assert "AES_CBC" not in fresh_b.mechanisms
+
+
+def test_paused_info_fetch_does_not_publish_under_other_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_a = SimpleNamespace()
+    raw_b = SimpleNamespace()
+    session_a = fixtures.RawSession(raw=raw_a, sh=1, slot_id=3)
+    session_b = fixtures.RawSession(raw=raw_b, sh=1, slot_id=3)
+    paused = {"done": False}
+    seen_b: dict[str, bool] = {}
+
+    def mechanisms(_raw: Any, _slot: int) -> list[int]:
+        return [int(CKM_AES_CBC)]
+
+    def info(raw: Any, _slot: int, mechanism: int) -> dict[str, int]:
+        assert mechanism == CKM_AES_CBC
+        if raw is raw_a and not paused["done"]:
+            paused["done"] = True
+            seen_b["value"] = session_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT))
+            return {"flags": int(CKF_ENCRYPT)}
+        assert raw is raw_b
+        return {"flags": 0}
+
+    monkeypatch.setattr(recipes, "get_mechanism_list", mechanisms)
+    monkeypatch.setattr(recipes, "get_mechanism_info", info)
+    assert session_a.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is True
+    assert seen_b["value"] is False
+    fresh_b = fixtures.RawSession(raw=raw_b, sh=2, slot_id=3)
+    assert fresh_b.has_mechanism_flag(int(CKM_AES_CBC), int(CKF_ENCRYPT)) is False
