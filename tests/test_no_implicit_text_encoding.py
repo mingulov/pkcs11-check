@@ -30,8 +30,14 @@ Known text-capable APIs flag unless the mode literal is binary: builtin
 ``*path*`` receivers, and path-division receivers). Any other ``.open``
 receiver fails toward flagging when a visible mode-position literal is a text
 mode, and is left alone when no mode is visible (a bare ``receiver.open()``
-may be a binary member stream). A variable mode on a known text-capable API
-flags (binary cannot be proven); on an unknown receiver it is left alone.
+may be a binary member stream). The mode position follows the receiver kind:
+``Path.open(mode, ...)`` puts mode first, while builtin ``open(file, mode)``
+puts it second. A bare Name mode resolves only from one visible same-scope
+assignment to a string literal (a single direct ``name = "r"`` statement);
+reassignment, a non-literal, augmented, conditional, or loop binding, a
+parameter, or a later assignment makes the mode unknown. An unknown or
+dynamic mode never flags (no false positives); an absent mode on a known
+text-capable API still flags, because the default is text.
 """
 
 from __future__ import annotations
@@ -65,22 +71,212 @@ def _const_str(expr: ast.expr) -> str | None:
     return None
 
 
-def _mode_literal(call: ast.Call, index: int) -> str | None:
-    """The literal at one callee's mode position, else None.
+def _target_names(target: ast.expr) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_target_names(elt))
+        return names
+    return []
+
+
+def _collect_bindings(
+    tree: ast.Module,
+) -> tuple[
+    dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    dict[int, set[str]],
+    dict[int, int],
+]:
+    """Single-assignment bindings per scope, plus tainted names and call scopes.
+
+    Only a direct statement in a scope body (module, function, class) of the
+    form ``name = value`` or ``name: T = value`` with one Name target counts
+    as a candidate. Every other binding of a name in that scope -- a second
+    or conditional assignment, unpacking, augmented, walrus, loop, with,
+    import, except, delete binding, or a parameter -- taints it, so it can
+    never resolve. Nested scopes never inherit an outer scope's bindings.
+    """
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
+    tainted: dict[int, set[str]] = {}
+    call_scope: dict[int, int] = {}
+
+    def taint(scope_id: int, name: str) -> None:
+        tainted.setdefault(scope_id, set()).add(name)
+
+    def record(scope_id: int, name: str, lineno: int, value: ast.expr) -> None:
+        bindings.setdefault(scope_id, {}).setdefault(name, []).append((lineno, value))
+
+    def taint_params(scope_id: int, args: ast.arguments) -> None:
+        params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+        for param in params:
+            taint(scope_id, param.arg)
+        if args.vararg is not None:
+            taint(scope_id, args.vararg.arg)
+        if args.kwarg is not None:
+            taint(scope_id, args.kwarg.arg)
+
+    def visit(node: ast.AST, scope_id: int, direct: bool) -> None:
+        if isinstance(node, ast.Call):
+            call_scope[id(node)] = scope_id
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            taint(scope_id, node.name)
+            for dec in node.decorator_list:
+                visit(dec, scope_id, False)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for default in node.args.defaults:
+                    visit(default, scope_id, False)
+                for kw_default in node.args.kw_defaults:
+                    if kw_default is not None:
+                        visit(kw_default, scope_id, False)
+                new_scope = id(node)
+                bindings.setdefault(new_scope, {})
+                tainted.setdefault(new_scope, set())
+                taint_params(new_scope, node.args)
+            else:
+                for base in node.bases:
+                    visit(base, scope_id, False)
+                for kw in node.keywords:
+                    visit(kw.value, scope_id, False)
+                new_scope = id(node)
+                bindings.setdefault(new_scope, {})
+                tainted.setdefault(new_scope, set())
+            for stmt in node.body:
+                visit(stmt, new_scope, True)
+            return
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults:
+                visit(default, scope_id, False)
+            for kw_default in node.args.kw_defaults:
+                if kw_default is not None:
+                    visit(kw_default, scope_id, False)
+            new_scope = id(node)
+            bindings.setdefault(new_scope, {})
+            tainted.setdefault(new_scope, set())
+            taint_params(new_scope, node.args)
+            visit(node.body, new_scope, False)
+            return
+        if isinstance(node, ast.Assign):
+            if direct and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                record(scope_id, node.targets[0].id, node.lineno, node.value)
+            else:
+                for tgt in node.targets:
+                    for name in _target_names(tgt):
+                        taint(scope_id, name)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name):
+                if node.value is not None:
+                    if direct:
+                        record(scope_id, node.target.id, node.lineno, node.value)
+                    else:
+                        taint(scope_id, node.target.id)
+            else:
+                for name in _target_names(node.target):
+                    taint(scope_id, name)
+        elif isinstance(node, ast.AugAssign):
+            for name in _target_names(node.target):
+                taint(scope_id, name)
+        elif isinstance(node, ast.NamedExpr):
+            for name in _target_names(node.target):
+                taint(scope_id, name)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            for name in _target_names(node.target):
+                taint(scope_id, name)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    for name in _target_names(item.optional_vars):
+                        taint(scope_id, name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                taint(scope_id, alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                taint(scope_id, node.name)
+        elif isinstance(node, ast.Delete):
+            for tgt in node.targets:
+                for name in _target_names(tgt):
+                    taint(scope_id, name)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            for gen in node.generators:
+                for name in _target_names(gen.target):
+                    taint(scope_id, name)
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope_id, False)
+
+    root_scope = id(tree)
+    bindings.setdefault(root_scope, {})
+    tainted.setdefault(root_scope, set())
+    for stmt in tree.body:
+        visit(stmt, root_scope, True)
+    return bindings, tainted, call_scope
+
+
+def _resolve_binding(
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    tainted: dict[int, set[str]],
+    name: str,
+    scope_id: int,
+    before_lineno: int,
+) -> ast.expr | None:
+    """The one visible same-scope assigned value for name, else None."""
+    if name in tainted.get(scope_id, set()):
+        return None
+    candidates = bindings.get(scope_id, {}).get(name, [])
+    if len(candidates) != 1:
+        return None
+    lineno, value = candidates[0]
+    if lineno >= before_lineno:
+        return None
+    return value
+
+
+def _resolved_mode_value(
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    tainted: dict[int, set[str]],
+    expr: ast.expr,
+    scope_id: int,
+    lineno: int,
+) -> tuple[str, str | None]:
+    """("known", literal) for a literal or resolved Name, else ("unknown", None)."""
+    lit = _const_str(expr)
+    if lit is not None:
+        return ("known", lit)
+    if isinstance(expr, ast.Name):
+        bound = _resolve_binding(bindings, tainted, expr.id, scope_id, lineno)
+        if bound is not None:
+            bound_lit = _const_str(bound)
+            if bound_lit is not None:
+                return ("known", bound_lit)
+    return ("unknown", None)
+
+
+def _resolved_mode(
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    tainted: dict[int, set[str]],
+    call: ast.Call,
+    index: int,
+    scope_id: int,
+) -> tuple[str, str | None]:
+    """Mode at one callee's receiver-correct position.
 
     The position differs by callee: builtin ``open(file, mode)``, ``io.open``
     and ``os.fdopen`` put mode second (index 1), while ``Path.open(mode)``
     puts it first (index 0); a ``mode=`` kwarg wins for both. Only that one
     position is ever consulted -- judging every string argument is what made
-    the ``b`` in ``build.log`` look like a binary mode. None covers both an
-    absent mode and a non-literal mode.
+    the ``b`` in ``build.log`` look like a binary mode. The state is
+    "known" (a literal, possibly via one same-scope Name assignment),
+    "absent" (no mode argument at all), or "unknown" (dynamic).
     """
     mode = _kwarg(call, "mode")
     if mode is not None:
-        return _const_str(mode.value)
+        return _resolved_mode_value(bindings, tainted, mode.value, scope_id, call.lineno)
     if len(call.args) > index:
-        return _const_str(call.args[index])
-    return None
+        return _resolved_mode_value(bindings, tainted, call.args[index], scope_id, call.lineno)
+    return ("absent", None)
 
 
 def _is_binary_literal(mode: str | None) -> bool:
@@ -100,12 +296,43 @@ def _simple_name(expr: ast.expr) -> str | None:
     return None
 
 
-def _receiver_is_path_like(receiver: ast.expr) -> bool:
+def _receiver_is_path_like(
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    tainted: dict[int, set[str]],
+    receiver: ast.expr,
+    scope_id: int,
+    lineno: int,
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    """Path receiver: a ``*Path`` call, a path division, an ``*path*`` name,
+    a ``resolve()``/``absolute()`` chain on one of those, or a Name whose one
+    visible same-scope assignment is one of those (``handle = Path(...)``).
+    """
     if isinstance(receiver, ast.Call):
         callee = _simple_name(receiver.func)
-        return callee is not None and callee.endswith("Path")
+        if callee is not None and callee.endswith("Path"):
+            return True
+        if isinstance(receiver.func, ast.Attribute) and receiver.func.attr in {
+            "resolve",
+            "absolute",
+        }:
+            return _receiver_is_path_like(
+                bindings, tainted, receiver.func.value, scope_id, lineno, seen
+            )
+        return False
     if isinstance(receiver, ast.BinOp) and isinstance(receiver.op, ast.Div):
         return True
+    if isinstance(receiver, ast.Name):
+        if "path" in receiver.id.lower():
+            return True
+        if receiver.id in seen:
+            return False
+        bound = _resolve_binding(bindings, tainted, receiver.id, scope_id, lineno)
+        if bound is not None:
+            return _receiver_is_path_like(
+                bindings, tainted, bound, scope_id, lineno, seen | {receiver.id}
+            )
+        return False
     name = _simple_name(receiver)
     return name is not None and "path" in name.lower()
 
@@ -124,32 +351,66 @@ def _looks_like_mode(value: str) -> bool:
     return bool(value) and all(c in "rwxatb+:" for c in value) and any(c in "rwxa" for c in value)
 
 
-def _unknown_open_mode(call: ast.Call) -> str | None:
-    """Visible mode literal for an ``.open`` receiver of unknown type, else None.
+def _unknown_open_mode(
+    bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]],
+    tainted: dict[int, set[str]],
+    call: ast.Call,
+    scope_id: int,
+) -> tuple[str, str | None]:
+    """Visible mode for an ``.open`` receiver of unknown type.
 
-    Two positional args put the mode second (file-first shapes); a single
-    positional arg counts as a mode only when it looks like one, so a lone
+    A ``mode=`` kwarg always wins. With two or more positional args the
+    file-first shape puts the mode second, unless the first arg resolves
+    to a mode-looking literal and the second does not resolve to a
+    mode-looking literal, which is the ``Path.open(mode, buffering)``
+    shape (``handle.open('r', 1)``): then the mode is first and the
+    buffering value is never judged as a mode. A single positional arg
+    counts only when it resolves to a mode-looking literal, so a lone
     filename or member name is never judged as a mode.
     """
     if _kwarg(call, "mode") is not None:
-        return _mode_literal(call, 1)
+        return _resolved_mode(bindings, tainted, call, 1, scope_id)
     if len(call.args) >= 2:
-        return _const_str(call.args[1])
+        first_state, first = _resolved_mode_value(
+            bindings, tainted, call.args[0], scope_id, call.lineno
+        )
+        second_state, second = _resolved_mode_value(
+            bindings, tainted, call.args[1], scope_id, call.lineno
+        )
+        first_is_mode = first_state == "known" and first is not None and _looks_like_mode(first)
+        second_is_mode = second_state == "known" and second is not None and _looks_like_mode(second)
+        if first_is_mode and not second_is_mode:
+            return (first_state, first)
+        return (second_state, second)
     if len(call.args) == 1:
-        only = _const_str(call.args[0])
-        if only is not None and _looks_like_mode(only):
-            return only
-    return None
+        state, only = _resolved_mode_value(bindings, tainted, call.args[0], scope_id, call.lineno)
+        if state == "known" and only is not None and _looks_like_mode(only):
+            return (state, only)
+        return ("unknown", None)
+    return ("absent", None)
+
+
+def _flags_text(state: str, mode: str | None) -> bool:
+    # Absent means the text default on a known text-capable API; unknown
+    # (dynamic) never flags. A known mode flags unless it is binary.
+    if state == "absent":
+        return True
+    if state == "known" and mode is not None:
+        return not _is_binary_literal(mode)
+    return False
 
 
 def offenders_in(source: str, label: str) -> list[str]:
     """Return `label:line  reason` for every implicit-encoding text call."""
     found: list[str] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    bindings, tainted, call_scope = _collect_bindings(tree)
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         if _kwarg(node, "encoding") is not None:
             continue
+        scope_id = call_scope.get(id(node), id(tree))
         attr = _attr_name(node.func)
         name = node.func.id if isinstance(node.func, ast.Name) else attr
         receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
@@ -158,38 +419,52 @@ def offenders_in(source: str, label: str) -> list[str]:
         if attr in _PATH_TEXT_METHODS:
             found.append(f"{label}:{node.lineno}  .{attr}() without encoding=")
         elif isinstance(node.func, ast.Name) and name == "open":
-            # Builtin open(file, mode): a missing mode means text mode, so it
-            # needs an encoding; only a binary mode literal exempts it.
-            if not _is_binary_literal(_mode_literal(node, 1)):
+            # Builtin open(file, mode): mode is second; a missing mode means
+            # text mode, so it needs an encoding unless the mode is binary.
+            state, mode = _resolved_mode(bindings, tainted, node, 1, scope_id)
+            if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  open() in text mode without encoding=")
         elif attr == "fdopen" or (isinstance(node.func, ast.Name) and name == "fdopen"):
             # os.fdopen(fd, mode): same text-by-default contract as builtin open.
-            if not _is_binary_literal(_mode_literal(node, 1)):
+            state, mode = _resolved_mode(bindings, tainted, node, 1, scope_id)
+            if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
         elif attr == "open" and receiver is not None:
             if receiver_name in _BYTES_MODULES:
                 # gzip/bz2/lzma .open(file, mode): binary unless mode says text.
-                mode = _mode_literal(node, 1)
-                if mode is not None and "t" in mode and not _is_binary_literal(mode):
+                state, mode = _resolved_mode(bindings, tainted, node, 1, scope_id)
+                if (
+                    state == "known"
+                    and mode is not None
+                    and "t" in mode
+                    and not _is_binary_literal(mode)
+                ):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
             elif receiver_name in _BINARY_MODULES or receiver_name == "io":
                 # tarfile/zipfile module opens and os.open (raw fds) take no
                 # encoding; io.open is builtin open under another name.
-                if receiver_name == "io" and not _is_binary_literal(_mode_literal(node, 1)):
-                    found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
-            elif _receiver_is_path_like(receiver):
-                # Path.open(mode): judged at the first position; an absent or
-                # variable mode cannot prove binary, so it flags.
-                if not _is_binary_literal(_mode_literal(node, 0)):
+                if receiver_name == "io":
+                    state, mode = _resolved_mode(bindings, tainted, node, 1, scope_id)
+                    if _flags_text(state, mode):
+                        found.append(
+                            f"{label}:{node.lineno}  .open() in text mode without encoding="
+                        )
+            elif _receiver_is_path_like(bindings, tainted, receiver, scope_id, node.lineno):
+                # Path.open(mode): mode is first, so a buffering integer in
+                # the second position is never judged as the mode. An absent
+                # mode flags (text default); an unknown mode does not.
+                state, mode = _resolved_mode(bindings, tainted, node, 0, scope_id)
+                if _flags_text(state, mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
             elif _receiver_is_archive_like(receiver):
                 # Zip/tar member stream: always binary, takes no encoding.
                 pass
             else:
-                # Unknown receiver: fail toward flagging on a visible text
-                # mode literal; a bare call may be a binary member stream.
-                mode = _unknown_open_mode(node)
-                if mode is not None and not _is_binary_literal(mode):
+                # Unknown receiver: flag only on a known text mode (never on
+                # an absent or unknown one); a bare call may be a binary
+                # member stream.
+                state, mode = _unknown_open_mode(bindings, tainted, node, scope_id)
+                if state == "known" and mode is not None and not _is_binary_literal(mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
         elif attr in _SUBPROCESS_FUNCS or name in _SUBPROCESS_FUNCS:
             asks_text = any(
@@ -254,3 +529,63 @@ def test_detector_actually_fires() -> None:
         "subprocess.run(['x'], capture_output=True)\n"
     )
     assert offenders_in(clean, "clean.py") == []
+
+
+def test_detector_path_open_positions_and_mode_variables() -> None:
+    """Path.open puts mode first; builtin open puts it second.
+
+    A bare Name mode resolves only from one visible same-scope assignment
+    to a string literal. Reassignment, a non-literal or augmented binding,
+    a conditional binding, a parameter, or a later assignment leaves the
+    mode unknown, and an unknown mode never flags.
+    """
+    flagged = [
+        "from pathlib import Path\nhandle = Path('notes.txt')\nhandle.open('r', 1)\n",
+        "from pathlib import Path\nhandle = Path('notes.txt')\nhandle.open('r', buffering=1)\n",
+        "from pathlib import Path\nhandle: Path = Path('notes.txt')\nhandle.open('r', 1)\n",
+        "from pathlib import Path\np = Path('a') / 'b'\np.open('w', 1)\n",
+        "open(p, 'r', 1)\n",
+        "from pathlib import Path\nmode = 'r'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = 'r'\nhandle = Path('x')\nhandle.open(mode, 1)\n",
+        "mode = 'r'\nopen(p, mode)\n",
+        "mode: str = 'r'\nopen(p, mode)\n",
+        "from pathlib import Path\nPath('x').open(mode='r')\n",
+        "open(p, mode='r')\n",
+        "mode = 'r'\nopen(p, mode=mode)\n",
+        "from pathlib import Path\nmode = 'r'\nPath('x').open(mode=mode)\n",
+        "def f(handle):\n    handle.open('r', 1)\n",
+        "def f(x):\n    x.open('entry', 'w')\n",
+        "import gzip\nmode = 'rt'\ngzip.open(f, mode)\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "from pathlib import Path\nhandle = Path('notes.txt')\nhandle.open('rb', 1)\n",
+        "open(p, 'rb', 1)\n",
+        "from pathlib import Path\nmode = 'rb'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = 'rb'\nhandle = Path('x')\nhandle.open(mode, 1)\n",
+        "mode = 'rb'\nopen(p, mode)\n",
+        "mode: str = 'rb'\nopen(p, mode)\n",
+        "from pathlib import Path\nPath('x').open(mode='rb')\n",
+        "open(p, mode='rb')\n",
+        "mode = 'rb'\nopen(p, mode=mode)\n",
+        "from pathlib import Path\nmode = 'rb'\nmode = 'r'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = 'r'\nmode = 'rb'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = get_mode()\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = 'r'\nmode += 'b'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nif flag:\n    mode = 'rb'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode = 'r'\nif flag:\n    mode = 'rb'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nmode, other = 'rb', 'x'\nPath('x').open(mode)\n",
+        "from pathlib import Path\nfor mode in ('rb',):\n    Path('x').open(mode)\n",
+        "from pathlib import Path\ndef f(mode):\n    Path('x').open(mode)\n",
+        "from pathlib import Path\nPath('x').open(get_mode())\n",
+        "open(p, get_mode())\n",
+        "from pathlib import Path\nPath('x').open(mode)\nmode = 'r'\n",
+        "mode = 'r'\ndef f(path):\n    path.open(mode)\n",
+        "import gzip\nmode = 'r'\ngzip.open(f, mode)\n",
+        "def f(handle):\n    handle.open('rb', 1)\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
