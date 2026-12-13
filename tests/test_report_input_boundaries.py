@@ -139,6 +139,25 @@ def test_object_without_evidence_is_not_a_clean_export(tmp_path: Path) -> None:
     _expect_rejection(tmp_path, "--report-log", f"demo={log}")
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"when": "call"}],
+        [{"$report_type": "SessionStart"}],
+        [{"$report_type": "SessionFinish", "exitstatus": 0}],
+        [{"$report_type": "TeardownFinalize", "outcome": "ok"}],
+    ],
+    ids=["when-only", "lone-start", "lone-finish", "ok-teardown-only"],
+)
+def test_uninterpretable_singletons_are_not_evidence(
+    tmp_path: Path, rows: list[dict[str, Any]]
+) -> None:
+    """S33 round 2: field fragments, half bookends, and green lifecycle markers prove no result."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    _expect_rejection(tmp_path, "--report-log", f"demo={log}")
+
+
 def test_unrecognized_objects_beside_evidence_still_publish(tmp_path: Path) -> None:
     """S33: stray non-evidence objects do not taint a valid session."""
     log = Path(_report(tmp_path, "ok", state="empty"))
@@ -146,6 +165,25 @@ def test_unrecognized_objects_beside_evidence_still_publish(tmp_path: Path) -> N
         fh.write("{}\n")
     assert _run(tmp_path, "--report-log", f"demo={log}") == 0
     assert (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8").strip() == ""
+
+
+def test_failed_teardown_finalize_alone_still_publishes(tmp_path: Path) -> None:
+    """S33 round 2 guard: a non-green lifecycle record is reader-interpreted evidence."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text(
+        json.dumps(
+            {
+                "$report_type": "TeardownFinalize",
+                "outcome": "failed",
+                "rv_name": "CKR_DEVICE_ERROR",
+                "error": "C_Finalize returned CKR_DEVICE_ERROR",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert _run(tmp_path, "--report-log", f"demo={log}") == 0
+    assert "C_Finalize" in (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8")
 
 
 def test_same_name_pairs_different_input_kinds(tmp_path: Path) -> None:
