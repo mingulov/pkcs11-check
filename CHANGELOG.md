@@ -56,9 +56,10 @@ application threads are still alive.
   against the matching unwrap role.
 - Conformance tables only credit evidence that was classified first:
   runs with zero provider tests no longer show passes, retained
-  reports stay bound to their own sidecar files, traced teardown no
-  longer promotes skips to passes, and the JSON inventory reports EC
-  aliases by numeric ID and rejects negative slot ordinals.
+  reports only draw on sidecar records that belong to the same run,
+  traced teardown no longer promotes skips to passes, and the JSON
+  inventory reports EC aliases by numeric ID and rejects negative
+  slot ordinals.
 - Round comparison is stable across equivalent inputs: checkouts
   under a directory literally named `testcases` compare cleanly, a
   passing collection event no longer rejects an otherwise comparable
@@ -72,13 +73,15 @@ application threads are still alive.
   (Baseline plus Complete, Baseline plus HKDF TLS) instead of
   failing them as unknown, and inventory reads enumerate objects
   exhaustively instead of stopping after the first page.
-- Known-answer tests no longer pass empty: sign/verify registrations
-  that select no vectors fail loudly instead of reporting success,
-  the EC signing checks that only assert a non-empty signature are
-  labelled as smoke coverage rather than counted as reference
-  checks (all 30 operations still run), and equivalent positive
-  setup refusals carry the same typed evidence instead of jumping
-  severity between paths.
+- Known-answer tests no longer pass silently empty: sign/verify runs
+  that select no vectors skip explicitly instead of reporting
+  success (a selected row whose parameters cannot be built still
+  returns normally with zero signing calls), the EC signing checks
+  that only assert a non-empty signature are labelled as smoke
+  coverage rather than counted as reference checks (all 30
+  operations still run), and equivalent positive setup refusals
+  carry the same typed evidence instead of jumping severity between
+  paths.
 
 ### Verdict changes
 

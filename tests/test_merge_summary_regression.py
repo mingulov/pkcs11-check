@@ -89,6 +89,72 @@ def test_merge_keeps_recoverable_terminal_findings(damage: str, tmp_path: Path) 
     assert bool(merged["shards"].get("warnings")) is (damage != "legacy")
 
 
+def test_merge_sparse_summary_below_retained_unit_counts_salvages(tmp_path: Path) -> None:
+    """S40: a sparse summary reading zero must not hide retained unit counts."""
+    shard = tmp_path / "input"
+    _write_stream(shard)
+    (shard / "results.json").write_text(
+        json.dumps(
+            {
+                "summary": {},
+                "units": [
+                    {
+                        "target": "test_part.py",
+                        "status": "failed",
+                        "returncode": 1,
+                        "counts": {"failed": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "merged"
+    result = PlainCliRunner().invoke(app, ["merge-shards", str(shard), "-o", str(output)])
+    merged = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    counts = merged["summary"]
+    assert (
+        result.exit_code,
+        counts["total"],
+        counts["passed"],
+        counts["failed"],
+        counts["xfailed"],
+    ) == (1, 3, 1, 1, 1), "merge hid a retained failure behind a sparse summary"
+    assert counts["incomplete"] is True
+    assert bool(merged["shards"].get("warnings")) is True
+
+
+def test_merge_sparse_summary_below_retained_counts_without_stream_is_loud(
+    tmp_path: Path,
+) -> None:
+    """S40: no stream to salvage from still refuses a silent exit 0."""
+    shard = tmp_path / "input"
+    shard.mkdir()
+    (shard / "report.jsonl").write_text("", encoding="utf-8")
+    (shard / "results.json").write_text(
+        json.dumps(
+            {
+                "summary": {},
+                "units": [
+                    {
+                        "target": "test_part.py",
+                        "status": "failed",
+                        "returncode": 1,
+                        "counts": {"failed": 1},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "merged"
+    result = PlainCliRunner().invoke(app, ["merge-shards", str(shard), "-o", str(output)])
+    merged = json.loads((output / "results.json").read_text(encoding="utf-8"))
+    assert result.exit_code == 1
+    assert merged["summary"]["incomplete"] is True
+    assert bool(merged["shards"].get("warnings")) is True
+
+
 def test_merge_shows_known_issue_without_changing_exit(tmp_path: Path) -> None:
     shard = tmp_path / "input"
     _write_stream(shard, only_known=True)

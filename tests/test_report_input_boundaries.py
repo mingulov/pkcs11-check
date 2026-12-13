@@ -132,6 +132,22 @@ def test_valid_report_without_classifications_succeeds(tmp_path: Path, state: st
     assert (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8").strip() == ""
 
 
+def test_object_without_evidence_is_not_a_clean_export(tmp_path: Path) -> None:
+    """S33: a log with only `{}` holds no record the reader can interpret."""
+    log = tmp_path / "raw.jsonl"
+    log.write_text("{}\n", encoding="utf-8")
+    _expect_rejection(tmp_path, "--report-log", f"demo={log}")
+
+
+def test_unrecognized_objects_beside_evidence_still_publish(tmp_path: Path) -> None:
+    """S33: stray non-evidence objects do not taint a valid session."""
+    log = Path(_report(tmp_path, "ok", state="empty"))
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write("{}\n")
+    assert _run(tmp_path, "--report-log", f"demo={log}") == 0
+    assert (tmp_path / "out" / "demo.jsonl").read_text(encoding="utf-8").strip() == ""
+
+
 def test_same_name_pairs_different_input_kinds(tmp_path: Path) -> None:
     log = _report(tmp_path, "raw")
     summary = _results(tmp_path, "summary")
