@@ -250,12 +250,25 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
             # bits must be a true int matching the decoded width. All three
             # lengths are required above whenever their data is carried, so
             # no default is invented here; an empty msg with msgLen=0 stays
-            # a positive vector.
-            key_bytes = bytes.fromhex(key_hex)
+            # a positive vector. Non-hex text raises naming the field,
+            # algorithm, and tcId, never a bare fromhex error.
+            field_bytes: dict[str, bytes] = {}
+            for field, hex_text in (
+                ("key", key_hex),
+                ("msg", msg_hex),
+                ("mac", mac_expected_hex),
+            ):
+                try:
+                    field_bytes[field] = bytes.fromhex(hex_text)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"ACVP HMAC {field} is not valid hex for {alg_name} tcId={tc_id}"
+                    ) from exc
+            key_bytes = field_bytes["key"]
             if not key_bytes:
                 raise ValueError(f"ACVP HMAC empty key for {alg_name} tcId={tc_id}")
-            msg_bytes = bytes.fromhex(msg_hex)
-            mac_bytes = bytes.fromhex(mac_expected_hex)
+            msg_bytes = field_bytes["msg"]
+            mac_bytes = field_bytes["mac"]
             if not mac_bytes:
                 raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
             for field, stated, decoded in (
