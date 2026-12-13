@@ -129,6 +129,7 @@ def observe() -> dict[str, Any]:
             capture_output=True,
             check=True,
             text=True,
+            encoding="utf-8",
             timeout=30,
         )
         return json.loads(output.stdout)
