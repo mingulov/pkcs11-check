@@ -186,13 +186,38 @@ def _read_results_payload(provider: str, path: Path) -> tuple[dict[str, Any] | N
     return payload, None
 
 
+def _is_evidence_record(record: dict[str, Any]) -> bool:
+    """Whether the report reader interprets this record as session evidence.
+
+    Mirrors the reader's own inspection gates: classification occurrences
+    are drawn from ``TestReport`` records with a setup/call/teardown phase
+    (:func:`pkcs11_check.core.report_log.iter_classification_occurrences`
+    skips every other shape), lifecycle findings from ``TeardownFinalize``
+    records, and a completed session with zero classifications is framed
+    by ``SessionStart``/``SessionFinish``. Anything else -- including a
+    bare ``{}`` -- is parsed but uninterpretable, so it must not satisfy
+    the preflight on its own. Attribution markers and auxiliary reports
+    (coverage, provenance, counters) are genuine records but not session
+    evidence either: a log holding only those proves no session ran.
+    """
+    report_type = record.get("$report_type", "TestReport")
+    if report_type in ("SessionStart", "SessionFinish", "TeardownFinalize"):
+        return True
+    if report_type != "TestReport":
+        return False
+    return record.get("when") in ("setup", "call", "teardown")
+
+
 def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
-    Returns ``(invalid, None)`` when the log holds at least one readable
-    record -- a valid completed session with zero classifications stays
-    legal, and no modern session header is mandated for old logs -- else
-    ``(0, diagnostic)`` naming the provider and input kind. The stream is
+    Returns ``(invalid, None)`` when the log holds at least one record
+    the report reader can interpret as evidence -- a valid completed
+    session with zero classifications stays legal, and no modern session
+    header is mandated for old logs (their ``TestReport`` records carry
+    a phase and count) -- else ``(0, diagnostic)`` naming the provider
+    and input kind. Parsed-but-uninterpretable objects (a bare ``{}``)
+    satisfy nothing and are ignored beside real evidence. The stream is
     read through the shared tolerant iterator, so open errors and malformed
     lines are distinguished without changing its behavior.
     """
@@ -204,13 +229,17 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     def _on_invalid() -> None:
         state["invalid"] += 1
 
-    for _record in _iter_report_records(path, on_invalid=_on_invalid, on_open_error=_on_open_error):
-        state["records"] += 1
+    for record in _iter_report_records(path, on_invalid=_on_invalid, on_open_error=_on_open_error):
+        if _is_evidence_record(record):
+            state["records"] += 1
     exc = state["open_error"]
     if exc is not None:
         return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
     if state["records"] == 0:
-        return 0, (f"provider {provider!r}: report-log {str(path)!r} holds no readable records")
+        return 0, (
+            f"provider {provider!r}: report-log {str(path)!r} "
+            "holds no interpretable evidence records"
+        )
     return state["invalid"], None
 
 

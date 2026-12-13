@@ -923,7 +923,7 @@ def _recover_selection_from_sidecar(
     )
 
 
-def _unusable_summary_reason(summary: Any) -> str | None:
+def _unusable_summary_reason(summary: Any, units: Any = None) -> str | None:
     """Return ``None`` when a shard summary block is usable, else a short reason.
 
     A usable block is a mapping whose present outcome counters (the canonical
@@ -933,6 +933,14 @@ def _unusable_summary_reason(summary: Any) -> str | None:
     latter reads as zero, as in legacy sparse blocks without a ``total``); a
     typed refusal is not. Diagnostic subsets (``child_crash``/``child_timeout``)
     are recomputed at merge time and never counted here.
+
+    A missing counter reads as zero only while nothing retained proves
+    otherwise: the shard's own retained units carry explicit per-outcome
+    ``counts``, and every such well-formed entry is a floor the summary
+    must cover. A sparse ``{}`` beside a unit counting one failure would
+    otherwise merge as ``failed=0`` at exit 0 while retaining the failed
+    unit. Only well-formed entries (nonnegative integers, never booleans)
+    prove a floor; malformed unit counts prove nothing and are ignored.
     """
     if not isinstance(summary, dict):
         return "summary block missing or not an object"
@@ -950,6 +958,24 @@ def _unusable_summary_reason(summary: Any) -> str | None:
             return f"declared total is not a nonnegative integer: {declared!r:.80}"
         if declared != counted:
             return f"declared total {declared} disagrees with outcome counters {counted}"
+    if isinstance(units, list):
+        floor: dict[str, int] = {}
+        for unit in units:
+            if not isinstance(unit, dict):
+                continue
+            counts = unit.get("counts")
+            if not isinstance(counts, dict):
+                continue
+            for key in RESULT_OUTCOME_KEYS:
+                value = counts.get(key)
+                if type(value) is int and value > 0:
+                    floor[key] = floor.get(key, 0) + value
+        for key, minimum in floor.items():
+            if int(summary.get(key, 0)) < minimum:
+                return (
+                    f"counter {key!r} reads {summary.get(key, 0)} below the "
+                    f"{minimum} proved by retained unit counts"
+                )
     return None
 
 
@@ -1009,7 +1035,7 @@ def _load_shard_payload(
                 # facing every identity gate below (a missing selection block
                 # beside a sidecar still refuses, as for intact payloads) --
                 # only its counts and units are reconstructed from the stream.
-                summary_error = _unusable_summary_reason(data.get("summary"))
+                summary_error = _unusable_summary_reason(data.get("summary"), data.get("units"))
                 salvaged = isinstance(partial, dict)
                 if isinstance(partial, dict):  # narrows for mypy
                     completed = partial.get("completed_units", "?")
