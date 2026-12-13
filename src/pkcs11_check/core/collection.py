@@ -699,7 +699,22 @@ def collect_pytest_items_with_skips(
     items, skips, _completion = _run_collection_helper(targets, pytest_args, env, cwd)
     _refuse_ambiguous_items(items)
     if cache_path is not None and items:
-        _write_collection_cache(cache_path, items)
+        # S31: the child may have collected a different snapshot than the
+        # digest hashed (inputs swapped mid-collection). Publish only when
+        # the inputs still digest to the cache key; a mismatch, or an
+        # unusable revalidation (None / malformed manifest), skips caching
+        # while the collected items stay truthful for this caller.
+        try:
+            revalidated = _collection_inputs_digest(
+                targets,
+                pytest_args,
+                effective_env.get("PKCS11_CHECK_DATA_DIR"),
+                effective_env.get("PYTEST_ADDOPTS", ""),
+            )
+        except ValueError:
+            revalidated = None
+        if revalidated == digest:
+            _write_collection_cache(cache_path, items)
     return items, skips
 
 

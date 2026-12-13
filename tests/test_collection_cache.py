@@ -442,3 +442,131 @@ def test_capability_identity_unconsumed_unknown_key_is_equal() -> None:
         }
     )
     assert capability_identity_v1(with_unknown) == capability_identity_v1(base)
+
+
+# -- S31: a mid-collection snapshot swap must not poison the cache --
+#
+# The planner hashes snapshot A, the collection child then observes
+# replacement B. Publishing B's items under A's digest serves B's cases
+# for A on every later warm hit. Publication must be gated on the
+# collected snapshot still digesting to the cache key.
+
+
+def _s31_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("PKCS11_CHECK_NO_COLLECTION_CACHE", None)
+    env.pop("PYTEST_ADDOPTS", None)
+    return env
+
+
+def _s31_item(nodeid: str, target: Path) -> col.CollectedPytestItem:
+    return col.CollectedPytestItem(nodeid=nodeid, file_path=str(target), markers=[])
+
+
+def test_snapshot_swap_during_collection_does_not_poison_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S31: planner hashes A, child collects B -> B never caches under A."""
+    cache_dir = tmp_path / "collection-cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(col, "_collection_cache_dir", lambda: cache_dir)
+    target = tmp_path / "test_x.py"
+    target.write_text("def test_placeholder(): pass\n", encoding="utf-8")
+    items_a = [
+        _s31_item("test_x.py::test_a1", target),
+        _s31_item("test_x.py::test_a2", target),
+    ]
+    items_b = [_s31_item("test_x.py::test_b1", target)]
+    state: dict[str, Any] = {
+        "digest": "digest-a",
+        "swap": True,
+        "calls": 0,
+        "items": items_b,
+    }
+
+    def fake_digest(*args: Any, **kwargs: Any) -> str:
+        return str(state["digest"])
+
+    def fake_helper(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
+        state["calls"] = int(state["calls"]) + 1
+        if bool(state["swap"]):
+            state["digest"] = "digest-b"
+        return state["items"], [], col._synthetic_incomplete_completion(0)
+
+    monkeypatch.setattr(col, "_collection_inputs_digest", fake_digest)
+    monkeypatch.setattr(col, "_run_collection_helper", fake_helper)
+
+    collected, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
+    assert collected == items_b, "the child collected B; the caller sees B"
+    assert not (cache_dir / "digest-a.json").exists(), "B cached under A's digest (S31)"
+
+    # A is restored: the warm path must recollect A, never serve B.
+    state["digest"] = "digest-a"
+    state["swap"] = False
+    state["items"] = items_a
+    calls_before = int(state["calls"])
+    warm, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
+    assert warm == items_a
+    assert int(state["calls"]) == calls_before + 1, "warm path served poisoned B without collecting"
+
+
+def test_stable_snapshot_still_publishes_cache_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: an unchanged snapshot still caches and hits warm."""
+    cache_dir = tmp_path / "collection-cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(col, "_collection_cache_dir", lambda: cache_dir)
+    target = tmp_path / "test_x.py"
+    target.write_text("def test_placeholder(): pass\n", encoding="utf-8")
+    items = [_s31_item("test_x.py::test_one", target)]
+    calls = 0
+
+    def fake_helper(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
+        nonlocal calls
+        calls += 1
+        return items, [], col._synthetic_incomplete_completion(0)
+
+    monkeypatch.setattr(col, "_collection_inputs_digest", lambda *a, **k: "digest-stable")
+    monkeypatch.setattr(col, "_run_collection_helper", fake_helper)
+
+    first, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
+    assert first == items
+    assert (cache_dir / "digest-stable.json").exists()
+    second, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
+    assert second == items
+    assert calls == 1, "second call must be a warm cache hit"
+
+
+@pytest.mark.parametrize("mode", ["none", "value_error"])
+def test_unusable_revalidation_skips_cache_publication(
+    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S31: no usable revalidation digest -> items returned, nothing cached."""
+    cache_dir = tmp_path / "collection-cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(col, "_collection_cache_dir", lambda: cache_dir)
+    target = tmp_path / "test_x.py"
+    target.write_text("def test_placeholder(): pass\n", encoding="utf-8")
+    items = [_s31_item("test_x.py::test_one", target)]
+    digest_calls = 0
+
+    def fake_digest(*args: Any, **kwargs: Any) -> str | None:
+        nonlocal digest_calls
+        digest_calls += 1
+        if digest_calls == 1:
+            return "digest-a"
+        if mode == "none":
+            return None
+        raise ValueError("capability manifest became malformed")
+
+    monkeypatch.setattr(col, "_collection_inputs_digest", fake_digest)
+    monkeypatch.setattr(
+        col,
+        "_run_collection_helper",
+        lambda *a, **k: (items, [], col._synthetic_incomplete_completion(0)),
+    )
+
+    collected, _ = col.collect_pytest_items_with_skips([str(target)], [], env=_s31_env())
+    assert collected == items
+    assert not (cache_dir / "digest-a.json").exists()
