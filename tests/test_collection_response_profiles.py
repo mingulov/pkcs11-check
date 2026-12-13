@@ -993,6 +993,13 @@ def _legacy_collection_inputs_digest(
     if coll._uses_pytest_argfile(args, addopts_args, target_files, flag_files, positional_files):
         return None
     try:
+        capability_part = coll._capability_digest_part(
+            args,
+            addopts_args,
+            coll._manifest_config_candidates(target_files, flag_files, positional_files),
+        )
+        if capability_part is None:
+            return None
         parts = [
             f"fmt={coll._CACHE_FORMAT}",
             f"py={sys.hexversion}",
@@ -1002,7 +1009,7 @@ def _legacy_collection_inputs_digest(
             f"args={coll._digest_args(args)}",
             f"data_dir={data_dir or ''}",
             f"addopts={addopts}",
-            coll._capability_digest_part(args, addopts_args),
+            capability_part,
         ]
         stats: list[str] = []
         for path in coll._iter_input_files(data_dir):
