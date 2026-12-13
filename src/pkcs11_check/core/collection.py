@@ -445,11 +445,57 @@ def _config_addopts_tokens(path: Path) -> list[str] | None:
     return []
 
 
+def _iter_positional_config_files(
+    pytest_args: list[str],
+    addopts_args: list[str],
+) -> list[Path]:
+    """Discovered config files above positional path tokens (S141).
+
+    Pytest's determine_setup derives candidate dirs from every
+    non-option arg (get_dirs_from_args) and locate_config walks each
+    dir and its parents, so a positional token in PYTEST_ADDOPTS or the
+    CLI pytest args can select a config outside the explicit targets'
+    ancestors (e.g. PYTEST_ADDOPTS=other/ selecting other/pytest.ini
+    for a target in local/). Mirror that scope: each existing
+    path-like token contributes discovered-config names in its
+    directory (itself when a dir, else its parent) and every ancestor,
+    exactly like _iter_target_files but config names only.
+    Over-approximation is safe: an option value resembling a path
+    (pytest's own check is equally naive) only adds scan/key material.
+    """
+    files: list[Path] = []
+    for stream in (pytest_args, addopts_args):
+        for token in stream:
+            if token.startswith("-") or token.startswith("@"):
+                continue
+            raw = token.split("::", 1)[0]
+            if not raw:
+                continue
+            candidate = Path(raw)
+            try:
+                if candidate.is_dir():
+                    anchor = candidate
+                elif candidate.is_file():
+                    anchor = candidate.parent
+                else:
+                    continue
+                resolved_anchor = anchor.resolve()
+            except OSError:
+                continue
+            for directory in (resolved_anchor, *resolved_anchor.parents):
+                for name in _DISCOVERED_CONFIG_NAMES:
+                    conf = directory / name
+                    if conf.is_file():
+                        files.append(conf)
+    return files
+
+
 def _uses_pytest_argfile(
     pytest_args: list[str],
     addopts_args: list[str],
     target_files: list[Path],
     flag_files: list[Path],
+    positional_files: list[Path],
 ) -> bool:
     """Whether the profile can expand a pytest @ response file (S141).
 
@@ -474,6 +520,7 @@ def _uses_pytest_argfile(
         if any(token.startswith("@") for token in stream):
             return True
     candidates = list(flag_files)
+    candidates.extend(positional_files)
     candidates.extend(path for path in target_files if path.name in _DISCOVERED_CONFIG_NAMES)
     seen: set[str] = set()
     for path in candidates:
@@ -517,7 +564,9 @@ def _collection_inputs_digest(
 
     A profile that can expand a pytest @ response file -- from command line
     args, PYTEST_ADDOPTS, -o/--override-ini values, or any in-scope config's
-    addopts -- also bypasses (S141): the digest keys option and config text
+    addopts (including a config selected by a positional token in
+    PYTEST_ADDOPTS or the args, per pytest's determine_setup) -- also
+    bypasses (S141): the digest keys option and config text
     but never the referenced file contents, so a revised response file would
     otherwise serve the previous profile's plan. The check runs before
     manifest resolution so an expandable manifest path follows pytest's own
@@ -539,9 +588,10 @@ def _collection_inputs_digest(
     try:
         target_files = _iter_target_files(targets)
         flag_files = _iter_config_flag_files([*pytest_args, *addopts_args])
+        positional_files = _iter_positional_config_files(pytest_args, addopts_args)
     except OSError:
         return None
-    if _uses_pytest_argfile(pytest_args, addopts_args, target_files, flag_files):
+    if _uses_pytest_argfile(pytest_args, addopts_args, target_files, flag_files, positional_files):
         return None
     try:
         from pkcs11_check import __version__ as pkg_version
@@ -568,6 +618,8 @@ def _collection_inputs_digest(
         for path in target_files:
             stats.append(_input_digest_part(path.resolve()))
         for path in flag_files:
+            stats.append(f"config:{_input_digest_part(path.resolve())}")
+        for path in positional_files:
             stats.append(f"config:{_input_digest_part(path.resolve())}")
         stats.sort()
         parts.extend(stats)

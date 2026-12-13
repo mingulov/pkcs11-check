@@ -154,6 +154,87 @@ def test_config_sourced_response_file_bypasses_cache_digest(tmp_path: Path, sour
     assert _collection_inputs_digest([str(suite)], [], None, addopts) is None
 
 
+@_REQUIRES_ARGFILE
+def test_addopts_positional_config_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config selected via a PYTEST_ADDOPTS positional must not serve stale (S141).
+
+    Pytest's determine_setup derives candidate dirs from every non-option
+    arg, so the positional other/ in PYTEST_ADDOPTS selects
+    other/pytest.ini even though the explicit target sits in local/. Its
+    addopts reference a response file: editing that file must change the
+    warm plan exactly like a fresh one.
+    """
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_a.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache))
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    other = tmp_path / "other"
+    other.mkdir()
+    profile = other / "selection.txt"
+    (other / "pytest.ini").write_text(
+        f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8"
+    )
+    selector = shlex.join([str(other)])
+
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = _plan(local, selector)
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(local, selector) == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = _plan(local, selector, fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(local, selector) == requested
+
+
+@_REQUIRES_ARGFILE
+@pytest.mark.parametrize("route", ["addopts", "args"])
+def test_positional_selected_config_response_file_bypasses_digest(
+    tmp_path: Path, route: str
+) -> None:
+    """A @ token in a positional-selected config's addopts bypasses (S141)."""
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    profile = tmp_path / "daily selection.txt"
+    profile.write_text("-k sample\n", encoding="utf-8")
+    (other / "pytest.ini").write_text(
+        f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8"
+    )
+    if route == "addopts":
+        assert _collection_inputs_digest([str(local)], [], None, str(other)) is None
+    else:
+        assert route == "args"
+        assert _collection_inputs_digest([str(local)], [str(other)], None, "") is None
+
+
+def test_positional_selected_config_without_response_file_keys_digest(tmp_path: Path) -> None:
+    """An inline addopts edit in a positional-selected config rekeys the cache."""
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    config = other / "pytest.ini"
+    config.write_text("[pytest]\naddopts = -k sample\n", encoding="utf-8")
+    before = _collection_inputs_digest([str(local)], [], None, str(other))
+    assert before is not None
+    config.write_text("[pytest]\naddopts = -k other_sample\n", encoding="utf-8")
+    assert _collection_inputs_digest([str(local)], [], None, str(other)) != before
+
+
 def test_ordinary_at_signs_keep_cache_digest(tmp_path: Path) -> None:
     """Non-leading @ signs (emails, -k values) must not defeat the cache."""
     suite = tmp_path / "arithmetic"
