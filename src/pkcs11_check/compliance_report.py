@@ -628,15 +628,22 @@ def _parse_test_results(
     Returns a mapping of test file base name to outcome counts.
     """
     data = json.loads(results_path.read_text(encoding="utf-8"))
-    return _counts_from_results_data(data)
+    return _counts_from_results_data(data, source=results_path)
 
 
-def _counts_from_results_data(data: Any) -> dict[str, dict[str, int]]:
+def _counts_from_results_data(
+    data: Any, *, source: Path | str | None = None
+) -> dict[str, dict[str, int]]:
     """Count outcomes per file base from already-parsed results JSON.
 
     Pure projection of :func:`_parse_test_results` over a pre-read
     payload, so report generation can read the selected summary once
-    and share it across sections.
+    and share it across sections. A present ``units`` value that is
+    not null and not a list is a shape error, raised as ``ValueError``
+    in the same family as :func:`validate_results_input` (naming the
+    selected file when ``source`` is known) -- never an ``AttributeError``
+    or ``TypeError`` from iterating the value, and never a silent
+    zero-unit report.
     """
     counts: dict[str, dict[str, int]] = {}
 
@@ -645,7 +652,12 @@ def _counts_from_results_data(data: Any) -> dict[str, dict[str, int]]:
         units = data.get("units", [])
         if units is None:
             units = []
+        if not isinstance(units, list):
+            label = f"results file {source}: " if source is not None else ""
+            raise ValueError(f"{label}test-run units must be a list, not {type(units).__name__}")
         for unit in units:
+            if not isinstance(unit, Mapping):
+                continue
             target = unit.get("target", "")
             base = _file_base(str(target))
             if not base:
@@ -2006,7 +2018,7 @@ def generate_report(
         selected_summary = selected if isinstance(selected, Mapping) else None
         have_selected = True
     if have_selected and test_results_path is not None:
-        test_counts = _counts_from_results_data(selected)
+        test_counts = _counts_from_results_data(selected, source=test_results_path)
         artifact_association = _resolve_artifact_association(test_results_path, selected_summary)
         observed_function_counts = _load_observed_function_coverage(
             test_results_path, artifact_association, artifact_mismatches, selected_summary

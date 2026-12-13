@@ -354,3 +354,108 @@ def test_null_units_cli_stays_strict(tmp_path: Path, monkeypatch: pytest.MonkeyP
         app, ["compliance-report", "--module", str(module), "--results", str(summary)]
     )
     assert result.exit_code == 2
+
+
+def _non_list_run(units: Any) -> dict[str, Any]:
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 0, "incomplete": False},
+        "units": units,
+    }
+
+
+@pytest.mark.parametrize("units", [5, "garbage"])
+def test_non_list_units_direct_generate_report_raises_value_error(
+    tmp_path: Path, units: Any
+) -> None:
+    # Tier-1 residual: direct generate_report() on a test-run summary whose
+    # units is present but not null and not a list must fail loud with a
+    # ValueError naming the field and file -- never TypeError/AttributeError
+    # (units=5 raised TypeError, units="garbage" raised AttributeError) and
+    # never a silent inventory-only report.
+    from pkcs11_check.compliance_report import generate_report
+
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_non_list_run(units)), encoding="utf-8")
+    with pytest.raises(ValueError, match="units must be a list") as excinfo:
+        generate_report(
+            module_path=str(tmp_path / "offline.so"),
+            module_probe={"interface_version": "3.2", "mechanisms": {}},
+            test_results_path=summary,
+        )
+    assert "units" in str(excinfo.value)
+    assert str(summary) in str(excinfo.value)
+
+
+@pytest.mark.parametrize("units", [5, "garbage"])
+def test_non_list_units_parse_raises_value_error(tmp_path: Path, units: Any) -> None:
+    # Same choke point via the file-reading entry point: the message names
+    # the field and the file.
+    from pkcs11_check.compliance_report import _parse_test_results
+
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_non_list_run(units)), encoding="utf-8")
+    with pytest.raises(ValueError, match="units must be a list") as excinfo:
+        _parse_test_results(summary)
+    assert "units" in str(excinfo.value)
+    assert str(summary) in str(excinfo.value)
+
+
+@pytest.mark.parametrize("units", [5, "garbage"])
+def test_non_list_units_counts_direct_raises_value_error(units: Any) -> None:
+    # Same choke point via the payload entry point: no file is known, so the
+    # message names the field only.
+    from pkcs11_check.compliance_report import _counts_from_results_data
+
+    with pytest.raises(ValueError, match="units must be a list") as excinfo:
+        _counts_from_results_data(_non_list_run(units))
+    assert "units" in str(excinfo.value)
+
+
+def test_null_omitted_empty_units_counts_keep_current_behavior() -> None:
+    # Controls: null/omitted/[] keep the lenient direct behavior exactly --
+    # zero units of evidence, no raise.
+    from pkcs11_check.compliance_report import _counts_from_results_data
+
+    base: dict[str, Any] = {"tool": "pkcs11-check", "kind": "test-run"}
+    assert _counts_from_results_data(dict(base)) == {}
+    assert _counts_from_results_data({**base, "units": None}) == {}
+    assert _counts_from_results_data({**base, "units": []}) == {}
+
+
+def test_non_mapping_units_are_skipped_like_sibling_consumers() -> None:
+    # A units list holding non-mapping rows must not crash: the count
+    # projection skips them exactly like _resolve_artifact_association,
+    # _unit_diagnostics, and the notes reader do, crediting only the
+    # well-formed unit.
+    from pkcs11_check.compliance_report import _counts_from_results_data
+
+    counts = _counts_from_results_data(
+        {
+            "kind": "test-run",
+            "units": [
+                1,
+                "x",
+                None,
+                {"target": "tests/test_a.py", "status": "passed"},
+            ],
+        }
+    )
+    assert counts["test_a"]["passed"] == 1
+
+
+@pytest.mark.parametrize("units", [5, "garbage"])
+def test_non_list_units_cli_stays_handled_exit_2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, units: Any
+) -> None:
+    # Pin: the CLI keeps rejecting non-list units with a handled exit 2 via
+    # the validator, before report generation ever sees the payload.
+    module = _offline_module(tmp_path, monkeypatch)
+    summary = tmp_path / "results.json"
+    summary.write_text(json.dumps(_non_list_run(units)), encoding="utf-8")
+    result = PlainCliRunner().invoke(
+        app, ["compliance-report", "--module", str(module), "--results", str(summary)]
+    )
+    assert result.exit_code == 2
