@@ -845,3 +845,175 @@ def test_symlink_loop_with_312_resolve_shape_direct_matches_absent(
     looped, plain = _loop_pair(tmp_path, json.dumps(_zero_unit_run()))
     _loop_or_skip(looped.parent / "coverage.json")
     assert _direct(module, looped) == _direct(module, plain)
+
+
+def _r6_layout(tmp_path: Path, *, looped_coverage: bool) -> tuple[Path, Path, Path]:
+    # Summary A lives in original.json; selected.json links to it and
+    # coverage.json is either a symlink loop or absent at capture.
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    original = run_dir / "original.json"
+    original.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    selected = run_dir / "selected.json"
+    _link_or_skip(original, selected)
+    coverage = run_dir / "coverage.json"
+    if looped_coverage:
+        _loop_or_skip(coverage)
+    return original, selected, coverage
+
+
+def _repair_coverage(coverage: Path) -> None:
+    coverage.unlink()
+    coverage.write_text(_coverage_replacement(), encoding="utf-8")
+
+
+def test_looped_coverage_repaired_and_selected_retargeted_cli(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5): coverage.json is a loop at capture, so its
+    # snapshot entry is degraded (spelling only, no stat). After the
+    # read the loop is repaired into a real sidecar and selected.json
+    # is retargeted to coverage.json. The degraded candidate must
+    # stay spelling-only and never fall back to live resolution, so
+    # the repaired sidecar is NOT excluded: its 77 calls are present
+    # beside summary A's validated sections.
+    _resolve_312_shape(monkeypatch)
+    _original, selected, coverage = _r6_layout(tmp_path, looped_coverage=True)
+
+    def _probe_and_repair(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _repair_coverage(coverage)
+        _retarget_or_skip(selected, coverage.name)
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_repair)
+    code, body = _visible(_run(module, selected))
+    assert code == 0
+    assert body["run_summary"]["failed"] == 1
+    assert body["run_summary"]["total"] == 1
+    assert body["sources"]["results"]["slot_index"] == 0
+    assert body["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_looped_coverage_repaired_and_selected_retargeted_direct(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5): direct generate_report() over the same looped
+    # capture, repaired and retargeted after the snapshot read. The
+    # repaired sidecar's calls stay present.
+    import pkcs11_check.compliance_report as report_mod
+
+    _resolve_312_shape(monkeypatch)
+    _original, selected, coverage = _r6_layout(tmp_path, looped_coverage=True)
+    real_resolve = report_mod._resolve_artifact_association
+
+    def _repair_then_resolve(
+        results_path: Path, payload: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        _repair_coverage(coverage)
+        _retarget_or_skip(selected, coverage.name)
+        if args or kwargs:
+            return real_resolve(results_path, payload, *args, **kwargs)
+        return real_resolve(results_path, payload)
+
+    monkeypatch.setattr(report_mod, "_resolve_artifact_association", _repair_then_resolve)
+    report = report_mod.generate_report(
+        module_path=str(module),
+        module_probe={"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}},
+        test_results_path=selected,
+    )
+    assert report["run_summary"]["failed"] == 1
+    assert report["run_summary"]["total"] == 1
+    assert report["sources"]["results"]["slot_index"] == 0
+    assert report["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_looped_coverage_repaired_only_cli_keeps_sidecar_present(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5) control: loop at capture, repaired after the read,
+    # but selected.json is NOT retargeted. The repaired sidecar's
+    # calls are present, exactly as before the degraded-spelling fix.
+    _resolve_312_shape(monkeypatch)
+    _original, selected, coverage = _r6_layout(tmp_path, looped_coverage=True)
+
+    def _probe_and_repair(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        _repair_coverage(coverage)
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_repair)
+    code, body = _visible(_run(module, selected))
+    assert code == 0
+    assert body["run_summary"]["failed"] == 1
+    assert body["run_summary"]["total"] == 1
+    assert body["sources"]["results"]["slot_index"] == 0
+    assert body["functions"]["C_GetInfo"]["tests"] == 77
+
+
+def test_missing_coverage_created_and_selected_retargeted_keeps_live_fallback(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5) boundary: a sidecar merely missing at capture
+    # (resolve succeeded, stat failed) is NOT degraded and keeps the
+    # existing live fallback exactly. Created later and matched by a
+    # retargeted selected.json, it is excluded as the selected file.
+    _original, selected, coverage = _r6_layout(tmp_path, looped_coverage=False)
+    assert not coverage.exists()
+
+    def _probe_and_create(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        coverage.write_text(_coverage_replacement(), encoding="utf-8")
+        _retarget_or_skip(selected, coverage.name)
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_create)
+    code, body = _visible(_run(module, selected))
+    assert code == 0
+    _assert_validated_version(body)
+    assert body["functions"]["C_GetInfo"]["tests"] == 0
+
+
+def test_degraded_candidate_spelling_match_keeps_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5): a degraded candidate whose captured spelling
+    # equals the selected snapshot's captured path still matches and
+    # stays excluded, even when live resolution later diverges.
+    import dataclasses
+
+    import pkcs11_check.compliance_report as report_mod
+
+    _resolve_312_shape(monkeypatch)
+    coverage = tmp_path / "coverage.json"
+    _loop_or_skip(coverage)
+    snapshot = report_mod._snapshot_selected_file(coverage)
+    snapshot = dataclasses.replace(snapshot, selected_resolved=coverage.absolute())
+    _repair_coverage(coverage)
+    elsewhere = tmp_path / "elsewhere.json"
+    elsewhere.write_text("{}", encoding="utf-8")
+    assert report_mod._is_same_selected_file(coverage, elsewhere, snapshot)
+
+
+def test_degraded_selected_snapshot_stays_spelling_based(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex R6 (F5) symmetric care: when the selected snapshot itself
+    # is degraded, comparison stays spelling-based and never falls
+    # back to live resolution after a repair. The candidate captured
+    # under a different spelling does not match the selected spelling,
+    # even though live resolution later converges on one file.
+    import pkcs11_check.compliance_report as report_mod
+
+    _resolve_312_shape(monkeypatch)
+    coverage = tmp_path / "coverage.json"
+    _loop_or_skip(coverage)
+    snapshot = report_mod._snapshot_selected_file(coverage)
+    coverage.unlink()
+    coverage.write_text("{}", encoding="utf-8")
+    report_log = tmp_path / "report.jsonl"
+    try:
+        report_log.symlink_to(coverage.name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    assert not report_mod._is_same_selected_file(report_log, coverage, snapshot)

@@ -7,6 +7,7 @@ test coverage, CKR spec coverage, and compliance notes.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import functools
 import json
 from collections.abc import Mapping
@@ -761,18 +762,24 @@ class _SelectedFileSnapshot:
     ``resolve()`` raises ``RuntimeError`` on Python 3.12) records
     the degraded identity -- its unresolved absolute spelling -- in
     the resolved slot, so comparison for that candidate falls back
-    to spelling equality without ever widening the match.
+    to spelling equality without ever widening the match. Each entry
+    also records whether capture was degraded (resolution failed),
+    distinct from a merely missing or unstatable file whose
+    resolution succeeded; degraded entries compare by captured
+    spelling only and never fall back to live resolution.
     """
 
     selected_resolved: Path | None
     selected_identity: tuple[int, int] | None
-    candidates: Mapping[Path, tuple[Path | None, tuple[int, int] | None]]
+    candidates: Mapping[Path, tuple[Path | None, tuple[int, int] | None, bool]]
+    selected_degraded: bool = False
 
 
 _SNAPSHOT_CANDIDATE_NAMES: tuple[str, ...] = ("report.jsonl", "coverage.json")
 
 
-def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
+def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None, bool]:
+    degraded = False
     try:
         resolved: Path | None = path.resolve()
     except (OSError, RuntimeError):
@@ -781,6 +788,7 @@ def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
         # identity -- the unresolved absolute spelling -- and
         # continue, so capture never raises. A degraded candidate
         # matches only an identically-spelled selected path.
+        degraded = True
         try:
             resolved = path.absolute()
         except (OSError, RuntimeError):
@@ -788,9 +796,17 @@ def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
     try:
         stat_result = path.stat()
         identity: tuple[int, int] | None = (stat_result.st_dev, stat_result.st_ino)
-    except (OSError, RuntimeError):
+    except OSError as exc:
         identity = None
-    return resolved, identity
+        if exc.errno == errno.ELOOP:
+            # A symlink loop whose resolve() returned the unresolved
+            # spelling (Python 3.13+ non-strict resolve) is degraded
+            # too: resolution did not really succeed. A merely
+            # missing or dangling path (ENOENT) stays non-degraded.
+            degraded = True
+    except RuntimeError:
+        identity = None
+    return resolved, identity, degraded
 
 
 def _snapshot_selected_file(selected: Path) -> _SelectedFileSnapshot:
@@ -800,15 +816,16 @@ def _snapshot_selected_file(selected: Path) -> _SelectedFileSnapshot:
     spelling (``None`` only when even that fails) and unstatable paths
     record ``None`` stat components; callers compare those spellings.
     """
-    candidates: dict[Path, tuple[Path | None, tuple[int, int] | None]] = {}
+    candidates: dict[Path, tuple[Path | None, tuple[int, int] | None, bool]] = {}
     for name in _SNAPSHOT_CANDIDATE_NAMES:
         candidate = selected.parent / name
         candidates[candidate] = _path_snapshot(candidate)
-    selected_resolved, selected_identity = _path_snapshot(selected)
+    selected_resolved, selected_identity, selected_degraded = _path_snapshot(selected)
     return _SelectedFileSnapshot(
         selected_resolved=selected_resolved,
         selected_identity=selected_identity,
         candidates=candidates,
+        selected_degraded=selected_degraded,
     )
 
 
@@ -1540,11 +1557,14 @@ def _is_same_selected_file(
     identity matches the selected snapshot identity, or its captured
     resolved path equals the captured selected resolved path. A
     degraded capture (unresolvable at snapshot time, for example a
-    symlink loop) compares its recorded absolute spelling the same
-    way, so it matches only an identically-spelled selected path.
-    Later retargets or replacements therefore cannot change the
-    exclusion. When stat failed at snapshot time for either side,
-    the live path-only comparison below applies instead.
+    symlink loop) compares by recorded spelling only -- it matches
+    iff that spelling equals the selected snapshot's captured
+    resolved path -- and never falls back to live resolution, so a
+    later repair or retarget cannot change the exclusion. The same
+    spelling-only rule applies when the selected snapshot itself was
+    degraded. When stat merely failed at snapshot time for a
+    non-degraded entry (for example a missing file whose resolution
+    succeeded), the live path-only comparison below applies instead.
     """
     if candidate == selected:
         return True
@@ -1556,7 +1576,7 @@ def _is_same_selected_file(
                     captured = known
                     break
         if captured is not None:
-            candidate_resolved, candidate_identity = captured
+            candidate_resolved, candidate_identity, candidate_degraded = captured
             if candidate_identity is not None and snapshot.selected_identity is not None:
                 if candidate_identity == snapshot.selected_identity:
                     return True
@@ -1566,12 +1586,24 @@ def _is_same_selected_file(
                 ):
                     return True
                 return False
+            if candidate_degraded or snapshot.selected_degraded:
+                # Degraded capture on either side: spelling only,
+                # never live resolution. A later repair or retarget
+                # must not turn a distinct sidecar into the selected
+                # file (or the selected file into a distinct sidecar).
+                return (
+                    candidate_resolved is not None
+                    and snapshot.selected_resolved is not None
+                    and candidate_resolved == snapshot.selected_resolved
+                )
             if candidate_resolved is not None and candidate_resolved == snapshot.selected_resolved:
                 return True
-            # Stat failed at snapshot time for at least one side: fall
-            # back to the current live path-only comparison. Loops
-            # raise RuntimeError from resolve() on Python 3.12, so
-            # both failure shapes stay fail-closed here.
+            # Stat failed at snapshot time for at least one
+            # non-degraded side (for example a missing file whose
+            # resolution succeeded): fall back to the current live
+            # path-only comparison. Loops raise RuntimeError from
+            # resolve() on Python 3.12, so both failure shapes stay
+            # fail-closed here.
             try:
                 return candidate.resolve() == selected.resolve()
             except (OSError, RuntimeError):
