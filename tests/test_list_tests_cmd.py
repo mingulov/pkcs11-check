@@ -76,8 +76,12 @@ def test_no_module_has_no_p11_module() -> None:
 def test_enumerate_sorts_and_dedups(monkeypatch) -> None:
     monkeypatch.setattr(
         list_tests_cmd,
-        "collect_pytest_nodeids",
-        lambda targets, args, **kw: ["b.py::t2", "a.py::t1", "b.py::t2"],
+        "collect_pytest_nodeids_with_files",
+        lambda targets, args, **kw: [
+            ("b.py::t2", "b.py"),
+            ("a.py::t1", "a.py"),
+            ("b.py::t2", "b.py"),
+        ],
     )
     got = list_tests_cmd.enumerate_nodeids(
         [],
@@ -100,7 +104,7 @@ def test_enumerate_defaults_targets_to_testcases_dir(monkeypatch) -> None:
         seen["targets"] = targets
         return []
 
-    monkeypatch.setattr(list_tests_cmd, "collect_pytest_nodeids", _fake)
+    monkeypatch.setattr(list_tests_cmd, "collect_pytest_nodeids_with_files", _fake)
     list_tests_cmd.enumerate_nodeids(
         [],
         match="x",

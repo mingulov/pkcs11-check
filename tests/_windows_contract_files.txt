@@ -1,3 +1,4 @@
+tests/test_acvp_pair_contract.py
 tests/test_attempt_adoption_contract.py
 tests/test_attribute_encoding_contract.py
 tests/test_byte_kdf_protection_contract.py
@@ -13,6 +14,7 @@ tests/test_dh_peer_encoding_contract.py
 tests/test_dss_signature_shape_contract.py
 tests/test_exponent_verify_contract.py
 tests/test_hash_pqc_input_contract.py
+tests/test_hollow_artifact_contract.py
 tests/test_honest_region_contract.py
 tests/test_keygen_template_contract.py
 tests/test_llp64_sim_census.py
@@ -23,6 +25,7 @@ tests/test_object_identity_contract.py
 tests/test_object_policy_effect_contract.py
 tests/test_platform_width_guard.py
 tests/test_protected_component_contract.py
+tests/test_quality_phase_contract.py
 tests/test_raw_constants.py
 tests/test_sealed_find_contract.py
 tests/test_search_lifecycle_contract.py
@@ -37,3 +40,4 @@ tests/test_windows_abi_crash.py
 tests/test_windows_abi_loading.py
 tests/test_wrap_kem_handle_contract.py
 tests/test_wycheproof_gcm_iv_contract.py
+tests/test_xeddsa_positive_contract.py
