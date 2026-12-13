@@ -801,6 +801,24 @@ def _compliance_notes_from_results_payload(payload: Mapping[str, Any]) -> list[d
     return notes
 
 
+def _phase_effective_outcome(record: Mapping[str, Any], mapped: str) -> str | None:
+    """Effective outcome of one phase record on the writer's reduction basis.
+
+    Mirrors the writer (``core._report_records``) and the trace counter
+    below: a non-call pass never votes, call outcomes stand as mapped,
+    and a non-call outcome outside the pass-through set (skipped,
+    xfailed, xpassed, crashed, timeout) reduces to ``error``. Records
+    without a phase keep the historical call-phase reading.
+    """
+    when = record.get("when")
+    phase = when if isinstance(when, str) and when else "call"
+    if phase != "call" and mapped == "passed":
+        return None
+    if phase == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
+        return mapped
+    return "error"
+
+
 class _ArtifactAssociation:
     """Association between a selected summary and its sibling artifacts.
 
@@ -814,9 +832,13 @@ class _ArtifactAssociation:
     instead of silently changing the selected run's verdicts. In a fully
     accounted single-attempt unit (summary counts exactly tally the
     unit's recorded logical outcomes, no retry executions, complete
-    run), a single call-phase record contradicting the recorded logical
-    outcome is refused too; retry history, per-file aggregates without a
-    full tally, and incomplete runs keep the historical behaviour.
+    run), a call-phase record is refused when the sidecar's own
+    phase-reduced logical outcome for the node contradicts the recorded
+    logical outcome -- compared on the same phase-reduced basis, so a
+    passing call beside a failing teardown (logical ``error``) is
+    corroborated, not contradictory; retry history, per-file aggregates
+    without a full tally, and incomplete runs keep the historical
+    behaviour.
     """
 
     def __init__(
@@ -827,12 +849,14 @@ class _ArtifactAssociation:
         known_files: frozenset[str],
         logical_outcomes: dict[str, str],
         call_counts: dict[str, int],
+        sidecar_logical_outcomes: dict[str, str],
     ) -> None:
         self.enforce = enforce
         self.known_nodeids = known_nodeids
         self.known_files = known_files
         self.logical_outcomes = logical_outcomes
         self.call_counts = call_counts
+        self.sidecar_logical_outcomes = sidecar_logical_outcomes
 
     def refusal(self, record: Mapping[str, Any]) -> str | None:
         """Return why a report-log record must not be attributed, or None."""
@@ -849,7 +873,8 @@ class _ArtifactAssociation:
         expected = self.logical_outcomes.get(nodeid)
         if expected is None or self.call_counts.get(nodeid, 0) > 1:
             return None
-        if map_report_record_outcome(record) != expected:
+        sidecar = self.sidecar_logical_outcomes.get(nodeid)
+        if sidecar is not None and sidecar != expected:
             return "contradictory_report_record"
         return None
 
@@ -949,6 +974,7 @@ def _resolve_artifact_association(
             known_files=frozenset(),
             logical_outcomes={},
             call_counts={},
+            sidecar_logical_outcomes={},
         )
     known_nodeids: set[str] = set()
     known_files: set[str] = set()
@@ -976,20 +1002,27 @@ def _resolve_artifact_association(
     summary_incomplete = isinstance(summary, Mapping) and summary.get("incomplete") is True
     logical_outcomes = _logical_outcomes_from_units(units, summary_incomplete=summary_incomplete)
     call_counts: dict[str, int] = {}
+    sidecar_logical_outcomes: dict[str, str] = {}
     for record in iter_report_log_records(results_path.parent / "report.jsonl"):
         if record.get("$report_type", "TestReport") != "TestReport":
             continue
-        if record.get("when") not in (None, "call"):
-            continue
         nodeid = str(record.get("nodeid") or "")
-        if nodeid:
+        if not nodeid:
+            continue
+        if record.get("when") in (None, "call"):
             call_counts[nodeid] = call_counts.get(nodeid, 0) + 1
+        effective = _phase_effective_outcome(record, map_report_record_outcome(record))
+        if effective is not None and _trace_outcome_is_higher(
+            effective, sidecar_logical_outcomes.get(nodeid)
+        ):
+            sidecar_logical_outcomes[nodeid] = effective
     return _ArtifactAssociation(
         enforce=True,
         known_nodeids=frozenset(known_nodeids),
         known_files=frozenset(known_files),
         logical_outcomes=logical_outcomes,
         call_counts=call_counts,
+        sidecar_logical_outcomes=sidecar_logical_outcomes,
     )
 
 
@@ -1144,17 +1177,22 @@ def _counts_from_report_jsonl(
     retained as evidence of which functions the testcase touched, and
     the testcase's logical outcome (strongest phase outcome wins) is
     associated once per function it touched, per attempt established by
-    preceding IsolatedUnitReport markers. Records without a nodeid keep
-    the historical per-record legacy path: they cannot be grouped, and
-    grouping all missing IDs under one key would fabricate a testcase.
+    preceding IsolatedUnitReport markers, namespaced by SessionStart
+    scope so independent sessions for the same node never merge (the
+    counter reader in ``core._jsonl_extract`` scopes the same way).
+    Records without a nodeid keep the historical per-record legacy path:
+    they cannot be grouped, and grouping all missing IDs under one key
+    would fabricate a testcase.
     """
     counts: dict[str, dict[str, int]] = {}
-    logical_outcomes: dict[tuple[str, int | None], str] = {}
-    touched: dict[tuple[str, int | None], set[str]] = {}
+    logical_outcomes: dict[tuple[str, int | None, int], str] = {}
+    touched: dict[tuple[str, int | None, int], set[str]] = {}
     current_attempt: int | None = None
+    session_scope = 0
     for record in iter_report_log_records(jsonl_path):
         report_type = record.get("$report_type", "TestReport")
         if report_type == "SessionStart":
+            session_scope += 1
             current_attempt = None
             continue
         if report_type == "IsolatedUnitReport":
@@ -1187,20 +1225,14 @@ def _counts_from_report_jsonl(
                     continue
                 _add_outcome(_counts_for_base(counts, fn), mapped)
             continue
-        key = (nodeid, current_attempt)
+        key = (nodeid, current_attempt, session_scope)
         for entry in trace:
             fn = entry.get("fn")
             if isinstance(fn, str) and fn.startswith("C_"):
                 touched.setdefault(key, set()).add(fn)
-        when = record.get("when")
-        phase = when if isinstance(when, str) and when else "call"
-        if phase != "call" and mapped == "passed":
+        effective = _phase_effective_outcome(record, mapped)
+        if effective is None:
             continue
-        effective = (
-            mapped
-            if phase == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
-            else "error"
-        )
         if _trace_outcome_is_higher(effective, logical_outcomes.get(key)):
             logical_outcomes[key] = effective
     for key, functions in touched.items():
