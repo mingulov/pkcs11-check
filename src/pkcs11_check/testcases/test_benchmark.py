@@ -236,7 +236,7 @@ def test_bench_sha256_digest(benchmark: Any, p11_raw_session: Any) -> None:
 def test_bench_rng(benchmark: Any, p11_raw_session: Any) -> None:
     """Benchmark random number generation (256 bytes)."""
     rs = p11_raw_session
-    skip_unless_generate_random_supported(rs)
+    skip_unless_generate_random_supported(rs, length=256)
 
     def generate() -> bytes:
         return generate_random(rs.raw, rs.sh, 256)

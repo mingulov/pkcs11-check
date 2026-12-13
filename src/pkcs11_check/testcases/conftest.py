@@ -264,8 +264,13 @@ def skip_unless_create_object_supported(rs: Any) -> None:
         pytest.skip("Module does not implement C_CreateObject")
 
 
-def skip_unless_generate_random_supported(rs: Any) -> None:
-    """Skip an absent RNG; expose contradictions from an advertised RNG."""
+def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> None:
+    """Skip an absent RNG; expose contradictions from an advertised RNG.
+
+    The probe draws *length* bytes: callers pass the size their measurement
+    is about to request so a refusal describes that claimed size, never an
+    unrelated probe size. Multi-size callers keep the 16-byte default.
+    """
     from ctypes import byref
 
     from pkcs11_check.raw.types_std import (
@@ -278,8 +283,8 @@ def skip_unless_generate_random_supported(rs: Any) -> None:
     info = CK_TOKEN_INFO()
     expect_rv(rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK)
 
-    probe = (CK_BYTE * 16)()
-    rv = rs.raw.C_GenerateRandom(rs.sh, probe, 16)
+    probe = (CK_BYTE * length)()
+    rv = rs.raw.C_GenerateRandom(rs.sh, probe, length)
     if rv == int(CKR_OK):
         if not (info.flags & CKF_RNG):
             _classification.classify(

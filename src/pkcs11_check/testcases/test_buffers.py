@@ -321,22 +321,22 @@ class TestRandomBufferSizes:
 
     def test_1_byte(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=1)
         assert len(generate_random(rs.raw, rs.sh, 1)) == 1
 
     def test_16_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=16)
         assert len(generate_random(rs.raw, rs.sh, 16)) == 16
 
     def test_256_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=256)
         assert len(generate_random(rs.raw, rs.sh, 256)) == 256
 
     def test_4096_bytes(self, p11_raw_session: Any) -> None:
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=4096)
         assert len(generate_random(rs.raw, rs.sh, 4096)) == 4096
 
 

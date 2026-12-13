@@ -38,6 +38,7 @@ class _Ledger:
         self.invalidate_survivor = invalidate_survivor
         self.opened: list[int] = []
         self.closed: list[int] = []
+        self.attempted: list[int] = []
         self.live: dict[int, int] = {}
         self.observed: list[tuple[int, tuple[int, ...]]] = []
 
@@ -54,6 +55,7 @@ class _Ledger:
         return int(CKR_OK)
 
     def C_CloseSession(self, handle: int) -> int:  # noqa: N802
+        self.attempted.append(handle)
         if handle not in self.live:
             return int(CKR_SESSION_HANDLE_INVALID)
         if self.refuse_close and handle == 500:
@@ -106,6 +108,7 @@ def test_lifecycle_does_not_depend_on_optional_rng(flow: str, rng: bool) -> None
     _check(flow, ledger)
     assert len(ledger.opened) == (2 if flow == "survivor" else 100)
     assert ledger.closed == ledger.opened
+    assert ledger.attempted == ledger.opened, "each session must be closed exactly once"
     if flow == "survivor":
         assert (501, (500,)) in ledger.observed, "Verify the original B after closing A"
 
@@ -117,6 +120,9 @@ def test_primary_close_refusal_is_not_success(flow: str) -> None:
         (AssertionError, pytest.fail.Exception, pytest.xfail.Exception), match="CKR_DEVICE_ERROR"
     ):
         _check(flow, ledger)
+    # The refused primary close is retried once by best-effort cleanup.
+    expected = [500, 501, 500] if flow == "survivor" else [500, 500]
+    assert ledger.attempted == expected
 
 
 def test_second_open_capacity_skip_releases_first() -> None:
@@ -125,6 +131,7 @@ def test_second_open_capacity_skip_releases_first() -> None:
         _check("survivor", ledger)
     assert ledger.opened == [500]
     assert ledger.closed == [500]
+    assert ledger.attempted == [500]
 
 
 @pytest.mark.parametrize("rng", [True, False], ids=["with-rng", "without-rng"])

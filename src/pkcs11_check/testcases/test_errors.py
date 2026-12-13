@@ -926,14 +926,14 @@ class TestSessionEdgeCases:
     def test_large_random_generation(self, p11_raw_session: Any) -> None:
         """Generate a large random buffer (1024 bytes)."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=1024)
         data = generate_random(rs.raw, rs.sh, 1024)
         assert len(data) == 1024
 
     def test_small_random_generation(self, p11_raw_session: Any) -> None:
         """Generate minimal random (1 byte)."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=1)
         data = generate_random(rs.raw, rs.sh, 1)
         assert len(data) == 1
 

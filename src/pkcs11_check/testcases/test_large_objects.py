@@ -145,7 +145,7 @@ class TestLargeRandomGeneration:
     def test_generate_1kb_random_is_unique(self, p11_raw_session: Any) -> None:
         """Two 1KB random blocks should be different."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs)
+        skip_unless_generate_random_supported(rs, length=1024)
         r1 = generate_random(rs.raw, rs.sh, 1024)
         r2 = generate_random(rs.raw, rs.sh, 1024)
         assert r1 != r2

@@ -480,7 +480,7 @@ class RawSession:
         """
         global _MECHANISM_CACHE, _MECHANISM_ID_CACHE
         if self._mechanisms is None:
-            _sync_discovery_context(self.raw, self.slot_id)
+            token = _sync_discovery_context(self.raw, self.slot_id)
             if _MECHANISM_CACHE is not None:
                 self._mechanisms = _MECHANISM_CACHE
                 self._mechanism_ids = _MECHANISM_ID_CACHE
@@ -511,8 +511,13 @@ class RawSession:
                             names.add(alias[4:])
                 self._mechanisms = frozenset(names)
                 self._mechanism_ids = frozenset(int(m) for m in mechs)
-                _MECHANISM_CACHE = self._mechanisms
-                _MECHANISM_ID_CACHE = self._mechanism_ids
+                # Publish only if this fetch still owns the shared context:
+                # another session (or an invalidation) may have switched it
+                # while the fetch was in flight. The instance copy above is
+                # always this session's own inventory either way.
+                if _DISCOVERY_CONTEXT_TOKEN == token:
+                    _MECHANISM_CACHE = self._mechanisms
+                    _MECHANISM_ID_CACHE = self._mechanism_ids
         return self._mechanisms
 
     @property
@@ -565,14 +570,19 @@ class RawSession:
                 # name lookup would wrongly exclude advertised vendor ids.
                 return False
 
-        _sync_discovery_context(self.raw, self.slot_id)
+        token = _sync_discovery_context(self.raw, self.slot_id)
         key = (self.slot_id, mech_int)
-        if key not in _MECH_INFO_CACHE:
-            from pkcs11_check.raw.recipes import get_mechanism_info
+        if key in _MECH_INFO_CACHE:
+            return bool(_MECH_INFO_CACHE[key]["flags"] & flag)
 
-            _MECH_INFO_CACHE[key] = get_mechanism_info(self.raw, self.slot_id, mech_int)
+        from pkcs11_check.raw.recipes import get_mechanism_info
 
-        return bool(_MECH_INFO_CACHE[key]["flags"] & flag)
+        fetched = get_mechanism_info(self.raw, self.slot_id, mech_int)
+        # Same owner binding as the mechanism list: never publish fetched
+        # flags under a context another session switched to mid-fetch.
+        if _DISCOVERY_CONTEXT_TOKEN == token:
+            _MECH_INFO_CACHE[key] = fetched
+        return bool(fetched["flags"] & flag)
 
     def generate_random(self, bits: int) -> bytes:
         """Generate random bytes via C_GenerateRandom.
