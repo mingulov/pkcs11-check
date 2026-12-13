@@ -143,3 +143,78 @@ def test_acvp_hmac_malformed_key_or_mac_is_loud(
     leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
     with pytest.raises(ValueError, match=f"{alg}.*tcId=7"):
         runpy.run_path(str(leaf))
+
+
+@pytest.mark.parametrize(
+    ("case", "prompt_over", "expected_over"),
+    [
+        ("whitespace-key", {"key": " "}, {}),
+        ("whitespace-mac", {}, {"mac": "  "}),
+        ("msglen-contradicts-msg", {"msgLen": 0}, {}),
+        ("msglen-string", {"msgLen": "8"}, {}),
+        ("msglen-bool", {"msgLen": True}, {}),
+        ("maclen-contradicts-mac", {"macLen": 256}, {}),
+        ("maclen-string", {"macLen": "128"}, {}),
+        ("keylen-contradicts-key", {"keyLen": 8}, {}),
+        ("keylen-string", {"keyLen": "512"}, {}),
+        ("keylen-bool", {"keyLen": True}, {}),
+    ],
+    ids=[
+        "whitespace-key",
+        "whitespace-mac",
+        "msglen-contradicts-msg",
+        "msglen-string",
+        "msglen-bool",
+        "maclen-contradicts-mac",
+        "maclen-string",
+        "keylen-contradicts-key",
+        "keylen-string",
+        "keylen-bool",
+    ],
+)
+def test_acvp_hmac_decoded_and_length_contract_is_loud(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    case: str,
+    prompt_over: dict[str, Any],
+    expected_over: dict[str, Any],
+) -> None:
+    """Whitespace-only hex decodes empty; stated lengths must match in bits.
+
+    ``bytes.fromhex`` ignores whitespace, so a whitespace-only key/mac is an
+    empty decoded value, never a positive vector. ``keyLen``/``msgLen``/
+    ``macLen`` are bit lengths (the pinned corpus convention), must be true
+    ints, and must agree with the decoded byte widths. The empty-msg
+    ``msgLen=0`` positive control stays accepted (message-selection test).
+    """
+    monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
+    monkeypatch.setattr(acvp_loader, "ACVP_AVAILABLE", True)
+    alg = "HMAC-SHA2-256-2.0"
+    root = tmp_path / alg
+    root.mkdir()
+    prompt: dict[str, Any] = {
+        "tcId": 7,
+        "key": "aa" * 64,
+        "keyLen": 512,
+        "msg": "61",
+        "msgLen": 8,
+        "macLen": 128,
+    }
+    prompt.update(prompt_over)
+    expected: dict[str, Any] = {"tcId": 7, "mac": "bb" * 16}
+    expected.update(expected_over)
+    for name, row in [("prompt", prompt), ("expectedResults", expected)]:
+        group: dict[str, Any] = {"tgId": 1, "tests": [row]}
+        if name == "prompt":
+            group["testType"] = "AFT"
+        doc = {
+            "vsId": 0,
+            "algorithm": "HMAC-SHA2-256",
+            "revision": "2.0",
+            "testGroups": [group],
+        }
+        (root / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    leaf = Path(acvp_loader.__file__).with_name("test_acvp_hmac.py")
+    with pytest.raises(ValueError, match=f"{alg}.*tcId=7"):
+        runpy.run_path(str(leaf))

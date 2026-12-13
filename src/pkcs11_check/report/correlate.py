@@ -74,11 +74,17 @@ def correlate(provider_groups: dict[str, list[dict[str, Any]]]) -> dict[str, Any
     return {"universal_themes": universal, "outliers": outliers}
 
 
+_VERSION_SUFFIX_RE = re.compile(r"\d+(?:\.\d+)*")
+
+
 def _heading_names_provider(heading: str, provider: str) -> bool:
     """True if ``heading`` names ``provider`` as a complete token (case-insensitive).
 
-    A hyphen joins a compound variant name (``Demo-dev`` is not ``Demo``), while
-    a following version (``Demo 1.2.3``, ``Demo-1.2``) still names the provider.
+    A hyphen joins a compound variant name (``Demo-dev`` and ``Demo-2FA`` are
+    not ``Demo``), while a following plausible version (``Demo 1.2.3``,
+    ``Demo-1.2``) still names the provider. The hyphen suffix token counts
+    as a version only when it is digits and dots forming a version shape;
+    an alphanumeric mix stays part of the provider name.
     """
     text = heading.lower()
     token = provider.lower()
@@ -98,7 +104,13 @@ def _heading_names_provider(heading: str, provider: str) -> bool:
             return True
         if after[0].isalnum() or after[0] == "_":
             continue
-        if after[0] == "-" and len(after) > 1 and after[1].isalpha():
+        if after[0] == "-":
+            run_match = re.match(r"[\w.-]*", after[1:])
+            suffix_run = run_match.group(0) if run_match is not None else ""
+            if not suffix_run:
+                return True
+            if _VERSION_SUFFIX_RE.fullmatch(suffix_run):
+                return True
             continue
         return True
 

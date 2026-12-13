@@ -331,6 +331,68 @@ def test_matching_is_sample_does_not_raise(monkeypatch: pytest.MonkeyPatch, tmp_
     assert len(rows) == 1
 
 
+@pytest.mark.parametrize(
+    ("field", "prompt_value", "expected_value"),
+    [
+        ("mode", [True], [1]),
+        ("mode", None, None),
+        ("algorithm", {}, {}),
+        ("algorithm", 1, 1),
+        ("revision", {}, {}),
+        ("revision", 2.0, 2.0),
+        ("vsId", None, None),
+        ("vsId", "3", "3"),
+        ("vsId", 3.0, 3.0),
+        ("vsId", True, True),
+        ("isSample", [True], [True]),
+        ("isSample", 1, 1),
+    ],
+    ids=[
+        "mode-list",
+        "mode-none",
+        "algorithm-dict",
+        "algorithm-int",
+        "revision-dict",
+        "revision-float",
+        "vsid-none",
+        "vsid-string",
+        "vsid-float",
+        "vsid-bool",
+        "issample-list",
+        "issample-int",
+    ],
+)
+def test_matching_malformed_header_raises(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    field: str,
+    prompt_value: Any,
+    expected_value: Any,
+) -> None:
+    """Equal-but-malformed paired headers never pair (W4 header validity).
+
+    Type equality between the two sides does not establish a valid scalar
+    header: algorithm/revision/mode must be strings, vsId a non-bool int,
+    and isSample a bool, on EACH paired side, before equality is judged.
+    """
+    prompt, answer = _minimal_pair()
+    prompt[field] = prompt_value
+    answer[field] = expected_value
+    with pytest.raises(ValueError, match=field):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_unpaired_malformed_header_does_not_raise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A header present on one side only is not paired, so it cannot conflict."""
+    prompt, answer = _minimal_pair()
+    prompt["vsId"] = None
+    del answer["vsId"]
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
+
+
 @pytest.mark.parametrize("side", ["prompt", "expected", "both"])
 def test_absent_is_sample_does_not_raise(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, side: str

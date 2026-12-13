@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from pkcs11_check.report.correlate import _mechanism_sort_label, correlate, enrich
 
 
@@ -298,3 +300,58 @@ def test_universal_theme_sort_places_mechanism_free_entries_honestly() -> None:
     # The dict field itself stays a real None -- only the *sort key* is relabeled.
     assert None in mechs
     assert "None" not in mechs
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["Demo-2", "Demo-1.2", "Demo-2.0.1", "Demo 1.2.3", "Demo"],
+    ids=[
+        "hyphen-int-version",
+        "hyphen-dotted-version",
+        "hyphen-triple-version",
+        "space-version",
+        "exact",
+    ],
+)
+def test_enrich_version_suffix_heading_matches_provider(heading: str) -> None:
+    """A plausible version suffix still names the provider."""
+    groups = [_group(mechanism="CKM_ECDSA_SHA256", operation="C_Verify")]
+    enrich(groups, module_issues_text=f"## {heading}\ncrypto issue in C_Verify\n", provider="Demo")
+    assert groups[0]["category"] == "KNOWN_ISSUE"
+    assert groups[0]["routing"] == "DOCS_ONLY"
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["Demo-2FA", "Demo-dev", "Demo-2fa", "Demo-1.2-beta"],
+    ids=["alnum-2fa", "alpha-dev", "alnum-lower", "version-plus-variant"],
+)
+def test_enrich_compound_suffix_heading_is_not_the_provider(heading: str) -> None:
+    """An alphanumeric hyphen suffix is part of the name, not a version."""
+    groups = [_group(mechanism="CKM_ECDSA_SHA256", operation="C_Verify")]
+    enrich(groups, module_issues_text=f"## {heading}\ncrypto issue in C_Verify\n", provider="Demo")
+    assert groups[0]["category"] == "PROVIDER_BUG"
+    assert groups[0]["routing"] == "PROVIDER_REPORT"
+
+
+def test_enrich_compound_heading_never_shadows_exact_provider_section() -> None:
+    """A Demo-2FA section must not downgrade Demo, nor hide the real Demo section."""
+    body = "crypto issue in C_Verify\n"
+    groups = [_group(mechanism="CKM_ECDSA_SHA256", operation="C_Verify")]
+    enrich(
+        groups,
+        module_issues_text=f"## Demo-2FA\n{body}## Demo\nunrelated notes\n",
+        provider="Demo",
+    )
+    assert groups[0]["category"] == "PROVIDER_BUG"
+    groups = [_group(mechanism="CKM_ECDSA_SHA256", operation="C_Verify")]
+    enrich(
+        groups,
+        module_issues_text=f"## Demo-2FA\n{body}## Demo\n{body}",
+        provider="Demo",
+    )
+    assert groups[0]["category"] == "KNOWN_ISSUE"
+    # The compound name itself is a complete provider token for its own provider.
+    groups = [_group(mechanism="CKM_ECDSA_SHA256", operation="C_Verify")]
+    enrich(groups, module_issues_text=f"## Demo-2FA\n{body}", provider="Demo-2FA")
+    assert groups[0]["category"] == "KNOWN_ISSUE"

@@ -241,16 +241,45 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                 raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
             mac_len_bits = inp.get("macLen", 256)
 
+            # Decoded lengths rule: bytes.fromhex ignores whitespace, so a
+            # whitespace-only key/mac decodes empty, and a stated length in
+            # bits must be a true int matching the decoded width. An absent
+            # length keeps the loader default above; an empty msg with
+            # msgLen=0 stays a positive vector.
+            key_bytes = bytes.fromhex(key_hex)
+            if not key_bytes:
+                raise ValueError(f"ACVP HMAC empty key for {alg_name} tcId={tc_id}")
+            msg_bytes = bytes.fromhex(msg_hex)
+            mac_bytes = bytes.fromhex(mac_expected_hex)
+            if not mac_bytes:
+                raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
+            for field, present, stated, decoded in (
+                ("keyLen", "keyLen" in inp, inp.get("keyLen"), key_bytes),
+                ("msgLen", "msgLen" in inp, inp.get("msgLen"), msg_bytes),
+                ("macLen", "macLen" in inp, inp.get("macLen"), mac_bytes),
+            ):
+                if not present:
+                    continue
+                if isinstance(stated, bool) or not isinstance(stated, int):
+                    raise ValueError(
+                        f"ACVP HMAC {field}={stated!r} is not an int for {alg_name} tcId={tc_id}"
+                    )
+                if stated != len(decoded) * 8:
+                    raise ValueError(
+                        f"ACVP HMAC {field}={stated!r} contradicts decoded length "
+                        f"{len(decoded) * 8} bits for {alg_name} tcId={tc_id}"
+                    )
+
             merged = {
                 "alg": alg_name,
                 "key_type": key_type,
                 "mechanism": mechanism,
                 "mech_display": mech_display,
-                "key": bytes.fromhex(key_hex),
+                "key": key_bytes,
                 "key_len_bits": key_len_bits,
-                "msg": bytes.fromhex(msg_hex),
+                "msg": msg_bytes,
                 "mac_len_bits": mac_len_bits,
-                "mac_expected": bytes.fromhex(mac_expected_hex),
+                "mac_expected": mac_bytes,
                 "tc_id": tc_id,
             }
             vec_id = f"{alg_name}-tc{tc_id}"
