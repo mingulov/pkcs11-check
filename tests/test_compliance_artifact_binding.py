@@ -498,12 +498,14 @@ def test_unit_incomplete_flag_also_keeps_traced_function_evidence(
     assert not _fn_mismatch_for(report, _SIGN)
 
 
-def test_unrecorded_node_in_fully_tallied_file_is_refused(
+def test_unrecorded_node_in_fully_tallied_file_keeps_file_association(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Codex S15 round 3 (a): the summary fully tallies test_digest.py
-    # (one failed test, recorded), so a sidecar record for a different
-    # node in the same file is not this run's evidence.
+    # Codex S15 round 4: a fully tallied batch of one file must not make
+    # the reader treat the whole file as enumerated. Disjoint same-file
+    # shard merges are supported (core/merge.py), and a second batch's
+    # genuine trace for a node legitimately omitted from tests[] keeps
+    # the historical file association instead of being refused.
     report = _read_records(
         tmp_path,
         monkeypatch,
@@ -512,8 +514,8 @@ def test_unrecorded_node_in_fully_tallied_file_is_refused(
         records=[_trace_record(_OTHER_DIGEST, "call", "failed", "C_Digest")],
         called=("C_Digest", "C_GetInfo"),
     )
-    assert report["functions"]["C_Digest"]["failed"] == 0
-    assert any(
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert not any(
         entry.get("kind") == "foreign_report_record" and entry.get("nodeid") == _OTHER_DIGEST
         for entry in report["artifact_mismatches"]
     )
@@ -522,9 +524,8 @@ def test_unrecorded_node_in_fully_tallied_file_is_refused(
 def test_unrecorded_node_in_aggregate_file_keeps_file_association(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Control for the fully-tallied refusal above: a per-file aggregate
-    # unit (no recorded test rows) cannot enumerate its nodes, so a
-    # same-file record keeps the historical file association.
+    # Control: a per-file aggregate unit (no recorded test rows) also
+    # keeps the historical file association for a same-file record.
     report = _read_records(
         tmp_path,
         monkeypatch,
@@ -568,10 +569,9 @@ def test_two_call_records_keep_historical_outcome_treatment(
 def test_unrecorded_pass_in_untallied_file_keeps_association(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Control for the fully-tallied refusal: writers list only
-    # non-passing tests, so a file with passes is not fully tallied by
-    # its recorded rows and a genuine passing same-file record (its
-    # nodeid unrecorded) keeps the historical file association.
+    # Writers list only non-passing tests, so a genuine passing
+    # same-file record (its nodeid unrecorded) keeps the historical
+    # file association.
     report = _read_records(
         tmp_path,
         monkeypatch,
@@ -620,3 +620,80 @@ def test_inventory_completeness_data_shapes() -> None:
     assert not _inventory_complete({}, [{"completion_verified": False}])
     assert _inventory_complete({}, [{"completion_verified": True}, {"status": "passed"}])
     assert not _inventory_complete({"crash_limited": "unreadable"}, [])
+
+
+_SLOT_RNG = _ROOT + "test_slot.py::TestSessionManagement::test_generate_random_different_each_time"
+_SLOT_MECHANISMS = _ROOT + "test_slot.py::TestMechanismDiscovery::test_slot_has_mechanisms"
+
+
+def test_merged_disjoint_batches_credit_unrecorded_passing_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Durable regression for Codex S15 round 4: two disjoint batches of
+    # the same file merge through the production reducer. Batch 1 holds
+    # a fully tallied RNG failure; batch 2 holds a passing mechanism
+    # test whose node is legitimately omitted from tests[]. The merged
+    # report must credit the mechanism trace (C_GetMechanismList PASS),
+    # not refuse it as foreign.
+    from pkcs11_check.core.merge import merge_results_payloads
+
+    module = tmp_path / "offline.so"
+    module.touch()
+    monkeypatch.setattr(
+        compliance_cmd,
+        "_run_isolated",
+        lambda *a, **k: {"interface_version": "3.2", "mechanisms": {}},
+    )
+    batch_rng: dict[str, Any] = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"failed": 1, "total": 1, "incomplete": False},
+        "units": [
+            {
+                "target": _SLOT_RNG,
+                "status": "failed",
+                "returncode": 1,
+                "duration_s": 0.1,
+                "counts": {"failed": 1},
+                "tests": [{"nodeid": _SLOT_RNG, "outcome": "failed"}],
+            }
+        ],
+    }
+    batch_mech: dict[str, Any] = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"passed": 1, "total": 1, "incomplete": False},
+        "units": [
+            {
+                "target": _SLOT_MECHANISMS,
+                "status": "passed",
+                "returncode": 0,
+                "duration_s": 0.1,
+                "counts": {"passed": 1},
+            }
+        ],
+    }
+    called = ("C_GenerateRandom", "C_GetMechanismList", "C_GetInfo")
+    merged = merge_results_payloads([batch_rng, batch_mech], coverage=_coverage_for(called))
+    before = tmp_path / "before.json"
+    before.write_text(json.dumps(merged), encoding="utf-8")
+    records = [
+        _trace_record(_SLOT_RNG, "call", "failed", "C_GenerateRandom"),
+        _trace_record(_SLOT_MECHANISMS, "call", "passed", "C_GetMechanismList"),
+    ]
+    (tmp_path / "report.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
+    result = PlainCliRunner().invoke(
+        app, ["compliance-report", "--module", str(module), "--results", str(before)]
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["functions"]["C_GetMechanismList"]["passed"] == 1
+    assert report["functions"]["C_GetMechanismList"]["status"] == "PASS"
+    assert not any(
+        entry.get("kind") == "foreign_report_record" and entry.get("nodeid") == _SLOT_MECHANISMS
+        for entry in report["artifact_mismatches"]
+    )

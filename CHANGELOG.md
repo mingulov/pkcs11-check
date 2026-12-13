@@ -58,9 +58,10 @@ application threads are still alive.
   runs with zero provider tests no longer show passes, retained
   reports check report-log sidecar records against the selected
   summary only when it is a test-run record with recorded units
-  (records from other files, unrecorded tests in fully tallied
-  files, and a sole call record whose combined sidecar outcome
-  contradicts a fully tallied recorded outcome are refused), and
+  (records from other files, and a sole call record whose combined
+  sidecar outcome contradicts the recorded outcome for that exact
+  node are refused; a node matched only by suffix keeps the
+  historical matching and is membership-only for outcomes), and
   when such a summary is complete and carries an embedded call
   inventory, traced functions absent from that inventory are
   refused as well; incomplete summaries keep the function check
