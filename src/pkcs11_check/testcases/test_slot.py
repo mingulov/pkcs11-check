@@ -22,16 +22,18 @@ class TestSessionManagement:
     def test_generate_random(self, p11_raw_session: Any) -> None:
         """Generate random bytes via the session."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs, length=32)
-        random_bytes = generate_random(rs.raw, rs.sh, 32)
+        # The guard's claimed-size probe draw is sample 1 here: discarding it
+        # let a token returning zeros on its first draw pass as nonzero.
+        random_bytes = skip_unless_generate_random_supported(rs, length=32)
         assert len(random_bytes) == 32
         assert random_bytes != bytes(32)
 
     def test_generate_random_different_each_time(self, p11_raw_session: Any) -> None:
         """Two random generations should differ."""
         rs = p11_raw_session
-        skip_unless_generate_random_supported(rs, length=32)
-        r1 = generate_random(rs.raw, rs.sh, 32)
+        # Compare draws one and two: discarding the probe compared draws two
+        # and three, hiding a token repeating its first output.
+        r1 = skip_unless_generate_random_supported(rs, length=32)
         r2 = generate_random(rs.raw, rs.sh, 32)
         assert r1 != r2
 

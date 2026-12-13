@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 import warnings
 from collections.abc import Callable, Generator
@@ -399,6 +400,17 @@ _MECH_INFO_CACHE: dict[tuple[int, int], dict[str, int]] = {}
 # wrapper is simply a different raw identity. _EPOCH_TOKENS maps each triple
 # to a stable opaque token and keeps a reference to the raw wrapper so its id
 # cannot be recycled while a token for it is outstanding.
+#
+# _DISCOVERY_LOCK guards every read/write of the cache globals and the context
+# token. Compare+publish at the end of a fetch and every context switch or
+# invalidation run under it, so the token comparison and the assignment are
+# one atomic step: a session paused after its comparison cannot have another
+# session's entry overwritten when it resumes, because that other session
+# cannot switch or publish until the lock is released. Fetches themselves run
+# OUTSIDE the lock -- holding it across a provider call would serialize (and
+# could deadlock) unrelated sessions. Reentrant so helpers called with the
+# lock held (e.g. _sync_discovery_context -> discovery_epoch_for) compose.
+_DISCOVERY_LOCK = threading.RLock()
 _DISCOVERY_GENERATION = 0
 _DISCOVERY_CONTEXT_TOKEN: int | None = None
 _EPOCH_TOKENS: dict[tuple[int, int, int], tuple[Any, int]] = {}
@@ -408,44 +420,48 @@ _EPOCH_SEQ = 0
 def discovery_epoch_for(raw: Any, slot_id: int) -> int:
     """Return the stable discovery epoch token for (raw, generation, slot)."""
     global _EPOCH_SEQ
-    key = (id(raw), _DISCOVERY_GENERATION, slot_id)
-    entry = _EPOCH_TOKENS.get(key)
-    if entry is None or entry[0] is not raw:
-        _EPOCH_SEQ += 1
-        entry = (raw, _EPOCH_SEQ)
-        _EPOCH_TOKENS[key] = entry
-    return entry[1]
+    with _DISCOVERY_LOCK:
+        key = (id(raw), _DISCOVERY_GENERATION, slot_id)
+        entry = _EPOCH_TOKENS.get(key)
+        if entry is None or entry[0] is not raw:
+            _EPOCH_SEQ += 1
+            entry = (raw, _EPOCH_SEQ)
+            _EPOCH_TOKENS[key] = entry
+        return entry[1]
 
 
 def invalidate_discovery_caches() -> None:
     """Drop all cached discovery metadata after an accepted reinitialization."""
     global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_GENERATION
     global _DISCOVERY_CONTEXT_TOKEN
-    _DISCOVERY_GENERATION += 1
-    _MECHANISM_CACHE = None
-    _MECHANISM_ID_CACHE = None
-    _MECH_INFO_CACHE.clear()
-    _DISCOVERY_CONTEXT_TOKEN = None
+    with _DISCOVERY_LOCK:
+        _DISCOVERY_GENERATION += 1
+        _MECHANISM_CACHE = None
+        _MECHANISM_ID_CACHE = None
+        _MECH_INFO_CACHE.clear()
+        _DISCOVERY_CONTEXT_TOKEN = None
 
 
 def _sync_discovery_context(raw: Any, slot_id: int) -> int:
     """Return the current epoch token, clearing caches if the context changed."""
     global _MECHANISM_CACHE, _MECHANISM_ID_CACHE, _DISCOVERY_CONTEXT_TOKEN
-    token = discovery_epoch_for(raw, slot_id)
-    if token != _DISCOVERY_CONTEXT_TOKEN:
-        _MECHANISM_CACHE = None
-        _MECHANISM_ID_CACHE = None
-        _MECH_INFO_CACHE.clear()
-        _DISCOVERY_CONTEXT_TOKEN = token
-    return token
+    with _DISCOVERY_LOCK:
+        token = discovery_epoch_for(raw, slot_id)
+        if token != _DISCOVERY_CONTEXT_TOKEN:
+            _MECHANISM_CACHE = None
+            _MECHANISM_ID_CACHE = None
+            _MECH_INFO_CACHE.clear()
+            _DISCOVERY_CONTEXT_TOKEN = token
+        return token
 
 
 def _get_ckm_aliases(types_std_mod: Any, mech_int: int) -> list[str]:
     """Return alias CKM names for a mechanism value (empty if no aliases)."""
     global _CKM_ALIAS_MAP
-    if _CKM_ALIAS_MAP is None:
-        _CKM_ALIAS_MAP = _build_ckm_alias_map()
-    return _CKM_ALIAS_MAP.get(mech_int, [])
+    with _DISCOVERY_LOCK:
+        if _CKM_ALIAS_MAP is None:
+            _CKM_ALIAS_MAP = _build_ckm_alias_map()
+        return _CKM_ALIAS_MAP.get(mech_int, [])
 
 
 @dataclass
@@ -481,9 +497,12 @@ class RawSession:
         global _MECHANISM_CACHE, _MECHANISM_ID_CACHE
         if self._mechanisms is None:
             token = _sync_discovery_context(self.raw, self.slot_id)
-            if _MECHANISM_CACHE is not None:
-                self._mechanisms = _MECHANISM_CACHE
-                self._mechanism_ids = _MECHANISM_ID_CACHE
+            with _DISCOVERY_LOCK:
+                cached_mechanisms = _MECHANISM_CACHE
+                cached_ids = _MECHANISM_ID_CACHE
+            if cached_mechanisms is not None:
+                self._mechanisms = cached_mechanisms
+                self._mechanism_ids = cached_ids
             else:
                 import importlib as _importlib
 
@@ -513,11 +532,15 @@ class RawSession:
                 self._mechanism_ids = frozenset(int(m) for m in mechs)
                 # Publish only if this fetch still owns the shared context:
                 # another session (or an invalidation) may have switched it
-                # while the fetch was in flight. The instance copy above is
+                # while the fetch was in flight. The compare and the assignment
+                # run under the discovery lock, atomically with any context
+                # switch, so a pause between them cannot let another session's
+                # entry be overwritten on resume. The instance copy above is
                 # always this session's own inventory either way.
-                if _DISCOVERY_CONTEXT_TOKEN == token:
-                    _MECHANISM_CACHE = self._mechanisms
-                    _MECHANISM_ID_CACHE = self._mechanism_ids
+                with _DISCOVERY_LOCK:
+                    if _DISCOVERY_CONTEXT_TOKEN == token:
+                        _MECHANISM_CACHE = self._mechanisms
+                        _MECHANISM_ID_CACHE = self._mechanism_ids
         return self._mechanisms
 
     @property
@@ -572,16 +595,20 @@ class RawSession:
 
         token = _sync_discovery_context(self.raw, self.slot_id)
         key = (self.slot_id, mech_int)
-        if key in _MECH_INFO_CACHE:
-            return bool(_MECH_INFO_CACHE[key]["flags"] & flag)
+        with _DISCOVERY_LOCK:
+            cached_info = _MECH_INFO_CACHE.get(key)
+        if cached_info is not None:
+            return bool(cached_info["flags"] & flag)
 
         from pkcs11_check.raw.recipes import get_mechanism_info
 
         fetched = get_mechanism_info(self.raw, self.slot_id, mech_int)
         # Same owner binding as the mechanism list: never publish fetched
-        # flags under a context another session switched to mid-fetch.
-        if _DISCOVERY_CONTEXT_TOKEN == token:
-            _MECH_INFO_CACHE[key] = fetched
+        # flags under a context another session switched to mid-fetch. The
+        # compare+publish is atomic under the discovery lock, as there.
+        with _DISCOVERY_LOCK:
+            if _DISCOVERY_CONTEXT_TOKEN == token:
+                _MECH_INFO_CACHE[key] = fetched
         return bool(fetched["flags"] & flag)
 
     def generate_random(self, bits: int) -> bytes:

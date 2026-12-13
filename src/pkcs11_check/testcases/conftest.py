@@ -264,12 +264,17 @@ def skip_unless_create_object_supported(rs: Any) -> None:
         pytest.skip("Module does not implement C_CreateObject")
 
 
-def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> None:
+def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> bytes:
     """Skip an absent RNG; expose contradictions from an advertised RNG.
 
     The probe draws *length* bytes: callers pass the size their measurement
     is about to request so a refusal describes that claimed size, never an
     unrelated probe size. Multi-size callers keep the 16-byte default.
+
+    Returns the probe draw on success so a caller measuring output (nonzero,
+    uniqueness) counts it as its first sample instead of discarding it: a
+    token defective only on the first draw must not pass by discarding the
+    evidence. Callers that only need the capability verdict ignore it.
     """
     from ctypes import byref
 
@@ -295,7 +300,7 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> None:
                 actual=rv,
                 summary="C_GenerateRandom succeeded but CKF_RNG is not set",
             )
-        return
+        return bytes(probe)
 
     if info.flags & CKF_RNG:
         reason = (
@@ -315,6 +320,7 @@ def skip_unless_generate_random_supported(rs: Any, length: int = 16) -> None:
     if rv in (int(CKR_RANDOM_NO_RNG), int(CKR_FUNCTION_NOT_SUPPORTED)):
         pytest.skip(f"Module does not advertise an RNG: {ckr_name(rv)}")
     expect_rv(rv, CKR_OK)
+    return bytes(probe)  # unreachable unless expect_rv passes on an OK rv (handled above)
 
 
 def skip_if_data_objects_unsupported(rs: Any) -> None:
