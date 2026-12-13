@@ -15,8 +15,8 @@ from pkcs11_check.core.collection import CollectedPytestItem, CollectedSkip
 
 
 def _uncached_collection_env() -> dict[str, str]:
-    # The collection cache currently keys sorted targets. Ordering controls must
-    # collect afresh when they deliberately reverse or interleave selectors.
+    # Ordering controls collect afresh for hermeticity (no shared cache state),
+    # not for correctness: the cache keys the ordered selector sequence (S22).
     return {**os.environ, "PKCS11_CHECK_NO_COLLECTION_CACHE": "1"}
 
 
@@ -340,6 +340,54 @@ def test_auto_discovery_forwards_collection_skips(
     assert calls == [None]
     assert collected == metadata
     assert seen_skips == skips
+
+
+@pytest.mark.parametrize("promotion", ["marker", "policy"])
+def test_warm_auto_order_matches_current_selection(
+    promotion: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A previous selector order must not decide the prefix run with --stop-on-failure.
+
+    S22: the collection cache keys the ordered selector sequence (including
+    repeats), so a warm reversed request plans its own order instead of the
+    cached first order. The multiset still matches; only the stale order is
+    refused. Two cache entries prove order-sensitive keys rather than a
+    bypassed cache.
+    """
+    for key in ("XDG_CACHE_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(key, str(tmp_path / "cache"))
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    source = tmp_path / "test_auto_order.py"
+    marker = "pytestmark = pytest.mark.subprocess_per_test\n" if promotion == "marker" else ""
+    source.write_text(
+        "import pytest\n"
+        f"{marker}"
+        "def test_stop(): assert False\n"
+        "@pytest.mark.xfail(reason='known mismatch')\n"
+        "def test_keep(): assert False\n",
+        encoding="utf-8",
+    )
+    requested = [f"{source}::test_stop", f"{source}::test_keep"]
+    env = dict(os.environ)
+    policy = tmp_path / "policy.json" if promotion == "policy" else None
+    if policy is not None:
+        _save_promotion(policy, source, env)
+
+    def plan(targets: list[str], child_env: dict[str, str]) -> list[str]:
+        return discovery.discover_auto_isolation_units(
+            targets, tmp_path, pytest_args=[], policy_file=policy, env=child_env
+        )
+
+    assert plan(requested, env) == requested
+    assert plan(requested, env) == requested
+    reverse = requested[::-1]
+    fresh = plan(reverse, _uncached_collection_env())
+    assert fresh == reverse
+    warm = plan(reverse, env)
+    assert Counter(warm) == Counter(fresh)
+    assert warm == fresh, "warm auto changed selector order"
+    entries = list((tmp_path / "cache").rglob("collection/*.json"))
+    assert len(entries) == 2
 
 
 def test_test_granularity_forwards_collection_skips(

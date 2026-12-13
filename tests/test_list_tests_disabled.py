@@ -54,8 +54,11 @@ def test_list_tests_excludes_disabled_by_default(tmp_path: Path, monkeypatch) ->
     monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(path))
     monkeypatch.setattr(
         list_tests_cmd,
-        "collect_pytest_nodeids",
-        lambda *a, **k: ["x/test_a.py::test_one", "x/test_b.py::test_two"],
+        "collect_pytest_nodeids_with_files",
+        lambda *a, **k: [
+            ("x/test_a.py::test_one", "x/test_a.py"),
+            ("x/test_b.py::test_two", "x/test_b.py"),
+        ],
     )
 
     nodeids = list_tests_cmd.enumerate_nodeids(
@@ -80,8 +83,11 @@ def test_list_tests_can_include_disabled(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("P11TEST_DISABLED_TESTS_FILE", str(path))
     monkeypatch.setattr(
         list_tests_cmd,
-        "collect_pytest_nodeids",
-        lambda *a, **k: ["x/test_a.py::test_one", "x/test_b.py::test_two"],
+        "collect_pytest_nodeids_with_files",
+        lambda *a, **k: [
+            ("x/test_a.py::test_one", "x/test_a.py"),
+            ("x/test_b.py::test_two", "x/test_b.py"),
+        ],
     )
 
     nodeids = list_tests_cmd.enumerate_nodeids(

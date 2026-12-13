@@ -664,6 +664,32 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize(requested, entries, ids=ids, indirect=False)
 
 
+#: Baseline items the collection hook deselected in this process (S44).
+#: The non-isolated CLI resets it before the in-process run and reads it
+#: after, reporting actual baseline removals instead of input cardinality;
+#: None until the hook completes a collection with an active deselect file
+#: (missing completion is unknown, not zero). Hook-only writes, one
+#: in-process session per CLI run. Additive: matching is untouched.
+_BASELINE_DESELECTED_COUNT: int | None = None
+
+
+def reset_baseline_deselect_stats() -> None:
+    """Reset the baseline-deselection observation (non-isolated CLI only)."""
+    global _BASELINE_DESELECTED_COUNT
+    _BASELINE_DESELECTED_COUNT = None
+
+
+def _record_baseline_deselected(count: int) -> None:
+    """Record how many items the hook deselected for the baseline."""
+    global _BASELINE_DESELECTED_COUNT
+    _BASELINE_DESELECTED_COUNT = count
+
+
+def baseline_deselected_count() -> int | None:
+    """Items the hook deselected for the baseline, None when unobserved."""
+    return _BASELINE_DESELECTED_COUNT
+
+
 def _deselect_matches_identity(deselect_nodeids: set[str], item: pytest.Item) -> bool:
     """Whether a baseline entry names the item's proven (file, tail) identity.
 
@@ -780,6 +806,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if deselected_items:
             config.hook.pytest_deselected(items=deselected_items)
         items[:] = selected_items
+        # Baseline removals only (S44): the manifest's own projection is not
+        # a baseline removal. Recorded only on a completed observation.
+        _record_baseline_deselected(len(disabled_items))
     elif deselect_nodeids:
         # Bind each entry to its exact owner across the whole collection
         # before alias-matching: an entry that exactly names one file must
@@ -802,6 +831,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if deselected:
             config.hook.pytest_deselected(items=deselected)
             items[:] = remaining
+        # The hook's own baseline removals only (S44): global pytest
+        # deselections (-k, markers, other plugins) never count here.
+        _record_baseline_deselected(len(deselected))
 
     module_path = config.getoption("p11_module", default=None)
 

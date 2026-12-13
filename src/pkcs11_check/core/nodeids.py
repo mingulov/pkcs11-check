@@ -65,6 +65,37 @@ def _is_degraded_head(head: str) -> bool:
     return not head or _ABSOLUTE_NODEID_HEAD.match(head) is not None
 
 
+def _repair_pairs(
+    pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool
+) -> list[tuple[str, str]]:
+    """Repair degraded heads against proven owners, carrying owners through.
+
+    Single implementation behind both public spellings: the same gates,
+    the same order, the same refusals -- with each repaired id still
+    paired to its proven file so callers can match on identity before
+    projecting to printable ids (S44).
+    """
+    if not pairs:
+        return []
+    normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
+    if _is_single_file_repair(targets):
+        head = normalize_nodeid(targets[0].split("::", 1)[0])
+        owner = targets[0].split("::", 1)[0]
+        repaired: list[tuple[str, str]] = []
+        for nodeid, file_path in normalized:
+            repaired_id = _repair_single(nodeid, head)
+            _refuse_unparseable_repairs(
+                nodeid, repaired_id, owner=owner, require_parseable=require_parseable
+            )
+            repaired.append((repaired_id, file_path))
+        return repaired
+    if _needs_fan_out_or_refusal(normalized):
+        if _has_dir_target(targets):
+            return _fan_out_by_file(normalized, targets, require_parseable=require_parseable)
+        _raise_ambiguous(normalized, targets)
+    return normalized
+
+
 def repair_or_refuse_nodeids(
     pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool = False
 ) -> list[str]:
@@ -86,25 +117,22 @@ def repair_or_refuse_nodeids(
     own spelling); counters leave the flag off (they match by string
     and never re-parse).
     """
-    if not pairs:
-        return []
-    normalized = [(normalize_nodeid(nodeid), file_path) for nodeid, file_path in pairs]
-    if _is_single_file_repair(targets):
-        head = normalize_nodeid(targets[0].split("::", 1)[0])
-        owner = targets[0].split("::", 1)[0]
-        repaired = []
-        for nodeid, _file_path in normalized:
-            repaired_id = _repair_single(nodeid, head)
-            _refuse_unparseable_repairs(
-                nodeid, repaired_id, owner=owner, require_parseable=require_parseable
-            )
-            repaired.append(repaired_id)
-        return repaired
-    if _needs_fan_out_or_refusal(normalized):
-        if _has_dir_target(targets):
-            return _fan_out_by_file(normalized, targets, require_parseable=require_parseable)
-        _raise_ambiguous(normalized, targets)
-    return [nodeid for nodeid, _file_path in normalized]
+    return [
+        nodeid
+        for nodeid, _file_path in _repair_pairs(pairs, targets, require_parseable=require_parseable)
+    ]
+
+
+def repair_or_refuse_nodeids_with_files(
+    pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool = False
+) -> list[tuple[str, str]]:
+    """Repair degraded heads, returning (repaired id, proven file) pairs (S44).
+
+    Same gates, order, and refusals as :func:`repair_or_refuse_nodeids`:
+    the listing path filters on identity before projecting to printable
+    ids, so it needs the owner each repaired id came from.
+    """
+    return _repair_pairs(pairs, targets, require_parseable=require_parseable)
 
 
 def _is_single_file_repair(targets: list[str]) -> bool:
@@ -184,17 +212,18 @@ def _has_dir_target(targets: list[str]) -> bool:
 
 def _fan_out_by_file(
     pairs: list[tuple[str, str]], targets: list[str], *, require_parseable: bool = False
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """Regroup refused pairs per proven file and repair relative to roots.
 
     Complete by construction: the same item set, only respelled. Each
     file repairs against the shallowest owning target (a dir target
     owns its tree, a file target its parent); files outside every
     target fall back to their own basename. Repaired ids that still
-    collide across files refuse naming both owners.
+    collide across files refuse naming both owners. Owners ride along
+    so identity matching can run before printable projection (S44).
     """
     roots = _repair_roots(targets)
-    repaired = []
+    repaired: list[tuple[str, str]] = []
     for nodeid, file_path in pairs:
         repaired_id = _repair_head(nodeid, file_path, roots)
         _refuse_unparseable_repairs(
@@ -228,7 +257,7 @@ def _fan_out_by_file(
             f"file head(s) across distinct files ({detail}); "
             "one head cannot name tests from two files"
         )
-    return [nodeid for nodeid, _file_path in repaired]
+    return repaired
 
 
 def _repair_roots(targets: list[str]) -> list[str]:

@@ -660,6 +660,12 @@ def probe_capabilities(module: Path, interface: str, slot: int) -> CapabilityMan
             name = _mechanism_name(mech)
             try:
                 info = slot_obj.get_mechanism_info(mech)
+            except CounterPersistenceError:
+                # S68: a local accounting failure is a harness error, never a
+                # per-mechanism refusal. Re-raise so the outer handler owns it
+                # (error manifest with the counter_persistence reason); the
+                # broad catch below stays for ordinary provider refusals.
+                raise
             except Exception as exc:
                 # One hostile mechanism must not void the whole manifest:
                 # record the failure against that mechanism and continue.
@@ -904,6 +910,52 @@ def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1
     )
 
 
+def _snapshot_warning(label: str, stage: str, exc: Exception) -> None:
+    """Warn that a retention stage failed, staying visible as errors (S129).
+
+    Under a warnings-as-errors filter the warn raises UserWarning, which used
+    to displace an in-flight cancellation or re-enter timeout cleanup. Catch
+    it and fall back to stderr (guarded: a missing or broken stderr cannot
+    guarantee delivery, but must not raise either). Only UserWarning is
+    caught: anything else from the warning machinery stays loud.
+    """
+    try:
+        warnings.warn(f"{label} not {stage}: {exc}", UserWarning, stacklevel=4)
+    except UserWarning:
+        if sys.stderr is not None:
+            try:
+                print(f"warning: {label} not {stage}", file=sys.stderr)
+            except (OSError, ValueError):
+                pass
+
+
+def retain_child_snapshot(
+    label: str,
+    collect: Callable[[], tuple[list[dict[str, Any]], Callable[[], None]]],
+    append: Callable[[list[dict[str, Any]]], int],
+) -> None:
+    """Retain one child's counter snapshot: append-before-commit (S129).
+
+    One retention transaction shared by the preflight and metadata probes: a
+    closed append is required before consuming any source, and no failed
+    append is ever retried under a new outcome. Retention failures warn (via
+    _snapshot_warning, which stays visible under warnings-as-errors) and
+    never raise, never alter the caller's result, and never reset warning
+    filters. The caller owns the child and the warning label.
+    """
+    try:
+        records, commit = collect()
+    except Exception as exc:  # noqa: BLE001 -- preserve the collector policy
+        _snapshot_warning(label, "collected", exc)
+        return
+    try:
+        append(records)
+    except OSError as exc:
+        _snapshot_warning(label, "retained", exc)
+        return
+    commit()
+
+
 def run_preflight_subprocess(
     module: Path,
     *,
@@ -942,34 +994,18 @@ def run_preflight_subprocess(
     ) -> None:
         if counters is None:
             return
-        try:
-            records, commit = collect_preflight_counters(
+        retain_child_snapshot(
+            f"preflight counter evidence for {counters.unit}",
+            lambda: collect_preflight_counters(
                 counters,
                 child_pid=child_pid,
                 returncode=returncode,
                 timed_out=timed_out,
                 manifest_status=status,
                 manifest_reason=reason,
-            )
-        except Exception as exc:  # noqa: BLE001 -- counters never fail preflight; warn
-            warnings.warn(
-                f"preflight counter evidence for {counters.unit} not collected: {exc}",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-        try:
-            append_preflight_evidence(counters.evidence_path, records)
-        except OSError as exc:
-            warnings.warn(
-                f"preflight counter evidence for {counters.unit} not retained: {exc}",
-                UserWarning,
-                stacklevel=2,
-            )
-            # The source files stay for a retry: only a retained
-            # (appended and closed) scope may consume its evidence.
-            return
-        commit()
+            ),
+            lambda records: append_preflight_evidence(counters.evidence_path, records),
+        )
 
     try:
         try:

@@ -115,6 +115,14 @@ def plan_shards(
     (``heavy_basenames``) lacking a measured duration are weighted so they land in
     separate batches rather than concentrating in one (straggler avoidance);
     pass ``heavy_basenames=None`` to disable.
+
+    When enough units exist but LPT still strands an empty shard (zero-weight
+    ties pile onto the first bin), the zero-load bins share their units
+    round-robin (S37): a blank line in ``lines`` output would launch the
+    default suite instead of idling. The rule only triggers on an empty
+    shard, so already-nonempty plans -- including every positive-weight
+    plan -- keep their exact LPT assignment; the file multiset and every
+    per-shard load sum stay identical either way.
     """
     if num_shards < 1:
         raise ValueError("num_shards must be >= 1")
@@ -137,4 +145,9 @@ def plan_shards(
         target = min(range(num_shards), key=lambda i: (loads[i], i))
         shards[target].append(unit)
         loads[target] += weights[unit]
+    if len(units) >= num_shards and any(not group for group in shards):
+        zero_bins = [i for i, load in enumerate(loads) if load == 0]
+        zero_items = [item for i in zero_bins for item in shards[i]]
+        for offset, i in enumerate(zero_bins):
+            shards[i] = zero_items[offset :: len(zero_bins)]
     return shards

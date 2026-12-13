@@ -226,7 +226,7 @@ from pkcs11_check.core.collection import (
 )
 from pkcs11_check.core.nodeids import (
     AmbiguousCollectionError,
-    repair_or_refuse_nodeids,
+    repair_or_refuse_nodeids_with_files,
 )
 
 
@@ -445,6 +445,34 @@ def _scrub_short_cluster(token: str, tokens: list[str], index: int) -> tuple[lis
     return [token], index + 1
 
 
+def _collect_and_repair_pairs(
+    targets: list[str],
+    pytest_args: list[str],
+    *,
+    env: Mapping[str, str] | None,
+    worker_effective: bool,
+    require_parseable: bool,
+) -> list[tuple[str, str]]:
+    """Authoritative collection plus repair, carrying proven owners (S44).
+
+    Single implementation behind both public spellings: the same shaped
+    collection, completion gate, and repair -- with each repaired id still
+    paired to its proven file so callers can match on identity before
+    projecting to printable ids.
+    """
+    child_env = dict(env if env is not None else os.environ)
+    if not worker_effective:
+        # Ambient PYTEST_ADDOPTS stacks like repo addopts; scrub it so the
+        # helper child's collection shape is deterministic (GH #143).
+        child_env.pop("PYTEST_ADDOPTS", None)
+    shaped = _collection_args(pytest_args, reset_addopts=not worker_effective)
+    items, _skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
+    if not completion.completed:
+        raise AmbiguousCollectionError(_unknown_count_message(completion, targets))
+    pairs = [(item.nodeid, item.file_path) for item in items]
+    return repair_or_refuse_nodeids_with_files(pairs, targets, require_parseable=require_parseable)
+
+
 def collect_pytest_nodeids(
     targets: list[str],
     pytest_args: list[str],
@@ -466,17 +494,40 @@ def collect_pytest_nodeids(
     selection (static-skip counts); otherwise both are scrubbed for
     listing determinism (GH #143).
     """
-    child_env = dict(env if env is not None else os.environ)
-    if not worker_effective:
-        # Ambient PYTEST_ADDOPTS stacks like repo addopts; scrub it so the
-        # helper child's collection shape is deterministic (GH #143).
-        child_env.pop("PYTEST_ADDOPTS", None)
-    shaped = _collection_args(pytest_args, reset_addopts=not worker_effective)
-    items, _skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
-    if not completion.completed:
-        raise AmbiguousCollectionError(_unknown_count_message(completion, targets))
-    pairs = [(item.nodeid, item.file_path) for item in items]
-    return repair_or_refuse_nodeids(pairs, targets, require_parseable=require_parseable)
+    return [
+        nodeid
+        for nodeid, _file_path in _collect_and_repair_pairs(
+            targets,
+            pytest_args,
+            env=env,
+            worker_effective=worker_effective,
+            require_parseable=require_parseable,
+        )
+    ]
+
+
+def collect_pytest_nodeids_with_files(
+    targets: list[str],
+    pytest_args: list[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    worker_effective: bool = False,
+    require_parseable: bool = False,
+) -> list[tuple[str, str]]:
+    """Collect (repaired id, proven file) pairs for the requested targets (S44).
+
+    Same collection, completion gate, and repair as
+    :func:`collect_pytest_nodeids`: the listing path filters on identity
+    before projecting to printable ids, so it needs the owner each
+    repaired id came from.
+    """
+    return _collect_and_repair_pairs(
+        targets,
+        pytest_args,
+        env=env,
+        worker_effective=worker_effective,
+        require_parseable=require_parseable,
+    )
 
 
 def _unknown_count_message(completion: CollectionCompletion, targets: list[str]) -> str:
