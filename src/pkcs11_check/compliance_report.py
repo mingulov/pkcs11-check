@@ -1343,6 +1343,34 @@ def _run_summary_from_payload(payload: Mapping[str, Any] | None) -> dict[str, An
     return projected
 
 
+def _unit_bears_remembered_evidence(unit: Any) -> bool:
+    """Whether one units entry contributes remembered association evidence.
+
+    Mirrors the two readers that give a unit meaning: the counting gate
+    in ``_counts_from_results_data`` (a unit with no target file base is
+    skipped) and the association inventory in
+    ``_resolve_artifact_association`` (which remembers target, tests, and
+    compliance_notes nodeids). A mapping with none of those -- ``{}``,
+    unknown keys only, an empty target, or status only -- records zero
+    units of evidence, exactly like a non-mapping junk row.
+    """
+    if not isinstance(unit, Mapping):
+        return False
+    if _file_base(str(unit.get("target", ""))):
+        return True
+    tests = unit.get("tests")
+    if isinstance(tests, list):
+        for row in tests:
+            if isinstance(row, Mapping) and str(row.get("nodeid") or ""):
+                return True
+    notes = unit.get("compliance_notes")
+    if isinstance(notes, list):
+        for note in notes:
+            if isinstance(note, Mapping) and str(note.get("nodeid") or ""):
+                return True
+    return False
+
+
 def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
     """Whether this summary by content owns no sibling artifacts.
 
@@ -1352,9 +1380,10 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
     and its fixed-name sidecars. Those sidecars belong to the prior
     run, so the refused summary must not borrow them -- regardless of
     its filename, which a successful run may legitimately share. A
-    test-run summary with omitted or empty units likewise records no
-    test evidence of its own. Content already inside the selected file
-    (embedded coverage or notes) is owned by definition and unaffected.
+    test-run summary with omitted, empty, all-junk, or all-contentless
+    units likewise records no test evidence of its own. Content already
+    inside the selected file (embedded coverage or notes) is owned by
+    definition and unaffected.
     """
     if payload is None or payload.get("kind") != "test-run":
         return False
@@ -1364,6 +1393,14 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
     if not isinstance(units, list):
         return False
     if not units:
+        return True
+    if not any(_unit_bears_remembered_evidence(unit) for unit in units):
+        # Counting skips rows with no target file base and the
+        # association remembers nothing from contentless mappings either,
+        # so a list of only junk rows and evidence-free mappings records
+        # zero units of evidence -- equivalent to empty for sidecar
+        # ownership on CLI and direct paths. A list with at least one
+        # evidence-bearing unit keeps current behavior exactly.
         return True
     summary = payload.get("summary")
     if not (isinstance(summary, Mapping) and summary.get("incomplete") is True):
@@ -1388,6 +1425,37 @@ def _inventory_complete(summary: Any, units: list[Any]) -> bool:
         return not run_is_incomplete(summary if isinstance(summary, Mapping) else {}, mapping_units)
     except (TypeError, ValueError):
         return False
+
+
+def _is_same_selected_file(candidate: Path, selected: Path) -> bool:
+    """Whether a sibling candidate is the selected results file itself.
+
+    Literal spelling is not enough: the selected summary may be reached
+    through a symlink (or hardlink) whose target is a reserved sidecar
+    name, so ``linked-summary.json`` and ``report.jsonl`` can be one
+    file. Compare resolved absolute paths, and st_dev/st_ino identity
+    when both sides stat, so the selected file is never re-read as a
+    sidecar under an alias. Embedded payload data from the one snapshot
+    read remains the only version used. Unresolvable or unstatable
+    paths fall back to the literal comparison.
+    """
+    if candidate == selected:
+        return True
+    try:
+        resolved_same = candidate.resolve() == selected.resolve()
+    except OSError:
+        resolved_same = False
+    if resolved_same:
+        return True
+    try:
+        candidate_stat = candidate.stat()
+        selected_stat = selected.stat()
+    except OSError:
+        return False
+    return (candidate_stat.st_dev, candidate_stat.st_ino) == (
+        selected_stat.st_dev,
+        selected_stat.st_ino,
+    )
 
 
 def _resolve_artifact_association(
@@ -1441,7 +1509,7 @@ def _resolve_artifact_association(
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
     sidecar_log = results_path.parent / "report.jsonl"
-    if sidecar_log != results_path:
+    if not _is_same_selected_file(sidecar_log, results_path):
         for record in iter_report_log_records(sidecar_log):
             if record.get("$report_type", "TestReport") != "TestReport":
                 continue
@@ -1567,7 +1635,7 @@ def _load_artifact_compliance_notes(
         association = _resolve_artifact_association(results_path, data)
 
     sidecar_log = results_path.parent / "report.jsonl"
-    if sidecar_log != results_path:
+    if not _is_same_selected_file(sidecar_log, results_path):
         for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
             _append_unique_compliance_note(notes, seen, note)
 
@@ -1737,7 +1805,7 @@ def _load_observed_function_coverage(
         return observed or None
 
     sibling_path = results_path.parent / "coverage.json"
-    if sibling_path != results_path:
+    if not _is_same_selected_file(sibling_path, results_path):
         sibling_coverage = _json_mapping(sibling_path)
         if sibling_coverage is not None:
             coverage = _coverage_mapping_from_payload(sibling_coverage)
@@ -1750,7 +1818,7 @@ def _load_observed_function_coverage(
                     observed.update(sibling_counts)
 
     sidecar_log = results_path.parent / "report.jsonl"
-    if sidecar_log != results_path:
+    if not _is_same_selected_file(sidecar_log, results_path):
         report_counts = _counts_from_report_jsonl(sidecar_log, association, mismatches)
         if report_counts:
             observed.update(report_counts)
