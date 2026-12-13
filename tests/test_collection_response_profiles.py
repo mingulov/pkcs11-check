@@ -12,6 +12,7 @@ import pytest
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
     _collection_inputs_digest,
+    _iter_config_flag_files,
     _iter_positional_config_files,
     _iter_target_files,
     collect_pytest_items_with_skips,
@@ -707,3 +708,152 @@ def test_symlinked_tox_ini_config_response_file_matches_fresh_plan(
     requested = _plan(conf, "", fresh=True)
     assert requested == (["test_a.py"], ["test_plum"])
     assert _plan(conf, "") == requested
+
+
+def _dotdot_flag_scene(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    """A ``-c jump/../outside/custom.ini`` token naming ``outside/custom.ini``.
+
+    ``jump`` symlinks to ``real/other/``, so the OS resolves
+    ``jump/../outside/`` under ``real/`` (no such file), while pytest's
+    lexical normpath names ``outside/custom.ini`` -- the config whose
+    addopts carry the selection profile. ``local/`` holds only the
+    digest-level target, so the flag route is the only route that can
+    reach the config; ``outside/`` holds the plan-level suite.
+    """
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "test_a.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    other = tmp_path / "real" / "other"
+    other.mkdir(parents=True)
+    jump = tmp_path / "jump"
+    try:
+        jump.symlink_to(other, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    token = tmp_path / "jump" / ".." / "outside" / "custom.ini"
+    return local, outside, outside / "custom.ini", token, outside / "selection.txt"
+
+
+def _flag_digest(target: Path, token: str, route: str) -> str | None:
+    if route == "addopts":
+        return _collection_inputs_digest([str(target)], [], None, shlex.join(["-c", token]))
+    assert route == "args"
+    return _collection_inputs_digest([str(target)], ["-c", token], None, "")
+
+
+@_REQUIRES_ARGFILE
+@pytest.mark.parametrize("route", ["addopts", "args"])
+def test_dotdot_config_flag_response_file_bypasses_digest(tmp_path: Path, route: str) -> None:
+    """A @ token behind a ``..``-spelled -c config bypasses the cache (S141).
+
+    The flag route checked the raw token only, so the lexical config
+    was invisible: no bypass, and an edited profile served stale.
+    """
+    local, _outside, config, token, profile = _dotdot_flag_scene(tmp_path)
+    profile.write_text("-k test_peach\n", encoding="utf-8")
+    config.write_text(f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8")
+    found = {path.resolve() for path in _iter_config_flag_files(["-c", str(token)])}
+    assert config.resolve() in found
+    assert _flag_digest(local, str(token), route) is None
+
+
+@_REQUIRES_ARGFILE
+def test_dotdot_config_flag_response_file_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editing the profile behind a ``..``-spelled -c config replans warm.
+
+    Pytest loads the -c file through its lexical normpath spelling, so
+    the warm plan must track profile edits exactly like a fresh plan.
+    """
+    _local, outside, config, token, profile = _dotdot_flag_scene(tmp_path)
+    _cache_env(tmp_path, monkeypatch)
+    config.write_text(f"[pytest]\naddopts = {shlex.quote(f'@{profile}')}\n", encoding="utf-8")
+    selector = shlex.join(["-c", str(token)])
+
+    profile.write_text("-k\ntest_peach\n", encoding="utf-8")
+    initial = _plan(outside, selector)
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(outside, selector) == initial
+
+    profile.write_text("-k\ntest_plum\n", encoding="utf-8")
+    requested = _plan(outside, selector, fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(outside, selector) == requested
+
+
+@pytest.mark.parametrize("route", ["addopts", "args"])
+def test_dotdot_config_flag_edit_rekeys_digest(tmp_path: Path, route: str) -> None:
+    """An inline addopts edit in the ``..``-spelled -c config rekeys."""
+    local, _outside, config, token, _profile = _dotdot_flag_scene(tmp_path)
+    config.write_text("[pytest]\naddopts = -k test_peach\n", encoding="utf-8")
+    before = _flag_digest(local, str(token), route)
+    assert before is not None
+    config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
+    after = _flag_digest(local, str(token), route)
+    assert after is not None
+    assert after != before
+
+
+def test_plain_config_flag_control_unchanged(tmp_path: Path) -> None:
+    """A plain -c path keeps its pre-fix behavior: keyed and rekeying."""
+    local, _outside, config, _token, _profile = _dotdot_flag_scene(tmp_path)
+    config.write_text("[pytest]\naddopts = -k test_peach\n", encoding="utf-8")
+    found = {path.resolve() for path in _iter_config_flag_files(["-c", str(config)])}
+    assert found == {config.resolve()}
+    before = _flag_digest(local, str(config), "args")
+    assert before is not None
+    config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
+    after = _flag_digest(local, str(config), "args")
+    assert after is not None
+    assert after != before
+
+
+@pytest.mark.parametrize(
+    ("link_name", "real_name", "at_in_pytest"),
+    [
+        ("custom.ini", "setup.cfg", False),
+        ("custom.cfg", "pytest.ini", True),
+    ],
+    ids=["ini-link-cfg-real", "cfg-link-ini-real"],
+)
+def test_config_flag_symlink_file_both_spellings_scanned(
+    tmp_path: Path, link_name: str, real_name: str, at_in_pytest: bool
+) -> None:
+    """A symlinked -c filename is scanned under both loader spellings.
+
+    Pytest picks the loader by filename, so the ``[pytest]`` section
+    (pytest.ini spelling) and the ``[tool:pytest]`` section (setup.cfg
+    spelling) of one shared file are different profiles. Scanning only
+    the given spelling misses the @response in the other section.
+    """
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    conf = tmp_path / "confalias"
+    conf.mkdir()
+    profile = conf / "selection.txt"
+    profile.write_text("-k test_peach\n", encoding="utf-8")
+    at_token = shlex.quote(f"@{profile}")
+    (conf / real_name).write_text(
+        _two_spelling_content(
+            pytest_section=at_token if at_in_pytest else "-k test_peach",
+            tool_section="-k test_peach" if at_in_pytest else at_token,
+        ),
+        encoding="utf-8",
+    )
+    link = conf / link_name
+    try:
+        link.symlink_to(conf / real_name)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"file symlinks unavailable in this environment: {exc}")
+    names = {path.name for path in _iter_config_flag_files(["-c", str(link)])}
+    assert {link_name, real_name} <= names
+    assert _collection_inputs_digest([str(local)], ["-c", str(link)], None, "") is None

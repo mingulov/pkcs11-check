@@ -297,6 +297,14 @@ def _iter_config_flag_files(args: list[str]) -> list[Path]:
     Missing files contribute nothing (collection fails loudly before
     anything is cached). Long-flag prefix abbreviations (`--config …`)
     are not covered (vanishingly rare in practice).
+
+    Values route through the same spellings as target/positional tokens
+    (R3 F2 class): the lexical normpath spelling pytest loads (so
+    ``jump/../outside/custom.ini`` through a symlinked ``jump`` is
+    found), the raw spelling when it alone exists via OS resolution,
+    and the resolved spelling when distinct (a symlinked filename then
+    scans under both loaders, filename-sensitively). Every existing
+    spelling contributes, mirroring the target/positional superset.
     """
     files: list[Path] = []
     index = 0
@@ -318,10 +326,21 @@ def _iter_config_flag_files(args: list[str]) -> list[Path]:
                 elif index + 1 < len(args):
                     values.append(args[index + 1])
         for value in values:
-            if value:
-                candidate = Path(value)
-                if candidate.is_file():
-                    files.append(candidate)
+            if not value:
+                continue
+            candidate = Path(value)
+            spellings = [
+                spelling
+                for spelling in _existing_candidate_spellings(candidate)
+                if spelling.is_file()
+            ]
+            try:
+                resolved = candidate.resolve()
+            except (OSError, RuntimeError):
+                resolved = None
+            if resolved is not None and resolved not in spellings and resolved.is_file():
+                spellings.append(resolved)
+            files.extend(spellings)
         index += 1
     return files
 
