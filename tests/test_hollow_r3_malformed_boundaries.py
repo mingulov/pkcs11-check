@@ -1,0 +1,257 @@
+"""R3 findings 4+5 (F7): malformed shards/boundaries must fail closed.
+
+Regression for the Codex R3 counterexamples against the hollow-pass oracle's
+session accounting:
+
+- Finding 4a: a malformed shard (``ok_counts: null``) must contribute nothing
+  and must NOT poison other shards' measured accounting: the aggregate
+  ``ok_counts_measured`` flag it flips must not suppress a finding the
+  session accounting (``ok_counts_measured_claims``) still earns.
+- Finding 4b: a COMPLETED session with an explicitly empty productive map
+  (``ok_counts: {}``) measured a global productive zero: absence of the
+  claimed op from that session's productive/called sets IS the measured zero,
+  even when the session's domain holds unrelated bootstrap entries
+  (``C_GetInfo``). Only a session with non-empty productivity keeps the
+  per-family domain gate (the S70 interrupted-session control stays silent).
+- Finding 5a: a malformed/unparseable session boundary (present-but-non-string
+  ``$report_type``, or an invalid JSONL line where the boundary stood) must
+  FAIL CLOSED: claims after it open a new session segment that is unmeasured
+  until a coverage record in that same segment measures them. Claims are never
+  attributed across a broken boundary to the previous session.
+- Finding 5b: a present-but-not-bool aggregate flag (``ok_counts_measured:
+  null``) must fail closed like any other present-malformed field; only a
+  truly ABSENT flag (with absent names/claims keys) keeps the legacy
+  all-measured reading.
+
+Controls pinned alongside: intact markers stay silent, a coverage record in
+the post-break segment re-arms measurement, summed counts are byte-identical.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.core.file_runner import extract_coverage_from_jsonl
+from pkcs11_check.core.quality_audit import build_quality_audit
+
+
+def _claims(operation: str, count: int, start: int = 0) -> list[dict[str, Any]]:
+    return [
+        {
+            "$report_type": "TestReport",
+            "when": "call",
+            "outcome": "passed",
+            "nodeid": f"test_ops.py::test_{operation.lower()}[{i}]",
+            "user_properties": [["pkcs11_claimed_op", operation]],
+        }
+        for i in range(start, start + count)
+    ]
+
+
+def _coverage_row(
+    ok: Any,
+    called: dict[str, int] | None = None,
+    called_names: list[str] | None = None,
+    bootstrap: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    fc: dict[str, Any] = {"available": 10, "uncalled_names": []}
+    if called is not None:
+        fc["called_counts"] = dict(called)
+    if called_names is not None:
+        fc["called_names"] = list(called_names)
+    elif called:
+        fc["called_names"] = sorted(called)
+    fc["ok_counts"] = ok
+    if bootstrap is not None:
+        fc["bootstrap_counts"] = dict(bootstrap)
+    return {
+        "$report_type": "CoverageReport",
+        "function_coverage": fc,
+        "mechanism_coverage": {},
+    }
+
+
+def _extract_and_audit(rows: list[dict[str, Any]], tmp_path: Path) -> tuple[Any, dict[str, Any]]:
+    log = tmp_path / "report.jsonl"
+    log.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    coverage = extract_coverage_from_jsonl(log)
+    assert coverage is not None
+    records = [r for r in rows if r.get("$report_type") == "TestReport"]
+    audit = build_quality_audit(coverage=coverage, report_log_records=records)
+    return coverage, audit
+
+
+def test_malformed_shard_does_not_suppress_measured_finding(tmp_path: Path) -> None:
+    """Finding 4a (Codex shape): ok_counts:null shard poisons the flag only."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 25}),
+        {"$report_type": "SessionStart"},
+        _coverage_row(None, {"C_Sign": 3}),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    # The malformed row still flips the aggregate flag (R2 pin, unchanged)...
+    assert fc["ok_counts_measured"] is False
+    # ...but the session accounting survives it, and stays authoritative.
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 25}
+    # Attempt telemetry still merges; productivity takes nothing from the row.
+    assert fc["ok_counts"] == {"C_Sign": 1}
+    assert fc["called_counts"] == {"C_Sign": 28}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 1
+    assert any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_malformed_shard_claims_contribute_nothing(tmp_path: Path) -> None:
+    """Finding 4a, stronger: claims inside the malformed segment stay unmeasured."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 25}),
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25, start=25),
+        _coverage_row(None, {"C_Sign": 25}),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is False
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 1
+
+
+@pytest.mark.parametrize("bootstrap_spelling", ["names-only", "counts"])
+def test_completed_bootstrap_only_session_flags_measured_zero(
+    tmp_path: Path, bootstrap_spelling: str
+) -> None:
+    """Finding 4b (Codex shape): explicit empty ok map is a global measured zero."""
+    if bootstrap_spelling == "names-only":
+        row = _coverage_row({}, {}, ["C_GetInfo"], {"C_GetInfo": 2})
+    else:
+        row = _coverage_row({}, {"C_GetInfo": 2}, None, {"C_GetInfo": 2})
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25),
+        row,
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured"] is True
+    # The trap, as observed by Codex: the domain holds only bootstrap noise.
+    assert fc["ok_counts_measured_names"] == ["C_GetInfo"]
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 25}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["operation"] == "C_Sign"
+    assert hollow[0]["claimed_passes"] == 25
+    assert hollow[0]["productive_ok"] == 0
+    assert any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_broken_boundary_null_report_type_fails_closed(tmp_path: Path) -> None:
+    """Finding 5a: a null $report_type boundary never inherits prior coverage."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 1),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": None},
+        *_claims("C_Sign", 25, start=1),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    # The trap, as observed by Codex: 26 inherited claims and a false hollow.
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 1}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_broken_boundary_invalid_line_fails_closed(tmp_path: Path) -> None:
+    """Finding 5a: an unparseable boundary line never inherits prior coverage."""
+    log = tmp_path / "report.jsonl"
+    lines = [
+        json.dumps({"$report_type": "SessionStart"}),
+        json.dumps(_claims("C_Sign", 1)[0]),
+        json.dumps(_coverage_row({"C_Sign": 1}, {"C_Sign": 1})),
+        "{corrupted boundary",
+        *(json.dumps(r) for r in _claims("C_Sign", 25, start=1)),
+    ]
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    coverage = extract_coverage_from_jsonl(log)
+    assert coverage is not None
+    records = [json.loads(line) for line in lines[1:2]] + [json.loads(line) for line in lines[4:]]
+    records = [r for r in records if r.get("$report_type") == "TestReport"]
+    audit = build_quality_audit(coverage=coverage, report_log_records=records)
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_intact_boundary_control_stays_silent(tmp_path: Path) -> None:
+    """Finding 5a control: intact markers keep the interrupted shard silent."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 1),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 25, start=1),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_post_break_coverage_rearms_measurement(tmp_path: Path) -> None:
+    """Finding 5a, second half: the new segment measures once IT has coverage."""
+    rows: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_claims("C_Sign", 1),
+        _coverage_row({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": None},
+        *_claims("C_Sign", 25, start=1),
+        _coverage_row({}, {}, []),
+    ]
+    coverage, audit = _extract_and_audit(rows, tmp_path)
+    fc = coverage["function_coverage"]
+    assert fc["ok_counts_measured_claims"] == {"C_Sign": 26}
+    hollow = audit["hollow_coverage"]
+    assert len(hollow) == 1
+    assert hollow[0]["claimed_passes"] == 26
+    assert hollow[0]["productive_ok"] == 1
+
+
+@pytest.mark.parametrize("bad_flag", [None, 0, 1, "true", [], {}])
+def test_present_malformed_measured_flag_fails_closed(bad_flag: Any) -> None:
+    """Finding 5b (Codex shape): ok_counts_measured:null is not a legacy omission."""
+    records = _claims("C_Sign", 25)
+    coverage = {"function_coverage": {"ok_counts": {}, "ok_counts_measured": bad_flag}}
+    audit = build_quality_audit(coverage=coverage, report_log_records=records)
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
+
+
+def test_present_malformed_measured_flag_fails_closed_with_claims() -> None:
+    """Finding 5b with session accounting present: the malformed flag still wins."""
+    records = _claims("C_Sign", 25)
+    coverage = {
+        "function_coverage": {
+            "ok_counts": {},
+            "ok_counts_measured": None,
+            "ok_counts_measured_names": ["C_Sign"],
+            "ok_counts_measured_claims": {"C_Sign": 25},
+        }
+    }
+    audit = build_quality_audit(coverage=coverage, report_log_records=records)
+    assert audit["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in audit["data_quality_warnings"])
