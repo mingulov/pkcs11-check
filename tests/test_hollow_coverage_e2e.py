@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+import pkcs11_check.core.merge as merge_mod
 from pkcs11_check.core.merge import merge_shard_dirs
 
 pytest_plugins = ["pytester"]
@@ -246,3 +247,189 @@ def test_merge_second_shard_session_rearms_measurement(tmp_path: Path) -> None:
     assert hollow[0]["claimed_passes"] == 26
     assert hollow[0]["productive_ok"] == 1
     assert any("HOLLOW COVERAGE" in w for w in quality["data_quality_warnings"])
+
+
+_E2E_TRACE = [{"fn": "C_Sign", "rv": 6}]
+
+
+def _e2e_promotable_pair() -> list[dict[str, Any]]:
+    """Failed call + teardown carrying the trace promotion copies onto it."""
+    return [
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "call",
+            "outcome": "failed",
+            "user_properties": [],
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "teardown",
+            "outcome": "passed",
+            "user_properties": [["pkcs11_rv_trace", _E2E_TRACE]],
+        },
+    ]
+
+
+def _write_e2e_shard_raw(d: Path, raw_lines: list[bytes], passed: int) -> None:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "results.json").write_text(
+        json.dumps(
+            {"tool": "pkcs11-check", "kind": "test-run", "summary": {"passed": passed}, "units": []}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (d / "report.jsonl").write_bytes(b"".join(raw_lines))
+
+
+def _e2e_line(record: dict[str, Any]) -> bytes:
+    return (json.dumps(record) + "\n").encode("utf-8")
+
+
+def test_merge_promotion_keeps_damaged_boundary_split(tmp_path: Path) -> None:
+    """R5 finding 1 through the real merge: promotion must not erase the split.
+
+    Shard 0 holds one measured C_Sign claim, a DAMAGED SessionStart line, then
+    25 further claims; shard 1 carries a promotable trace pair, so the merge
+    rewrites the concatenated stream. The rewrite drops the damaged line: the
+    split must survive out-of-band, or the 25 claims inherit the earlier
+    measurement (measured_claims={'C_Sign': 26} plus a false hollow row).
+    """
+    damaged = b'{"$report_type": "SessionStart"\n'
+    shard0_raw = [
+        _e2e_line({"$report_type": "SessionStart"}),
+        _e2e_line(_e2e_claims("C_Sign", 1)[0]),
+        _e2e_line(_e2e_coverage({"C_Sign": 1}, {"C_Sign": 1})),
+        damaged,
+        *(_e2e_line(r) for r in _e2e_claims("C_Sign", 25, start=1)),
+    ]
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard_raw(s0, shard0_raw, 26)
+    _write_e2e_shard(s1, _e2e_promotable_pair(), 1)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    merged_bytes = (out / "report.jsonl").read_bytes()
+    # Promotion really rewrote the stream (the trace landed on the failed call).
+    merged_records = [json.loads(line) for line in merged_bytes.decode("utf-8").splitlines()]
+    failed = next(
+        r
+        for r in merged_records
+        if r.get("nodeid") == "test_ops.py::test_promoted" and r.get("when") == "call"
+    )
+    assert ["pkcs11_rv_trace", _E2E_TRACE] in failed["user_properties"]
+    assert damaged not in merged_bytes
+
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert quality["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in quality["data_quality_warnings"])
+
+
+def test_merge_boundary_counts_copied_content_not_live_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5 finding 2 through the real merge: boundaries come from the copy pass.
+
+    The first shard file grows after concatenation (simulated at the
+    promotion seam, which runs between the copy and the coverage read). The
+    boundary must stay at the copied position (4), not move to the live
+    file's new record count (29), or shard 1's claims inherit again.
+    """
+    shard0 = [
+        {"$report_type": "SessionStart"},
+        *_e2e_claims("C_Sign", 1),
+        _e2e_coverage({"C_Sign": 1}, {"C_Sign": 1}),
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    shard1 = _e2e_claims("C_Sign", 25, start=1)
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard(s0, shard0, 1)
+    _write_e2e_shard(s1, shard1, 25)
+
+    grown = b"".join(_e2e_line(r) for r in _e2e_claims("C_Sign", 25, start=100))
+    original_promote = merge_mod._promote_rv_traces_to_outcome_reports
+
+    def _grow_first_shard(jsonl_path: Path) -> Any:
+        result = original_promote(jsonl_path)
+        with (s0 / "report.jsonl").open("ab") as fh:
+            fh.write(grown)
+        return result
+
+    monkeypatch.setattr(merge_mod, "_promote_rv_traces_to_outcome_reports", _grow_first_shard)
+
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert quality["hollow_coverage"] == []
+    assert not any("HOLLOW COVERAGE" in w for w in quality["data_quality_warnings"])
+
+
+def test_merge_empty_shard_contributes_no_boundary(tmp_path: Path) -> None:
+    """R5 stable-input control: an empty first shard changes nothing."""
+    shard1 = [
+        {"$report_type": "SessionStart"},
+        *_e2e_claims("C_Sign", 25),
+        _e2e_coverage({}, {}),
+    ]
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard_raw(s0, [], 0)
+    _write_e2e_shard(s1, shard1, 25)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    assert (out / "report.jsonl").read_bytes() == (s1 / "report.jsonl").read_bytes()
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 25}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert len(quality["hollow_coverage"]) == 1
+
+
+def test_merge_garbage_without_promotion_stays_byte_identical(tmp_path: Path) -> None:
+    """R5 stable-input control: no promotion, no rewrite, garbage split intact."""
+    raw = [
+        _e2e_line({"$report_type": "SessionStart"}),
+        _e2e_line(_e2e_claims("C_Sign", 1)[0]),
+        _e2e_line(_e2e_coverage({"C_Sign": 1}, {"C_Sign": 1})),
+        b"{garbage line\n",
+        *(_e2e_line(r) for r in _e2e_claims("C_Sign", 25, start=1)),
+    ]
+    s0 = tmp_path / "s0"
+    _write_e2e_shard_raw(s0, raw, 26)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0], out)
+
+    assert (out / "report.jsonl").read_bytes() == b"".join(raw)
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert quality["hollow_coverage"] == []
+
+
+def test_merge_no_trailing_newline_guard_keeps_boundary(tmp_path: Path) -> None:
+    """R5 stable-input control: the between-files newline guard keeps counts aligned."""
+    shard0_lines = [
+        _e2e_line({"$report_type": "SessionStart"}),
+        _e2e_line(_e2e_claims("C_Sign", 1)[0]),
+        _e2e_line(_e2e_coverage({"C_Sign": 1}, {"C_Sign": 1})),
+        _e2e_line({"$report_type": "SessionFinish", "exitstatus": 0}),
+    ]
+    shard0_bytes = b"".join(shard0_lines).rstrip(b"\n")
+    shard1_bytes = b"".join(_e2e_line(r) for r in _e2e_claims("C_Sign", 25, start=1))
+    s0, s1 = tmp_path / "s0", tmp_path / "s1"
+    _write_e2e_shard_raw(s0, [shard0_bytes], 1)
+    _write_e2e_shard_raw(s1, [shard1_bytes], 25)
+    out = tmp_path / "merged"
+    merge_shard_dirs([s0, s1], out)
+
+    assert (out / "report.jsonl").read_bytes() == shard0_bytes + b"\n" + shard1_bytes
+    coverage = json.loads((out / "coverage.json").read_text(encoding="utf-8"))
+    assert coverage["function_coverage"]["ok_counts_measured_claims"] == {"C_Sign": 1}
+    quality = json.loads((out / "quality.json").read_text(encoding="utf-8"))
+    assert quality["hollow_coverage"] == []

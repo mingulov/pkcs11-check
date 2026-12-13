@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.core.file_runner import extract_coverage_from_jsonl
+from pkcs11_check.core.merge import _promote_rv_traces_to_outcome_reports
 from pkcs11_check.core.quality_audit import build_quality_audit
 
 
@@ -338,3 +339,125 @@ def test_standalone_unframed_stream_keeps_current_semantics(tmp_path: Path) -> N
     assert len(hollow) == 1
     assert hollow[0]["claimed_passes"] == 25
     assert hollow[0]["productive_ok"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# R5 finding 1, promotion seam: a rewrite must report where it dropped a
+# boundary-significant line, so the caller can split there out-of-band.
+# --------------------------------------------------------------------------- #
+
+_PROMOTE_TRACE = [{"fn": "C_Sign", "rv": 6}]
+
+
+def _promotable_pair() -> list[dict[str, Any]]:
+    return [
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "call",
+            "outcome": "failed",
+            "user_properties": [],
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "teardown",
+            "outcome": "passed",
+            "user_properties": [["pkcs11_rv_trace", _PROMOTE_TRACE]],
+        },
+    ]
+
+
+def _promote_line(record: dict[str, Any]) -> bytes:
+    return (json.dumps(record) + "\n").encode("utf-8")
+
+
+def test_promotion_wellformed_output_byte_identical(tmp_path: Path) -> None:
+    """R5 control: well-formed promotion output stays byte-identical to today."""
+    records: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        *_promotable_pair(),
+        *_claims("C_Sign", 1),
+    ]
+    expected_records: list[dict[str, Any]] = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "call",
+            "outcome": "failed",
+            "user_properties": [["pkcs11_rv_trace", _PROMOTE_TRACE]],
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "test_ops.py::test_promoted",
+            "when": "teardown",
+            "outcome": "passed",
+            "user_properties": [["pkcs11_rv_trace", _PROMOTE_TRACE]],
+        },
+        *_claims("C_Sign", 1),
+    ]
+    path = tmp_path / "report.jsonl"
+    path.write_bytes(b"".join(_promote_line(r) for r in records))
+
+    _promote_rv_traces_to_outcome_reports(path)
+
+    assert path.read_bytes() == b"".join(_promote_line(r) for r in expected_records)
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        b'{"$report_type": "SessionStart"\n',
+        b"\xff\xfe damaged bytes\n",
+        b"[1, 2]\n",
+        "\u00a0\n".encode("utf-8"),
+    ],
+    ids=["truncated", "undecodable", "non-dict", "nbsp-only"],
+)
+def test_promotion_reports_break_offset_for_dropped_damaged_line(
+    tmp_path: Path, damaged: bytes
+) -> None:
+    """R5 finding 1 seam: dropped boundary-significant lines report their index.
+
+    The damaged line stands where index 3 (the next yielded record) begins;
+    returning that offset lets the extractor split exactly where the shared
+    iterator's on_invalid hook would have split had the line survived.
+    """
+    raw_lines = [
+        _promote_line({"$report_type": "SessionStart"}),
+        _promote_line(_claims("C_Sign", 1)[0]),
+        _promote_line(_coverage_row({"C_Sign": 1}, {"C_Sign": 1})),
+        damaged,
+        _promote_line(_claims("C_Sign", 1, start=1)[0]),
+        *(_promote_line(r) for r in _promotable_pair()),
+    ]
+    path = tmp_path / "report.jsonl"
+    path.write_bytes(b"".join(raw_lines))
+
+    breaks = _promote_rv_traces_to_outcome_reports(path)
+
+    assert breaks == frozenset({3})
+    records = [json.loads(line) for line in path.read_bytes().decode("utf-8").splitlines()]
+    failed = next(r for r in records if r.get("when") == "call" and r.get("outcome") == "failed")
+    assert ["pkcs11_rv_trace", _PROMOTE_TRACE] in failed["user_properties"]
+
+
+def test_promotion_blank_lines_are_not_boundary_breaks(tmp_path: Path) -> None:
+    """R5 control: blank lines never split downstream, so they report no break."""
+    raw_lines = [
+        _promote_line({"$report_type": "SessionStart"}),
+        _promote_line(_claims("C_Sign", 1)[0]),
+        b"\n",
+        b"   \n",
+        _promote_line(_claims("C_Sign", 1, start=1)[0]),
+        *(_promote_line(r) for r in _promotable_pair()),
+    ]
+    path = tmp_path / "report.jsonl"
+    path.write_bytes(b"".join(raw_lines))
+
+    breaks = _promote_rv_traces_to_outcome_reports(path)
+
+    assert breaks == frozenset()
+    records = [json.loads(line) for line in path.read_bytes().decode("utf-8").splitlines()]
+    assert len(records) == 5
