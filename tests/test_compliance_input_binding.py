@@ -6,6 +6,7 @@ import errno
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -1434,3 +1435,63 @@ def test_sources_same_sha_verified_and_different_sha_differs(module: Path, tmp_p
     summary = _write_run(tmp_path, _payload_with_module_sha(other, module.name))
     report = _direct_generate(summary, module_path=str(module))
     assert report["sources"]["differences"] == ["module_file"]
+
+
+# --- W1 follow-up: durable pins for reviewer-handled behaviors ---
+# Production code is unchanged: an undecodable SELECTED file stays a
+# handled ValueError/exit 2 (never a UnicodeDecodeError traceback),
+# and one over-deep report.jsonl line stays a skipped line (never a
+# RecursionError or whole-file loss).
+
+
+def test_selected_file_invalid_utf8_direct_raises_value_error(tmp_path: Path) -> None:
+    summary = tmp_path / "results.json"
+    summary.write_bytes(b"\xff\xfe{}")
+    with pytest.raises(ValueError, match="cannot read"):
+        _direct_generate(summary)
+
+
+def test_selected_file_invalid_utf8_cli_is_handled_exit_2(module: Path, tmp_path: Path) -> None:
+    summary = tmp_path / "results.json"
+    summary.write_bytes(b"\xff\xfe{}")
+    result = _run(module, summary)
+    assert result.exit_code == 2
+    assert isinstance(result.exception, SystemExit)
+    assert result.output.strip()
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(result.stdout)
+
+
+def _note_sidecar_with_deep_line(path: Path, depth: int = 100_000) -> None:
+    deep = ("[" * depth + "]" * depth).encode("utf-8")
+    path.write_bytes(
+        _note_line("n1").encode("utf-8")
+        + b"\n"
+        + deep
+        + b"\n"
+        + _note_line("n2").encode("utf-8")
+        + b"\n"
+    )
+
+
+def _kept_note_descriptions(report: Mapping[str, Any]) -> list[str]:
+    return [
+        note["description"]
+        for note in report["compliance_notes"]
+        if note.get("description") in {"n1", "n2"}
+    ]
+
+
+def test_report_jsonl_deep_line_skipped_neighbors_kept_direct(tmp_path: Path) -> None:
+    summary = _write_run(tmp_path, _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    _note_sidecar_with_deep_line(tmp_path / "report.jsonl")
+    report = _direct_generate(summary)
+    assert _kept_note_descriptions(report) == ["n1", "n2"]
+
+
+def test_report_jsonl_deep_line_skipped_neighbors_kept_cli(module: Path, tmp_path: Path) -> None:
+    summary = _write_run(tmp_path, _versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed"))
+    _note_sidecar_with_deep_line(tmp_path / "report.jsonl")
+    code, body = _visible(_run(module, summary))
+    assert code == 0
+    assert _kept_note_descriptions(body) == ["n1", "n2"]
