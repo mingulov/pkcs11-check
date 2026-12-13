@@ -66,8 +66,10 @@ measurement read as zero, or a key size converted in the wrong unit.
   survives a warnings-as-errors policy.
 - The test harness itself: the no-data guard can no longer be
   satisfied by filtering the failing sibling out of its own check,
-  and durability tests scope their patches so fixture state (such
-  as the exact-flush counter pin) is no longer stripped mid-test.
+  durability tests scope their patches so fixture state (such
+  as the exact-flush counter pin) is no longer stripped mid-test,
+  every text-I/O site under `scripts/` now names UTF-8 explicitly,
+  and the implicit-encoding guard now scans `scripts/` too.
 
 ### Verdict changes
 

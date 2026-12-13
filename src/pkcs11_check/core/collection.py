@@ -511,8 +511,10 @@ def _iter_config_flag_files(args: list[str]) -> list[Path]:
     `--config-file PATH`, `--config-file=PATH`, plus combined shorts
     with a c-taking-value (`-qc PATH`, `-qcPATH`; R23-2). Deliberately
     overcollects (a -k value resembling a flag only adds harmless key
-    material, never a stale hit); combined forms never consume the next
-    token, so a `-kc`-style false positive cannot swallow a real flag.
+    material, never a stale hit); combined forms never skip the next
+    token (it is still read as the value, e.g. `-qc PATH`, but stays
+    in the scan), so a `-kc`-style false positive cannot swallow a
+    real flag.
     Missing files contribute nothing (collection fails loudly before
     anything is cached). Long-flag prefix abbreviations (`--config …`)
     are not covered (vanishingly rare in practice).

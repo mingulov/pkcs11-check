@@ -47,7 +47,11 @@ chained target's index runs after the earlier targets store; a call in the
 first chained target still sees the previous binding. A walrus in an
 earlier chained target rebinds the name before a later target's call is
 evaluated, so the taint window of a target span starts at the
-statement's first target. Annotations Python never evaluates are
+statement's first target. A walrus inside the same expression as the
+call that executes before the mode read but sits textually after it
+(a later argument, a comprehension clause, an IfExp test) is not
+ordered against the read, so those shapes can misresolve either way.
+Annotations Python never evaluates are
 skipped outright -- no call inside the span flags, whatever binding or
 literal the call carries: a function-local variable annotation, and
 any variable, argument, or return annotation when the module has
@@ -74,11 +78,11 @@ name binds only after its header (decorators, defaults, annotations,
 bases) executes, a loop target only after its iterable, and an except
 as-target only after the handler's type expression, so calls in those
 spans still see the prior binding of the same name. A later plain
-handler type, handler body, or else block resolves without the earlier
-handlers' targets of the same try; except* type and body spans keep the
-taint. Loop-carryover is not tracked: a loop that binds an except target
-on one iteration and reaches an exempt span on the next still reads the
-prior binding.
+handler type or handler body, or the else block of either try kind,
+resolves without the earlier handlers' targets of the same try; except*
+type and body spans keep the taint. Loop-carryover is not tracked: a
+loop that binds an except target on one iteration and reaches an exempt
+span on the next still reads the prior binding.
 Assignments after the call are irrelevant, and nested
 scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
