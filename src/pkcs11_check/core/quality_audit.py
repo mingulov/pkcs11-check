@@ -37,6 +37,8 @@ def _collect_hollow_coverage(
     coverage. A large claimed population with a near-zero productive ratio is a hollow
     green (the kmsp11 pattern). Empty when claims are absent, and empty when the
     productivity domain itself was never measured -- absent telemetry is not a zero.
+    Measured-ness is per operation: claims for an operation outside the merged
+    ok_counts_measured_names domain stay silent even when the aggregate flag is True.
     """
     claimed_passes: Counter[str] = Counter()
     for rec in records:
@@ -59,6 +61,24 @@ def _collect_hollow_coverage(
     if func_cov.get("ok_counts_measured") is False:
         # The merge marked this aggregate unmeasured (legacy shards).
         return []
+    measured_raw = func_cov.get("ok_counts_measured_names")
+    if measured_raw is not None:
+        # Per-operation measured domain (S70): an operation whose own coverage
+        # domain was never measured (e.g. its session died before emitting
+        # while another session's row kept the aggregate flag True) stays
+        # silent like the missing-domain control. Absent entirely (older
+        # artifacts, single-session coverage) keeps the legacy all-measured
+        # reading; present-but-malformed fails closed to silence.
+        if not isinstance(measured_raw, list) or not all(isinstance(n, str) for n in measured_raw):
+            return []
+        measured = set(measured_raw)
+        claimed_passes = Counter(
+            {
+                op: count
+                for op, count in claimed_passes.items()
+                if _OP_FAMILY_MAP.get(op, frozenset({op})) & measured
+            }
+        )
     ok_raw = func_cov.get("ok_counts", {})
     productive_ok = {str(k): int(v) for k, v in ok_raw.items()}
     findings = assess_hollow_coverage(
