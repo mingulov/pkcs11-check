@@ -1,5 +1,120 @@
 # Changelog
 
+## [0.3.11] - 2026-12-13
+
+Verdict-honesty release. Twenty-seven review findings land as fixes
+across reporting, session handling, selection, mechanism coverage,
+compliance tables, comparison, collection, provider profiles, and
+known-answer tests: each one corrects a case where the checker could
+report a pass, a failure, a skip, or a known failure for the wrong reason.
+This release also adds a new check that finalizes the module while
+application threads are still alive.
+
+### Added
+
+- A finalize-with-live-threads check: each worker closes its session
+  first, then the module is finalized while the workers are alive
+  but idle, and the outcome is judged from the threads' observed
+  state. Crashes in the worker are
+  recorded as findings with flushed evidence, never as suite errors,
+  and cleanup failures on the harness side stay harness errors. See
+  `docs/running-under-tracer.md` for how to run the suite under an
+  external observer and for the AddressSanitizer acceptance setup
+  this check was proven against.
+
+### Fixed
+
+- Reporting and merging no longer vouch for evidence they never saw:
+  the report command rejects duplicate, unpaired, missing, or
+  malformed inputs instead of printing an identical clean report for
+  all of them; merging keeps valid raw failures and known-failure
+  observations visible when a companion summary is incomplete or
+  missing; and a merge into a reused directory no longer inherits a
+  stale coverage file as a no-loss verdict -- a run with no coverage
+  now reports coverage as unavailable.
+- Session handling now checks the operation under test: closes that
+  are the point of a lifecycle case have their return code checked,
+  liveness is witnessed from session state instead of host
+  randomness, and session validation uses the standard v3.2 selector
+  for last-operation flags. Capability evidence (mechanism names,
+  operation flags, curve admission) is refreshed at its context
+  boundary, so a reconnected or reinitialized module is judged on
+  fresh data. Measurements that need random generation now skip
+  cleanly on tokens without a generator instead of failing.
+- Test selection keeps host suites and shipped suites apart: the
+  installed plugin only treats a directory actually named
+  `testcases` as a testcase tree, so unrelated host tests are no
+  longer silently skipped, and a recovered extension test that
+  unexpectedly passes is no longer rewritten into a provider
+  failure. Disabled-test entries bind to exactly one owner before
+  the plan splits, so one listing line can no longer remove both a
+  local and a packaged probe at once.
+- Mechanism coverage is judged by confirmed roles: category checks
+  recognize witnesses from registry roles instead of display-name
+  substrings, SHA-3 cross-checks select by the variant each case
+  actually invokes, and wrap-family advertisement is compared
+  against the matching unwrap role.
+- Conformance tables only credit evidence that was classified first:
+  runs with zero provider tests no longer show passes, retained
+  reports stay bound to their own sidecar files, traced teardown no
+  longer promotes skips to passes, and the JSON inventory reports EC
+  aliases by numeric ID and rejects negative slot ordinals.
+- Round comparison is stable across equivalent inputs: checkouts
+  under a directory literally named `testcases` compare cleanly, a
+  passing collection event no longer rejects an otherwise comparable
+  pair, and reversing valid merged shard order no longer invents a
+  fix in one direction and a failure in the other.
+- Vector collection binds parsed data to the corpus snapshot it came
+  from: a refreshed corpus can no longer report green without
+  running the new cases, and collection outcomes are distinguished
+  from real test errors.
+- Provider profiles recognize the standardized v3.2 identifiers
+  (Baseline plus Complete, Baseline plus HKDF TLS) instead of
+  failing them as unknown, and inventory reads enumerate objects
+  exhaustively instead of stopping after the first page.
+- Known-answer tests no longer pass empty: sign/verify registrations
+  that select no vectors fail loudly instead of reporting success,
+  the EC signing checks that only assert a non-empty signature are
+  labelled as smoke coverage rather than counted as reference
+  checks (all 30 operations still run), and equivalent positive
+  setup refusals carry the same typed evidence instead of jumping
+  severity between paths.
+
+### Verdict changes
+
+Compared to 0.3.10, verdicts change only where the checker
+previously decided on the wrong basis: false passes (empty
+selections, unexecuted evidence, stale coverage, garbage
+signatures), false failures (unknown standard profiles, missing
+generators, misread roles), false skips (stale caches, single-page
+inventories, wrong-variant selection, host tests pulled into
+scope), and mislabelled known failures. Runs that were already
+decided on sound evidence report exactly as before.
+
+### Known limitations
+
+- Child crash/timeout counts can read lower than 0.3.7 when one failed
+  test ran several probes: rows whose occurrence the rule cannot bind
+  stay visible but out of the counts until outcome linkage lands
+  (deliberate; guessing was worse).
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+- A same-provider resume interrupted before completion can stamp
+  replayed earlier-batch results with the incoming batch's label
+  (loud exit; follow-up recorded).
+- Early preflight failures can overwrite the prior run's raw event
+  stream before any summary lands (the loader reports findings LOST;
+  follow-up recorded).
+- A refused, never-dispatched run can still borrow a prior retained
+  summary's verdict content; its association rule is re-derived in a
+  follow-up now that retained reports are bound to their own
+  sidecars.
+- Three findings wait on maintainer policy rulings before code
+  changes: how retried attempts read in peer comparison, whether
+  unmeasured mechanism metadata stays distinct from a measured
+  zero, and whether an idle-cancellation check may require an
+  unadvertised digest follow-up.
+
 ## [0.3.10] - 2026-12-12
 
 Readback-correctness release. Attribute reads that need several
