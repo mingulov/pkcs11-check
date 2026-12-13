@@ -819,6 +819,14 @@ def _phase_effective_outcome(record: Mapping[str, Any], mapped: str) -> str | No
     return "error"
 
 
+def _record_traced_functions(record: Mapping[str, Any]) -> set[str]:
+    return {
+        fn
+        for entry in _rv_trace_from_user_properties(record.get("user_properties"))
+        if isinstance((fn := entry.get("fn")), str) and fn.startswith("C_")
+    }
+
+
 class _ArtifactAssociation:
     """Association between a selected summary and its sibling artifacts.
 
@@ -839,6 +847,19 @@ class _ArtifactAssociation:
     corroborated, not contradictory; retry history, per-file aggregates
     without a full tally, and incomplete runs keep the historical
     behaviour.
+
+    Function-level consistency: when the summary carries embedded
+    coverage with a called-function set (``called_names`` /
+    ``called_counts``), a sidecar record whose traced ``C_*`` functions
+    are all absent from that set is refused outright, and in a mixed
+    record the inconsistent functions are dropped (mismatch recorded)
+    while consistent credit is retained. The set is run-aggregate, not
+    per-node: a function called by other nodes in this run stays
+    consistent for any node, and summaries without embedded called data
+    (no coverage mapping, or coverage without ``called_names`` /
+    ``called_counts``) keep the membership-only treatment above -- in
+    those shapes a same-node, same-outcome foreign trace with different
+    functions cannot be distinguished from this run's own evidence.
     """
 
     def __init__(
@@ -850,6 +871,7 @@ class _ArtifactAssociation:
         logical_outcomes: dict[str, str],
         call_counts: dict[str, int],
         sidecar_logical_outcomes: dict[str, str],
+        known_called_functions: frozenset[str] | None = None,
     ) -> None:
         self.enforce = enforce
         self.known_nodeids = known_nodeids
@@ -857,6 +879,11 @@ class _ArtifactAssociation:
         self.logical_outcomes = logical_outcomes
         self.call_counts = call_counts
         self.sidecar_logical_outcomes = sidecar_logical_outcomes
+        self.known_called_functions = known_called_functions
+
+    def function_is_inconsistent(self, fn: str) -> bool:
+        """Whether the embedded called set proves this run never called ``fn``."""
+        return self.known_called_functions is not None and fn not in self.known_called_functions
 
     def refusal(self, record: Mapping[str, Any]) -> str | None:
         """Return why a report-log record must not be attributed, or None."""
@@ -868,6 +895,13 @@ class _ArtifactAssociation:
             file_part, self.known_files
         ):
             return "foreign_report_record"
+        traced = _record_traced_functions(record)
+        if (
+            traced
+            and self.known_called_functions is not None
+            and traced.isdisjoint(self.known_called_functions)
+        ):
+            return "inconsistent_function_report_record"
         if record.get("when") not in (None, "call"):
             return None
         expected = self.logical_outcomes.get(nodeid)
@@ -959,6 +993,37 @@ def _logical_outcomes_from_units(units: list[Any], *, summary_incomplete: bool) 
     return candidates
 
 
+def _called_functions_from_payload(payload: Mapping[str, Any] | None) -> frozenset[str] | None:
+    """Run-aggregate called-function set from the summary's embedded coverage.
+
+    Returns None when the summary carries no embedded called data (no
+    coverage mapping, or a ``function_coverage`` mapping with neither
+    ``called_names`` nor ``called_counts``): those shapes stay
+    membership-only. A present-but-empty called set is a real set --
+    the writer emits both keys for every run, so empty means this run
+    called nothing and any traced function is inconsistent.
+    """
+    if payload is None:
+        return None
+    coverage = _coverage_mapping_from_payload(payload)
+    if coverage is None:
+        return None
+    fc = coverage.get("function_coverage")
+    if not isinstance(fc, Mapping):
+        return None
+    if "called_names" not in fc and "called_counts" not in fc:
+        return None
+    called: set[str] = set()
+    raw_names = fc.get("called_names")
+    if isinstance(raw_names, list):
+        called.update(name for name in raw_names if isinstance(name, str))
+    for key in ("called_counts", "ok_counts", "bootstrap_counts"):
+        raw = fc.get(key)
+        if isinstance(raw, Mapping):
+            called.update(str(name) for name in raw if isinstance(name, str))
+    return frozenset(called)
+
+
 def _resolve_artifact_association(
     results_path: Path, payload: Mapping[str, Any] | None = None
 ) -> _ArtifactAssociation:
@@ -1023,6 +1088,7 @@ def _resolve_artifact_association(
         logical_outcomes=logical_outcomes,
         call_counts=call_counts,
         sidecar_logical_outcomes=sidecar_logical_outcomes,
+        known_called_functions=_called_functions_from_payload(payload),
     )
 
 
@@ -1223,12 +1289,18 @@ def _counts_from_report_jsonl(
                 fn = entry.get("fn")
                 if not isinstance(fn, str) or not fn.startswith("C_"):
                     continue
+                if association is not None and association.function_is_inconsistent(fn):
+                    _append_mismatch(mismatches, "inconsistent_function_report_record", "")
+                    continue
                 _add_outcome(_counts_for_base(counts, fn), mapped)
             continue
         key = (nodeid, current_attempt, session_scope)
         for entry in trace:
             fn = entry.get("fn")
             if isinstance(fn, str) and fn.startswith("C_"):
+                if association is not None and association.function_is_inconsistent(fn):
+                    _append_mismatch(mismatches, "inconsistent_function_report_record", nodeid)
+                    continue
                 touched.setdefault(key, set()).add(fn)
         effective = _phase_effective_outcome(record, mapped)
         if effective is None:
