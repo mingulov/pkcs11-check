@@ -1188,10 +1188,16 @@ def _phase_effective_outcome(record: Mapping[str, Any], mapped: str) -> str | No
     below: a non-call pass never votes, call outcomes stand as mapped,
     and a non-call outcome outside the pass-through set (skipped,
     xfailed, xpassed, crashed, timeout) reduces to ``error``. Records
-    without a phase keep the historical call-phase reading.
+    without a ``when`` key keep the historical call-phase reading; a
+    present ``when`` that is null, empty, non-string, or an unknown
+    string is malformed and reduces exactly like an unknown phase --
+    never like the missing-key call reading.
     """
-    when = record.get("when")
-    phase = when if isinstance(when, str) and when else "call"
+    if "when" not in record:
+        phase = "call"
+    else:
+        when = record.get("when")
+        phase = when if isinstance(when, str) and when in ("setup", "call", "teardown") else ""
     if phase != "call" and mapped == "passed":
         return None
     if phase == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
@@ -1313,7 +1319,7 @@ class _ArtifactAssociation:
             and traced.isdisjoint(self.known_called_functions)
         ):
             return "inconsistent_function_report_record"
-        if record.get("when") not in (None, "call"):
+        if "when" in record and record.get("when") != "call":
             return None
         folded_nodeid = _fold_nodeid(nodeid)
         expected = self._folded_logical_outcomes.get(folded_nodeid)
@@ -1851,7 +1857,7 @@ def _resolve_artifact_association(
             nodeid = str(record.get("nodeid") or "")
             if not nodeid:
                 continue
-            if record.get("when") in (None, "call"):
+            if "when" not in record or record.get("when") == "call":
                 call_counts[nodeid] = call_counts.get(nodeid, 0) + 1
             effective = _phase_effective_outcome(record, map_report_record_outcome(record))
             if effective is not None and _trace_outcome_is_higher(

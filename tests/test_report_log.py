@@ -379,7 +379,7 @@ def test_teardown_crash_preserves_call_failure_evidence_without_double_counting(
 def test_teardown_finalize_finding_is_additive_once(
     finalize: dict[str, object], expected_outcome: str
 ) -> None:
-    records = [
+    records: list[dict[str, Any]] = [
         {
             "$report_type": "TestReport",
             "when": "call",
@@ -499,3 +499,87 @@ def test_iter_open_error_hook_raise_propagates(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="refused"):
         list(iter_report_log_records(tmp_path / "nope.jsonl", on_open_error=_refuse))
+
+
+@pytest.mark.parametrize(
+    "bad_record",
+    [
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": [], "outcome": "passed"},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": {}, "outcome": "passed"},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": 5, "outcome": "passed"},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": "call", "outcome": []},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": "call", "outcome": {}},
+        {"$report_type": "CollectReport", "nodeid": "t.py", "outcome": []},
+        {"$report_type": "CollectReport", "nodeid": "t.py", "outcome": {}},
+    ],
+)
+def test_tracker_malformed_phase_or_outcome_marks_invalid_without_raising(
+    bad_record: dict[str, object],
+) -> None:
+    tracker = SessionCompletionTracker()
+    tracker.observe({"$report_type": "SessionStart"})
+    tracker.observe(bad_record)
+    tracker.observe({"$report_type": "SessionFinish", "exitstatus": 0})
+
+    assert tracker.complete is False
+
+
+def test_tracker_valid_control_still_completes() -> None:
+    tracker = SessionCompletionTracker()
+    tracker.observe({"$report_type": "SessionStart"})
+    tracker.observe(
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": "call", "outcome": "passed"}
+    )
+    tracker.observe({"$report_type": "SessionFinish", "exitstatus": 0})
+
+    assert tracker.complete is True
+    assert tracker.single_exitstatus == 0
+
+
+@pytest.mark.parametrize("bad_when", [[], {}, 5, None, "", "bogus"])
+def test_detail_builder_skips_malformed_when_without_raising(bad_when: object) -> None:
+    record: dict[str, Any] = {"nodeid": "t.py::t", "when": bad_when, "outcome": "passed"}
+    detail = _build_detail_from_report_records([record])
+
+    assert detail is None or detail["counts"]["passed"] == 0
+
+
+def test_detail_builder_valid_call_still_votes() -> None:
+    detail = _build_detail_from_report_records(
+        [{"nodeid": "t.py::t", "when": "call", "outcome": "passed"}]
+    )
+
+    assert detail is not None
+    assert detail["counts"]["passed"] == 1
+
+
+def test_postprocess_malformed_when_is_incomplete_not_raised(tmp_path: Path) -> None:
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    path = tmp_path / "report.jsonl"
+    records = [
+        {"$report_type": "SessionStart"},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": [], "outcome": "passed"},
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+    assert payload["summary"]["incomplete"] is True
+    assert payload["summary"]["passed"] == 0
+
+
+def test_postprocess_wellformed_control_passes(tmp_path: Path) -> None:
+    from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
+
+    path = tmp_path / "report.jsonl"
+    records = [
+        {"$report_type": "SessionStart"},
+        {"$report_type": "TestReport", "nodeid": "t.py::t", "when": "call", "outcome": "passed"},
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    payload = postprocess_jsonl_to_unified(path, tmp_path / "results.json")
+
+    assert payload["summary"]["incomplete"] is False
+    assert payload["summary"]["passed"] == 1

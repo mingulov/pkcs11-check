@@ -2010,7 +2010,7 @@ def _build_detail_from_report_records(
             continue
         saw_evidence = True
 
-        if when not in {"setup", "call", "teardown"}:
+        if when not in ("setup", "call", "teardown"):
             continue
 
         if when == "call":

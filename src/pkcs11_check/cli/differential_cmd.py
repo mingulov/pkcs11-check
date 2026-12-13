@@ -151,7 +151,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                         raise ValueError(
                             f"incomplete report log {path}:{line_number}: failed CollectReport"
                         )
-                    if outcome not in {"passed", "skipped"}:
+                    if outcome not in ("passed", "skipped"):
                         raise ValueError(
                             f"malformed report log {path}:{line_number}: invalid CollectReport"
                         )
