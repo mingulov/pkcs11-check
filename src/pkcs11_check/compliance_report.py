@@ -6,6 +6,7 @@ test coverage, CKR spec coverage, and compliance notes.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import json
 from collections.abc import Mapping
@@ -745,6 +746,72 @@ def _counts_from_results_data(
     return counts
 
 
+@dataclasses.dataclass(frozen=True)
+class _SelectedFileSnapshot:
+    """Read-time identity of the selected summary and its sidecars.
+
+    Captured when the selected summary is read: its resolved absolute
+    path and ``(st_dev, st_ino)`` identity, plus the same pair for
+    each fixed-name candidate sidecar path at that moment. Later
+    retargets or replacements must not change which candidates count
+    as the selected file itself, so sidecar self-exclusion compares
+    against this snapshot instead of live paths. A component is
+    ``None`` when it could not be resolved or stated at capture time.
+    """
+
+    selected_resolved: Path | None
+    selected_identity: tuple[int, int] | None
+    candidates: Mapping[Path, tuple[Path | None, tuple[int, int] | None]]
+
+
+_SNAPSHOT_CANDIDATE_NAMES: tuple[str, ...] = ("report.jsonl", "coverage.json")
+
+
+def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
+    try:
+        resolved: Path | None = path.resolve()
+    except OSError:
+        resolved = None
+    try:
+        stat_result = path.stat()
+        identity: tuple[int, int] | None = (stat_result.st_dev, stat_result.st_ino)
+    except OSError:
+        identity = None
+    return resolved, identity
+
+
+def _snapshot_selected_file(selected: Path) -> _SelectedFileSnapshot:
+    """Capture the selected summary's identity and each candidate's.
+
+    Never raises: unresolvable or unstatable paths record ``None``
+    components, and callers fall back to path-only comparison.
+    """
+    candidates: dict[Path, tuple[Path | None, tuple[int, int] | None]] = {}
+    for name in _SNAPSHOT_CANDIDATE_NAMES:
+        candidate = selected.parent / name
+        candidates[candidate] = _path_snapshot(candidate)
+    selected_resolved, selected_identity = _path_snapshot(selected)
+    return _SelectedFileSnapshot(
+        selected_resolved=selected_resolved,
+        selected_identity=selected_identity,
+        candidates=candidates,
+    )
+
+
+class _SnapshotResultsMapping(dict[str, Any]):
+    """A validated results payload carrying its read-time snapshot."""
+
+    selected_file_snapshot: _SelectedFileSnapshot | None = None
+
+
+def _snapshot_payload(
+    data: Mapping[str, Any], snapshot: _SelectedFileSnapshot
+) -> _SnapshotResultsMapping:
+    payload = _SnapshotResultsMapping(data)
+    payload.selected_file_snapshot = snapshot
+    return payload
+
+
 def validate_results_input(results_path: Path) -> Mapping[str, Any]:
     """Read an explicitly requested results file once and shape-check it.
 
@@ -758,6 +825,9 @@ def validate_results_input(results_path: Path) -> Mapping[str, Any]:
         text = results_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ValueError(f"cannot read results file {results_path}: {exc}") from exc
+    # Snapshot the selected file's identity at read time, before any
+    # later retarget or replacement can change the live paths.
+    snapshot = _snapshot_selected_file(results_path)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -770,14 +840,14 @@ def validate_results_input(results_path: Path) -> Mapping[str, Any]:
         units = data.get("units", [])
         if not isinstance(units, list):
             raise ValueError(f"results file {results_path}: test-run units must be a list")
-        return data
+        return _snapshot_payload(data, snapshot)
     # Historical partial summaries (e.g. kind="partial-run") still carry a
     # units list and stay useful; only wholly unrecognized documents fail.
     for key in ("tests", "results", "units"):
         if key in data:
             if not isinstance(data[key], list):
                 raise ValueError(f"results file {results_path}: {key!r} must be a list")
-            return data
+            return _snapshot_payload(data, snapshot)
     raise ValueError(
         f"results file {results_path} has an unsupported shape: expected a "
         "test-run document or legacy pytest/isolated results"
@@ -1058,6 +1128,7 @@ class _ArtifactAssociation:
         known_called_functions: frozenset[str] | None = None,
         inventory_complete: bool = True,
         owns_sidecars: bool = True,
+        selected_snapshot: _SelectedFileSnapshot | None = None,
     ) -> None:
         self.enforce = enforce
         self.known_nodeids = known_nodeids
@@ -1068,6 +1139,7 @@ class _ArtifactAssociation:
         self.known_called_functions = known_called_functions
         self.inventory_complete = inventory_complete
         self.owns_sidecars = owns_sidecars
+        self.selected_snapshot = selected_snapshot
         self._folded_logical_outcomes = _folded_outcome_map(logical_outcomes)
         self._folded_call_counts = _folded_count_map(call_counts)
         self._folded_sidecar_outcomes = _folded_sidecar_map(sidecar_logical_outcomes)
@@ -1405,9 +1477,15 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
     summary = payload.get("summary")
     if not (isinstance(summary, Mapping) and summary.get("incomplete") is True):
         return False
+    # Only evidence-bearing units count toward the determination:
+    # appended junk rows (null, {}, status-only) remember nothing, so
+    # they must not defeat the trailing all-<collection> check. Any
+    # evidence-bearing non-<collection> unit keeps ownership exactly
+    # as before.
     return all(
-        isinstance(unit, Mapping) and str(unit.get("target") or "") == "<collection>"
+        str(unit.get("target") or "") == "<collection>"
         for unit in units
+        if _unit_bears_remembered_evidence(unit)
     )
 
 
@@ -1427,7 +1505,11 @@ def _inventory_complete(summary: Any, units: list[Any]) -> bool:
         return False
 
 
-def _is_same_selected_file(candidate: Path, selected: Path) -> bool:
+def _is_same_selected_file(
+    candidate: Path,
+    selected: Path,
+    snapshot: _SelectedFileSnapshot | None = None,
+) -> bool:
     """Whether a sibling candidate is the selected results file itself.
 
     Literal spelling is not enough: the selected summary may be reached
@@ -1438,9 +1520,43 @@ def _is_same_selected_file(candidate: Path, selected: Path) -> bool:
     sidecar under an alias. Embedded payload data from the one snapshot
     read remains the only version used. Unresolvable or unstatable
     paths fall back to the literal comparison.
+
+    When a read-time ``snapshot`` is supplied, the captured candidate
+    decides: the candidate is the selected file when its captured
+    identity matches the selected snapshot identity, or its captured
+    resolved path equals the captured selected resolved path. Later
+    retargets or replacements therefore cannot change the exclusion.
+    When stat failed at snapshot time for either side, the live
+    path-only comparison below applies instead.
     """
     if candidate == selected:
         return True
+    if snapshot is not None:
+        captured = snapshot.candidates.get(candidate)
+        if captured is None:
+            for known_path, known in snapshot.candidates.items():
+                if known_path.name == candidate.name:
+                    captured = known
+                    break
+        if captured is not None:
+            candidate_resolved, candidate_identity = captured
+            if candidate_identity is not None and snapshot.selected_identity is not None:
+                if candidate_identity == snapshot.selected_identity:
+                    return True
+                if (
+                    candidate_resolved is not None
+                    and candidate_resolved == snapshot.selected_resolved
+                ):
+                    return True
+                return False
+            if candidate_resolved is not None and candidate_resolved == snapshot.selected_resolved:
+                return True
+            # Stat failed at snapshot time for at least one side: fall
+            # back to the current live path-only comparison.
+            try:
+                return candidate.resolve() == selected.resolve()
+            except OSError:
+                return False
     try:
         resolved_same = candidate.resolve() == selected.resolve()
     except OSError:
@@ -1459,9 +1575,15 @@ def _is_same_selected_file(candidate: Path, selected: Path) -> bool:
 
 
 def _resolve_artifact_association(
-    results_path: Path, payload: Mapping[str, Any] | None = None
+    results_path: Path,
+    payload: Mapping[str, Any] | None = None,
+    selected_snapshot: _SelectedFileSnapshot | None = None,
 ) -> _ArtifactAssociation:
     """Resolve summary-to-sidecar association once for one report."""
+    if selected_snapshot is None:
+        # No read-time snapshot was threaded in: capture one now, at
+        # entry, as the closest available read moment.
+        selected_snapshot = _snapshot_selected_file(results_path)
     if payload is None:
         payload = _json_mapping(results_path)
     units = payload.get("units") if payload is not None else None
@@ -1480,6 +1602,7 @@ def _resolve_artifact_association(
             logical_outcomes={},
             call_counts={},
             sidecar_logical_outcomes={},
+            selected_snapshot=selected_snapshot,
         )
     known_nodeids: set[str] = set()
     known_files: set[str] = set()
@@ -1509,7 +1632,7 @@ def _resolve_artifact_association(
     call_counts: dict[str, int] = {}
     sidecar_logical_outcomes: dict[str, str] = {}
     sidecar_log = results_path.parent / "report.jsonl"
-    if not _is_same_selected_file(sidecar_log, results_path):
+    if not _is_same_selected_file(sidecar_log, results_path, selected_snapshot):
         for record in iter_report_log_records(sidecar_log):
             if record.get("$report_type", "TestReport") != "TestReport":
                 continue
@@ -1533,6 +1656,7 @@ def _resolve_artifact_association(
         known_called_functions=_called_functions_from_payload(payload),
         inventory_complete=_inventory_complete(summary, units),
         owns_sidecars=not _summary_owns_no_sidecars(payload),
+        selected_snapshot=selected_snapshot,
     )
 
 
@@ -1623,6 +1747,7 @@ def _load_artifact_compliance_notes(
     association: _ArtifactAssociation | None = None,
     mismatches: list[dict[str, str]] | None = None,
     payload: Mapping[str, Any] | None = None,
+    selected_snapshot: _SelectedFileSnapshot | None = None,
 ) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
@@ -1632,10 +1757,13 @@ def _load_artifact_compliance_notes(
         for note in _compliance_notes_from_results_payload(data):
             _append_unique_compliance_note(notes, seen, note)
     if association is None:
-        association = _resolve_artifact_association(results_path, data)
+        association = _resolve_artifact_association(results_path, data, selected_snapshot)
+    effective_snapshot = selected_snapshot
+    if effective_snapshot is None:
+        effective_snapshot = getattr(association, "selected_snapshot", None)
 
     sidecar_log = results_path.parent / "report.jsonl"
-    if not _is_same_selected_file(sidecar_log, results_path):
+    if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
         for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
             _append_unique_compliance_note(notes, seen, note)
 
@@ -1768,6 +1896,7 @@ def _load_observed_function_coverage(
     association: _ArtifactAssociation | None = None,
     mismatches: list[dict[str, str]] | None = None,
     payload: Mapping[str, Any] | None = None,
+    selected_snapshot: _SelectedFileSnapshot | None = None,
 ) -> dict[str, dict[str, int]] | None:
     """Load observed C_* coverage from results/coverage/report-log artifacts.
 
@@ -1795,7 +1924,10 @@ def _load_observed_function_coverage(
                 observed.update(embedded_counts)
 
     if association is None:
-        association = _resolve_artifact_association(results_path, data)
+        association = _resolve_artifact_association(results_path, data, selected_snapshot)
+    effective_snapshot = selected_snapshot
+    if effective_snapshot is None:
+        effective_snapshot = getattr(association, "selected_snapshot", None)
     if not association.owns_sidecars:
         # A refused (or unit-less) summary owns no fixed-name siblings:
         # the coverage/report sidecars beside it are a prior run's
@@ -1805,7 +1937,7 @@ def _load_observed_function_coverage(
         return observed or None
 
     sibling_path = results_path.parent / "coverage.json"
-    if not _is_same_selected_file(sibling_path, results_path):
+    if not _is_same_selected_file(sibling_path, results_path, effective_snapshot):
         sibling_coverage = _json_mapping(sibling_path)
         if sibling_coverage is not None:
             coverage = _coverage_mapping_from_payload(sibling_coverage)
@@ -1818,7 +1950,7 @@ def _load_observed_function_coverage(
                     observed.update(sibling_counts)
 
     sidecar_log = results_path.parent / "report.jsonl"
-    if not _is_same_selected_file(sidecar_log, results_path):
+    if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
         report_counts = _counts_from_report_jsonl(sidecar_log, association, mismatches)
         if report_counts:
             observed.update(report_counts)
@@ -2073,23 +2205,39 @@ def generate_report(
     artifact_mismatches: list[dict[str, str]] = []
     selected_summary: Mapping[str, Any] | None = None
     selected: Any = None
+    selected_snapshot: _SelectedFileSnapshot | None = None
     have_selected = False
     if test_results_payload is not None and test_results_path is not None:
         selected = test_results_payload
         selected_summary = selected if isinstance(selected, Mapping) else None
         have_selected = True
+        # A CLI-validated payload carries its read-time snapshot; a
+        # caller-supplied payload is snapshotted now, at generation
+        # entry, as the closest available read moment.
+        selected_snapshot = getattr(selected, "selected_file_snapshot", None)
+        if selected_snapshot is None:
+            selected_snapshot = _snapshot_selected_file(test_results_path)
     elif test_results_path is not None and test_results_path.exists():
         # The selected summary is read exactly once: every section
         # below shares this payload, so a mid-report replacement
-        # cannot mix versions.
+        # cannot mix versions. Its file identity (and each fixed-name
+        # candidate's) is snapshotted at the read, so a later retarget
+        # or replacement cannot change sidecar self-exclusion.
         selected = json.loads(test_results_path.read_text(encoding="utf-8"))
+        selected_snapshot = _snapshot_selected_file(test_results_path)
         selected_summary = selected if isinstance(selected, Mapping) else None
         have_selected = True
     if have_selected and test_results_path is not None:
         test_counts = _counts_from_results_data(selected, source=test_results_path)
-        artifact_association = _resolve_artifact_association(test_results_path, selected_summary)
+        artifact_association = _resolve_artifact_association(
+            test_results_path, selected_summary, selected_snapshot
+        )
         observed_function_counts = _load_observed_function_coverage(
-            test_results_path, artifact_association, artifact_mismatches, selected_summary
+            test_results_path,
+            artifact_association,
+            artifact_mismatches,
+            selected_summary,
+            selected_snapshot,
         )
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
@@ -2129,7 +2277,11 @@ def generate_report(
     incomplete_units: list[dict[str, str]] = []
     if have_selected and test_results_path is not None:
         artifact_compliance_notes = _load_artifact_compliance_notes(
-            test_results_path, artifact_association, artifact_mismatches, selected_summary
+            test_results_path,
+            artifact_association,
+            artifact_mismatches,
+            selected_summary,
+            selected_snapshot,
         )
         harness_errors, incomplete_units = _unit_diagnostics(test_results_path, selected_summary)
     compliance_notes = _merge_compliance_notes(
