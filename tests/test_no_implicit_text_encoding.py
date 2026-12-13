@@ -131,12 +131,14 @@ _Pos = tuple[int, int]
 #: outermost-iterable start, outermost-iterable end).
 _CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos]
 
-#: One try-exempt span: (span start, span end, try id). Calls inside
-#: resolve without the except targets of that try (later handler types
-#: and else blocks, which run only when earlier handlers did not bind).
-_TryExempt = tuple[_Pos, _Pos, int]
+#: One handler-exempt span: (span start, span end, handler ids whose
+#: except targets the span ignores). A handler type span and, for a
+#: plain try, a handler body span ignore every earlier handler of the
+#: same try; the else span ignores all of them. Those spans run only
+#: when the ignored handlers did not bind their targets.
+_TryExempt = tuple[_Pos, _Pos, frozenset[int]]
 
-#: Except-target owner: (scope id, name, taint pos) -> try id.
+#: Except-target owner: (scope id, name, taint pos) -> handler id.
 _ExceptOwner = dict[tuple[int, str, _Pos], int]
 
 
@@ -229,10 +231,15 @@ def _collect_bindings(
     after the header defaults/decorators (or bases), the iterable, and the
     type expression have executed. An except target governs only its own
     handler body and post-try uncertainty: ``except_owner`` maps each
-    target taint to its try, and ``try_exempts`` marks every handler type
-    span plus the else span, so a call there resolves without that try's
-    targets (those paths run only when earlier handlers did not bind).
-    Handler bodies, finally blocks, and post-try calls keep the taint.
+    target taint to its handler, and ``try_exempts`` marks each handler
+    type span, each plain-try handler body span, and the else span with
+    the set of earlier (else: all) handlers of the same try, so a call
+    there resolves without those handlers' targets (those paths run
+    only when the ignored handlers did not bind). A handler's own target
+    still taints its own body. ``except*`` body spans get no exemption:
+    several handlers can run for different subgroups and an earlier
+    matched handler deletes the name, so a later body is uncertain.
+    Finally blocks and post-try calls keep the taint.
     ``scope_parent`` and ``class_scopes`` record the scope chain so a call
     inside a comprehension directly in a class body can skip the class
     scope(s) and resolve mode names in the enclosing function/module scope,
@@ -441,17 +448,33 @@ def _collect_bindings(
             for alias in node.names:
                 taint(scope_id, alias.asname or alias.name.split(".")[0], _node_pos(node))
         elif isinstance(node, _try_types):
-            try_id = id(node)
-            for handler in node.handlers:
+            handler_ids = [id(handler) for handler in node.handlers]
+            for index, handler in enumerate(node.handlers):
+                earlier = frozenset(handler_ids[:index])
                 if handler.type is not None:
-                    try_exempts.append((_node_pos(handler.type), _node_end(handler.type), try_id))
+                    try_exempts.append((_node_pos(handler.type), _node_end(handler.type), earlier))
                 if handler.name:
                     owner_pos = (
                         _node_end(handler.type) if handler.type is not None else _node_pos(handler)
                     )
-                    except_owner[(scope_id, handler.name, owner_pos)] = try_id
+                    except_owner[(scope_id, handler.name, owner_pos)] = id(handler)
+                # A plain handler body runs only when every earlier handler
+                # failed to match, so it ignores their targets; the
+                # handler's own target is not in ``earlier`` and still
+                # taints its body. except* bodies get no exemption: several
+                # handlers can run and an earlier match deletes the name.
+                if isinstance(node, ast.Try) and handler.body:
+                    try_exempts.append(
+                        (_node_pos(handler.body[0]), _node_end(handler.body[-1]), earlier)
+                    )
             if node.orelse:
-                try_exempts.append((_node_pos(node.orelse[0]), _node_end(node.orelse[-1]), try_id))
+                try_exempts.append(
+                    (
+                        _node_pos(node.orelse[0]),
+                        _node_end(node.orelse[-1]),
+                        frozenset(handler_ids),
+                    )
+                )
         elif isinstance(node, ast.ExceptHandler):
             if node.name:
                 # The as-target binds only after the handler's type
@@ -567,7 +590,7 @@ def _resolve_mode_in_scope(
     scope_id: int,
     before_pos: _Pos,
     except_owner: _ExceptOwner | None = None,
-    exempt_try_ids: frozenset[int] | None = None,
+    exempt_handler_ids: frozenset[int] | None = None,
 ) -> tuple[bool, str | None]:
     """Per-scope mode resolution: (found, literal) for one scope only.
 
@@ -575,15 +598,15 @@ def _resolve_mode_in_scope(
     evidence for the name at the call (no literal or post-store entry), so
     a class-skipping walk may continue to an enclosing scope; a taint or a
     non-literal store founds an unknown (None) verdict in this scope.
-    Taint events owned by an exempt try (a later handler type or else span
-    containing the call) are skipped: those paths run only when the owning
-    try's earlier handlers did not bind.
+    Taint events owned by an exempt handler (a later handler type, a
+    plain later handler body, or the else span containing the call) are
+    skipped: those paths run only when the exempt handlers did not bind.
     """
 
     def _ignored(event_pos: _Pos) -> bool:
-        if except_owner is None or not exempt_try_ids:
+        if except_owner is None or not exempt_handler_ids:
             return False
-        return except_owner.get((scope_id, name, event_pos)) in exempt_try_ids
+        return except_owner.get((scope_id, name, event_pos)) in exempt_handler_ids
 
     for start, end, post_name, post_value, window_start in post_events.get(scope_id, []):
         if post_name != name or not start <= before_pos <= end:
@@ -639,16 +662,20 @@ def _resolve_mode_binding(
     a call in the comprehension's own outermost iterable, which evaluates
     where the comprehension appears and keeps the class binding; a nested
     function or lambda scope keeps the no-inheritance rule. A call inside
-    a handler type or else span resolves without its try's except targets,
-    which bind only on paths that never reach that call.
+    a handler type span, a plain handler body span, or the else span
+    resolves without the except targets of the earlier (else: all)
+    handlers of its try, which bind only on paths that never reach
+    that call; an ``except*`` body span keeps the taint.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
-    exempt_try_ids = (
-        frozenset(try_id for start, end, try_id in try_exempts if start <= before_pos <= end)
-        if try_exempts
-        else frozenset()
-    )
+    exempt_handler_ids: frozenset[int] = frozenset()
+    if try_exempts:
+        merged: set[int] = set()
+        for start, end, handler_ids in try_exempts:
+            if start <= before_pos <= end:
+                merged |= handler_ids
+        exempt_handler_ids = frozenset(merged)
     candidates: list[int] = [scope_id]
     if (
         scope_parent is not None
@@ -671,7 +698,7 @@ def _resolve_mode_binding(
             candidate,
             before_pos,
             except_owner,
-            exempt_try_ids,
+            exempt_handler_ids,
         )
         if found:
             return value
@@ -1975,10 +2002,13 @@ def test_detector_except_target_scoped_to_handler_and_post_try() -> None:
 
     A later handler type and the else block execute only when the earlier
     handler did NOT match, so its as-target was never bound and the prior
-    binding still holds. Each flagged shape below is pinned by a runtime
-    recording-open oracle showing mode 'r' at the call; each clean shape
-    shows why unknown stays correct (bound exception, or NameError on the
-    matched path proving post-try/finally uncertainty).
+    binding still holds. A plain later handler body executes under the
+    same condition (see the later-body test below); ``except*`` bodies
+    are excluded because several handlers can run. Each flagged shape
+    below is pinned by a runtime recording-open oracle showing mode 'r'
+    at the call; each clean shape shows why unknown stays correct (bound
+    exception, or NameError on the matched path proving post-try/finally
+    uncertainty).
     """
 
     def _modes(sample: str) -> list[object]:
@@ -2086,3 +2116,111 @@ def test_detector_except_target_scoped_to_handler_and_post_try() -> None:
     except NameError:
         fin_deleted = True
     assert fin_deleted, "finally on matched path sees deleted mode, so it stays tainted"
+
+
+def test_detector_later_handler_body_sees_prior_binding() -> None:
+    """A plain later handler body sees the prior binding (wide3 follow-up).
+
+    A plain ``try`` runs at most one handler body, so a later body runs
+    only when every earlier handler failed to match: the earlier
+    as-targets were never bound there and the prior binding still holds.
+    ``except*`` bodies get no such exemption: several handlers can run
+    for subgroups of one group and an earlier matched handler deletes
+    the name at body exit, so a later body may see the prior value on
+    one path and a deleted name on another. Each shape is pinned by a
+    recording-open runtime oracle.
+    """
+
+    def _attempt(sample: str) -> tuple[list[object], BaseException | None]:
+        seen: list[object] = []
+
+        def _rec_open(file: object, mode: object = "r", *args: object, **kwargs: object) -> object:
+            seen.append(kwargs.get("mode", mode))
+
+            class _Dummy:
+                def read(self) -> str:
+                    return ""
+
+            return _Dummy()
+
+        ns: dict[str, object] = {"open": _rec_open}
+        error: BaseException | None = None
+        try:
+            exec(sample, ns)
+        except BaseException as exc:
+            error = exc
+        return seen, error
+
+    # Later plain body without its own target sees prior 'r' and must flag.
+    later_body = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError:\n    open('notes', mode)\n"
+    )
+    seen, error = _attempt(later_body)
+    assert error is None and seen == ["r"]
+    assert offenders_in(later_body, "sample.py"), "later plain handler body must flag"
+    # Binary prior stays clean through the same path (no false positive).
+    later_bin = later_body.replace('mode = "r"', 'mode = "rb"', 1)
+    seen, error = _attempt(later_bin)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(later_bin, "clean.py") == []
+    # Later body with its own same-name target: mode is the exception.
+    later_own = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError as mode:\n    open('notes', mode)\n"
+    )
+    seen, error = _attempt(later_own)
+    assert error is None and len(seen) == 1 and isinstance(seen[0], ValueError)
+    assert offenders_in(later_own, "clean.py") == []
+    # First-handler body whose target is another name still sees prior 'r'.
+    first_other = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except ValueError as other:\n    open('notes', mode)\n"
+    )
+    seen, error = _attempt(first_other)
+    assert error is None and seen == ["r"]
+    assert offenders_in(first_other, "sample.py"), "first handler with other target must flag"
+    # Later body with its own target on another name still sees prior 'r':
+    # the earlier same-name target is the only taint and it never bound.
+    later_other = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except ValueError as other:\n    open('notes', mode)\n"
+    )
+    seen, error = _attempt(later_other)
+    assert error is None and seen == ["r"]
+    assert offenders_in(later_other, "sample.py"), "later body with other target must flag"
+    # Third handler body ignores both earlier same-name targets.
+    chain_body = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except KeyError as mode:\n    pass\n"
+        "except TypeError as mode:\n    pass\n"
+        "except ValueError:\n    open('notes', mode)\n"
+    )
+    seen, error = _attempt(chain_body)
+    assert error is None and seen == ["r"]
+    assert offenders_in(chain_body, "sample.py"), "third handler body must flag"
+    # except* later body: no body exemption. Matching the earlier handler
+    # deletes mode, so the later body hits NameError before open runs;
+    # leaving it unmatched keeps 'r'. Either path proves uncertainty.
+    star_matched = (
+        'mode = "r"\ntry:\n    raise ExceptionGroup("g", [KeyError("k"), ValueError("v")])\n'
+        "except* KeyError as mode:\n    pass\n"
+        "except* ValueError:\n    open('notes', mode)\n"
+    )
+    try:
+        offenders_in(star_matched, "clean.py")
+    except SyntaxError:
+        star_matched = ""
+    if star_matched:
+        seen, error = _attempt(star_matched)
+        assert seen == [] and isinstance(error, NameError)
+        assert offenders_in(star_matched, "clean.py") == []
+        star_unmatched = star_matched.replace(
+            '[KeyError("k"), ValueError("v")]', '[ValueError("v")]', 1
+        )
+        seen, error = _attempt(star_unmatched)
+        assert error is None and seen == ["r"]
+        assert offenders_in(star_unmatched, "clean.py") == []
