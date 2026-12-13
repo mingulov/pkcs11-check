@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 from collections.abc import Iterable
+from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -164,7 +165,11 @@ def _entries_without_exact_owner(
     return set(disabled_nodeids) - seen_forms
 
 
-def _forms_match(forms: Iterable[str], disabled_nodeids: set[str], tail_index: set[str]) -> bool:
+def _forms_match(
+    forms: Iterable[str],
+    disabled_nodeids: AbstractSet[str],
+    tail_index: AbstractSet[str],
+) -> bool:
     """True when equivalent node-id forms hit the baseline, exact-first (GH #128).
 
     The tail fallback applies only when no form matched exactly; ids without a
@@ -175,6 +180,49 @@ def _forms_match(forms: Iterable[str], disabled_nodeids: set[str], tail_index: s
     if form_set & disabled_nodeids:
         return True
     return any(testcases_tail(form) in tail_index for form in form_set)
+
+
+@dataclass(frozen=True)
+class DisabledMatcher:
+    """Prepared disabled-baseline decision over one full selection (S44).
+
+    Exact-first with the ``testcases/``-rooted tail fallback (GH #128) plus
+    the physical-alias fallback, frozen over the full collected form sets:
+    an entry that exactly owns any collected identity never tail- or
+    alias-matches elsewhere. The isolated planners and ``list-tests``
+    share this decision so the listing matches what ``test`` runs; the
+    embedded (non-isolated) plugin keeps its own literal-plus-alias
+    matching, which has no cross-layout fallback by documented policy.
+    """
+
+    disabled: frozenset[str]
+    tail_index: frozenset[str]
+    alias_entries: frozenset[str]
+
+    def matches(self, forms: Iterable[str], *, file_key: str, tail: str) -> bool:
+        """True when the item's forms or proven identity hit the baseline."""
+        form_list = list(forms)
+        if _forms_match(form_list, self.disabled, self.tail_index):
+            return True
+        return _disabled_set_matches_file(self.alias_entries, file_key, tail)
+
+
+def prepare_disabled_matcher(
+    disabled_nodeids: set[str], form_sets: Iterable[Iterable[str]]
+) -> DisabledMatcher:
+    """Freeze the exact-first + tail + alias decision over the full selection.
+
+    ``form_sets`` carries every collected identity form (raw plus canonical
+    per item, plus the ``::``-unit forms the planner schedules): fallback
+    eligibility freezes once over all of them, never per shard or per file.
+    """
+    normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
+    materialized = [set(forms) for forms in form_sets]
+    return DisabledMatcher(
+        disabled=frozenset(normalized),
+        tail_index=frozenset(_tail_fallback_index(materialized, normalized)),
+        alias_entries=frozenset(_entries_without_exact_owner(normalized, materialized)),
+    )
 
 
 def build_disabled_selection_plan(
@@ -200,9 +248,10 @@ def build_disabled_selection_plan(
     exactly matched anywhere never tail-matches elsewhere (exact always wins), and the
     physical-alias fallback below likewise only sees entries no collected form owns.
     ``matched_items`` counts every collected item (test units plus file members,
-    including fully excluded files) the baseline removed.
+    including fully excluded files) the baseline removed. The decision itself
+    is shared with ``list-tests`` through :func:`prepare_disabled_matcher`
+    (S44), so the listing matches what ``test`` runs.
     """
-    disabled_nodeids = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     planned_units: list[str] = []
     deselect_by_file: dict[str, set[str]] = {}
     matched_items = 0
@@ -224,20 +273,15 @@ def build_disabled_selection_plan(
             tail_form_sets.append(
                 {canonical_nodeid} | raw_nodeids_by_unit.get(canonical_nodeid, set())
             )
-    tail_index = _tail_fallback_index(tail_form_sets, disabled_nodeids)
-    alias_entries = _entries_without_exact_owner(disabled_nodeids, tail_form_sets)
+    matcher = prepare_disabled_matcher(disabled_nodeids, tail_form_sets)
 
     for unit in units:
         if "::" in unit:
             canonical_nodeid = normalize_nodeid(unit)
-            if _forms_match(
+            if matcher.matches(
                 (canonical_nodeid, *raw_nodeids_by_unit.get(canonical_nodeid, set())),
-                disabled_nodeids,
-                tail_index,
-            ) or _disabled_set_matches_file(
-                alias_entries,
-                _unit_file_key(unit),
-                canonical_nodeid.partition("::")[2],
+                file_key=_unit_file_key(unit),
+                tail=canonical_nodeid.partition("::")[2],
             ):
                 matched_items += 1
                 continue
@@ -253,8 +297,11 @@ def build_disabled_selection_plan(
         disabled_for_unit = {
             raw_nodeid
             for raw_nodeid, canonical_nodeid in unit_nodeids
-            if _forms_match((raw_nodeid, canonical_nodeid), disabled_nodeids, tail_index)
-            or _disabled_set_matches_file(alias_entries, file_key, raw_nodeid.partition("::")[2])
+            if matcher.matches(
+                (raw_nodeid, canonical_nodeid),
+                file_key=file_key,
+                tail=raw_nodeid.partition("::")[2],
+            )
         }
         matched_items += len(disabled_for_unit)
         if len(disabled_for_unit) == len(unit_nodeids):
@@ -291,7 +338,6 @@ def all_matched_items_disabled(
     """
     if not collected_items or not disabled_nodeids:
         return False
-    normalized = {normalize_nodeid(nodeid) for nodeid in disabled_nodeids}
     form_sets: list[set[str]] = []
     identity_keys: list[tuple[str, str]] = []
     raw_by_canonical: dict[str, set[str]] = {}
@@ -310,11 +356,9 @@ def all_matched_items_disabled(
                 index_sets.append(
                     {canonical_nodeid} | raw_by_canonical.get(canonical_nodeid, set())
                 )
-    tail_index = _tail_fallback_index(index_sets, normalized)
-    alias_entries = _entries_without_exact_owner(normalized, index_sets)
+    matcher = prepare_disabled_matcher(disabled_nodeids, index_sets)
     return all(
-        _forms_match(forms, normalized, tail_index)
-        or _disabled_set_matches_file(alias_entries, file_key, tail)
+        matcher.matches(forms, file_key=file_key, tail=tail)
         for forms, (file_key, tail) in zip(form_sets, identity_keys)
     )
 
@@ -778,7 +822,7 @@ def _disabled_entry_matches_file(entry: str, item_file: str, item_tail: str) -> 
     return _resolve_candidate_file(head, expected, root) == expected
 
 
-def _disabled_set_matches_file(entries: set[str], item_file: str, item_tail: str) -> bool:
+def _disabled_set_matches_file(entries: AbstractSet[str], item_file: str, item_tail: str) -> bool:
     """Whether any baseline entry names the item's proven identity."""
     return any(_disabled_entry_matches_file(entry, item_file, item_tail) for entry in entries)
 

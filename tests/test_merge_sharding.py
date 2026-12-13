@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+from io import StringIO
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
+from rich.console import Console
 
+from pkcs11_check.core import file_runner
 from pkcs11_check.core.merge import merge_results_payloads, merge_shard_dirs
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
@@ -114,6 +118,90 @@ def test_plan_shards_provider_specific_zero_duration_beats_synthetic_heavy() -> 
 
     assert light in heavy_shard
     assert slow not in heavy_shard
+
+
+def test_plan_shards_spreads_all_zero_load_across_shards() -> None:
+    # S37: six zero-duration files over three shards must not strand two idle
+    # groups ([6, 0, 0] hands blank lines to the shell launcher, which runs
+    # the default suite instead of idling). Only zero-load bins share, only
+    # when a shard would otherwise stay empty; the multiset and every
+    # per-shard load sum stay identical.
+    units = [f"test_case{i}.py" for i in range(6)]
+    durations = {unit: 0.0 for unit in units}
+    shards = plan_shards(units, 3, duration_by_unit=durations)
+    assert sorted(map(len, shards)) == [2, 2, 2]
+    assert sorted(unit for group in shards for unit in group) == sorted(units)
+    assert [estimate_shard_load(group, duration_by_unit=durations) for group in shards] == [
+        0.0,
+        0.0,
+        0.0,
+    ]
+
+
+def test_plan_shards_keeps_idle_ordinal_when_units_are_short() -> None:
+    # S37: with fewer units than shards no redistribution can fill the idle
+    # group; the JSON plan keeps its ordinal (lines mode refuses instead).
+    shards = plan_shards(["test_a.py", "test_b.py"], 3)
+    assert len(shards) == 3
+    assert sorted(map(len, shards)) == [0, 1, 1]
+    assert sorted(unit for group in shards for unit in group) == ["test_a.py", "test_b.py"]
+
+
+def test_plan_shards_leaves_nonempty_mixed_plan_untouched() -> None:
+    # S37: the narrow rule only triggers on an empty shard; an LPT plan that
+    # already fills every shard keeps its exact assignment.
+    heavy, mid, zero = "test_heavy.py", "test_mid.py", "test_zero.py"
+    durations = {heavy: 5.0, mid: 3.0, zero: 0.0}
+    assert plan_shards([heavy, mid, zero], 2, duration_by_unit=durations) == [
+        [heavy],
+        [mid, zero],
+    ]
+
+
+def test_genuine_static_skip_prior_spreads_zero_load(tmp_path: Path) -> None:
+    # S37 on current semantics: a real static-skip prior still records 0.0
+    # durations with no worker launches (the skipped/error label of those
+    # units is owned elsewhere and stays unpinned here); the planner must
+    # spread them instead of stranding idle groups.
+    files = []
+    for index in range(6):
+        target = tmp_path / f"test_case{index}.py"
+        target.write_text(
+            'REQUIRED_MECHANISMS = ["HKDF_DERIVE"]\n\ndef test_ordinary(): pass\n',
+            encoding="utf-8",
+        )
+        files.append(str(target))
+    prior = tmp_path / "prior.json"
+    with (
+        patch.object(file_runner, "_load_available_mechanisms", return_value=set()),
+        patch.object(
+            file_runner,
+            "_run_subprocess_tee",
+            side_effect=AssertionError("unexpected workload"),
+        ) as worker,
+    ):
+        file_runner.run_isolated_pytest_units(
+            files,
+            ["-p", "no:cacheprovider"],
+            timeout=10,
+            state_file=tmp_path / "state.json",
+            policy_file=None,
+            report_config=file_runner.IsolatedReportConfig(
+                "json", prior, jsonl_path=tmp_path / "report.jsonl"
+            ),
+            resume=False,
+            stop_on_failure=False,
+            console=Console(file=StringIO()),
+            granularity="file",
+        )
+    assert worker.call_count == 0
+    payload = json.loads(prior.read_text(encoding="utf-8"))
+    assert payload["summary"]["total"] == 6
+    assert [(unit["target"], unit["duration_s"]) for unit in payload["units"]] == [
+        (name, 0.0) for name in files
+    ]
+    shards = plan_shards(files, 3, duration_by_unit=duration_by_unit_from_results(prior))
+    assert sorted(map(len, shards)) == [2, 2, 2]
 
 
 def test_estimate_shard_load_uses_provider_specific_zero_duration() -> None:

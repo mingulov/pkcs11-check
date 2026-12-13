@@ -59,6 +59,10 @@ $ pkcs11-check list-tests --match "rsa_signature" > disabled-tests.txt
 
 `list-tests` reads this same setting and, by default, **excludes** node-ids the baseline already disables, so its output matches what `test` would actually run. Pass `--include-disabled` to list them anyway, which is how you audit an existing baseline.
 
+Matching is exact-first with two fallbacks: a `testcases/`-rooted tail comparison lets one baseline file work in both source and installed layouts, and a physical-identity comparison matches any head spelling that resolves to the same file. An entry that exactly names one collected test never falls back onto a namesake elsewhere. `list-tests` applies the same decision as the isolated `test` planners, so its output is what `test` would run.
+
+One limit remains: `--isolation none` matches literal and physical-identity spellings only. A source-layout baseline entry does not exclude its installed-layout twin in a non-isolated run (the banner truthfully reports zero removals); use an isolated mode, or an entry in the run's own layout, for that pairing.
+
 A configured path that does not exist is an error (exit 2), never a silent full run.
 
 ## Vendor-range mechanisms (KMAC)

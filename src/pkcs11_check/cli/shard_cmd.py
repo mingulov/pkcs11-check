@@ -9,6 +9,7 @@ directories back into one combined result set. See docs/server-pool-design-*.md.
 from __future__ import annotations
 
 import json
+import shlex
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -76,7 +77,7 @@ def shard_units_command(
     """Plan N balanced shards of test FILES (heavy files spread via LPT).
 
     With ``--format lines`` (default) prints one shard per line as a
-    space-separated file list — consumable by a shell launcher. With ``json``
+    shlex-quoted file list consumable by a shell launcher. With ``json``
     prints ``{"shards": [[files...], ...]}``.
     """
     if shards < 1:
@@ -100,9 +101,21 @@ def shard_units_command(
 
     if output_format == "json":
         typer.echo(json.dumps({"shards": groups}))
+    elif output_format == "lines":
+        # S37: every group is encoded before anything prints, so a refusal
+        # never leaves a partial batch on stdout. A blank row would launch
+        # the consumer's default suite instead of idling, and a multi-line
+        # row would desynchronize the one-shard-per-line framing: both
+        # refuse with a pointer to the JSON plan, which keeps idle ordinals.
+        rows = [shlex.join(group) for group in groups]
+        if any(not row or row.splitlines() != [row] for row in rows):
+            typer.echo("Cannot represent this plan safely; use --format json", err=True)
+            raise typer.Exit(code=2)
+        for row in rows:
+            typer.echo(row)
     else:
-        for group in groups:
-            typer.echo(" ".join(group))
+        typer.echo("Expected --format lines or --format json", err=True)
+        raise typer.Exit(code=2)
 
 
 def merge_shards_command(

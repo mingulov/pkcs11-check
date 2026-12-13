@@ -14,9 +14,11 @@ from rich.console import Console
 from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker, _opt_arg
 from pkcs11_check.config import SelectionConfig
+from pkcs11_check.core._run_units import _absolute_nodeid
+from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
-from pkcs11_check.core.file_runner import collect_pytest_nodeids
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.test_selection import prepare_disabled_matcher
 
 _err = Console(stderr=True)
 
@@ -66,12 +68,19 @@ def enumerate_nodeids(
     """Collect node-ids matching the selection, sorted and de-duplicated.
 
     Empty ``targets`` defaults to the testcases dir. Raises ValueError on a pytest
-    collection error (propagated from collect_pytest_nodeids).
+    collection error (propagated from the structured collector).
 
     Disabled node-ids are excluded by default, so the listing matches what ``test`` would
     actually run; ``include_disabled`` keeps them (useful to audit an existing baseline).
     The baseline comes from the same four-layer config ``test`` uses, so
-    ``P11TEST_DISABLED_TESTS_FILE`` and the TOML key apply here too (GH #6)."""
+    ``P11TEST_DISABLED_TESTS_FILE`` and the TOML key apply here too (GH #6).
+    Exclusion uses the same prepared selection decision as the isolated
+    planners (exact-first plus the ``testcases/`` tail and physical-alias
+    fallbacks, frozen over the full listed set), applied to each item's
+    (display id, canonical id, proven file) before projecting to printable
+    ids -- so a baseline entry excludes here exactly when it excludes in
+    ``test`` (S44).
+    """
     collect_targets = targets or [_TESTCASES_DIR]
     args = _build_list_selection_args(
         match=match,
@@ -83,17 +92,31 @@ def enumerate_nodeids(
         interface=interface,
         slot=slot,
     )
-    nodeids = set(collect_pytest_nodeids(collect_targets, args, require_parseable=True))
-    if not include_disabled:
-        disabled, _ = resolve_disabled_nodeids(
-            disabled_tests_file=SelectionConfig().disabled_tests_file,
-            on_auto_discover=lambda path: _err.print(
-                f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
-            ),
-        )
-        if disabled:
-            nodeids = {n for n in nodeids if normalize_nodeid(n) not in disabled}
-    return sorted(nodeids)
+    pairs = collect_pytest_nodeids_with_files(collect_targets, args, require_parseable=True)
+    if include_disabled:
+        return sorted({display_id for display_id, _proven_file in pairs})
+    disabled, _ = resolve_disabled_nodeids(
+        disabled_tests_file=SelectionConfig().disabled_tests_file,
+        on_auto_discover=lambda path: _err.print(
+            f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
+        ),
+    )
+    if not disabled:
+        return sorted({display_id for display_id, _proven_file in pairs})
+    prepared: list[tuple[str, str, str, str]] = []
+    form_sets: list[set[str]] = []
+    for display_id, proven_file in pairs:
+        display = normalize_nodeid(display_id)
+        file_key = str(Path(proven_file).resolve())
+        canonical = normalize_nodeid(_absolute_nodeid(file_key, display))
+        prepared.append((display, canonical, file_key, display.partition("::")[2]))
+        form_sets.append({display, canonical})
+    matcher = prepare_disabled_matcher(disabled, form_sets)
+    return sorted(
+        display
+        for display, canonical, file_key, tail in prepared
+        if not matcher.matches((display, canonical), file_key=file_key, tail=tail)
+    )
 
 
 def _emit_nodeids(nodeids: list[str]) -> None:

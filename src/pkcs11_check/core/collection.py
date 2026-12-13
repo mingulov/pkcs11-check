@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Generator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -33,10 +35,15 @@ from pkcs11_check.core.nodeids import (
 # collection-affecting pytest args, and the tool/interpreter versions -- so a
 # cache hit provably yields identical collection. Any change (or any error
 # computing the digest) falls back to a fresh collection: the cache can never
-# drop or alter a test. The cache lives in a private owner-only dir (never /tmp,
-# which is world-writable) and is stored as plain JSON (no code-object surface).
-# Disable with PKCS11_CHECK_NO_COLLECTION_CACHE=1.
-_CACHE_FORMAT = 6
+# drop or alter a test. Profiles that can expand a pytest @ response file
+# always collect fresh (S141): the digest keys option text, never the
+# referenced file contents. The cache lives in a private owner-only dir
+# (never /tmp, which is world-writable) and is stored as plain JSON (no
+# code-object surface). Disable with PKCS11_CHECK_NO_COLLECTION_CACHE=1.
+# Format 7 keys the ordered selector sequence (S22): a sorted key served a
+# cached first order to a warm reversed request, changing the prefix a
+# stop-on-failure run executes. Format 6 entries stay on disk unread.
+_CACHE_FORMAT = 7
 _PACKAGE_DIR = Path(__file__).resolve().parents[1]
 # pytest args that name a per-run temp file: the PATH stays out of the digest
 # so a fresh path each run does not defeat the cache, but the manifest's
@@ -278,6 +285,219 @@ def _input_digest_part(path: Path) -> str:
     return f"{path}:{st.st_mtime_ns}:{st.st_size}"
 
 
+#: Pytest-discovered config names that can carry addopts (S141). Mirrors
+#: ``CONFIG_LOADERS_BY_NAME`` in pytest's findpaths (same names as
+#: ``_COLLECTION_CONFIG_NAMES`` minus conftest.py, which holds no options).
+_DISCOVERED_CONFIG_NAMES: frozenset[str] = frozenset(
+    {
+        "pytest.toml",
+        ".pytest.toml",
+        "pytest.ini",
+        ".pytest.ini",
+        "pyproject.toml",
+        "tox.ini",
+        "setup.cfg",
+    }
+)
+
+
+def _try_split_options(value: str) -> list[str] | None:
+    """Split an option string into tokens, None when unparseable."""
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return None
+
+
+def _override_ini_values(tokens: list[str]) -> list[str]:
+    """Values of -o/--override-ini options in one token stream (S141).
+
+    Detection-only: every value is scanned for response-file tokens whether or
+    not it names addopts (over-approximating a non-addopts override only costs
+    a cache hit, never a stale plan). Covers separate (``-o VALUE``,
+    ``--override-ini VALUE``), attached long (``--override-ini=VALUE``),
+    attached short (``-oVALUE``), and short clusters holding o (``-qoVALUE``).
+    """
+    values: list[str] = []
+    for index, token in enumerate(tokens):
+        if token == "-o" or token == "--override-ini":
+            if index + 1 < len(tokens):
+                values.append(tokens[index + 1])
+        elif token.startswith("--override-ini="):
+            values.append(token.partition("=")[2])
+        elif (
+            token.startswith("-")
+            and not token.startswith("--")
+            and len(token) > 2
+            and "o" in token[1:]
+        ):
+            rest = token.split("o", 1)[1]
+            if rest.startswith("="):
+                rest = rest[1:]
+            if rest:
+                values.append(rest)
+            elif index + 1 < len(tokens):
+                values.append(tokens[index + 1])
+    return values
+
+
+def _override_value_tokens(value: str) -> list[str] | None:
+    """Tokens an -o/--override-ini value can inject as addopts (S141).
+
+    pytest takes everything after the first ``=`` as the override value; a
+    missing ``=`` is a UsageError in the child, so the whole value is
+    scanned as a harmless fallback (doomed runs fail loud either way).
+    """
+    _, sep, rest = value.partition("=")
+    return _try_split_options(rest if sep else value)
+
+
+def _ini_addopts_tokens(path: Path, section: str) -> list[str] | None:
+    """Addopts tokens from an ini-style config section, None when unreadable."""
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(path, encoding="utf-8")
+        if not parser.has_section(section):
+            return []
+        value = parser.get(section, "addopts", fallback=None)
+    except (configparser.Error, OSError, ValueError):
+        return None
+    if value is None:
+        return []
+    return _try_split_options(value)
+
+
+def _toml_table_addopts(table: object) -> list[str] | None:
+    """Addopts tokens from one TOML table, None when absent-or-unusable.
+
+    Absent (no table, no key) yields []; a present key must be a string
+    (split) or a list of strings (tokens); anything else is unusable.
+    """
+    if not isinstance(table, dict):
+        return []
+    if "addopts" not in table:
+        return []
+    value = table["addopts"]
+    if isinstance(value, str):
+        return _try_split_options(value)
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def _config_addopts_tokens(path: Path) -> list[str] | None:
+    """Addopts tokens from a pytest config file, None when unusable (S141).
+
+    Mirrors pytest's loader choice (name first, then suffix): pytest's own
+    TOML files read [pytest]; pyproject reads [tool.pytest] plus
+    [tool.pytest.ini_options]; ini/cfg files read [pytest]/[tool:pytest];
+    an arbitrary -c TOML reads every table (pytest rejects a both-styles
+    file, so over-reading one only costs a doomed run its cache, while the
+    child still fails loud). An unknown kind yields []: pytest rejects a
+    regular -c file it has no loader for, so the run is doomed either way.
+    """
+    try:
+        if path.name in {"pytest.toml", ".pytest.toml"}:
+            with path.open("rb") as handle:
+                document = tomllib.load(handle)
+            if not isinstance(document, dict):
+                return None
+            return _toml_table_addopts(document.get("pytest"))
+        if path.name == "pyproject.toml":
+            with path.open("rb") as handle:
+                document = tomllib.load(handle)
+            if not isinstance(document, dict):
+                return None
+            tool = document.get("tool")
+            tool_pytest = tool.get("pytest") if isinstance(tool, dict) else None
+            if not isinstance(tool_pytest, dict):
+                return []
+            tokens = _toml_table_addopts(tool_pytest)
+            ini_options = _toml_table_addopts(tool_pytest.get("ini_options"))
+            if tokens is None or ini_options is None:
+                return None
+            return [*tokens, *ini_options]
+        if path.name in {"pytest.ini", ".pytest.ini", "tox.ini"} or (
+            path.name not in _DISCOVERED_CONFIG_NAMES and path.suffix == ".ini"
+        ):
+            return _ini_addopts_tokens(path, "pytest")
+        if path.name == "setup.cfg" or (
+            path.name not in _DISCOVERED_CONFIG_NAMES and path.suffix == ".cfg"
+        ):
+            return _ini_addopts_tokens(path, "tool:pytest")
+        if path.suffix == ".toml":
+            with path.open("rb") as handle:
+                document = tomllib.load(handle)
+            if not isinstance(document, dict):
+                return None
+            tool = document.get("tool")
+            tool_pytest = tool.get("pytest") if isinstance(tool, dict) else None
+            first = _toml_table_addopts(tool_pytest) if tool_pytest is not None else []
+            second = _toml_table_addopts(document.get("pytest"))
+            nested: list[str] | None = []
+            if isinstance(tool_pytest, dict):
+                nested = _toml_table_addopts(tool_pytest.get("ini_options"))
+            if first is None or second is None or nested is None:
+                return None
+            return [*first, *second, *nested]
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return None
+    return []
+
+
+def _uses_pytest_argfile(
+    pytest_args: list[str],
+    addopts_args: list[str],
+    target_files: list[Path],
+    flag_files: list[Path],
+) -> bool:
+    """Whether the profile can expand a pytest @ response file (S141).
+
+    Argparse expands a leading-@ token wherever it stands in the combined
+    (ini + env + command line) arguments -- including -k values and flag
+    values -- recursively, before option parsing; -o/--override-ini values
+    can also smuggle addopts in one level down. The digest keys option and
+    config text but never the referenced file contents, so any response
+    reference anywhere in the effective profile bypasses the cache (fresh
+    collection is always correct; an ordinary @-free profile keeps its
+    hits). Unreadable or unparseable option sources also bypass: a profile
+    whose full dependencies cannot be established plans fresh.
+    """
+    streams: list[list[str]] = [list(pytest_args), list(addopts_args)]
+    for stream in (pytest_args, addopts_args):
+        for value in _override_ini_values(stream):
+            tokens = _override_value_tokens(value)
+            if tokens is None:
+                return True
+            streams.append(tokens)
+    for stream in streams:
+        if any(token.startswith("@") for token in stream):
+            return True
+    candidates = list(flag_files)
+    candidates.extend(path for path in target_files if path.name in _DISCOVERED_CONFIG_NAMES)
+    seen: set[str] = set()
+    for path in candidates:
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        tokens = _config_addopts_tokens(path)
+        if tokens is None:
+            return True
+        nested = list(tokens)
+        for value in _override_ini_values(tokens):
+            extra = _override_value_tokens(value)
+            if extra is None:
+                return True
+            nested.extend(extra)
+        if any(token.startswith("@") for token in nested):
+            return True
+    return False
+
+
 def _collection_inputs_digest(
     targets: list[str],
     pytest_args: list[str],
@@ -295,6 +515,14 @@ def _collection_inputs_digest(
     more); its -c file's contents ride along, since flag text alone would
     miss an edited config (R22-2). Unparseable addopts bypass the cache.
 
+    A profile that can expand a pytest @ response file -- from command line
+    args, PYTEST_ADDOPTS, -o/--override-ini values, or any in-scope config's
+    addopts -- also bypasses (S141): the digest keys option and config text
+    but never the referenced file contents, so a revised response file would
+    otherwise serve the previous profile's plan. The check runs before
+    manifest resolution so an expandable manifest path follows pytest's own
+    expansion in a fresh child instead of failing here.
+
     Raises ``ValueError`` (never a silent bypass) when the args name a
     capability manifest that is missing, malformed, or not ``ok``: such a
     manifest can never drive collection, so neither a stale hit nor a
@@ -309,6 +537,13 @@ def _collection_inputs_digest(
     except ValueError:
         return None
     try:
+        target_files = _iter_target_files(targets)
+        flag_files = _iter_config_flag_files([*pytest_args, *addopts_args])
+    except OSError:
+        return None
+    if _uses_pytest_argfile(pytest_args, addopts_args, target_files, flag_files):
+        return None
+    try:
         from pkcs11_check import __version__ as pkg_version
 
         parts = [
@@ -316,7 +551,12 @@ def _collection_inputs_digest(
             f"py={sys.hexversion}",
             f"pytest={pytest.__version__}",
             f"pkg={pkg_version}",
-            f"targets={sorted(str(Path(t)) for t in targets)}",
+            # S22: the selector sequence stays ordered (repeats kept): the
+            # cached item list carries that order into auto planning, so two
+            # orders of the same selectors are distinct cache keys. The file
+            # metadata walked below stays canonically sorted: only the
+            # requested sequence is order-sensitive.
+            f"targets={[str(Path(t)) for t in targets]}",
             f"args={_digest_args(pytest_args)}",
             f"data_dir={data_dir_override or ''}",
             f"addopts={pytest_addopts}",
@@ -325,9 +565,9 @@ def _collection_inputs_digest(
         stats: list[str] = []
         for path in _iter_input_files(data_dir_override):
             stats.append(_input_digest_part(path))
-        for path in _iter_target_files(targets):
+        for path in target_files:
             stats.append(_input_digest_part(path.resolve()))
-        for path in _iter_config_flag_files([*pytest_args, *addopts_args]):
+        for path in flag_files:
             stats.append(f"config:{_input_digest_part(path.resolve())}")
         stats.sort()
         parts.extend(stats)

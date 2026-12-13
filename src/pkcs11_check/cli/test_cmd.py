@@ -143,6 +143,7 @@ from pkcs11_check.core.test_selection import (
     load_case_selection,
     write_deselect_file,
 )
+from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_deselect_stats
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
@@ -156,6 +157,35 @@ _KEY_INJECT_MODES = frozenset({"off", "unwrap", "force-unwrap"})
 
 def _preflight_timeout_seconds(test_timeout: int) -> int:
     return max(10, min(test_timeout, 60))
+
+
+def _print_none_baseline_actual(fingerprint: str, disabled_nodeids: set[str]) -> None:
+    """Publish the non-isolated run's actual baseline removals (S44).
+
+    The hook's own observation: how many collected items it deselected for
+    the baseline -- never global pytest deselections (-k, markers, other
+    plugins), never input size. A stale baseline says zero matches; a run
+    whose collection never completed says unknown, not zero.
+    """
+    actual = baseline_deselected_count()
+    if actual is None:
+        console.print(
+            "[yellow]"
+            f"Disabled baseline [{fingerprint[:12]}]: "
+            f"{len(disabled_nodeids)} nodeids, removals unknown "
+            "(collection did not complete)" + "[/yellow]"
+        )
+        return
+    console.print(
+        "[yellow]"
+        + format_disabled_baseline_banner(
+            nodeid_count=len(disabled_nodeids),
+            excluded_units=0,
+            per_file_deselected=actual,
+            fingerprint=fingerprint,
+        )
+        + "[/yellow]"
+    )
 
 
 def _print_show_config(cli_values: dict[str, Any]) -> None:
@@ -4243,19 +4273,19 @@ def test_command(
         if disabled_nodeids:
             deselect_path = write_deselect_file(disabled_nodeids)
             os.environ["PKCS11_CHECK_DESELECT_FILE"] = str(deselect_path)
-            # H-7 loud deselected-count reporting (non-isolated path: every
-            # baseline nodeid rides one deselect file; nothing pre-excluded).
+            reset_baseline_deselect_stats()
+            # S44: the input is described as requested here; actual baseline
+            # removals publish after the run from the hook's own observation
+            # (input cardinality is not a removal count).
             console.print(
                 "[yellow]"
-                + format_disabled_baseline_banner(
-                    nodeid_count=len(disabled_nodeids),
-                    excluded_units=0,
-                    per_file_deselected=len(disabled_nodeids),
-                    fingerprint=baseline_fingerprint,
-                )
-                + "[/yellow]"
+                f"Disabled baseline [{baseline_fingerprint[:12]}]: "
+                f"{len(disabled_nodeids)} nodeids requested "
+                "(actual removals counted at collection)" + "[/yellow]"
             )
         exit_code = pytest.main(args)
+        if disabled_nodeids:
+            _print_none_baseline_actual(baseline_fingerprint, disabled_nodeids)
         restore_caller_environment()
         if deselect_path is not None:
             with suppress(Exception):

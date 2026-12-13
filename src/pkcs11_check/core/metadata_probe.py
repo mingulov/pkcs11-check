@@ -28,7 +28,6 @@ import json
 import stat
 import subprocess
 import sys
-import warnings
 from ctypes import byref
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +46,7 @@ from pkcs11_check.core.preflight import (
     append_preflight_evidence,
     collect_preflight_counters,
     preflight_child_env,
+    retain_child_snapshot,
 )
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.raw.types_std import CK_INFO, CKR_OK
@@ -281,32 +281,18 @@ def run_metadata_child(
     ) -> None:
         if counters is None:
             return
-        try:
-            records, commit = collect_preflight_counters(
+        retain_child_snapshot(
+            f"metadata counter evidence for {counters.unit}",
+            lambda: collect_preflight_counters(
                 counters,
                 child_pid=child_pid,
                 returncode=returncode,
                 timed_out=timed_out,
                 manifest_status=status,
                 manifest_reason=reason,
-            )
-        except Exception as exc:  # noqa: BLE001 -- counters never fail metadata; warn
-            warnings.warn(
-                f"metadata counter evidence for {counters.unit} not collected: {exc}",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-        try:
-            append_preflight_evidence(counters.evidence_path, records)
-        except OSError as exc:
-            warnings.warn(
-                f"metadata counter evidence for {counters.unit} not retained: {exc}",
-                UserWarning,
-                stacklevel=2,
-            )
-            return
-        commit()
+            ),
+            lambda records: append_preflight_evidence(counters.evidence_path, records),
+        )
 
     try:
         try:
