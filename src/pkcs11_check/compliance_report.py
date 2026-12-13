@@ -756,7 +756,12 @@ class _SelectedFileSnapshot:
     retargets or replacements must not change which candidates count
     as the selected file itself, so sidecar self-exclusion compares
     against this snapshot instead of live paths. A component is
-    ``None`` when it could not be resolved or stated at capture time.
+    ``None`` when it could not be captured, except that an
+    unresolvable path (for example a symlink loop, where
+    ``resolve()`` raises ``RuntimeError`` on Python 3.12) records
+    the degraded identity -- its unresolved absolute spelling -- in
+    the resolved slot, so comparison for that candidate falls back
+    to spelling equality without ever widening the match.
     """
 
     selected_resolved: Path | None
@@ -770,12 +775,20 @@ _SNAPSHOT_CANDIDATE_NAMES: tuple[str, ...] = ("report.jsonl", "coverage.json")
 def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
     try:
         resolved: Path | None = path.resolve()
-    except OSError:
-        resolved = None
+    except (OSError, RuntimeError):
+        # Unresolvable (for example a symlink loop, where resolve()
+        # raises RuntimeError on Python 3.12): record the degraded
+        # identity -- the unresolved absolute spelling -- and
+        # continue, so capture never raises. A degraded candidate
+        # matches only an identically-spelled selected path.
+        try:
+            resolved = path.absolute()
+        except (OSError, RuntimeError):
+            resolved = None
     try:
         stat_result = path.stat()
         identity: tuple[int, int] | None = (stat_result.st_dev, stat_result.st_ino)
-    except OSError:
+    except (OSError, RuntimeError):
         identity = None
     return resolved, identity
 
@@ -783,8 +796,9 @@ def _path_snapshot(path: Path) -> tuple[Path | None, tuple[int, int] | None]:
 def _snapshot_selected_file(selected: Path) -> _SelectedFileSnapshot:
     """Capture the selected summary's identity and each candidate's.
 
-    Never raises: unresolvable or unstatable paths record ``None``
-    components, and callers fall back to path-only comparison.
+    Never raises: unresolvable paths record their degraded absolute
+    spelling (``None`` only when even that fails) and unstatable paths
+    record ``None`` stat components; callers compare those spellings.
     """
     candidates: dict[Path, tuple[Path | None, tuple[int, int] | None]] = {}
     for name in _SNAPSHOT_CANDIDATE_NAMES:
@@ -1524,10 +1538,13 @@ def _is_same_selected_file(
     When a read-time ``snapshot`` is supplied, the captured candidate
     decides: the candidate is the selected file when its captured
     identity matches the selected snapshot identity, or its captured
-    resolved path equals the captured selected resolved path. Later
-    retargets or replacements therefore cannot change the exclusion.
-    When stat failed at snapshot time for either side, the live
-    path-only comparison below applies instead.
+    resolved path equals the captured selected resolved path. A
+    degraded capture (unresolvable at snapshot time, for example a
+    symlink loop) compares its recorded absolute spelling the same
+    way, so it matches only an identically-spelled selected path.
+    Later retargets or replacements therefore cannot change the
+    exclusion. When stat failed at snapshot time for either side,
+    the live path-only comparison below applies instead.
     """
     if candidate == selected:
         return True
@@ -1552,21 +1569,23 @@ def _is_same_selected_file(
             if candidate_resolved is not None and candidate_resolved == snapshot.selected_resolved:
                 return True
             # Stat failed at snapshot time for at least one side: fall
-            # back to the current live path-only comparison.
+            # back to the current live path-only comparison. Loops
+            # raise RuntimeError from resolve() on Python 3.12, so
+            # both failure shapes stay fail-closed here.
             try:
                 return candidate.resolve() == selected.resolve()
-            except OSError:
+            except (OSError, RuntimeError):
                 return False
     try:
         resolved_same = candidate.resolve() == selected.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         resolved_same = False
     if resolved_same:
         return True
     try:
         candidate_stat = candidate.stat()
         selected_stat = selected.stat()
-    except OSError:
+    except (OSError, RuntimeError):
         return False
     return (candidate_stat.st_dev, candidate_stat.st_ino) == (
         selected_stat.st_dev,
