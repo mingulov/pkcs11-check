@@ -2949,7 +2949,7 @@ def main() -> None:
             continue
         data = gen()
         path = OUTPUT_DIR / f"{family}.json"
-        path.write_text(json.dumps(data, indent=2) + "\n")
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         print(f"Generated {path} ({len(data['vectors'])} vectors)")
 
 

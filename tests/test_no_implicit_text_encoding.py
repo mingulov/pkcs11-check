@@ -25,7 +25,7 @@ import ast
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
-_TREES = (_ROOT / "src", _ROOT / "tests")
+_TREES = (_ROOT / "src", _ROOT / "tests", _ROOT / "scripts")
 
 #: Calls that open a text stream and therefore need an encoding.
 _PATH_TEXT_METHODS = frozenset({"read_text", "write_text"})
