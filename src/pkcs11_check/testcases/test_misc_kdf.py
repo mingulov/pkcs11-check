@@ -180,9 +180,10 @@ def _assert_misc_bytes_length(
             label=label,
             operation="C_DeriveKey",
             mechanism=mechanism,
-            expected="bytes",
-            actual=type(value).__name__,
             summary=f"{label}: provider returned a non-byte value",
+            # Type names are measurements, not return codes: keep them in
+            # detail so they are never rendered as CKR names.
+            detail={"expected_type": "bytes", "actual_type": type(value).__name__},
         )
     assert_correct(
         actual=len(value),

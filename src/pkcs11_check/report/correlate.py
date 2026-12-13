@@ -11,6 +11,7 @@ matching against the relevant provider section of the known-issue text.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
@@ -73,23 +74,56 @@ def correlate(provider_groups: dict[str, list[dict[str, Any]]]) -> dict[str, Any
     return {"universal_themes": universal, "outliers": outliers}
 
 
+def _heading_names_provider(heading: str, provider: str) -> bool:
+    """True if ``heading`` names ``provider`` as a complete token (case-insensitive).
+
+    A hyphen joins a compound variant name (``Demo-dev`` is not ``Demo``), while
+    a following version (``Demo 1.2.3``, ``Demo-1.2``) still names the provider.
+    """
+    text = heading.lower()
+    token = provider.lower()
+    if not token:
+        return False
+    start = 0
+    while True:
+        i = text.find(token, start)
+        if i < 0:
+            return False
+        start = i + 1
+        before = text[i - 1] if i > 0 else ""
+        if before and (before.isalnum() or before in "_-"):
+            continue
+        after = text[i + len(token) :]
+        if not after or after[0] in " \t":
+            return True
+        if after[0].isalnum() or after[0] == "_":
+            continue
+        if after[0] == "-" and len(after) > 1 and after[1].isalpha():
+            continue
+        return True
+
+
 def _provider_section(module_issues_text: str, provider: str) -> str:
     """Return the slice of module-issues text for ``provider`` (best effort).
 
-    Sections are ``## <Provider …>`` headings. We match the first heading whose
-    text contains the provider token (case-insensitive) and return up to the next
-    heading. If nothing matches we fall back to the whole document so a global
-    match still works.
+    Sections are ``## <Provider ...>`` headings. We match the first heading that
+    names the provider as a complete token (case-insensitive, version suffix
+    allowed) and return up to the next heading. A file with no headings is
+    global notes and matches whole. When headings exist but none names this
+    provider, return "" so another provider's section can never mark this
+    provider's findings known.
     """
-    token = provider.lower()
     lines = module_issues_text.splitlines()
+    headings = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    if not headings:
+        return module_issues_text
     start: int | None = None
-    for i, line in enumerate(lines):
-        if line.startswith("## ") and token in line.lower():
+    for i in headings:
+        if _heading_names_provider(lines[i][3:], provider):
             start = i
             break
     if start is None:
-        return module_issues_text
+        return ""
     end = len(lines)
     for j in range(start + 1, len(lines)):
         if lines[j].startswith("## "):
@@ -98,11 +132,27 @@ def _provider_section(module_issues_text: str, provider: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _symbol_token_present(symbol: str, haystack: str) -> bool:
+    """True if ``symbol`` occurs as a complete C-symbol token (case-insensitive).
+
+    ``C_Digest`` must not match ``C_DigestInit``; backticks, parens and other
+    punctuation still delimit a match.
+    """
+    return (
+        re.search(
+            r"(?<![A-Za-z0-9_])" + re.escape(symbol) + r"(?![A-Za-z0-9_])",
+            haystack,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
 def _known_issue_match(group: dict[str, Any], section_text: str) -> bool:
     """True if the group's mechanism/operation/kindword appears in the section.
 
     Requires at least one *discriminating* token (mechanism or operation) to be
-    present so a bare kindword does not over-match. Substring match, lowercased.
+    present as a complete symbol so a bare kindword does not over-match.
     """
     if not section_text.strip():
         return False
@@ -110,7 +160,7 @@ def _known_issue_match(group: dict[str, Any], section_text: str) -> bool:
     discriminators = [
         str(group.get(field)) for field in ("mechanism", "operation") if group.get(field)
     ]
-    if not any(d.lower() in haystack for d in discriminators):
+    if not any(_symbol_token_present(d, haystack) for d in discriminators):
         return False
     # also require the kindword (e.g. "crypto"/"policy") OR a summary keyword to
     # corroborate, keeping it simple but a little less trigger-happy.
@@ -152,6 +202,8 @@ def enrich(groups: list[dict[str, Any]], module_issues_text: str, provider: str)
 
     * fails default to ``category=PROVIDER_BUG`` / ``routing=PROVIDER_REPORT``
     * xfails -> ``category="deviation"`` / per-reason audit routing
+    * passes -> ``category=OBSERVATION`` / ``routing=NO_ACTION`` (informational
+      observations, never bug-routed nor known-issue matched)
     * harness errors -> ``category=HARNESS_OR_UNMIGRATED`` / ``routing=HARNESS_FIX``
     * probe_incomplete -> ``UNRESOLVED_ATTRIBUTION`` / ``EVIDENCE_RERUN``
     * unclassified -> ``CLASSIFICATION_MIGRATION`` / ``MANUAL_REVIEW``
@@ -172,6 +224,12 @@ def enrich(groups: list[dict[str, Any]], module_issues_text: str, provider: str)
         elif outcome == "xfail":
             group["category"] = "deviation"
             group["routing"] = _XFAIL_ROUTING.get(reason, "DEVIATION_REVIEW")
+        elif outcome == "pass":
+            # Informational pass records (e.g. a conformant sanctioned
+            # refusal) are observations, not findings: neutral labels, never
+            # bug-routed, and never opted into known-issue matching.
+            group["category"] = "OBSERVATION"
+            group["routing"] = "NO_ACTION"
         else:  # any attributed fail (incl. crash)
             group["category"] = "PROVIDER_BUG"
             group["routing"] = "PROVIDER_REPORT"

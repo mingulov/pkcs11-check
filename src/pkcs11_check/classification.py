@@ -360,6 +360,9 @@ def _ckr_names(codes: object) -> list[str] | None:
         return None
     if isinstance(codes, int):
         return [ckr_name(codes)]
+    if isinstance(codes, str):
+        # A bare string is one symbolic name, not an iterable of characters.
+        return [codes]
     items = cast("Iterable[object]", codes)
     return [ckr_name(c) if isinstance(c, int) else str(c) for c in items]
 

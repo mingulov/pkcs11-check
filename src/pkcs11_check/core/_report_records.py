@@ -1133,7 +1133,9 @@ def _build_per_unit_details_from_record_sources(
 # the in-container quality pass holds ~3x less than the full records. Verified
 # byte-identical against real artifacts (tests/test_jsonl_streaming.py). If the
 # quality audit starts reading a new record field, add it here (the golden test
-# on quality.json will catch the omission).
+# on quality.json will catch the omission). The single exception is a positive
+# call's pkcs11_claimed_op, re-attached below as a one-pair user_properties for
+# the hollow-pass oracle; every other user property stays dropped.
 _QUALITY_AUDIT_RECORD_FIELDS = frozenset(
     {
         "$report_type",
@@ -1154,6 +1156,27 @@ _QUALITY_AUDIT_RECORD_FIELDS = frozenset(
 )
 
 
+def _positive_call_claim(rec: Mapping[str, Any]) -> str | None:
+    """The claimed op of a passing call record, else None.
+
+    The hollow-pass oracle counts positive call claims; every other user
+    property (rv traces, classifications) stays dropped by the projection.
+    """
+    if rec.get("$report_type", "TestReport") != "TestReport":
+        return None
+    if str(rec.get("when", "")) != "call" or str(rec.get("outcome", "")) != "passed":
+        return None
+    for prop in rec.get("user_properties", []) or []:
+        if (
+            isinstance(prop, (list, tuple))
+            and len(prop) == 2
+            and prop[0] == "pkcs11_claimed_op"
+            and prop[1]
+        ):
+            return str(prop[1])
+    return None
+
+
 def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str, Any]]:
     """Extract the quality-audit-relevant report-log records from JSONL.
 
@@ -1168,7 +1191,11 @@ def extract_quality_report_records_from_jsonl(jsonl_path: Path) -> list[dict[str
     # of raising UnicodeDecodeError and losing every remaining record.
     for rec in _iter_report_log_records(jsonl_path):
         if rec.get("$report_type", "TestReport") in {"TestReport", "SelectionReport"}:
-            records.append({k: v for k, v in rec.items() if k in _QUALITY_AUDIT_RECORD_FIELDS})
+            slim = {k: v for k, v in rec.items() if k in _QUALITY_AUDIT_RECORD_FIELDS}
+            claim = _positive_call_claim(rec)
+            if claim is not None:
+                slim["user_properties"] = [["pkcs11_claimed_op", claim]]
+            records.append(slim)
     return records
 
 
