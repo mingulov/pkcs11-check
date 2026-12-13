@@ -18,7 +18,7 @@ from pkcs11_check.core.report_log import (
     map_report_record_outcome,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
-from pkcs11_check.core.run_metrics import unit_is_evidence_only
+from pkcs11_check.core.run_metrics import run_is_incomplete, unit_is_evidence_only
 from pkcs11_check.raw.bootstrap import resolve_slot_id
 
 # _OUTCOME_KEYS is the single canonical outcome vocabulary (core.run_metrics); importing it
@@ -834,10 +834,15 @@ class _ArtifactAssociation:
     fixed-name sidecars (``report.jsonl``, ``coverage.json``). Sibling
     evidence is therefore only attributed to the selected run when it is
     demonstrably related to it: a log record's nodeid (or its file) must
-    appear in the summary's own units. Association is membership, not
-    identity proof -- for older reports without embedded bindings it
-    stays unverified -- but demonstrably unrelated evidence is refused
-    instead of silently changing the selected run's verdicts. In a fully
+    appear in the summary's own units. The file alone suffices only
+    where the summary does not enumerate the file's tests: in a fully
+    tallied file (its recorded tests exactly account for its counts,
+    the same authority the outcome check below rests on) an unrecorded
+    nodeid is foreign even when its file is known. Association is
+    membership, not identity proof -- for older reports without
+    embedded bindings it stays unverified -- but demonstrably unrelated
+    evidence is refused instead of silently changing the selected run's
+    verdicts. In a fully
     accounted single-attempt unit (summary counts exactly tally the
     unit's recorded logical outcomes, no retry executions, complete
     run), a call-phase record is refused when the sidecar's own
@@ -860,6 +865,14 @@ class _ArtifactAssociation:
     ``called_counts``) keep the membership-only treatment above -- in
     those shapes a same-node, same-outcome foreign trace with different
     functions cannot be distinguished from this run's own evidence.
+    Only a complete summary's inventory proves a function was never
+    called: when the summary reads incomplete (the same signals the
+    writers reduce through ``run_is_incomplete`` -- its ``incomplete``
+    flag, crash/timeout scalars, or an incomplete, timed-out, or
+    completion-unverified unit), a crashed session may have logged
+    calls no CoverageReport ever harvested, so traced-function
+    evidence is kept and only the membership and outcome checks above
+    still apply.
     """
 
     def __init__(
@@ -872,6 +885,7 @@ class _ArtifactAssociation:
         call_counts: dict[str, int],
         sidecar_logical_outcomes: dict[str, str],
         known_called_functions: frozenset[str] | None = None,
+        inventory_complete: bool = True,
     ) -> None:
         self.enforce = enforce
         self.known_nodeids = known_nodeids
@@ -880,10 +894,25 @@ class _ArtifactAssociation:
         self.call_counts = call_counts
         self.sidecar_logical_outcomes = sidecar_logical_outcomes
         self.known_called_functions = known_called_functions
+        self.inventory_complete = inventory_complete
+        # Files whose tests are fully enumerated in the summary (the
+        # tally-gated logical outcomes): an unrecorded nodeid in one of
+        # these files is foreign even though its file is known.
+        self._enumerated_files = frozenset(
+            nodeid.split("::")[0] for nodeid in logical_outcomes if "::" in nodeid
+        )
 
     def function_is_inconsistent(self, fn: str) -> bool:
-        """Whether the embedded called set proves this run never called ``fn``."""
-        return self.known_called_functions is not None and fn not in self.known_called_functions
+        """Whether the embedded called set proves this run never called ``fn``.
+
+        Only a complete summary's inventory proves absence: an
+        incomplete run may hold logged calls no CoverageReport caught.
+        """
+        return (
+            self.inventory_complete
+            and self.known_called_functions is not None
+            and fn not in self.known_called_functions
+        )
 
     def refusal(self, record: Mapping[str, Any]) -> str | None:
         """Return why a report-log record must not be attributed, or None."""
@@ -891,13 +920,15 @@ class _ArtifactAssociation:
             return None
         nodeid = str(record.get("nodeid") or "")
         file_part = nodeid.split("::")[0] if nodeid else ""
-        if not _path_associated(nodeid, self.known_nodeids) and not _path_associated(
-            file_part, self.known_files
-        ):
-            return "foreign_report_record"
+        if not _path_associated(nodeid, self.known_nodeids):
+            if not _path_associated(file_part, self.known_files):
+                return "foreign_report_record"
+            if _path_associated(file_part, self._enumerated_files):
+                return "foreign_report_record"
         traced = _record_traced_functions(record)
         if (
             traced
+            and self.inventory_complete
             and self.known_called_functions is not None
             and traced.isdisjoint(self.known_called_functions)
         ):
@@ -1001,7 +1032,8 @@ def _called_functions_from_payload(payload: Mapping[str, Any] | None) -> frozens
     ``called_names`` nor ``called_counts``): those shapes stay
     membership-only. A present-but-empty called set is a real set --
     the writer emits both keys for every run, so empty means this run
-    called nothing and any traced function is inconsistent.
+    called nothing and any traced function is inconsistent once the
+    summary also reads complete (see ``_inventory_complete``).
     """
     if payload is None:
         return None
@@ -1022,6 +1054,22 @@ def _called_functions_from_payload(payload: Mapping[str, Any] | None) -> frozens
         if isinstance(raw, Mapping):
             called.update(str(name) for name in raw if isinstance(name, str))
     return frozenset(called)
+
+
+def _inventory_complete(summary: Any, units: list[Any]) -> bool:
+    """Whether the summary's own fields prove its call inventory complete.
+
+    Mirrors the writer-side reduction (``run_is_incomplete``): the
+    ``incomplete`` flag, crash/timeout scalars, and per-unit incomplete,
+    timeout, or completion-unverified signals all read incomplete. A
+    summary whose fields cannot even be read that way is treated as
+    incomplete -- its inventory proves nothing about absence.
+    """
+    mapping_units = [unit for unit in units if isinstance(unit, Mapping)]
+    try:
+        return not run_is_incomplete(summary if isinstance(summary, Mapping) else {}, mapping_units)
+    except (TypeError, ValueError):
+        return False
 
 
 def _resolve_artifact_association(
@@ -1089,6 +1137,7 @@ def _resolve_artifact_association(
         call_counts=call_counts,
         sidecar_logical_outcomes=sidecar_logical_outcomes,
         known_called_functions=_called_functions_from_payload(payload),
+        inventory_complete=_inventory_complete(summary, units),
     )
 
 

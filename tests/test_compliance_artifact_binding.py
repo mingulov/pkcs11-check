@@ -10,7 +10,7 @@ import pytest
 
 from pkcs11_check.cli import compliance_cmd
 from pkcs11_check.cli.app import app
-from pkcs11_check.compliance_report import _called_functions_from_payload
+from pkcs11_check.compliance_report import _called_functions_from_payload, _inventory_complete
 from tests._plain_cli_runner import PlainCliRunner
 
 _ROOT = "src/pkcs11_check/testcases/"
@@ -124,6 +124,10 @@ def _read_records(
     counts: dict[str, int],
     records: list[dict[str, Any]],
     called: tuple[str, ...] | None = ("C_Digest", "C_Sign", "C_GetInfo"),
+    incomplete: bool = False,
+    include_tests: bool = True,
+    extra_units: list[dict[str, Any]] | None = None,
+    kind: str = "test-run",
 ) -> dict[str, Any]:
     module = tmp_path / "offline.so"
     module.touch()
@@ -132,21 +136,22 @@ def _read_records(
         "_run_isolated",
         lambda *a, **k: {"interface_version": "3.2", "mechanisms": {}},
     )
-    unit = {
+    unit: dict[str, Any] = {
         "target": _DIGEST.split("::")[0],
         "status": outcome,
         "returncode": 1,
         "duration_s": 0.1,
         "counts": counts,
-        "tests": [{"nodeid": _DIGEST, "outcome": outcome}],
         "compliance_notes": [_note(_DIGEST)],
     }
+    if include_tests:
+        unit["tests"] = [{"nodeid": _DIGEST, "outcome": outcome}]
     payload: dict[str, Any] = {
         "tool": "pkcs11-check",
-        "kind": "test-run",
+        "kind": kind,
         "contract_version": "1",
-        "summary": {"total": 1, "incomplete": False},
-        "units": [unit],
+        "summary": {"total": 1, "incomplete": incomplete},
+        "units": [unit, *(extra_units or [])],
     }
     if called is not None:
         payload["coverage"] = _coverage_for(called)
@@ -403,3 +408,215 @@ def test_counts_without_a_trace_are_not_a_success(
     assert report["functions"]["C_Digest"]["passed"] == 0
     assert report["functions"]["C_Sign"]["tests"] == 0
     assert [n.get("nodeid") for n in report["compliance_notes"]].count(_DIGEST) == 1
+
+
+_OTHER_DIGEST = _ROOT + "test_digest.py::TestDigestProperties::test_unrecorded"
+
+
+def _fn_mismatch_for(report: dict[str, Any], node: str) -> bool:
+    return any(
+        entry.get("kind") == "inconsistent_function_report_record" and entry.get("nodeid") == node
+        for entry in report["artifact_mismatches"]
+    )
+
+
+def _crashed_sign_unit(**extra: Any) -> dict[str, Any]:
+    unit: dict[str, Any] = {
+        "target": _SIGN.split("::")[0],
+        "status": "crashed",
+        "returncode": 1,
+        "duration_s": 0.1,
+        "counts": {"crashed": 1},
+        "tests": [{"nodeid": _SIGN, "outcome": "crashed"}],
+        "compliance_notes": [_note(_SIGN)],
+    }
+    unit.update(extra)
+    return unit
+
+
+def _sign_failure_record() -> dict[str, Any]:
+    record = _trace_record_fns(_SIGN, "call", "failed", ["C_Sign"])
+    record["user_properties"].append(
+        [
+            "pkcs11_compliance_notes",
+            [
+                {
+                    "nodeid": _SIGN,
+                    "description": "crashed-session observation",
+                    "level": "vendor",
+                }
+            ],
+        ]
+    )
+    return record
+
+
+def test_incomplete_summary_keeps_traced_function_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S15 round 3: a completed C_Digest session emitted coverage
+    # (inventory only C_Digest), then a crashed session logged a C_Sign
+    # failure without a CoverageReport, so the run reads incomplete.
+    # An incomplete inventory cannot prove C_Sign was never called, so
+    # the function gate must not discard the crashed session's evidence.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[
+            _trace_record(_DIGEST, "call", "failed", "C_Digest"),
+            _sign_failure_record(),
+        ],
+        called=("C_Digest", "C_GetInfo"),
+        incomplete=True,
+        extra_units=[_crashed_sign_unit()],
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["functions"]["C_Sign"]["failed"] == 1
+    descriptions = [n.get("description") for n in report["compliance_notes"]]
+    assert "crashed-session observation" in descriptions
+    assert not _fn_mismatch_for(report, _SIGN)
+
+
+def test_unit_incomplete_flag_also_keeps_traced_function_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Completeness is derived from the summary's own fields (the same
+    # signals run_is_incomplete reads), not only the top-level flag:
+    # an incomplete unit makes the run inventory incomplete.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_sign_failure_record()],
+        called=("C_Digest", "C_GetInfo"),
+        extra_units=[_crashed_sign_unit(incomplete=True)],
+    )
+    assert report["functions"]["C_Sign"]["failed"] == 1
+    assert not _fn_mismatch_for(report, _SIGN)
+
+
+def test_unrecorded_node_in_fully_tallied_file_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S15 round 3 (a): the summary fully tallies test_digest.py
+    # (one failed test, recorded), so a sidecar record for a different
+    # node in the same file is not this run's evidence.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_trace_record(_OTHER_DIGEST, "call", "failed", "C_Digest")],
+        called=("C_Digest", "C_GetInfo"),
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 0
+    assert any(
+        entry.get("kind") == "foreign_report_record" and entry.get("nodeid") == _OTHER_DIGEST
+        for entry in report["artifact_mismatches"]
+    )
+
+
+def test_unrecorded_node_in_aggregate_file_keeps_file_association(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control for the fully-tallied refusal above: a per-file aggregate
+    # unit (no recorded test rows) cannot enumerate its nodes, so a
+    # same-file record keeps the historical file association.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_trace_record(_OTHER_DIGEST, "call", "failed", "C_Digest")],
+        called=("C_Digest", "C_GetInfo"),
+        include_tests=False,
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 1
+
+
+def test_two_call_records_keep_historical_outcome_treatment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Known limitation, pinned (Codex S15 round 3 (b)): the outcome
+    # refusal applies only when the sidecar holds a single call record
+    # for the node. With two call records the historical treatment
+    # keeps both (the counter merges them under the strongest outcome);
+    # the summary carries no per-attempt outcome authority to do better.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[
+            _trace_record(_DIGEST, "call", "failed", "C_Digest"),
+            _trace_record(_DIGEST, "call", "passed", "C_Sign"),
+        ],
+        called=("C_Digest", "C_Sign", "C_GetInfo"),
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["functions"]["C_Sign"]["failed"] == 1
+    assert report["functions"]["C_Sign"]["passed"] == 0
+    assert not any(
+        entry.get("kind") == "contradictory_report_record"
+        for entry in report["artifact_mismatches"]
+    )
+
+
+def test_unrecorded_pass_in_untallied_file_keeps_association(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control for the fully-tallied refusal: writers list only
+    # non-passing tests, so a file with passes is not fully tallied by
+    # its recorded rows and a genuine passing same-file record (its
+    # nodeid unrecorded) keeps the historical file association.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1, "passed": 1},
+        records=[
+            _trace_record(_DIGEST, "call", "failed", "C_Digest"),
+            _trace_record(_OTHER_DIGEST, "call", "passed", "C_Digest"),
+        ],
+        called=("C_Digest", "C_GetInfo"),
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["functions"]["C_Digest"]["passed"] == 1
+
+
+def test_non_test_run_summary_with_units_keeps_historical_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S15 round 3 (c): association enforcement requires a
+    # test-run summary with recorded units. A non-test-run summary
+    # that still carries units is not enforced -- pinned so the
+    # changelog carve-out stays exact.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_trace_record(_SIGN, "call", "failed", "C_Sign")],
+        called=("C_Digest", "C_GetInfo"),
+        kind="partial-run",
+    )
+    assert report["functions"]["C_Sign"]["failed"] == 1
+
+
+def test_inventory_completeness_data_shapes() -> None:
+    # The completeness signal mirrors run_is_incomplete: summary flag,
+    # crash/timeout scalars, and per-unit signals all read incomplete.
+    assert _inventory_complete({"incomplete": False}, [{"status": "passed"}])
+    assert _inventory_complete({}, [])
+    assert _inventory_complete(None, [])
+    assert not _inventory_complete({"incomplete": True}, [])
+    assert not _inventory_complete({"crash_limited": 1}, [])
+    assert not _inventory_complete({"timeout": 2}, [])
+    assert not _inventory_complete({}, [{"incomplete": True}])
+    assert not _inventory_complete({}, [{"status": "timeout"}])
+    assert not _inventory_complete({}, [{"completion_verified": False}])
+    assert _inventory_complete({}, [{"completion_verified": True}, {"status": "passed"}])
+    assert not _inventory_complete({"crash_limited": "unreadable"}, [])
