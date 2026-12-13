@@ -74,21 +74,41 @@ def _digest_args(pytest_args: list[str]) -> list[str]:
     return out
 
 
+def _directory_identity(path: Path) -> tuple[int, int] | tuple[str, str]:
+    """Directory identity for the walk cycle guard, from a full ``os.stat``.
+
+    ``DirEntry.stat()`` reports zero device/inode fields on Windows, so
+    every directory would alias to one identity there (X2-6); the full
+    stat carries the real values on all platforms. A stat failure keys
+    the directory uniquely by its spelling instead: the ancestor rule
+    admits it exactly once along the current walk path, and the walk
+    never crashes on the failure itself.
+    """
+    try:
+        stat_result = os.stat(path)
+    except OSError:
+        return ("spelling", str(path))
+    return (stat_result.st_dev, stat_result.st_ino)
+
+
 def _rglob_follow_symlinked_dirs(root: Path, pattern: str) -> list[Path]:
     """``root.rglob(pattern)`` that also descends symlinked directories.
 
     Pytest collects test files under symlinked subdirectories, but
     ``Path.rglob`` never descends into them, so a digest keyed on the
     plain walk serves stale plans after edits below a link (W2-F1).
-    Every descended directory is recorded by (st_dev, st_ino) identity
-    and never descended twice, so a symlink cycle terminates (pytest
-    itself terminates on cycles via OS traversal limits, and so must
-    the walk). Entries reached via a symlinked directory are returned
-    under BOTH their walk spelling and their resolved spelling, so the
-    existing spelling machinery keys the association either way; entries
-    under plain directories come back exactly as rglob yields them, so
-    plain-tree (no symlinks) digests stay byte-identical. Unreadable or
-    unresolvable entries contribute nothing, mirroring rglob.
+    Cycle safety comes from the ANCESTOR chain, not a global visited
+    set (X2-7): a directory is descended unless its identity is already
+    among its own ancestors in the current walk path, so a true cycle
+    still terminates while the same subtree reached via two non-nested
+    aliases is walked and keyed under BOTH spellings (removing one
+    alias then rekeys). Entries reached via a symlinked directory are
+    returned under BOTH their walk spelling and their resolved
+    spelling, so the existing spelling machinery keys the association
+    either way; entries under plain directories come back exactly as
+    rglob yields them, so plain-tree (no symlinks) digests stay
+    byte-identical. Unreadable or unresolvable entries contribute
+    nothing, mirroring rglob.
     """
     try:
         if not root.is_dir():
@@ -97,10 +117,14 @@ def _rglob_follow_symlinked_dirs(root: Path, pattern: str) -> list[Path]:
         root_is_link = root.is_symlink()
     except OSError:
         return []
-    visited: set[tuple[int, int]] = {(root_stat.st_dev, root_stat.st_ino)}
+    root_identity: tuple[int, int] | tuple[str, str] = (root_stat.st_dev, root_stat.st_ino)
     found: list[Path] = []
 
-    def _walk(directory: Path, via_link: bool) -> None:
+    def _walk(
+        directory: Path,
+        via_link: bool,
+        ancestors: frozenset[tuple[int, int] | tuple[str, str]],
+    ) -> None:
         try:
             with os.scandir(directory) as iterator:
                 entries = list(iterator)
@@ -127,17 +151,12 @@ def _rglob_follow_symlinked_dirs(root: Path, pattern: str) -> list[Path]:
                 continue
             if not is_dir:
                 continue
-            try:
-                identity = entry.stat(follow_symlinks=True)
-            except OSError:
+            identity = _directory_identity(Path(entry.path))
+            if identity in ancestors:
                 continue
-            key = (identity.st_dev, identity.st_ino)
-            if key in visited:
-                continue
-            visited.add(key)
-            _walk(Path(entry.path), via_link or is_link)
+            _walk(Path(entry.path), via_link or is_link, ancestors | {identity})
 
-    _walk(root, root_is_link)
+    _walk(root, root_is_link, frozenset({root_identity}))
     return found
 
 
@@ -801,6 +820,44 @@ def _iter_positional_config_files(
     return files
 
 
+def _positional_target_parts(
+    tokens: list[str],
+    *,
+    key_missing: bool,
+) -> tuple[list[Path], list[str]]:
+    """Target files (and missing markers) for positional tokens (X2-8).
+
+    Positional file/dir/nodeid tokens arriving via an addopts stream are
+    collected by pytest exactly like explicit targets, but the digest
+    keyed only their ancestor configs above (:func:`_iter_positional_
+    config_files`), so editing or removing the external target itself
+    served a stale warm plan. Each existing token now goes through the
+    same keying as an explicit target (:func:`_iter_target_files`:
+    both spellings, directory walk, ancestor configs). With
+    ``key_missing`` a token with no existing spelling contributes a
+    missing marker instead, so a missing target changes the digest and
+    a warm hit can never serve it (the env-addopts stream; config-file
+    addopts tokens key existing targets only, since a bare selector
+    value there is not a target claim). Option tokens (leading ``-``)
+    and response-file tokens (leading ``@``) are unchanged.
+    """
+    files: list[Path] = []
+    missing: list[str] = []
+    seen_missing: set[str] = set()
+    for token in tokens:
+        if token.startswith("-") or token.startswith("@"):
+            continue
+        raw = token.split("::", 1)[0]
+        if not raw:
+            continue
+        if _existing_candidate_spellings(Path(raw)):
+            files.extend(_iter_target_files([token]))
+        elif key_missing and raw not in seen_missing:
+            seen_missing.add(raw)
+            missing.append(f"positional-target-missing:{raw}")
+    return files, missing
+
+
 def _uses_pytest_argfile(
     pytest_args: list[str],
     addopts_args: list[str],
@@ -888,6 +945,12 @@ def _collection_inputs_digest(
     JSON inputs are content-hashed (`_input_digest_part`) so a same-size,
     same-timestamp corpus refresh invalidates the cache; other inputs keep
     stat identity.
+
+    Positional targets arriving via the env addopts stream (and existing
+    targets named by in-scope config addopts or ``-o addopts=...`` values)
+    key like explicit targets (X2-8): both spellings plus stat identity,
+    with an explicit missing marker for the env stream, so removing an
+    external target rekeys instead of serving its warm plan.
     """
     if not targets:
         return None
@@ -906,13 +969,33 @@ def _collection_inputs_digest(
     try:
         from pkcs11_check import __version__ as pkg_version
 
+        config_candidates = _manifest_config_candidates(target_files, flag_files, positional_files)
         capability_part = _capability_digest_part(
             pytest_args,
             addopts_args,
-            _manifest_config_candidates(target_files, flag_files, positional_files),
+            config_candidates,
         )
         if capability_part is None:
             return None
+        # X2-8: positional targets in the addopts streams key like explicit
+        # targets. The env stream also keys a missing marker; config-file
+        # and -o addopts tokens key existing targets only (a selector value
+        # there is not a target claim). Unreadable sources already bypassed
+        # above via _uses_pytest_argfile, so a None here is only defensive.
+        addopts_target_files, missing_parts = _positional_target_parts(
+            addopts_args, key_missing=True
+        )
+        config_tokens: list[str] = []
+        for path in config_candidates:
+            ini_tokens = _config_addopts_tokens(path)
+            if ini_tokens:
+                config_tokens.extend(ini_tokens)
+        for stream in (pytest_args, addopts_args):
+            for value in _override_ini_values(stream):
+                override_tokens = _override_value_tokens(value)
+                if override_tokens:
+                    config_tokens.extend(override_tokens)
+        config_target_files, _ = _positional_target_parts(config_tokens, key_missing=False)
         parts = [
             f"fmt={_CACHE_FORMAT}",
             f"py={sys.hexversion}",
@@ -938,6 +1021,11 @@ def _collection_inputs_digest(
             stats.append(f"config:{_spelling_digest_part(path)}")
         for path in positional_files:
             stats.append(f"config:{_spelling_digest_part(path)}")
+        for path in addopts_target_files:
+            stats.append(_spelling_digest_part(path))
+        for path in config_target_files:
+            stats.append(_spelling_digest_part(path))
+        stats.extend(missing_parts)
         stats.sort()
         parts.extend(stats)
     except OSError:
