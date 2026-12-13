@@ -240,6 +240,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
     all_func_counts: Counter[str] = Counter()
     all_ok_counts: Counter[str] = Counter()
     ok_counts_measured = True
+    ok_counts_measured_names: set[str] = set()
     all_bootstrap_counts: Counter[str] = Counter()
     all_module_session_health_checks = 0
     all_module_session_health_duration_s = 0.0
@@ -267,6 +268,22 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
         # never asserts a shortfall from absent data.
         if "ok_counts" in fc:
             all_ok_counts.update(fc.get("ok_counts") or {})
+            # Per-function productivity-measured domain: this row observed these
+            # functions with ok telemetry present, so a zero for one of them is
+            # a measured zero. Rows without ok_counts contribute nothing here
+            # (legacy attempt counts without productivity data). uncalled_names
+            # is deliberately excluded: one shard's "I never called X" says
+            # nothing about a shard that died before emitting, so it must never
+            # mark X measured.
+            ok_raw = fc.get("ok_counts") or {}
+            if isinstance(ok_raw, dict):
+                ok_counts_measured_names.update(k for k in ok_raw if isinstance(k, str))
+            called_raw = fc.get("called_counts") or {}
+            if isinstance(called_raw, dict):
+                ok_counts_measured_names.update(k for k in called_raw if isinstance(k, str))
+            called_names = fc.get("called_names") or []
+            if isinstance(called_names, list):
+                ok_counts_measured_names.update(n for n in called_names if isinstance(n, str))
         else:
             ok_counts_measured = False
         all_bootstrap_counts.update(fc.get("bootstrap_counts", {}))
@@ -306,6 +323,7 @@ def extract_coverage_from_jsonl(jsonl_path: Path) -> dict[str, Any] | None:
             "called_counts": dict(all_func_counts),
             "ok_counts": dict(all_ok_counts),
             "ok_counts_measured": ok_counts_measured,
+            "ok_counts_measured_names": sorted(ok_counts_measured_names),
             "bootstrap_counts": dict(all_bootstrap_counts),
             "module_session_health": {
                 "checks": all_module_session_health_checks,
