@@ -158,6 +158,9 @@ def test_acvp_hmac_malformed_key_or_mac_is_loud(
         ("keylen-contradicts-key", {"keyLen": 8}, {}),
         ("keylen-string", {"keyLen": "512"}, {}),
         ("keylen-bool", {"keyLen": True}, {}),
+        ("nonhex-key", {"key": "zz"}, {}),
+        ("oddlength-msg", {"msg": "abc"}, {}),
+        ("nonhex-mac", {}, {"mac": "zz"}),
     ],
     ids=[
         "whitespace-key",
@@ -170,6 +173,9 @@ def test_acvp_hmac_malformed_key_or_mac_is_loud(
         "keylen-contradicts-key",
         "keylen-string",
         "keylen-bool",
+        "nonhex-key",
+        "oddlength-msg",
+        "nonhex-mac",
     ],
 )
 def test_acvp_hmac_decoded_and_length_contract_is_loud(
