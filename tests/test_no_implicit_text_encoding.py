@@ -48,10 +48,14 @@ first chained target still sees the previous binding. A walrus in an
 earlier chained target rebinds the name before a later target's call is
 evaluated, so the taint window of a target span starts at the
 statement's first target. Annotations Python never evaluates are
-skipped: a function-local variable annotation, and any annotation when
-the module has ``from __future__ import annotations``. Module- and
-class-level annotations without the future import ARE evaluated, so the
-store rule stays for those. Comprehension targets
+skipped outright -- no call inside the span flags, whatever binding or
+literal the call carries: a function-local variable annotation, and
+any variable, argument, or return annotation when the module has
+``from __future__ import annotations``. Module- and class-level
+variable annotations without the future import ARE evaluated (after
+the store), and argument/return annotations without it ARE evaluated
+at def time in the enclosing scope, so those keep resolving normally.
+Comprehension targets
 bind only inside the comprehension: they never taint the enclosing scope,
 and a call inside a comprehension that uses a target name sees the loop
 value (unknown). A receiver name bound as a comprehension target is an
@@ -144,6 +148,7 @@ def _collect_bindings(
     dict[int, dict[str, list[_Pos]]],
     dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
     dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
+    list[tuple[_Pos, _Pos]],
 ]:
     """Per-scope bindings for receiver checks and binding-at-use mode checks.
 
@@ -181,6 +186,13 @@ def _collect_bindings(
     recorded for an annotation Python never evaluates: a function-local
     variable annotation, or any annotation when the module has ``from
     __future__ import annotations`` (the store itself is still recorded).
+    ``unevaluated`` collects the source spans of those annotations --
+    function-local variable annotations (any target, with or without a
+    value) and, under the future import, every argument and return
+    annotation -- so ``offenders_in`` can skip any call inside them
+    outright instead of resolving it against a prior binding. Without
+    the future import, argument/return annotations are visited in the
+    enclosing scope, where they execute at def time.
     """
     bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
     tainted: dict[int, set[str]] = {}
@@ -189,6 +201,7 @@ def _collect_bindings(
     taint_events: dict[int, dict[str, list[_Pos]]] = {}
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] = {}
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]] = {}
+    unevaluated: list[tuple[_Pos, _Pos]] = []
     function_scopes: set[int] = set()
     future_annotations = any(
         isinstance(stmt, ast.ImportFrom)
@@ -218,6 +231,9 @@ def _collect_bindings(
     ) -> None:
         post_events.setdefault(scope_id, []).append((start, end, name, literal, window_start))
 
+    def record_unevaluated(expr: ast.expr) -> None:
+        unevaluated.append((_node_pos(expr), _node_end(expr)))
+
     def record_direct(scope_id: int, name: str, pos: _Pos, lineno: int, value: ast.expr) -> None:
         record(scope_id, name, lineno, value)
         literal = _const_str(value)
@@ -243,6 +259,27 @@ def _collect_bindings(
             for dec in node.decorator_list:
                 visit(dec, scope_id, False)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                params: list[ast.arg] = [
+                    *node.args.posonlyargs,
+                    *node.args.args,
+                    *node.args.kwonlyargs,
+                ]
+                if node.args.vararg is not None:
+                    params.append(node.args.vararg)
+                if node.args.kwarg is not None:
+                    params.append(node.args.kwarg)
+                for param in params:
+                    if param.annotation is None:
+                        continue
+                    if future_annotations:
+                        record_unevaluated(param.annotation)
+                    else:
+                        visit(param.annotation, scope_id, False)
+                if node.returns is not None:
+                    if future_annotations:
+                        record_unevaluated(node.returns)
+                    else:
+                        visit(node.returns, scope_id, False)
                 for default in node.args.defaults:
                     visit(default, scope_id, False)
                 for kw_default in node.args.kw_defaults:
@@ -293,6 +330,8 @@ def _collect_bindings(
                     for name in _target_names(tgt):
                         taint(scope_id, name, _node_end(node))
         elif isinstance(node, ast.AnnAssign):
+            if future_annotations or scope_id in function_scopes:
+                record_unevaluated(node.annotation)
             if isinstance(node.target, ast.Name):
                 if node.value is not None:
                     if not future_annotations and scope_id not in function_scopes:
@@ -363,7 +402,16 @@ def _collect_bindings(
     tainted.setdefault(root_scope, set())
     for stmt in tree.body:
         visit(stmt, root_scope, True)
-    return bindings, tainted, call_scope, literal_bindings, taint_events, comp_shadows, post_events
+    return (
+        bindings,
+        tainted,
+        call_scope,
+        literal_bindings,
+        taint_events,
+        comp_shadows,
+        post_events,
+        unevaluated,
+    )
 
 
 def _resolve_binding(
@@ -726,9 +774,15 @@ def offenders_in(source: str, label: str) -> list[str]:
         taint_events,
         comp_shadows,
         post_events,
+        unevaluated,
     ) = _collect_bindings(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
+            continue
+        call_pos = _node_pos(node)
+        if any(start <= call_pos <= end for start, end in unevaluated):
+            # Inside an annotation Python never evaluates: the call
+            # cannot execute, so it never flags.
             continue
         encoding = _kwarg(node, "encoding")
         if encoding is not None and not (
@@ -1158,6 +1212,131 @@ def test_detector_skips_never_evaluated_annotations() -> None:
         "mode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
         "mode = 'rb'\nclass C:\n    mode: open('notes', mode).read() = 'r'\n",
         "def f():\n    class C:\n        mode: open('notes', mode).read() = 'r'\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+
+
+def test_detector_never_evaluated_annotation_spans() -> None:
+    """No call flags inside an annotation Python never evaluates.
+
+    Function-local variable annotations (with or without a value, in
+    sync, async, outer, and inner functions) do not execute, and with
+    ``from __future__ import annotations`` no annotation executes --
+    variable, argument, or return. The skip is span-based: prior and
+    stored bindings in both directions, literal modes, and other call
+    shapes stay clean there. Without the future import, argument and
+    return annotations DO execute at def time, resolved with the
+    bindings of the enclosing scope at the def (module, class body,
+    or outer function), and module/class variable annotations keep
+    the post-store rule.
+    """
+    clean = [
+        # Function-local AnnAssign: both directions, with and without a value.
+        "def f():\n    mode = 'r'\n    mode: open('notes', mode).read() = 'rb'\n",
+        "def f():\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "def f():\n    mode = 'r'\n    mode: open('notes', mode).read()\n",
+        "def f():\n    mode = 'rb'\n    mode: open('notes', mode).read()\n",
+        "def f():\n    mode: open('notes', 'r').read() = 'rb'\n",
+        "def f():\n    x: Path('notes').read_text() = 'rb'\n",
+        # Async function-local AnnAssign.
+        "async def f():\n    mode = 'r'\n    mode: open('notes', mode).read() = 'rb'\n",
+        "async def f():\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "async def f():\n    mode = 'r'\n    mode: open('notes', mode).read()\n",
+        # Nested: outer-local and inner-local AnnAssign.
+        "def outer():\n    mode = 'r'\n    mode: open('notes', mode).read() = 'rb'\n",
+        "def outer():\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "def outer():\n    def inner():\n        mode = 'r'\n"
+        "        mode: open('notes', mode).read() = 'rb'\n",
+        "def outer():\n    def inner():\n        mode = 'rb'\n"
+        "        mode: open('notes', mode).read() = 'r'\n",
+        # Future annotations: module and class variable annotations.
+        "from __future__ import annotations\nmode = 'r'\nmode: open('notes', mode).read() = 'rb'\n",
+        "from __future__ import annotations\nmode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
+        "from __future__ import annotations\nmode = 'r'\nmode: open('notes', mode).read()\n",
+        "from __future__ import annotations\n"
+        "class C:\n    mode = 'r'\n    mode: open('notes', mode).read() = 'rb'\n",
+        "from __future__ import annotations\n"
+        "class C:\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "from __future__ import annotations\n"
+        "class C:\n    mode = 'r'\n    mode: open('notes', mode).read()\n",
+        "from __future__ import annotations\n"
+        "def f():\n    mode = 'r'\n    mode: open('notes', mode).read() = 'rb'\n",
+        # Future annotations: argument annotations (all parameter kinds).
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f(x: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\nmode = 'rb'\n"
+        "def f(x: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f(x: open('notes', mode).read(), /):\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f(*args: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f(*, x: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f(**kwargs: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\ndef f(x: open('notes', 'r').read()):\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "async def f(x: open('notes', mode).read()):\n    pass\n",
+        "from __future__ import annotations\n"
+        "def outer():\n    mode = 'r'\n"
+        "    def inner(x: open('notes', mode).read()):\n        pass\n",
+        "from __future__ import annotations\n"
+        "def outer():\n    mode = 'rb'\n"
+        "    def inner(x: open('notes', mode).read()):\n        pass\n",
+        "from __future__ import annotations\n"
+        "class C:\n    mode = 'r'\n    def m(self, x: open('notes', mode).read()):\n        pass\n",
+        # Future annotations: return annotations.
+        "from __future__ import annotations\nmode = 'r'\n"
+        "def f() -> open('notes', mode).read():\n    pass\n",
+        "from __future__ import annotations\nmode = 'rb'\n"
+        "def f() -> open('notes', mode).read():\n    pass\n",
+        "from __future__ import annotations\nmode = 'r'\n"
+        "async def f() -> open('notes', mode).read():\n    pass\n",
+        "from __future__ import annotations\n"
+        "def outer():\n    mode = 'r'\n"
+        "    def inner() -> open('notes', mode).read():\n        pass\n",
+        "from __future__ import annotations\n"
+        "def outer():\n    mode = 'rb'\n"
+        "    def inner() -> open('notes', mode).read():\n        pass\n",
+        "from __future__ import annotations\nimport subprocess\n"
+        "def f() -> subprocess.run(['x'], text=True):\n    pass\n",
+        # Evaluated shapes whose resolved mode is binary stay clean.
+        "mode = 'r'\nmode: open('notes', mode).read() = 'rb'\n",
+        "mode = 'rb'\ndef f(x: open('notes', mode).read()):\n    pass\n",
+        "mode = 'rb'\ndef f() -> open('notes', mode).read():\n    pass\n",
+        "def outer():\n    mode = 'rb'\n"
+        "    def inner(x: open('notes', mode).read()):\n        pass\n",
+        "def outer():\n    mode = 'rb'\n"
+        "    def inner() -> open('notes', mode).read():\n        pass\n",
+        "class C:\n    mode = 'rb'\n"
+        "    def m(self, x: open('notes', mode).read()):\n        pass\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+    flagged = [
+        # Module/class variable annotations evaluate after the store.
+        "mode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
+        "mode: open('notes', mode).read() = 'r'\n",
+        "mode = 'rb'\nclass C:\n    mode: open('notes', mode).read() = 'r'\n",
+        "class C:\n    mode = 'rb'\n    mode: open('notes', mode).read() = 'r'\n",
+        "def f():\n    class C:\n        mode: open('notes', mode).read() = 'r'\n",
+        # Argument/return annotations evaluate at def time (enclosing scope).
+        "mode = 'r'\ndef f(x: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\ndef f(x: open('notes', mode).read(), /):\n    pass\n",
+        "mode = 'r'\ndef f(*args: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\ndef f(*, x: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\ndef f(**kwargs: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\ndef f() -> open('notes', mode).read():\n    pass\n",
+        "mode = 'r'\nasync def f(x: open('notes', mode).read()):\n    pass\n",
+        "mode = 'r'\nasync def f() -> open('notes', mode).read():\n    pass\n",
+        "def outer():\n    mode = 'r'\n"
+        "    def inner(x: open('notes', mode).read()):\n        pass\n",
+        "def outer():\n    mode = 'r'\n"
+        "    def inner() -> open('notes', mode).read():\n        pass\n",
+        "class C:\n    mode = 'r'\n    def m(self, x: open('notes', mode).read()):\n        pass\n",
     ]
     for sample in flagged:
         found = offenders_in(sample, "sample.py")
