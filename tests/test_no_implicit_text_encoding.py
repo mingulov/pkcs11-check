@@ -239,8 +239,9 @@ def _collect_bindings(
     same try, so a call there resolves without those handlers' targets
     (those paths run only when the ignored handlers did not bind). A
     handler's own target still taints its own body. A call inside a
-    generator expression lazy region withholds every exemption, so
-    the ordinary intervening taint decides there. ``except*`` type
+    generator expression lazy region resolves unknown before any
+    exemption or binding is consulted, because it runs when consumed,
+    not where it is written. ``except*`` type
     and body spans get no exemption: several handlers can run for
     different subgroups and an earlier matched handler deletes the name,
     so a later type or body is uncertain.
@@ -699,15 +700,17 @@ def _resolve_mode_binding(
     span resolves without the except targets of the earlier (else: all)
     handlers of its try, which bind only on paths that never reach
     that call; an ``except*`` type or body span keeps the taint. A
-    call in a generator expression lazy region keeps the taint under
-    every exemption, because it runs when consumed, not where it is
-    written; a call in that generator outermost iterable is eager
-    and keeps the exemption.
+    call in a generator expression lazy region resolves unknown
+    before any exemption or binding is consulted, because it runs
+    when consumed, not where it is written; a call in that
+    generator outermost iterable is eager and resolves normally.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
+    if _in_lazy_genexp_span(comp_shadows, scope_id, before_pos):
+        return None
     exempt_handler_ids: frozenset[int] = frozenset()
-    if try_exempts and not _in_lazy_genexp_span(comp_shadows, scope_id, before_pos):
+    if try_exempts:
         merged: set[int] = set()
         for start, end, handler_ids in try_exempts:
             if start <= before_pos <= end:
@@ -2459,3 +2462,82 @@ def test_detector_lazy_genexp_handler_exemption_withheld() -> None:
     seen, error = _attempt(eager_outer)
     assert error is None and seen == ["r"]
     assert offenders_in(eager_outer, "sample.py"), "eager outermost iterable must flag"
+
+
+def test_detector_lazy_genexp_general_path_unknown() -> None:
+    """A lazy generator call resolves mode unknown on the general path too.
+
+    A generator expression element runs when the generator is consumed,
+    not where it is written, so a Name mode read there cannot be proven
+    from source position even with no try/except in play: a plain delayed
+    generator consumed after rebinding observes the NEW value, and a
+    first-handler body whose target is another name has no same-name
+    taint for the exemption withholding to act on. Literal modes still
+    prove anywhere (they do not read a name). Eager shapes keep
+    flagging: immediate comprehensions and a generator outermost
+    iterable evaluate where written. Each shape is pinned by a
+    recording-open runtime oracle.
+    """
+
+    def _attempt(sample: str) -> tuple[list[object], BaseException | None]:
+        seen: list[object] = []
+
+        def _rec_open(file: object, mode: object = "r", *args: object, **kwargs: object) -> object:
+            seen.append(kwargs.get("mode", mode))
+
+            class _Dummy:
+                def read(self) -> str:
+                    return ""
+
+            return _Dummy()
+
+        ns: dict[str, object] = {"open": _rec_open}
+        error: BaseException | None = None
+        try:
+            exec(sample, ns)
+        except BaseException as exc:
+            error = exc
+        return seen, error
+
+    # Plain delayed generator, no try: consumed after rebinding to binary.
+    plain = 'mode = "r"\nitems = (open("notes", mode) for _ in (0,))\nmode = "rb"\nlist(items)\n'
+    seen, error = _attempt(plain)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(plain, "clean.py") == []
+    # First-handler body with another-name target, consumed after rebinding.
+    first_other = (
+        'mode = "r"\ntry:\n    raise ValueError\n'
+        "except ValueError as other:\n"
+        '    items = (open("notes", mode) for _ in (0,))\n'
+        'mode = "rb"\n'
+        "list(items)\n"
+    )
+    seen, error = _attempt(first_other)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(first_other, "clean.py") == []
+    # Literal mode inside a lazy element still proves and flags.
+    literal_lazy = 'items = (open("notes", "r") for _ in (0,))\nlist(items)\n'
+    seen, error = _attempt(literal_lazy)
+    assert error is None and seen == ["r"]
+    assert offenders_in(literal_lazy, "sample.py"), "literal mode in lazy region must flag"
+    # Immediate list comprehension still observes the outer literal.
+    listcomp = 'mode = "r"\nxs = [open("n", mode) for _ in (0,)]\n'
+    seen, error = _attempt(listcomp)
+    assert error is None and seen == ["r"]
+    assert offenders_in(listcomp, "sample.py"), "immediate list comprehension must flag"
+    # Generator outermost iterable evaluates eagerly and still flags.
+    outer_iter = 'mode = "r"\nitems = (x for x in [open("notes", mode)])\nlist(items)\n'
+    seen, error = _attempt(outer_iter)
+    assert error is None and seen == ["r"]
+    assert offenders_in(outer_iter, "sample.py"), "generator outermost iterable must flag"
+    # Nested lazy: inner generator element inside an outer lazy region.
+    nested_gen = (
+        'mode = "r"\n'
+        'items = ((open("notes", mode) for _ in (0,)) for _ in (0,))\n'
+        'mode = "rb"\n'
+        "for gen in items:\n"
+        "    list(gen)\n"
+    )
+    seen, error = _attempt(nested_gen)
+    assert error is None and seen == ["rb"]
+    assert offenders_in(nested_gen, "clean.py") == []
