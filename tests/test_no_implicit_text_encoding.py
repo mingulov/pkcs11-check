@@ -39,10 +39,17 @@ non-literal, augmented, walrus, loop, with, import, except, delete,
 unpacking, or parameter binding, or a conditional assignment -- occurs
 between that assignment and the call; an assignment binds at the END of its
 statement, so a call inside its own RHS still sees the previous binding,
-while a walrus inside the RHS keeps its own position. Comprehension targets
+while a walrus inside the RHS keeps its own position. A call inside the
+statement's annotation or target expressions instead resolves against the
+statement's own store (the literal it assigns, or unknown when it assigns a
+non-literal), because the annotation runs after the store and a later
+chained target's index runs after the earlier targets store; a call in the
+first chained target still sees the previous binding. Comprehension targets
 bind only inside the comprehension: they never taint the enclosing scope,
 and a call inside a comprehension that uses a target name sees the loop
-value (unknown). Assignments after the call are irrelevant, and nested
+value (unknown). A receiver name bound as a comprehension target is an
+unknown receiver inside that span, never the outer Path binding.
+Assignments after the call are irrelevant, and nested
 scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
 unpacking can supply or override it. An unknown or dynamic mode never
@@ -119,6 +126,7 @@ def _collect_bindings(
     dict[int, dict[str, list[tuple[_Pos, str]]]],
     dict[int, dict[str, list[_Pos]]],
     dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
 ]:
     """Per-scope bindings for receiver checks and binding-at-use mode checks.
 
@@ -142,6 +150,14 @@ def _collect_bindings(
     scope, and ``comp_shadows`` records each comprehension's span plus
     its target names so a call inside the span using a target name
     resolves to unknown (the loop value) instead of the outer binding.
+    ``post_events`` records, per Assign/AnnAssign/AugAssign statement,
+    the value the statement itself stores for each name it binds, keyed
+    by the annotation or target span that is evaluated after that store
+    (a None literal means a non-literal store, hence unknown there);
+    calls in the value span are not covered and keep the pre-statement
+    binding. For a chained assignment a target span sees a name only
+    when an earlier target binds it (or the same tuple-unpacking target
+    binds it, the one ordering approximation made here).
     """
     bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
     tainted: dict[int, set[str]] = {}
@@ -149,6 +165,7 @@ def _collect_bindings(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]] = {}
     taint_events: dict[int, dict[str, list[_Pos]]] = {}
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] = {}
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]] = {}
 
     def taint_event(scope_id: int, name: str, pos: _Pos) -> None:
         taint_events.setdefault(scope_id, {}).setdefault(name, []).append(pos)
@@ -160,6 +177,9 @@ def _collect_bindings(
 
     def record(scope_id: int, name: str, lineno: int, value: ast.expr) -> None:
         bindings.setdefault(scope_id, {}).setdefault(name, []).append((lineno, value))
+
+    def record_post(scope_id: int, start: _Pos, end: _Pos, name: str, literal: str | None) -> None:
+        post_events.setdefault(scope_id, []).append((start, end, name, literal))
 
     def record_direct(scope_id: int, name: str, pos: _Pos, lineno: int, value: ast.expr) -> None:
         record(scope_id, name, lineno, value)
@@ -219,6 +239,12 @@ def _collect_bindings(
             visit(node.body, new_scope, False)
             return
         if isinstance(node, ast.Assign):
+            stored = _const_str(node.value)
+            names_by_target = [_target_names(tgt) for tgt in node.targets]
+            for index, tgt in enumerate(node.targets):
+                already = [n for names in names_by_target[:index] for n in names]
+                for name in dict.fromkeys([*already, *names_by_target[index]]):
+                    record_post(scope_id, _node_pos(tgt), _node_end(tgt), name, stored)
             if direct and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
                 record_direct(
                     scope_id, node.targets[0].id, _node_end(node), node.lineno, node.value
@@ -230,6 +256,13 @@ def _collect_bindings(
         elif isinstance(node, ast.AnnAssign):
             if isinstance(node.target, ast.Name):
                 if node.value is not None:
+                    record_post(
+                        scope_id,
+                        _node_pos(node.annotation),
+                        _node_end(node.annotation),
+                        node.target.id,
+                        _const_str(node.value),
+                    )
                     if direct:
                         record_direct(
                             scope_id, node.target.id, _node_end(node), node.lineno, node.value
@@ -240,6 +273,10 @@ def _collect_bindings(
                 for name in _target_names(node.target):
                     taint(scope_id, name, _node_end(node))
         elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                record_post(
+                    scope_id, _node_pos(node.target), _node_end(node.target), node.target.id, None
+                )
             for name in _target_names(node.target):
                 taint(scope_id, name, _node_end(node))
         elif isinstance(node, ast.NamedExpr):
@@ -280,7 +317,7 @@ def _collect_bindings(
     tainted.setdefault(root_scope, set())
     for stmt in tree.body:
         visit(stmt, root_scope, True)
-    return bindings, tainted, call_scope, literal_bindings, taint_events, comp_shadows
+    return bindings, tainted, call_scope, literal_bindings, taint_events, comp_shadows, post_events
 
 
 def _resolve_binding(
@@ -302,10 +339,24 @@ def _resolve_binding(
     return value
 
 
+def _comp_shadowed(
+    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    scope_id: int,
+    name: str,
+    pos: _Pos,
+) -> bool:
+    """True when pos sits in a comprehension span binding name as target."""
+    return any(
+        name in shadowed and start <= pos <= end
+        for start, end, shadowed in comp_shadows.get(scope_id, [])
+    )
+
+
 def _resolve_mode_binding(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
     name: str,
     scope_id: int,
     before_pos: _Pos,
@@ -317,11 +368,22 @@ def _resolve_mode_binding(
     assignment and the call, or when the call sits inside a comprehension
     whose target shadows the name (there it is the loop value, unknown).
     Bindings before the assignment and after the call are irrelevant: at
-    the call the name holds the literal value.
+    the call the name holds the literal value. The one exception to
+    "strictly before" is a call in an annotation or target span of the
+    very statement that binds the name: there the statement's own store
+    is already effective, so its literal (or None for a non-literal
+    store) decides, unless a walrus inside the span rebinds the name
+    after the span starts and before the call.
     """
-    for start, end, shadowed in comp_shadows.get(scope_id, []):
-        if name in shadowed and start <= before_pos <= end:
-            return None
+    if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
+        return None
+    for start, end, post_name, post_value in post_events.get(scope_id, []):
+        if post_name != name or not start <= before_pos <= end:
+            continue
+        for event_pos in taint_events.get(scope_id, {}).get(name, []):
+            if start <= event_pos < before_pos:
+                return None
+        return post_value
     entries = [
         (pos, value)
         for pos, value in literal_bindings.get(scope_id, {}).get(name, [])
@@ -347,6 +409,7 @@ def _resolved_mode_value(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
     expr: ast.expr,
     scope_id: int,
     call_pos: _Pos,
@@ -357,7 +420,7 @@ def _resolved_mode_value(
         return ("known", lit)
     if isinstance(expr, ast.Name):
         bound = _resolve_mode_binding(
-            literal_bindings, taint_events, comp_shadows, expr.id, scope_id, call_pos
+            literal_bindings, taint_events, comp_shadows, post_events, expr.id, scope_id, call_pos
         )
         if bound is not None:
             return ("known", bound)
@@ -368,6 +431,7 @@ def _resolved_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
     call: ast.Call,
     index: int,
     scope_id: int,
@@ -391,11 +455,23 @@ def _resolved_mode(
     mode = _kwarg(call, "mode")
     if mode is not None:
         return _resolved_mode_value(
-            literal_bindings, taint_events, comp_shadows, mode.value, scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            mode.value,
+            scope_id,
+            call_pos,
         )
     if len(call.args) > index:
         return _resolved_mode_value(
-            literal_bindings, taint_events, comp_shadows, call.args[index], scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            call.args[index],
+            scope_id,
+            call_pos,
         )
     return ("absent", None)
 
@@ -424,10 +500,17 @@ def _receiver_is_path_like(
     scope_id: int,
     lineno: int,
     seen: frozenset[str] = frozenset(),
+    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] | None = None,
+    call_pos: _Pos | None = None,
+    direct: bool = True,
 ) -> bool:
     """Path receiver: a ``*Path`` call, a path division, an ``*path*`` name,
     a ``resolve()``/``absolute()`` chain on one of those, or a Name whose one
     visible same-scope assignment is one of those (``handle = Path(...)``).
+    A syntactic receiver Name bound as a comprehension target at the call
+    is the loop value, never the outer binding, so it is not path-like
+    there; names reached through an assigned value keep the outer scope's
+    meaning and are not shadowed (``direct`` is False on that recursion).
     """
     if isinstance(receiver, ast.Call):
         callee = _simple_name(receiver.func)
@@ -438,12 +521,27 @@ def _receiver_is_path_like(
             "absolute",
         }:
             return _receiver_is_path_like(
-                bindings, tainted, receiver.func.value, scope_id, lineno, seen
+                bindings,
+                tainted,
+                receiver.func.value,
+                scope_id,
+                lineno,
+                seen,
+                comp_shadows,
+                call_pos,
+                direct,
             )
         return False
     if isinstance(receiver, ast.BinOp) and isinstance(receiver.op, ast.Div):
         return True
     if isinstance(receiver, ast.Name):
+        if (
+            direct
+            and comp_shadows is not None
+            and call_pos is not None
+            and _comp_shadowed(comp_shadows, scope_id, receiver.id, call_pos)
+        ):
+            return False
         if "path" in receiver.id.lower():
             return True
         if receiver.id in seen:
@@ -451,9 +549,28 @@ def _receiver_is_path_like(
         bound = _resolve_binding(bindings, tainted, receiver.id, scope_id, lineno)
         if bound is not None:
             return _receiver_is_path_like(
-                bindings, tainted, bound, scope_id, lineno, seen | {receiver.id}
+                bindings,
+                tainted,
+                bound,
+                scope_id,
+                lineno,
+                seen | {receiver.id},
+                comp_shadows,
+                call_pos,
+                False,
             )
         return False
+    if (
+        direct
+        and comp_shadows is not None
+        and call_pos is not None
+        and isinstance(receiver, ast.Attribute)
+    ):
+        root: ast.expr = receiver
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name) and _comp_shadowed(comp_shadows, scope_id, root.id, call_pos):
+            return False
     name = _simple_name(receiver)
     return name is not None and "path" in name.lower()
 
@@ -476,6 +593,7 @@ def _unknown_open_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
     comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None]]],
     call: ast.Call,
     scope_id: int,
 ) -> tuple[str, str | None]:
@@ -495,13 +613,27 @@ def _unknown_open_mode(
         return ("unknown", None)
     call_pos = _node_pos(call)
     if _kwarg(call, "mode") is not None:
-        return _resolved_mode(literal_bindings, taint_events, comp_shadows, call, 1, scope_id)
+        return _resolved_mode(
+            literal_bindings, taint_events, comp_shadows, post_events, call, 1, scope_id
+        )
     if len(call.args) >= 2:
         first_state, first = _resolved_mode_value(
-            literal_bindings, taint_events, comp_shadows, call.args[0], scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            call.args[0],
+            scope_id,
+            call_pos,
         )
         second_state, second = _resolved_mode_value(
-            literal_bindings, taint_events, comp_shadows, call.args[1], scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            call.args[1],
+            scope_id,
+            call_pos,
         )
         first_is_mode = first_state == "known" and first is not None and _looks_like_mode(first)
         second_is_mode = second_state == "known" and second is not None and _looks_like_mode(second)
@@ -510,7 +642,13 @@ def _unknown_open_mode(
         return (second_state, second)
     if len(call.args) == 1:
         state, only = _resolved_mode_value(
-            literal_bindings, taint_events, comp_shadows, call.args[0], scope_id, call_pos
+            literal_bindings,
+            taint_events,
+            comp_shadows,
+            post_events,
+            call.args[0],
+            scope_id,
+            call_pos,
         )
         if state == "known" and only is not None and _looks_like_mode(only):
             return (state, only)
@@ -532,9 +670,15 @@ def offenders_in(source: str, label: str) -> list[str]:
     """Return `label:line  reason` for every implicit-encoding text call."""
     found: list[str] = []
     tree = ast.parse(source)
-    bindings, tainted, call_scope, literal_bindings, taint_events, comp_shadows = _collect_bindings(
-        tree
-    )
+    (
+        bindings,
+        tainted,
+        call_scope,
+        literal_bindings,
+        taint_events,
+        comp_shadows,
+        post_events,
+    ) = _collect_bindings(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -552,14 +696,14 @@ def offenders_in(source: str, label: str) -> list[str]:
             # Builtin open(file, mode): mode is second; a missing mode means
             # text mode, so it needs an encoding unless the mode is binary.
             state, mode = _resolved_mode(
-                literal_bindings, taint_events, comp_shadows, node, 1, scope_id
+                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  open() in text mode without encoding=")
         elif attr == "fdopen" or (isinstance(node.func, ast.Name) and name == "fdopen"):
             # os.fdopen(fd, mode): same text-by-default contract as builtin open.
             state, mode = _resolved_mode(
-                literal_bindings, taint_events, comp_shadows, node, 1, scope_id
+                literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
@@ -567,7 +711,7 @@ def offenders_in(source: str, label: str) -> list[str]:
             if receiver_name in _BYTES_MODULES:
                 # gzip/bz2/lzma .open(file, mode): binary unless mode says text.
                 state, mode = _resolved_mode(
-                    literal_bindings, taint_events, comp_shadows, node, 1, scope_id
+                    literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
                 )
                 if (
                     state == "known"
@@ -581,18 +725,26 @@ def offenders_in(source: str, label: str) -> list[str]:
                 # encoding; io.open is builtin open under another name.
                 if receiver_name == "io":
                     state, mode = _resolved_mode(
-                        literal_bindings, taint_events, comp_shadows, node, 1, scope_id
+                        literal_bindings, taint_events, comp_shadows, post_events, node, 1, scope_id
                     )
                     if _flags_text(state, mode):
                         found.append(
                             f"{label}:{node.lineno}  .open() in text mode without encoding="
                         )
-            elif _receiver_is_path_like(bindings, tainted, receiver, scope_id, node.lineno):
+            elif _receiver_is_path_like(
+                bindings,
+                tainted,
+                receiver,
+                scope_id,
+                node.lineno,
+                comp_shadows=comp_shadows,
+                call_pos=_node_pos(node),
+            ):
                 # Path.open(mode): mode is first, so a buffering integer in
                 # the second position is never judged as the mode. An absent
                 # mode flags (text default); an unknown mode does not.
                 state, mode = _resolved_mode(
-                    literal_bindings, taint_events, comp_shadows, node, 0, scope_id
+                    literal_bindings, taint_events, comp_shadows, post_events, node, 0, scope_id
                 )
                 if _flags_text(state, mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
@@ -604,7 +756,7 @@ def offenders_in(source: str, label: str) -> list[str]:
                 # an absent or unknown one); a bare call may be a binary
                 # member stream.
                 state, mode = _unknown_open_mode(
-                    literal_bindings, taint_events, comp_shadows, node, scope_id
+                    literal_bindings, taint_events, comp_shadows, post_events, node, scope_id
                 )
                 if state == "known" and mode is not None and not _is_binary_literal(mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
@@ -812,6 +964,87 @@ def test_detector_rhs_order_and_comprehension_scope() -> None:
         "mode = 'r'\nxs = [[open('n', mode) for mode in row] for row in pairs]\n",
         "mode = 'r'\nxs = {open('n', mode) for mode in pairs}\n",
         "mode = 'r'\nxs = list(open('n', mode) for mode in pairs)\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_annotation_and_chained_store_order() -> None:
+    """Annotation and target calls see the statement's own store.
+
+    Within one Assign, AnnAssign, or AugAssign statement, a call in the
+    value expression resolves a bare Name mode against the binding in
+    effect before the statement, while a call in the annotation or in a
+    target expression (a subscript index, say) resolves against the
+    value the statement itself stores: the annotation of
+    ``mode: open('notes', mode).read() = 'r'`` runs after the store, and
+    in ``mode = sink[open('notes', mode).read()] = 'rb'`` the first
+    target stores 'rb' before the subscript index of the second target
+    is evaluated. A non-literal stored value leaves the mode unknown, so
+    only the stored literal (here 'r' versus 'rb', each against the
+    opposite prior binding) decides. A name the statement does not bind
+    (a lone subscript target, a complex annotated target) still resolves
+    against the prior binding, and in a chained assignment the index of
+    the first target still sees the prior binding because it is
+    evaluated before any store. Ordering inside one tuple-unpacking
+    target is approximated: every name that target binds is treated as
+    already stored for calls anywhere in that target.
+    """
+    flagged = [
+        "mode = 'rb'\nmode: open('notes', mode).read() = 'r'\n",
+        "mode: open('notes', mode).read() = 'r'\n",
+        "mode = 'rb'\nmode = sink[open('notes', mode).read()] = 'r'\n",
+        "mode = 'r'\nsink[open('notes', mode).read()]: str = 'rb'\n",
+        "mode = 'r'\nsink[open('notes', mode).read()] = 'rb'\n",
+        "mode = 'r'\nmode = other = open('notes', mode).read()\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "mode = 'r'\nmode: open('notes', mode).read() = 'rb'\n",
+        "mode = 'r'\nmode: open('notes', mode).read() = compute_mode()\n",
+        "mode = 'r'\nmode = sink[open('notes', mode).read()] = 'rb'\n",
+        "mode = 'r'\nmode = sink[open('notes', mode).read()] = compute_mode()\n",
+        "mode = 'rb'\nsink[open('notes', mode).read()] = mode = 'r'\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_comprehension_receiver_shadow() -> None:
+    """A comprehension target name is an unknown receiver inside it.
+
+    Comprehension targets already shadow an outer mode Name inside the
+    comprehension (see test_detector_rhs_order_and_comprehension_scope);
+    the same holds for a receiver Name. With an outer
+    ``handle = Path(...)``, ``[handle.open() for handle in archives]``
+    calls the loop value's open, not the Path's, so the outer Path
+    binding -- and a path-like name such as ``mypath`` -- must not make
+    it a Path receiver inside the span. Outside the span, and for a
+    receiver the comprehension does not bind, the outer Path receiver
+    still flags an absent mode, and a comprehension over real Paths
+    still flags a known text mode through the unknown-receiver rule.
+    """
+    flagged = [
+        "from pathlib import Path\nhandle = Path('x')\n"
+        "xs = [other.open() for other in archives]\nhandle.open()\n",
+        "from pathlib import Path\nhandle = Path('x')\n"
+        "xs = [handle.open() for other in archives]\n",
+        "from pathlib import Path\npaths = [Path('a'), Path('b')]\n"
+        "xs = [p.open('r') for p in paths]\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "from pathlib import Path\nhandle = Path('x')\n"
+        "xs = [handle.open() for handle in archives]\n",
+        "from pathlib import Path\nhandle = Path('x')\n"
+        "xs = [handle.open(name) for handle in archives]\n",
+        "xs = [mypath.open() for mypath in archives]\n",
     ]
     for sample in clean:
         found = offenders_in(sample, "clean.py")
