@@ -17,7 +17,9 @@ from tests._plain_cli_runner import PlainCliRunner
 
 _UNIT = "src/pkcs11_check/testcases/test_example.py"
 _NODE = _UNIT + "::test_clean"
-_OWN = ("PASS", 3, ("only from A",))
+_OWN_STATUS = "PASS"
+_OWN_COUNT = 3
+_OWN_NOTE = "only from A"
 
 
 def _preflight(module: Path, **kw: Any) -> CapabilityManifest:
@@ -108,7 +110,21 @@ def _test(module: Path, summary: Path, *, resume: bool) -> None:
         assert "different module" in result.output
 
 
-def _start(tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str) -> tuple[Path, Path, Mock]:
+def _check_owning(module: Path, summary: Path) -> tuple[str, ...]:
+    # Registry-insensitive: status and count stay exact, while the artifact
+    # note only needs to be present -- generate_report also merges the
+    # process-global PROCESS notes, which earlier tests in the same session
+    # may have populated. Returns the observed notes as the baseline.
+    status, count, notes = _read(module, summary)
+    assert status == _OWN_STATUS
+    assert count == _OWN_COUNT
+    assert _OWN_NOTE in notes
+    return notes
+
+
+def _start(
+    tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> tuple[Path, Path, Mock, tuple[str, ...]]:
     monkeypatch.chdir(tmp)
     monkeypatch.setattr(test_cmd, "_collect_module_reported_info", lambda *a, **k: None)
     monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _preflight)
@@ -127,8 +143,8 @@ def _start(tmp: Path, monkeypatch: pytest.MonkeyPatch, filename: str) -> tuple[P
     first = tmp / filename
     _test(a, first, resume=False)
     assert child.call_count == 1
-    assert _read(a, first) == _OWN
-    return a, first, child
+    baseline = _check_owning(a, first)
+    return a, first, child, baseline
 
 
 def test_literal_refused_suffix_is_a_valid_ordinary_output(
@@ -140,7 +156,7 @@ def test_literal_refused_suffix_is_a_valid_ordinary_output(
 def test_refused_collection_cannot_borrow_previous_provider_results(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    a, first, child = _start(tmp_path, monkeypatch, "results.json")
+    a, first, child, baseline = _start(tmp_path, monkeypatch, "results.json")
     tracked = [
         first,
         tmp_path / "report.jsonl",
@@ -161,11 +177,14 @@ def test_refused_collection_cannot_borrow_previous_provider_results(
     assert [u["target"] for u in data["units"]] == ["<collection>"]
     assert data["summary"]["incomplete"] is True
     assert data["summary"]["error"] == data["summary"]["total"] == 1
-    assert _read(a, first) == _OWN
+    _check_owning(a, first)
 
     alone = tmp_path / "separate" / refused.name
     alone.parent.mkdir()
     alone.write_bytes(refused.read_bytes())
     standalone = _read(b, alone)
-    assert standalone == ("NOT_TESTED", 0, ())
+    assert standalone[0] == "NOT_TESTED"
+    assert standalone[1] == 0
+    assert _OWN_NOTE not in standalone[2]
+    assert set(standalone[2]) <= set(baseline)
     assert _read(b, refused) == standalone
