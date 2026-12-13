@@ -38764,16 +38764,16 @@ def test_unbound_sidecar_holds_last_identity(
             raise OSError("EACCES: permission denied")
         return real_read_text(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", _eperm_sidecar)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        durability.sweep_orphans(root, current_run=_RUN)
-    assert twin.exists(), "the last identity holds while a rival may hide"
-    assert probe.exists(), "the floating probe is preserved with it"
-    texts = [str(found.message) for found in seen]
-    assert any("unbound evidence" in text for text in texts), texts
-    assert any(renamed.name in text for text in texts), texts
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "read_text", _eperm_sidecar)
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            durability.sweep_orphans(root, current_run=_RUN)
+        assert twin.exists(), "the last identity holds while a rival may hide"
+        assert probe.exists(), "the floating probe is preserved with it"
+        texts = [str(found.message) for found in seen]
+        assert any("unbound evidence" in text for text in texts), texts
+        assert any(renamed.name in text for text in texts), texts
     child2 = tmp_path / "child2.jsonl"
     child2.write_text('{"n": 1}\n', encoding="utf-8")
     with warnings.catch_warnings():
@@ -42389,16 +42389,16 @@ def test_reset_helper_initial_resolve_fault_refuses(
                 raise RuntimeError("Symlink loop from 'state.json.counters.aaaaaaaa'")
         return real_resolve(self, strict=strict)
 
-    monkeypatch.setattr(Path, "resolve", _faulting_resolve)
-    with warnings.catch_warnings(record=True) as seen_warnings:
-        warnings.simplefilter("always")
-        refused = _reset_fresh_run_artifacts(state_file, None)
-    assert seen["n"] >= 2, "the helper's resolve was reached (premise)"
-    assert refused is False, "the fault refuses"
-    assert state_file.read_text(encoding="utf-8") == '{"old": true}', "state intact"
-    texts = [str(found.message) for found in seen_warnings]
-    assert any("cannot establish the barrier lock" in text for text in texts), texts
-    monkeypatch.undo()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "resolve", _faulting_resolve)
+        with warnings.catch_warnings(record=True) as seen_warnings:
+            warnings.simplefilter("always")
+            refused = _reset_fresh_run_artifacts(state_file, None)
+        assert seen["n"] >= 2, "the helper's resolve was reached (premise)"
+        assert refused is False, "the fault refuses"
+        assert state_file.read_text(encoding="utf-8") == '{"old": true}', "state intact"
+        texts = [str(found.message) for found in seen_warnings]
+        assert any("cannot establish the barrier lock" in text for text in texts), texts
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         admitted = _reset_fresh_run_artifacts(state_file, None)

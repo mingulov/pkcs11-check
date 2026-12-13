@@ -1744,14 +1744,14 @@ class TestWalSinkCheckpoint:
             def _refuse(*args: object, **kwargs: object) -> object:
                 raise OSError(errno.EACCES, "injected rotation refusal")
 
-            monkeypatch.setattr(call_counters, "JsonlAppender", _refuse)
-            with pytest.raises(durability.CounterPersistenceError):
-                sink.note_snapshot(2)
-            assert sink.poisoned is True
-            with pytest.raises(durability.CounterPersistenceError, match="poisoned"):
-                sink.persist("entry", {"module": "m", "bucket": "test", "fn": "X"}, epoch=0)
+            with monkeypatch.context() as scoped:
+                scoped.setattr(call_counters, "JsonlAppender", _refuse)
+                with pytest.raises(durability.CounterPersistenceError):
+                    sink.note_snapshot(2)
+                assert sink.poisoned is True
+                with pytest.raises(durability.CounterPersistenceError, match="poisoned"):
+                    sink.persist("entry", {"module": "m", "bucket": "test", "fn": "X"}, epoch=0)
         finally:
-            monkeypatch.undo()
             sink.close()
 
     def test_partial_bytes_poison_and_resume_past(
@@ -1946,26 +1946,26 @@ class TestWalLiveLifecycle:
 
         call_counters.reset_for_tests()
         slot = tmp_path / "probe-sidecar.json"
-        monkeypatch.delenv(durability.COUNTERS_DIR_ENV, raising=False)
-        monkeypatch.setenv(durability.PROBE_SIDECAR_ENV, str(slot))
-        monkeypatch.setenv(durability.PROBE_SEQ_ENV, "0")
-        monkeypatch.setenv(durability.PROBE_PARENT_ENV, "p" * 32)
-        monkeypatch.setenv(durability.PROBE_RUN_ENV, "R1")
-        monkeypatch.setenv(durability.PROBE_UNIT_ENV, "a.py")
-        monkeypatch.setenv(durability.PROBE_ATTEMPT_ENV, "0")
-        monkeypatch.setenv(durability.PROBE_ROLE_ENV, "unit")
-        monkeypatch.setenv(durability.PROBE_ISOLATION_ENV, "file")
-        monkeypatch.setenv(durability.COUNTERS_FLUSH_K_ENV, "100")
-        call_counters.reset_for_tests()
-        try:
-            call_counters.record_call("C_Login", module="m")
-            assert slot.exists()
-            payload = json.loads(slot.read_text(encoding="utf-8"))
-            assert payload["counters"] == [["m", "C_Login", None, 1]]
-            assert call_counters.registration_info() is None
-        finally:
+        with monkeypatch.context() as scoped:
+            scoped.delenv(durability.COUNTERS_DIR_ENV, raising=False)
+            scoped.setenv(durability.PROBE_SIDECAR_ENV, str(slot))
+            scoped.setenv(durability.PROBE_SEQ_ENV, "0")
+            scoped.setenv(durability.PROBE_PARENT_ENV, "p" * 32)
+            scoped.setenv(durability.PROBE_RUN_ENV, "R1")
+            scoped.setenv(durability.PROBE_UNIT_ENV, "a.py")
+            scoped.setenv(durability.PROBE_ATTEMPT_ENV, "0")
+            scoped.setenv(durability.PROBE_ROLE_ENV, "unit")
+            scoped.setenv(durability.PROBE_ISOLATION_ENV, "file")
+            scoped.setenv(durability.COUNTERS_FLUSH_K_ENV, "100")
             call_counters.reset_for_tests()
-            monkeypatch.undo()
+            try:
+                call_counters.record_call("C_Login", module="m")
+                assert slot.exists()
+                payload = json.loads(slot.read_text(encoding="utf-8"))
+                assert payload["counters"] == [["m", "C_Login", None, 1]]
+                assert call_counters.registration_info() is None
+            finally:
+                call_counters.reset_for_tests()
 
     def test_rotation_checkpoints_and_clears(
         self, wal_engaged: Path, monkeypatch: pytest.MonkeyPatch
@@ -2002,22 +2002,22 @@ class TestWalLiveLifecycle:
         old_info = call_counters.registration_info()
         assert old_info is not None
         real_getpid = os.getpid
-        monkeypatch.setattr(os, "getpid", lambda: real_getpid() + 100000)
         try:
-            call_counters.record_call("C_Login", module="m")
-            new_info = call_counters.registration_info()
-            assert new_info is not None
-            assert new_info["sidecar_path"] != old_info["sidecar_path"]
-            assert _wal_seg_exists(0)
-            snap = _wal_sidecar()
-            assert snap["in_progress"]["total_calls"] == 0
-            assert snap["journal_seq"] == 0
-            assert snap["wal_seq"] == 0
-            assert "spawned_children" not in snap
-            assert snap["probes_lost"] == 0
-            assert len(_wal_seg_lines(0)) == 1
+            with monkeypatch.context() as scoped:
+                scoped.setattr(os, "getpid", lambda: real_getpid() + 100000)
+                call_counters.record_call("C_Login", module="m")
+                new_info = call_counters.registration_info()
+                assert new_info is not None
+                assert new_info["sidecar_path"] != old_info["sidecar_path"]
+                assert _wal_seg_exists(0)
+                snap = _wal_sidecar()
+                assert snap["in_progress"]["total_calls"] == 0
+                assert snap["journal_seq"] == 0
+                assert snap["wal_seq"] == 0
+                assert "spawned_children" not in snap
+                assert snap["probes_lost"] == 0
+                assert len(_wal_seg_lines(0)) == 1
         finally:
-            monkeypatch.undo()
             call_counters.reset_for_tests()
 
 

@@ -70,6 +70,7 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
             "--tb=line",
             "-p",
             "no:cacheprovider",
+            "--empty-data-meta-child",
             "-o",
             "addopts=",
         ],

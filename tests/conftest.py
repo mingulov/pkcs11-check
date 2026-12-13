@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +28,25 @@ if _SIM_LLP64:
     )
 
     _apply_sim_patch()
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--empty-data-meta-child", action="store_true", help=argparse.SUPPRESS)
+
+
+@pytest.hookimpl(tryfirst=True, specname="pytest_configure")
+def pytest_configure_empty_data_child(config: pytest.Config) -> None:
+    """Only the fixed empty-data child ignores these three outer selectors."""
+    if not config.getoption("--empty-data-meta-child"):
+        return
+    if config.getoption("collectonly"):
+        raise pytest.UsageError("empty-data gate requires execution, not collection")
+    for option in ("keyword", "markexpr", "deselect"):
+        if not hasattr(config.option, option):
+            raise pytest.UsageError(f"empty-data gate needs pytest option {option!r}")
+    config.option.keyword = ""
+    config.option.markexpr = ""
+    config.option.deselect = []
 
 
 @pytest.fixture
