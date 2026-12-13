@@ -857,3 +857,193 @@ def test_config_flag_symlink_file_both_spellings_scanned(
     names = {path.name for path in _iter_config_flag_files(["-c", str(link)])}
     assert {link_name, real_name} <= names
     assert _collection_inputs_digest([str(local)], ["-c", str(link)], None, "") is None
+
+
+def _swapped_config_scene(tmp_path: Path) -> tuple[Path, Path, Path, Path, Path]:
+    """Two real bodies plus pytest.ini/setup.cfg symlinks (R4 F2).
+
+    Layout: swap/ holds the target module, body_peach.ini carries
+    -k test_peach in both loader sections, body_plum.ini carries
+    -k test_plum, and pytest.ini -> body_peach.ini,
+    setup.cfg -> body_plum.ini. Pytest selects pytest.ini, so the
+    cold plan is peach; swapping both link targets flips the
+    selected body to plum while the resolved file set stays
+    {peach, plum}.
+    """
+    suite = tmp_path / "swap"
+    suite.mkdir()
+    (suite / "test_a.py").write_text(
+        "def test_peach():\n    raise AssertionError('collection only')\n\n"
+        "def test_plum():\n    raise AssertionError('collection only')\n",
+        encoding="utf-8",
+    )
+    peach = suite / "body_peach.ini"
+    plum = suite / "body_plum.ini"
+    peach.write_text(
+        _two_spelling_content(pytest_section="-k test_peach", tool_section="-k test_peach"),
+        encoding="utf-8",
+    )
+    plum.write_text(
+        _two_spelling_content(pytest_section="-k test_plum", tool_section="-k test_plum"),
+        encoding="utf-8",
+    )
+    link_ini = suite / "pytest.ini"
+    link_cfg = suite / "setup.cfg"
+    try:
+        link_ini.symlink_to(peach)
+        link_cfg.symlink_to(plum)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"file symlinks unavailable in this environment: {exc}")
+    return suite, link_ini, link_cfg, peach, plum
+
+
+def _swap_config_links(link_ini: Path, link_cfg: Path, peach: Path, plum: Path) -> None:
+    """Retarget pytest.ini -> plum and setup.cfg -> peach."""
+    link_ini.unlink()
+    link_cfg.unlink()
+    link_ini.symlink_to(plum)
+    link_cfg.symlink_to(peach)
+
+
+def test_swapped_config_symlinks_explicit_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Swapping two config symlink targets rekeys the explicit route (R4 F2).
+
+    Cold: pytest.ini -> peach body, setup.cfg -> plum body; pytest
+    selects pytest.ini so the plan is peach. After swapping both
+    targets the resolved set is unchanged but pytest selects plum;
+    the digest must differ and the warm plan must equal fresh.
+    """
+    suite, link_ini, link_cfg, peach, plum = _swapped_config_scene(tmp_path)
+    _cache_env(tmp_path, monkeypatch)
+
+    initial = _plan(suite, "")
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(suite, "") == initial
+    before = _collection_inputs_digest([str(suite)], [], None, "")
+    assert before is not None
+
+    _swap_config_links(link_ini, link_cfg, peach, plum)
+    after = _collection_inputs_digest([str(suite)], [], None, "")
+    assert after is not None
+    assert after != before
+
+    requested = _plan(suite, "", fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(suite, "") == requested
+
+
+def test_swapped_config_symlinks_flag_matches_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Swapping two -c symlink targets rekeys the flag route (R4 F2).
+
+    Both spellings ride as -c values (last wins, pytest.ini), so the
+    cold plan is peach; swapping both targets flips the winner body
+    to plum while the resolved set stays {peach, plum}.
+    """
+    suite, link_ini, link_cfg, peach, plum = _swapped_config_scene(tmp_path)
+    _cache_env(tmp_path, monkeypatch)
+    selector = shlex.join(["-c", str(link_cfg), "-c", str(link_ini)])
+
+    initial = _plan(suite, selector)
+    assert initial == (["test_a.py"], ["test_peach"])
+    assert _plan(suite, selector) == initial
+    before = _collection_inputs_digest([str(suite)], [], None, selector)
+    assert before is not None
+
+    _swap_config_links(link_ini, link_cfg, peach, plum)
+    after = _collection_inputs_digest([str(suite)], [], None, selector)
+    assert after is not None
+    assert after != before
+
+    requested = _plan(suite, selector, fresh=True)
+    assert requested == (["test_a.py"], ["test_plum"])
+    assert _plan(suite, selector) == requested
+
+
+def _legacy_collection_inputs_digest(
+    targets: list[str], args: list[str], data_dir: str | None, addopts: str
+) -> str | None:
+    """Pre-fix digest replica: each spelling digested by resolved target only.
+
+    Verbatim copy of _collection_inputs_digest before the R4 F2 fix
+    (spelling->resolved association not keyed). Used only to prove a
+    plain tree without symlinks digests byte-identically after the fix.
+    """
+    import hashlib
+    import sys
+
+    import pytest as _pytest
+
+    from pkcs11_check import __version__ as pkg_version
+    from pkcs11_check.core import collection as coll
+
+    try:
+        addopts_args = shlex.split(addopts) if addopts else []
+    except ValueError:
+        return None
+    try:
+        target_files = coll._iter_target_files(targets)
+        flag_files = coll._iter_config_flag_files([*args, *addopts_args])
+        positional_files = coll._iter_positional_config_files(args, addopts_args)
+    except OSError:
+        return None
+    if coll._uses_pytest_argfile(args, addopts_args, target_files, flag_files, positional_files):
+        return None
+    try:
+        parts = [
+            f"fmt={coll._CACHE_FORMAT}",
+            f"py={sys.hexversion}",
+            f"pytest={_pytest.__version__}",
+            f"pkg={pkg_version}",
+            f"targets={[str(Path(t)) for t in targets]}",
+            f"args={coll._digest_args(args)}",
+            f"data_dir={data_dir or ''}",
+            f"addopts={addopts}",
+            coll._capability_digest_part(args, addopts_args),
+        ]
+        stats: list[str] = []
+        for path in coll._iter_input_files(data_dir):
+            stats.append(coll._input_digest_part(path))
+        for path in target_files:
+            stats.append(coll._input_digest_part(path.resolve()))
+        for path in flag_files:
+            stats.append(f"config:{coll._input_digest_part(path.resolve())}")
+        for path in positional_files:
+            stats.append(f"config:{coll._input_digest_part(path.resolve())}")
+        stats.sort()
+        parts.extend(stats)
+    except OSError:
+        return None
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def test_plain_config_digest_matches_legacy_formula(tmp_path: Path) -> None:
+    """Plain real paths keep byte-identical digest contributions (R4 F2).
+
+    Same-tree old-vs-new: no symlinks anywhere, so every spelling
+    equals its resolved target and the spelling-aware fix must
+    return the legacy string for each contribution. Covers target
+    (suite pytest.ini), flag (custom -c), and positional (other dir)
+    routes in one digest.
+    """
+    base = tmp_path.resolve()
+    suite = base / "plain"
+    suite.mkdir()
+    (suite / "test_sample.py").write_text("def test_sample(): pass\n", encoding="utf-8")
+    (suite / "pytest.ini").write_text("[pytest]\naddopts = -k sample\n", encoding="utf-8")
+    custom = base / "custom.ini"
+    custom.write_text("[pytest]\naddopts = -k sample\n", encoding="utf-8")
+    other = base / "other"
+    other.mkdir()
+    (other / "test_other.py").write_text("def test_other(): pass\n", encoding="utf-8")
+    (other / "pytest.ini").write_text("[pytest]\naddopts = -k other\n", encoding="utf-8")
+    targets = [str(suite)]
+    args = ["-c", str(custom), str(other)]
+    new = _collection_inputs_digest(targets, args, None, "")
+    legacy = _legacy_collection_inputs_digest(targets, args, None, "")
+    assert new is not None
+    assert legacy is not None
+    assert new == legacy

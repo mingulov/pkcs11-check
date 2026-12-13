@@ -363,6 +363,27 @@ def _input_digest_part(path: Path) -> str:
     return f"{path}:{st.st_mtime_ns}:{st.st_size}"
 
 
+def _spelling_digest_part(spelling: Path) -> str:
+    """One spelling's digest material, keying the resolved association (R4 F2).
+
+    Swapping the targets of two config symlinks keeps the same sorted
+    set of resolved files while pytest selects a different body, so a
+    resolved-only contribution serves a stale hit. Key the
+    (spelling -> resolved target) association instead: when the
+    lexical absolute spelling equals the resolved target (plain real
+    path, no symlink) the contribution is byte-identical to
+    ``_input_digest_part(resolved)``; otherwise the lexical spelling
+    prefixes the resolved material so any retargeting rekeys.
+    Fail-safe: extra key material can only cold-miss, never stale-hit.
+    """
+    resolved = spelling.resolve()
+    base = _input_digest_part(resolved)
+    lexical = os.path.abspath(str(spelling))
+    if Path(lexical) == resolved:
+        return base
+    return f"{lexical}->{base}"
+
+
 #: Pytest-discovered config names that can carry addopts (S141). Mirrors
 #: ``CONFIG_LOADERS_BY_NAME`` in pytest's findpaths (same names as
 #: ``_COLLECTION_CONFIG_NAMES`` minus conftest.py, which holds no options).
@@ -706,11 +727,11 @@ def _collection_inputs_digest(
         for path in _iter_input_files(data_dir_override):
             stats.append(_input_digest_part(path))
         for path in target_files:
-            stats.append(_input_digest_part(path.resolve()))
+            stats.append(_spelling_digest_part(path))
         for path in flag_files:
-            stats.append(f"config:{_input_digest_part(path.resolve())}")
+            stats.append(f"config:{_spelling_digest_part(path)}")
         for path in positional_files:
-            stats.append(f"config:{_input_digest_part(path.resolve())}")
+            stats.append(f"config:{_spelling_digest_part(path)}")
         stats.sort()
         parts.extend(stats)
     except OSError:
