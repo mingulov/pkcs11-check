@@ -84,3 +84,168 @@ def test_absent_optional_corpus_remains_unavailable(
 ) -> None:
     monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
     assert acvp_loader.load_acvp_vectors(ALGORITHM) == []
+
+
+def _load_pair(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    prompt: dict[str, Any],
+    answer: dict[str, Any],
+) -> list[dict[str, Any]]:
+    monkeypatch.setattr(acvp_loader, "ACVP_DIR", tmp_path)
+    monkeypatch.setattr(acvp_loader, "ACVP_AVAILABLE", True)
+    directory = tmp_path / ALGORITHM
+    directory.mkdir(exist_ok=True)
+    (directory / "prompt.json").write_text(json.dumps(prompt), encoding="utf-8")
+    (directory / "expectedResults.json").write_text(json.dumps(answer), encoding="utf-8")
+    return acvp_loader.load_acvp_vectors(ALGORITHM)
+
+
+def _minimal_pair(
+    *,
+    tg_prompt: Any = 7,
+    tg_expected: Any = 7,
+    tc_prompt: Any = 2,
+    tc_expected: Any = 2,
+    vs_prompt: Any = 3,
+    vs_expected: Any = 3,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    prompt: dict[str, Any] = {
+        "algorithm": "SHA2-256",
+        "revision": "1.0",
+        "vsId": vs_prompt,
+        "testGroups": [{"tgId": tg_prompt, "tests": [{"tcId": tc_prompt, "msg": "00"}]}],
+    }
+    answer: dict[str, Any] = {
+        "algorithm": "SHA2-256",
+        "revision": "1.0",
+        "vsId": vs_expected,
+        "testGroups": [{"tgId": tg_expected, "tests": [{"tcId": tc_expected, "md": "00"}]}],
+    }
+    return prompt, answer
+
+
+def test_missing_testgroups_both_sides_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt, answer = _minimal_pair()
+    del prompt["testGroups"]
+    del answer["testGroups"]
+    with pytest.raises(ValueError, match="testGroups"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize("side", ["prompt", "expected"])
+def test_missing_testgroups_one_side_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, side: str
+) -> None:
+    prompt, answer = _minimal_pair()
+    if side == "prompt":
+        del prompt["testGroups"]
+    else:
+        del answer["testGroups"]
+    with pytest.raises(ValueError, match="testGroups|tgId"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize("bad", [None, {}, "groups", 3])
+@pytest.mark.parametrize("side", ["prompt", "expected"])
+def test_non_list_testgroups_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad: Any, side: str
+) -> None:
+    prompt, answer = _minimal_pair()
+    if side == "prompt":
+        prompt["testGroups"] = bad
+    else:
+        answer["testGroups"] = bad
+    with pytest.raises(ValueError, match="testGroups"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_empty_testgroups_list_is_valid(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair()
+    prompt["testGroups"] = []
+    answer["testGroups"] = []
+    assert _load_pair(monkeypatch, tmp_path, prompt, answer) == []
+
+
+def test_missing_tests_both_sides_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair()
+    del prompt["testGroups"][0]["tests"]
+    del answer["testGroups"][0]["tests"]
+    with pytest.raises(ValueError, match="tests"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize("bad", [None, {}, "tests", 3])
+@pytest.mark.parametrize("side", ["prompt", "expected"])
+def test_non_list_tests_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad: Any, side: str
+) -> None:
+    prompt, answer = _minimal_pair()
+    if side == "prompt":
+        prompt["testGroups"][0]["tests"] = bad
+    else:
+        answer["testGroups"][0]["tests"] = bad
+    with pytest.raises(ValueError, match="tests"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_non_dict_group_entry_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair()
+    prompt["testGroups"] = [1]
+    with pytest.raises(ValueError, match="testGroups"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_non_dict_test_entry_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    prompt, answer = _minimal_pair()
+    prompt["testGroups"][0]["tests"] = [1]
+    with pytest.raises(ValueError, match="tests"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize(
+    "tg_prompt,tg_expected",
+    [(True, 1), (1, True), (True, True), (1.0, 1), (1, 1.0), ("1", 1), (1, "1")],
+)
+def test_tgid_must_be_true_int(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tg_prompt: Any, tg_expected: Any
+) -> None:
+    prompt, answer = _minimal_pair(tg_prompt=tg_prompt, tg_expected=tg_expected)
+    with pytest.raises(ValueError, match="tgId"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize(
+    "tc_prompt,tc_expected",
+    [(2, 2.0), (2.0, 2), (2.0, 2.0), ("2", 2), (2, "2"), (True, True), (2, True)],
+)
+def test_tcid_must_be_true_int(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tc_prompt: Any, tc_expected: Any
+) -> None:
+    prompt, answer = _minimal_pair(tc_prompt=tc_prompt, tc_expected=tc_expected)
+    with pytest.raises(ValueError, match="tcId"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize("vs_prompt,vs_expected", [(3, 4), (3, 3.0), (3, "3"), (True, 1)])
+def test_conflicting_vsid_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vs_prompt: Any, vs_expected: Any
+) -> None:
+    prompt, answer = _minimal_pair(vs_prompt=vs_prompt, vs_expected=vs_expected)
+    with pytest.raises(ValueError, match="vsId"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+@pytest.mark.parametrize("side", ["prompt", "expected", "both"])
+def test_absent_vsid_does_not_raise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, side: str
+) -> None:
+    prompt, answer = _minimal_pair()
+    if side in {"prompt", "both"}:
+        del prompt["vsId"]
+    if side in {"expected", "both"}:
+        del answer["vsId"]
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert len(rows) == 1
