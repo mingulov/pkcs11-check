@@ -827,3 +827,81 @@ def test_generate_report_reads_selected_summary_once(
     assert reads == 1
     assert report["functions"]["C_Digest"]["failed"] == 1
     assert report["run_summary"]["failed"] == 1
+
+
+def _version_a_payload() -> dict[str, Any]:
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "run": {"mode": "fresh", "isolation": "file", "selection": {"slot_index": 0}},
+        "summary": {"failed": 1, "total": 1, "incomplete": False},
+        "units": [
+            {
+                "target": "src/pkcs11_check/testcases/test_digest.py",
+                "status": "failed",
+                "returncode": 1,
+                "duration_s": 0.1,
+                "counts": {"failed": 1},
+            }
+        ],
+    }
+
+
+def _assert_version_a(report: dict[str, Any]) -> None:
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["functions"]["C_Digest"]["status"] == "FAIL"
+    assert report["functions"]["C_Sign"]["tests"] == 0
+    assert report["run_summary"]["failed"] == 1
+    assert report["run_summary"]["total"] == 1
+    assert "passed" not in report["run_summary"]
+    assert report["sources"]["results"]["slot_index"] == 0
+    assert report["sources"]["results"]["state"] == "usable"
+
+
+def test_direct_deletion_keeps_snapshot(tmp_path: Path) -> None:
+    # Codex S77 round 2 (F5): the selected file is deleted after the
+    # snapshot was read. Direct generation with the snapshot must keep
+    # version A in every section (failure, totals, provenance).
+    results_file = tmp_path / "results.json"
+    results_file.write_text(json.dumps(_version_a_payload()), encoding="utf-8")
+    payload = json.loads(results_file.read_text(encoding="utf-8"))
+    results_file.unlink()
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=results_file,
+        test_results_payload=payload,
+    )
+    _assert_version_a(report)
+
+
+def test_direct_coverage_json_named_summary_does_not_borrow(tmp_path: Path) -> None:
+    # Codex S77 round 2 (F5): the selected summary is named coverage.json
+    # and the file is replaced before generation. The replacement must
+    # not be re-read as the sibling sidecar (no count 77 borrowing).
+    selected = tmp_path / "coverage.json"
+    selected.write_text(json.dumps(_version_a_payload()), encoding="utf-8")
+    payload = json.loads(selected.read_text(encoding="utf-8"))
+    selected.write_text(
+        json.dumps(
+            {
+                "function_coverage": {
+                    "available": 1,
+                    "called": 1,
+                    "called_names": ["C_GetInfo"],
+                    "called_counts": {"C_GetInfo": 77},
+                    "uncalled_names": [],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = generate_report(
+        module_path=str(tmp_path / "offline.so"),
+        module_probe={"interface_version": "3.2", "mechanisms": {}},
+        test_results_path=selected,
+        test_results_payload=payload,
+    )
+    _assert_version_a(report)
+    assert report["functions"]["C_GetInfo"]["tests"] == 0
