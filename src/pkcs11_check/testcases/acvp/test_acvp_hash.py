@@ -48,7 +48,11 @@ from pkcs11_check.raw.types_std import (
     CKR_USER_NOT_LOGGED_IN,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
-from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    resolve_mechanism_or_skip,
+    xfail_if_known_ckr,
+)
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
@@ -160,8 +164,8 @@ def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
 def _load_shake_vectors() -> list[tuple[str, dict[str, Any]]]:
     """Load SHAKE ACVP vectors for variable-output XOF testing.
 
-    SHAKE is tested via C_DeriveKey with the SHAKE key derivation mechanisms,
-    deriving a key of the requested output length.
+    SHAKE is tested via the digest XOF calls (C_DigestXofInit/C_DigestXof),
+    squeezing the requested output length.
 
     Returns list of (vec_id, vec_dict) tuples.
     """
@@ -265,7 +269,7 @@ def _run_acvp_shake_vector(rs: Any, vec_id: str, vec: dict[str, Any]) -> None:
         if not hasattr(rs.raw, function_name):
             pytest.skip(f"{function_name} not available in this raw binding")
 
-    mech = mech_simple(vec["mech_int"])
+    mech = mech_simple(resolve_mechanism_or_skip(vec["mech_name"]))
     rv = rs.raw.C_DigestXofInit(rs.sh, mech.byref())
     try:
         expect_rv(rv, CKR_OK, context=f"{vec_id} C_DigestXofInit")

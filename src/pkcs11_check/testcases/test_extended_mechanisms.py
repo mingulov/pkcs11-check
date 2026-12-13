@@ -17,7 +17,6 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.pack import attr_ulong, mech_kmac, mech_simple
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -78,6 +77,7 @@ from pkcs11_check.testcases.conftest import (
     CIPHER_OP_RUNTIME_REJECT_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
     require_mechanism_or_skip,
+    resolve_mechanism_or_skip,
     unwrap_key_for_mechanism_roundtrip,
     xfail_if_known_ckr,
 )
@@ -157,7 +157,7 @@ def _shake_xof_single_shot_matches_reference(
     data: bytes,
     output_len: int,
 ) -> None:
-    mech = mech_simple(case.mechanism)
+    mech = mech_simple(resolve_mechanism_or_skip(case.name))
     _expect_xof_ok(
         rs.raw.C_DigestXofInit(rs.sh, mech.byref()),
         case,
@@ -185,7 +185,7 @@ def _shake_xof_multipart_matches_reference(
     extract_len: int,
     final_len: int,
 ) -> None:
-    mech = mech_simple(case.mechanism)
+    mech = mech_simple(resolve_mechanism_or_skip(case.name))
     _expect_xof_ok(
         rs.raw.C_DigestXofInit(rs.sh, mech.byref()),
         case,
@@ -466,19 +466,7 @@ class TestKMAC:
     """
 
     def _mechanism_or_skip(self, name: str) -> CKM:
-        from pkcs11_check.raw.extensions import lookup_mechanism_id
-
-        ckm_name = f"CKM_{name}"
-        for mechanism_id, mechanism_name in MECHANISM_NAMES.items():
-            if mechanism_name == ckm_name:
-                return CKM(mechanism_id, ckm_name)
-        vendor_id = lookup_mechanism_id(ckm_name)
-        if vendor_id is not None:
-            return CKM(vendor_id, ckm_name)
-        pytest.skip(
-            f"{ckm_name}: no code point known to pkcs11-check "
-            f"(pass --p11-vendor-mechanism {name}=0x... for a vendor mechanism)"
-        )
+        return resolve_mechanism_or_skip(name)
 
     def _run_roundtrip(self, rs: Any, name: str, mac_len: int) -> None:
         require_mechanism_or_skip(rs, name)

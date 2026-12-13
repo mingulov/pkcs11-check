@@ -27,7 +27,9 @@ class _KwpSession:
         self.mechanism_checks.append(name)
         return name == "AES_KEY_WRAP_KWP"
 
-    def has_mechanism_flag(self, _mechanism: int, _flag: int) -> bool:
+    def has_mechanism_flag(self, mechanism: int, _flag: int) -> bool:
+        if int(mechanism) == int(CKM_AES_KEY_WRAP_KWP):
+            self.mechanism_checks.append("AES_KEY_WRAP_KWP")
         return True
 
 

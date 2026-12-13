@@ -55,6 +55,11 @@ class _AesSession:
     def has_mechanism(self, name: str) -> bool:
         return name == self._mech
 
+    def has_mechanism_flag(self, _mechanism: object, _flag: int) -> bool:
+        # This double models its named mechanism advertised with every
+        # direction flag; absence of the method must not mean "supported".
+        return True
+
 
 def _handle(*_args: Any, **_kwargs: Any) -> int:
     return 1

@@ -35,9 +35,12 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._operability import not_operational_reason
 
-# Cached once per process: successful enumeration results keyed by "present".
-# CKR refusals are NOT cached (a later clean-session probe may succeed).
-_VALIDATION_CACHE: dict[str, str] = {}
+# Successful enumeration results cached per discovery context (module
+# instance, generation, slot) via the fixture-owned epoch token, so a
+# same-process reinitialization cannot replay the previous inventory.
+# CKR refusals are NOT cached (a later clean-session probe may succeed),
+# and a session whose context cannot be proven is never cached.
+_VALIDATION_CACHE: dict[int, str] = {}
 
 
 def reset_validation_object_cache() -> None:
@@ -78,6 +81,30 @@ def _enclosing_test_qualname() -> str:
         del frame
 
 
+def _discovery_cache_key(rs: Any) -> int | None:
+    """Return the stable discovery epoch for *rs*, or None if unprovable.
+
+    Real sessions expose ``discovery_epoch`` (fixture-owned state keyed by
+    raw identity, generation and slot). Duck-typed sessions carrying only
+    ``raw`` and ``slot_id`` resolve through the same fixture helper. Any
+    other shape cannot prove a stable context, so the caller re-queries
+    instead of caching under a process-wide key.
+    """
+    epoch = getattr(rs, "discovery_epoch", None)
+    if isinstance(epoch, int) and not isinstance(epoch, bool):
+        return epoch
+    raw = getattr(rs, "raw", None)
+    slot_id = getattr(rs, "slot_id", None)
+    if raw is None or not isinstance(slot_id, int) or isinstance(slot_id, bool):
+        return None
+    try:
+        from pkcs11_check.fixtures import discovery_epoch_for
+
+        return discovery_epoch_for(raw, slot_id)
+    except Exception:  # Context cannot be proven: prefer re-query.
+        return None
+
+
 def _validation_objects_present(rs: Any) -> str:
     """Return a presence description for CKO_VALIDATION objects.
 
@@ -89,17 +116,19 @@ def _validation_objects_present(rs: Any) -> str:
 
     Non-CkrAssertionError exceptions (harness bugs) propagate unchanged.
     """
-    if "present" in _VALIDATION_CACHE:
-        return _VALIDATION_CACHE["present"]
+    cache_key = _discovery_cache_key(rs)
+    if cache_key is not None and cache_key in _VALIDATION_CACHE:
+        return _VALIDATION_CACHE[cache_key]
     tmpl = template(attr_ulong(CKA_CLASS, CKO_VALIDATION))
     try:
         handles = find_objects(rs.raw, rs.sh, tmpl)
     except CkrAssertionError as exc:
         # Transient refusal -- do NOT cache so future clean-session probes work.
         return f"unknown ({ckr_name(exc.rv)})"
-    # Successful enumeration: cache the outcome.
+    # Successful enumeration: cache the outcome for this context only.
     presence = "True" if handles else "False"
-    _VALIDATION_CACHE["present"] = presence
+    if cache_key is not None:
+        _VALIDATION_CACHE[cache_key] = presence
     return presence
 
 

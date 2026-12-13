@@ -33,6 +33,12 @@ class _Session:
     def has_mechanism(name: str) -> bool:
         return name in ("AES_KEY_WRAP", "AES_KEY_WRAP_KWP", "AES_XTS")
 
+    @staticmethod
+    def has_mechanism_flag(mechanism: Any, flag: int) -> bool:
+        # Model every advertised direction; absence of this method must
+        # never silently stand for "all operations supported".
+        return True
+
 
 def _general_error(*_a: Any, **_k: Any) -> bytes:
     raise CkrAssertionError("Unexpected CK_RV CKR_GENERAL_ERROR", int(CKR_GENERAL_ERROR))
