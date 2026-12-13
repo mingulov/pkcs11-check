@@ -250,6 +250,47 @@ def test_health_huge_ints_read_absent(tmp_path: Path) -> None:
     assert got["duration_s"] == 0.0
 
 
+# --- Y1-2: duration aggregation is order-independent (wide2 finding 2) ----
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        [1e308, 1e308, -1e308],
+        [1e308, -1e308, 1e308],
+        [-1e308, 1e308, 1e308],
+        [1e308, 1e308, -1e308, -1e308, 1e308],
+    ],
+)
+def test_health_duration_sum_is_order_independent(tmp_path: Path, terms: list[float]) -> None:
+    # The exact total of every ordering below is representable, so the
+    # aggregation must yield it regardless of term order (a running sum
+    # that skips a term on transient overflow discards it in the
+    # [1e308, 1e308, -1e308] order only).
+    rows = [{"$report_type": "SessionStart"}] + [
+        _covrow(fc_extra={"module_session_health": {"duration_s": term}}) for term in terms
+    ]
+    coverage = _extract(tmp_path, rows)
+    duration = _fc(coverage)["module_session_health"]["duration_s"]
+    assert duration == 1e308
+
+
+def test_health_duration_true_overflow_reads_absent(tmp_path: Path) -> None:
+    # The true total (2e308) itself overflows float: the duration reads
+    # as malformed/absent (0.0), never inf and never an exception.
+    coverage = _extract(
+        tmp_path,
+        [
+            {"$report_type": "SessionStart"},
+            _covrow(fc_extra={"module_session_health": {"duration_s": 1e308}}),
+            _covrow(fc_extra={"module_session_health": {"duration_s": 1e308}}),
+        ],
+    )
+    duration = _fc(coverage)["module_session_health"]["duration_s"]
+    assert duration == 0.0
+    assert math.isfinite(duration)
+
+
 def test_health_duration_sum_stays_finite(tmp_path: Path) -> None:
     coverage = _extract(
         tmp_path,
@@ -261,7 +302,11 @@ def test_health_duration_sum_stays_finite(tmp_path: Path) -> None:
     )
     duration = _fc(coverage)["module_session_health"]["duration_s"]
     assert math.isfinite(duration)
-    assert duration == 1e308
+    # Controller adjudication (wide2): a true total that overflows float is
+    # malformed/absent (0.0), never a partial first-term sum - the only
+    # order-independent rule. Exact totals stay exact in any order (see
+    # test_health_duration_sum_is_order_independent above).
+    assert duration == 0.0
 
 
 @pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])

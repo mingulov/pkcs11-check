@@ -523,6 +523,93 @@ def test_x1_17a_unhashable_property_name_skipped_direct(tmp_path: Path, name: An
     assert report["functions"]["C_Sign"]["failed"] == 1
 
 
+# Y1-1: malformed framing segments the trace reader (wide2 finding 1).
+
+
+def _trace_row(node: str, outcome: str, fn: str) -> dict[str, Any]:
+    return {
+        "$report_type": "TestReport",
+        "nodeid": node,
+        "when": "call",
+        "outcome": outcome,
+        "user_properties": [["pkcs11_rv_trace", [{"fn": fn, "rv": 0}]]],
+    }
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        "{damaged json",
+        "[1, 2, 3]",
+        '"a string, not an object"',
+        "42",
+        json.dumps({"$report_type": 123}),
+        json.dumps({"$report_type": None}),
+        json.dumps({"$report_type": []}),
+        json.dumps({"$report_type": {}}),
+    ],
+)
+def test_y1_1_malformed_framing_segments_trace_reader(tmp_path: Path, middle: str) -> None:
+    # A failed C_Digest call, a malformed framing line, then a passing
+    # C_Sign call for the same node: the failure must not carry past
+    # the malformed line into C_Sign.
+    from pkcs11_check.compliance_report import _counts_from_report_jsonl
+
+    node = "test_x.py::test_a"
+    text = (
+        json.dumps(_trace_row(node, "failed", "C_Digest"))
+        + "\n"
+        + middle
+        + "\n"
+        + json.dumps(_trace_row(node, "passed", "C_Sign"))
+        + "\n"
+    )
+    log = tmp_path / "report.jsonl"
+    log.write_text(text, encoding="utf-8")
+    counts = _counts_from_report_jsonl(log)
+    assert counts is not None
+    assert counts["C_Digest"]["failed"] == 1
+    assert counts["C_Sign"]["passed"] == 1
+    assert counts["C_Sign"]["failed"] == 0
+
+
+def test_y1_1_undecodable_line_segments_trace_reader(tmp_path: Path) -> None:
+    from pkcs11_check.compliance_report import _counts_from_report_jsonl
+
+    node = "test_x.py::test_a"
+    lines = [
+        (json.dumps(_trace_row(node, "failed", "C_Digest")) + "\n").encode("utf-8"),
+        b"\xff\xfe damaged bytes\n",
+        (json.dumps(_trace_row(node, "passed", "C_Sign")) + "\n").encode("utf-8"),
+    ]
+    log = tmp_path / "report.jsonl"
+    log.write_bytes(b"".join(lines))
+    counts = _counts_from_report_jsonl(log)
+    assert counts is not None
+    assert counts["C_Digest"]["failed"] == 1
+    assert counts["C_Sign"]["passed"] == 1
+    assert counts["C_Sign"]["failed"] == 0
+
+
+def test_y1_1_no_marker_stream_keeps_merged_verdict(tmp_path: Path) -> None:
+    # Control: with no framing boundary at all, the historical merged
+    # verdict still applies (the failure carries within the segment).
+    from pkcs11_check.compliance_report import _counts_from_report_jsonl
+
+    node = "test_x.py::test_a"
+    text = (
+        json.dumps(_trace_row(node, "failed", "C_Digest"))
+        + "\n"
+        + json.dumps(_trace_row(node, "passed", "C_Sign"))
+        + "\n"
+    )
+    log = tmp_path / "report.jsonl"
+    log.write_text(text, encoding="utf-8")
+    counts = _counts_from_report_jsonl(log)
+    assert counts is not None
+    assert counts["C_Sign"]["failed"] == 1
+
+
 @pytest.mark.parametrize("name", [[], {}], ids=["list", "dict"])
 def test_x1_17a_unhashable_property_name_skipped_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: Any

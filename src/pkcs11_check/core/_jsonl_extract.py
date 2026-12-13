@@ -10,6 +10,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -288,6 +289,28 @@ def _as_finite_duration(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
+def _exact_finite_duration_sum(terms: Sequence[float]) -> float:
+    """Exact, order-independent sum of accepted finite duration terms.
+
+    ``math.fsum`` gives the correctly rounded exact sum, but it raises
+    OverflowError when an intermediate partial overflows even though
+    the true total is representable (``[1e308, 1e308, -1e308]``), so
+    that case falls back to an exact Fraction sum. If the true total
+    itself overflows float, the duration reads as malformed/absent
+    (0.0, the field's existing absent value): never inf, never raise.
+    """
+    try:
+        total = math.fsum(terms)
+    except OverflowError:
+        total = math.inf
+    if math.isfinite(total):
+        return total
+    try:
+        return float(sum(Fraction(term) for term in terms))
+    except OverflowError:
+        return 0.0
+
+
 def extract_coverage_from_jsonl(
     jsonl_path: Path, *, shard_boundaries: Iterable[int] | None = None
 ) -> dict[str, Any] | None:
@@ -331,7 +354,10 @@ def extract_coverage_from_jsonl(
     ok_counts_measured_names: set[str] = set()
     all_bootstrap_counts: Counter[str] = Counter()
     all_module_session_health_checks = 0
-    all_module_session_health_duration_s = 0.0
+    # Accepted finite duration terms, summed exactly once at the end
+    # (see _exact_finite_duration_sum): a running sum would make the
+    # aggregate depend on term order whenever a partial sum overflows.
+    module_session_health_duration_terms: list[float] = []
     all_mech_counts: Counter[str] = Counter()
     all_detail_counts: Counter[str] = Counter()
     found = False
@@ -497,12 +523,7 @@ def extract_coverage_from_jsonl(
                 all_module_session_health_checks += checks
             duration = _as_finite_duration(module_session_health.get("duration_s", 0.0))
             if duration is not None:
-                total = all_module_session_health_duration_s + duration
-                if math.isfinite(total):
-                    all_module_session_health_duration_s = total
-                # Else the term would overflow the running sum (two 1e308
-                # rows): skip it so the aggregate stays a finite honest
-                # total of what fit, never inf.
+                module_session_health_duration_terms.append(duration)
         mc = rec.get("mechanism_coverage", {})
         if not isinstance(mc, dict):
             mc = {}
@@ -572,6 +593,9 @@ def extract_coverage_from_jsonl(
 
     merged_not_invoked = sorted(all_available_mechs - all_invoked)
     merged_uncalled = sorted(all_uncalled - all_called)
+    all_module_session_health_duration_s = _exact_finite_duration_sum(
+        module_session_health_duration_terms
+    )
     return {
         "function_coverage": {
             "available": func_available,
