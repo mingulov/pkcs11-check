@@ -697,3 +697,84 @@ def test_merged_disjoint_batches_credit_unrecorded_passing_trace(
         entry.get("kind") == "foreign_report_record" and entry.get("nodeid") == _SLOT_MECHANISMS
         for entry in report["artifact_mismatches"]
     )
+
+
+def _separator_alias(nodeid: str) -> str:
+    file_part, sep, selector = nodeid.partition("::")
+    return file_part.replace("/", "\\") + sep + selector
+
+
+def test_call_contradicting_failed_summary_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control for the separator-alias test below: a sole passing call
+    # record against a fully accounted failed summary is refused when
+    # the nodeid spelling matches exactly.
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_trace_record(_DIGEST, "call", "passed", "C_Digest")],
+    )
+    assert report["functions"]["C_Digest"]["passed"] == 0
+    assert report["functions"]["C_Digest"]["failed"] == 0
+    assert report["functions"]["C_Digest"]["status"] == "NOT_TESTED"
+    assert any(
+        entry.get("kind") == "contradictory_report_record" and entry.get("nodeid") == _DIGEST
+        for entry in report["artifact_mismatches"]
+    )
+
+
+def test_separator_alias_contradicting_summary_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S77 round 1 (F3): membership folds backslashes in the file
+    # portion, so a separator-only alias passes membership; the outcome
+    # lookup must fold the same way, refusing the contradictory record
+    # exactly like the same-spelling record instead of a false PASS.
+    alias = _separator_alias(_DIGEST)
+    assert alias != _DIGEST
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[_trace_record(alias, "call", "passed", "C_Digest")],
+    )
+    assert report["functions"]["C_Digest"]["passed"] == 0
+    assert report["functions"]["C_Digest"]["failed"] == 0
+    assert report["functions"]["C_Digest"]["status"] == "NOT_TESTED"
+    assert any(
+        entry.get("kind") == "contradictory_report_record" and entry.get("nodeid") == alias
+        for entry in report["artifact_mismatches"]
+    )
+
+
+def test_path_association_fold_shapes() -> None:
+    # Guards for the F3/F8 folding helper: either separator spelling
+    # matches, the selector is never rewritten, suffix matching keeps
+    # its "/" boundary, and non-matches stay non-matches.
+    from pkcs11_check.compliance_report import _path_associated
+
+    knowns = frozenset({"a/b/test_x.py::test_t"})
+    assert _path_associated("a\\b\\test_x.py::test_t", knowns)
+    assert _path_associated("a/b/test_x.py::test_t", frozenset({"a\\b\\test_x.py::test_t"}))
+    assert _path_associated("src/tree/a/b/test_x.py::test_t", knowns)
+    assert not _path_associated("a/b/test_ckr_x.py::test_t", frozenset({"a/b/test_x.py::test_t"}))
+    assert not _path_associated("", knowns)
+    assert not _path_associated("a/b/test_x.py::test_t", frozenset())
+
+
+def test_path_association_reuses_folded_inventory() -> None:
+    # Codex S77 round 1 (F8): the folded inventory must be built once
+    # per knowns set, not rebuilt on every lookup.
+    from pkcs11_check.compliance_report import _folded_knowns, _path_associated
+
+    knowns = frozenset(f"tests/test_{index}.py::test_x" for index in range(100))
+    _folded_knowns.cache_clear()
+    assert _path_associated("tests/test_3.py::test_x", knowns)
+    assert not _path_associated("tests/test_other.py::test_x", knowns)
+    info = _folded_knowns.cache_info()
+    assert info.misses == 1
+    assert info.hits >= 1

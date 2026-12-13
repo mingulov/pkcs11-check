@@ -6,6 +6,7 @@ test coverage, CKR spec coverage, and compliance notes.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -627,7 +628,16 @@ def _parse_test_results(
     Returns a mapping of test file base name to outcome counts.
     """
     data = json.loads(results_path.read_text(encoding="utf-8"))
+    return _counts_from_results_data(data)
 
+
+def _counts_from_results_data(data: Any) -> dict[str, dict[str, int]]:
+    """Count outcomes per file base from already-parsed results JSON.
+
+    Pure projection of :func:`_parse_test_results` over a pre-read
+    payload, so report generation can read the selected summary once
+    and share it across sections.
+    """
     counts: dict[str, dict[str, int]] = {}
 
     # Unified format: {"kind": "test-run", "units": [{"target": ..., "counts": ...}]}
@@ -995,7 +1005,9 @@ class _ArtifactAssociation:
     passing call beside a failing teardown (logical ``error``) is
     corroborated, not contradictory; retry history, per-file aggregates
     without a full tally, and incomplete runs keep the historical
-    behaviour.
+    behaviour. Nodeids compare separator-folded on the file portion, so
+    a sidecar record under a separator-only alias is refused exactly
+    like the same-spelling record.
 
     Function-level consistency: when the summary carries embedded
     coverage with a called-function set (``called_names`` /
@@ -1041,6 +1053,9 @@ class _ArtifactAssociation:
         self.known_called_functions = known_called_functions
         self.inventory_complete = inventory_complete
         self.owns_sidecars = owns_sidecars
+        self._folded_logical_outcomes = _folded_outcome_map(logical_outcomes)
+        self._folded_call_counts = _folded_count_map(call_counts)
+        self._folded_sidecar_outcomes = _folded_sidecar_map(sidecar_logical_outcomes)
 
     def function_is_inconsistent(self, fn: str) -> bool:
         """Whether the embedded called set proves this run never called ``fn``.
@@ -1076,13 +1091,71 @@ class _ArtifactAssociation:
             return "inconsistent_function_report_record"
         if record.get("when") not in (None, "call"):
             return None
-        expected = self.logical_outcomes.get(nodeid)
-        if expected is None or self.call_counts.get(nodeid, 0) > 1:
+        folded_nodeid = _fold_nodeid(nodeid)
+        expected = self._folded_logical_outcomes.get(folded_nodeid)
+        if expected is None or self._folded_call_counts.get(folded_nodeid, 0) > 1:
             return None
-        sidecar = self.sidecar_logical_outcomes.get(nodeid)
+        sidecar = self._folded_sidecar_outcomes.get(folded_nodeid)
         if sidecar is not None and sidecar != expected:
             return "contradictory_report_record"
         return None
+
+
+def _fold_nodeid(value: str) -> str:
+    """Fold a nodeid's file portion to forward slashes.
+
+    Only the portion before the first ``::`` is a path; the selector is
+    never rewritten, so a backslash inside a parametrization id cannot
+    leak into the file identity.
+    """
+    head, sep, tail = value.partition("::")
+    return head.replace("\\", "/") + sep + tail
+
+
+@functools.lru_cache(maxsize=16)
+def _folded_knowns(knowns: frozenset[str]) -> frozenset[str]:
+    """Fold one association inventory once, reused across lookups."""
+    return frozenset(_fold_nodeid(known) for known in knowns)
+
+
+def _folded_outcome_map(outcomes: Mapping[str, str]) -> dict[str, str]:
+    """Fold recorded outcomes by nodeid, dropping separator-ambiguous rows.
+
+    Two spellings of one node with the same outcome stay one entry;
+    spellings that disagree prove nothing and are dropped, mirroring
+    the raw duplicate handling in ``_logical_outcomes_from_units``.
+    """
+    folded: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for nodeid, outcome in outcomes.items():
+        key = _fold_nodeid(nodeid)
+        if key in folded:
+            if folded[key] != outcome:
+                ambiguous.add(key)
+        else:
+            folded[key] = outcome
+    for key in ambiguous:
+        folded.pop(key, None)
+    return folded
+
+
+def _folded_count_map(counts: Mapping[str, int]) -> dict[str, int]:
+    """Fold call counts by nodeid, summing separator aliases together."""
+    folded: dict[str, int] = {}
+    for nodeid, count in counts.items():
+        key = _fold_nodeid(nodeid)
+        folded[key] = folded.get(key, 0) + count
+    return folded
+
+
+def _folded_sidecar_map(outcomes: Mapping[str, str]) -> dict[str, str]:
+    """Fold sidecar outcomes by nodeid, merging aliases by trace priority."""
+    folded: dict[str, str] = {}
+    for nodeid, outcome in outcomes.items():
+        key = _fold_nodeid(nodeid)
+        if _trace_outcome_is_higher(outcome, folded.get(key)):
+            folded[key] = outcome
+    return folded
 
 
 def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
@@ -1091,20 +1164,17 @@ def _path_associated(candidate: str, knowns: frozenset[str]) -> bool:
     Writer units carry repo-relative targets while older or synthetic
     summaries may carry bare filenames; either side may be the longer
     path. Suffix matching on a ``/`` boundary keeps ``test_digest.py``
-    from matching ``test_ckr_digest.py``.
+    from matching ``test_ckr_digest.py``. The folded inventory is cached
+    per knowns set: rebuilding it on every lookup is quadratic across
+    a report.
     """
     if not candidate:
         return False
-
-    def _fold(value: str) -> str:
-        head, sep, tail = value.partition("::")
-        return head.replace("\\", "/") + sep + tail
-
-    folded = _fold(candidate)
-    if folded in {_fold(known) for known in knowns}:
+    folded = _fold_nodeid(candidate)
+    folded_knowns = _folded_knowns(knowns)
+    if folded in folded_knowns:
         return True
-    for known in knowns:
-        folded_known = _fold(known)
+    for folded_known in folded_knowns:
         if folded.endswith("/" + folded_known) or folded_known.endswith("/" + folded):
             return True
     return False
@@ -1250,13 +1320,15 @@ def _summary_owns_no_sidecars(payload: Mapping[str, Any] | None) -> bool:
     and its fixed-name sidecars. Those sidecars belong to the prior
     run, so the refused summary must not borrow them -- regardless of
     its filename, which a successful run may legitimately share. A
-    test-run summary with no units at all likewise records no test
-    evidence of its own. Content already inside the selected file
+    test-run summary with omitted or empty units likewise records no
+    test evidence of its own. Content already inside the selected file
     (embedded coverage or notes) is owned by definition and unaffected.
     """
     if payload is None or payload.get("kind") != "test-run":
         return False
     units = payload.get("units")
+    if units is None:
+        return True
     if not isinstance(units, list):
         return False
     if not units:
@@ -1293,6 +1365,12 @@ def _resolve_artifact_association(
     if payload is None:
         payload = _json_mapping(results_path)
     units = payload.get("units") if payload is not None else None
+    if payload is not None and payload.get("kind") == "test-run" and units is None:
+        # Omitted units on a test-run summary mean zero recorded units:
+        # enforce association against the empty inventory (legacy
+        # pytest/partial shapes without units keep the historical
+        # unenforced treatment -- they never claimed a units inventory).
+        units = []
     enforce = payload is not None and payload.get("kind") == "test-run" and isinstance(units, list)
     if not enforce or units is None:
         return _ArtifactAssociation(
@@ -1393,19 +1471,21 @@ def _compliance_notes_from_report_jsonl(
 
 def _unit_diagnostics(
     results_path: Path,
+    payload: Mapping[str, Any] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Surface harness-error and incomplete-unit facts excluded from credit.
 
     Excluding a unit's invented coverage must not hide why it was
     excluded: harness diagnostics and incomplete dispositions are
-    reported separately so a reader can still see them.
+    reported separately so a reader can still see them. A pre-read
+    selected summary may be passed; otherwise the file is read here.
     """
     harness_errors: list[dict[str, str]] = []
     incomplete_units: list[dict[str, str]] = []
-    payload = _json_mapping(results_path)
-    if payload is None or payload.get("kind") != "test-run":
+    data = _json_mapping(results_path) if payload is None else payload
+    if data is None or data.get("kind") != "test-run":
         return harness_errors, incomplete_units
-    units = payload.get("units")
+    units = data.get("units")
     if not isinstance(units, list):
         return harness_errors, incomplete_units
     for unit in units:
@@ -1440,16 +1520,17 @@ def _load_artifact_compliance_notes(
     results_path: Path,
     association: _ArtifactAssociation | None = None,
     mismatches: list[dict[str, str]] | None = None,
+    payload: Mapping[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
 
-    payload = _json_mapping(results_path)
-    if payload is not None:
-        for note in _compliance_notes_from_results_payload(payload):
+    data = _json_mapping(results_path) if payload is None else payload
+    if data is not None:
+        for note in _compliance_notes_from_results_payload(data):
             _append_unique_compliance_note(notes, seen, note)
     if association is None:
-        association = _resolve_artifact_association(results_path, payload)
+        association = _resolve_artifact_association(results_path, data)
 
     for note in _compliance_notes_from_report_jsonl(
         results_path.parent / "report.jsonl", association, mismatches
@@ -1584,6 +1665,7 @@ def _load_observed_function_coverage(
     results_path: Path,
     association: _ArtifactAssociation | None = None,
     mismatches: list[dict[str, str]] | None = None,
+    payload: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, int]] | None:
     """Load observed C_* coverage from results/coverage/report-log artifacts.
 
@@ -1594,15 +1676,16 @@ def _load_observed_function_coverage(
     sibling is only consulted when the summary carries no embedded
     coverage mapping at all. A summary that by content owns no
     sidecars (see ``_summary_owns_no_sidecars``) borrows neither the
-    sibling coverage nor the report stream.
+    sibling coverage nor the report stream. A pre-read selected summary
+    may be passed; otherwise the file is read here.
     """
     observed: dict[str, dict[str, int]] = {}
 
-    payload = _json_mapping(results_path)
+    data = _json_mapping(results_path) if payload is None else payload
     embedded_present = False
     embedded_counts: dict[str, dict[str, int]] | None = None
-    if payload is not None:
-        coverage = _coverage_mapping_from_payload(payload)
+    if data is not None:
+        coverage = _coverage_mapping_from_payload(data)
         if coverage is not None:
             embedded_present = True
             embedded_counts = _counts_from_coverage_payload(coverage)
@@ -1610,7 +1693,7 @@ def _load_observed_function_coverage(
                 observed.update(embedded_counts)
 
     if association is None:
-        association = _resolve_artifact_association(results_path, payload)
+        association = _resolve_artifact_association(results_path, data)
     if not association.owns_sidecars:
         # A refused (or unit-less) summary owns no fixed-name siblings:
         # the coverage/report sidecars beside it are a prior run's
@@ -1841,6 +1924,7 @@ def generate_report(
     slot_index: int = 0,
     *,
     module_probe: Mapping[str, Any] | None = None,
+    test_results_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Generate a compliance report dictionary.
 
@@ -1856,6 +1940,10 @@ def generate_report(
         module_probe: Plain-data probe from :func:`collect_compliance_module_probe`
             (collected in an isolated child by the CLI). Preferred over a live
             module: callers holding untrusted native code must not pass it in.
+        test_results_payload: Pre-read selected summary, used by every
+            section instead of rereading ``test_results_path``. When
+            omitted the file is read exactly once and shared the same
+            way, so a mid-report replacement cannot mix versions.
 
     Returns:
         A dictionary suitable for JSON serialization containing mechanism
@@ -1879,11 +1967,20 @@ def generate_report(
     test_counts: dict[str, dict[str, int]] | None = None
     artifact_association: _ArtifactAssociation | None = None
     artifact_mismatches: list[dict[str, str]] = []
+    selected_summary: Mapping[str, Any] | None = None
     if test_results_path and test_results_path.exists():
-        test_counts = _parse_test_results(test_results_path)
-        artifact_association = _resolve_artifact_association(test_results_path)
+        if test_results_payload is not None:
+            selected: Any = test_results_payload
+        else:
+            # The selected summary is read exactly once: every section
+            # below shares this payload, so a mid-report replacement
+            # cannot mix versions.
+            selected = json.loads(test_results_path.read_text(encoding="utf-8"))
+        selected_summary = selected if isinstance(selected, Mapping) else None
+        test_counts = _counts_from_results_data(selected)
+        artifact_association = _resolve_artifact_association(test_results_path, selected_summary)
         observed_function_counts = _load_observed_function_coverage(
-            test_results_path, artifact_association, artifact_mismatches
+            test_results_path, artifact_association, artifact_mismatches, selected_summary
         )
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
@@ -1915,7 +2012,7 @@ def generate_report(
     # None when the selected file carries no test-run summary).
     run_summary: dict[str, Any] | None = None
     if test_results_path and test_results_path.exists():
-        run_summary = _run_summary_from_payload(_json_mapping(test_results_path))
+        run_summary = _run_summary_from_payload(selected_summary)
 
     # Compliance notes
     artifact_compliance_notes: list[dict[str, str]] = []
@@ -1923,9 +2020,9 @@ def generate_report(
     incomplete_units: list[dict[str, str]] = []
     if test_results_path and test_results_path.exists():
         artifact_compliance_notes = _load_artifact_compliance_notes(
-            test_results_path, artifact_association, artifact_mismatches
+            test_results_path, artifact_association, artifact_mismatches, selected_summary
         )
-        harness_errors, incomplete_units = _unit_diagnostics(test_results_path)
+        harness_errors, incomplete_units = _unit_diagnostics(test_results_path, selected_summary)
     compliance_notes = _merge_compliance_notes(
         _compliance_notes_list(),
         artifact_compliance_notes,
@@ -1942,7 +2039,7 @@ def generate_report(
     results_unavailable = False
     if test_results_path is not None:
         if test_results_path.exists():
-            sources_payload = _json_mapping(test_results_path)
+            sources_payload = selected_summary
             results_unavailable = sources_payload is None
         else:
             results_unavailable = True
@@ -1982,6 +2079,7 @@ def generate_report_json(
     slot_index: int = 0,
     *,
     module_probe: Mapping[str, Any] | None = None,
+    test_results_payload: Mapping[str, Any] | None = None,
 ) -> str:
     """Generate a compliance report as a JSON string.
 
@@ -1993,5 +2091,6 @@ def generate_report_json(
         test_results_path=test_results_path,
         slot_index=slot_index,
         module_probe=module_probe,
+        test_results_payload=test_results_payload,
     )
     return json.dumps(report, indent=2)

@@ -134,3 +134,93 @@ def test_omitted_results_still_allows_inventory(module: Path) -> None:
     assert code == 0
     assert body["mechanisms"]["SHA256"] == "SUPPORTED"
     assert body["aggregate"]["functions_tested"] == 0
+
+
+def _versioned_run(*, slot: int, target: str, outcome: str) -> dict[str, Any]:
+    return {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "run": {"mode": "fresh", "isolation": "file", "selection": {"slot_index": slot}},
+        "summary": {outcome: 1, "total": 1, "incomplete": False},
+        "units": [
+            {
+                "target": target,
+                "status": outcome,
+                "returncode": int(outcome == "failed"),
+                "duration_s": 0.1,
+                "counts": {outcome: 1},
+            }
+        ],
+    }
+
+
+_DIGEST_TARGET = "src/pkcs11_check/testcases/test_digest.py"
+_SIGN_TARGET = "src/pkcs11_check/testcases/test_sign.py"
+
+
+def _assert_validated_version(body: dict[str, Any]) -> None:
+    # The whole report reflects the validated payload: digest failure,
+    # saved totals, and the recorded slot -- nothing from the planted
+    # replacement.
+    assert body["functions"]["C_Digest"]["failed"] == 1
+    assert body["functions"]["C_Digest"]["status"] == "FAIL"
+    assert body["functions"]["C_Sign"]["tests"] == 0
+    assert body["run_summary"]["failed"] == 1
+    assert body["run_summary"]["total"] == 1
+    assert "passed" not in body["run_summary"]
+    assert body["sources"]["results"]["slot_index"] == 0
+
+
+def test_replacement_between_validation_and_generation_is_not_used(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S25/S34 round 1 (F5): the CLI validates the explicit
+    # --results payload, then the file is atomically replaced before
+    # report generation. The report must reflect the validated version
+    # only, never the replacement.
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    replacement = json.dumps(_versioned_run(slot=2, target=_SIGN_TARGET, outcome="passed"))
+
+    def _probe_and_swap(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        path.write_text(replacement, encoding="utf-8")
+        return {"interface_version": "3.2", "mechanisms": {"SHA256": "SUPPORTED"}}
+
+    monkeypatch.setattr(compliance_cmd, "_run_isolated", _probe_and_swap)
+    code, body = _visible(_run(module, path))
+    assert code == 0
+    _assert_validated_version(body)
+
+
+def test_replacement_mid_report_does_not_mix_versions(
+    module: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Codex S25/S34 round 1 (F5): the exact mix shape -- the first reads
+    # see version A (digest failure, slot 0) and later reads see version
+    # B (signing pass, slot 2). Reading the selected summary once keeps
+    # every section on the validated version.
+    path = tmp_path / "results.json"
+    path.write_text(
+        json.dumps(_versioned_run(slot=0, target=_DIGEST_TARGET, outcome="failed")),
+        encoding="utf-8",
+    )
+    text_b = json.dumps(_versioned_run(slot=2, target=_SIGN_TARGET, outcome="passed"))
+    real_read_text = Path.read_text
+    reads = 0
+
+    def _flipping(self: Path, *args: Any, **kwargs: Any) -> str:
+        nonlocal reads
+        if self == path:
+            reads += 1
+            if reads > 2:
+                return text_b
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _flipping)
+    code, body = _visible(_run(module, path))
+    assert code == 0
+    _assert_validated_version(body)
