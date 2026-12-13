@@ -1914,3 +1914,221 @@ def test_w2_walk_matches_rglob_on_plain_tree(tmp_path: Path) -> None:
         assert set(col._rglob_follow_symlinked_dirs(root, pattern)) == set(root.rglob(pattern)), (
             pattern
         )
+
+
+# -- X2 (wide findings 6-8): walk identity, alias removal, addopts targets --
+
+
+class _ScandirCtx:
+    """Context-manager iterable over pre-listed scandir entries."""
+
+    def __init__(self, entries: list[object]) -> None:
+        self._entries = entries
+
+    def __enter__(self) -> list[object]:
+        return self._entries
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+
+class _ZeroStatEntry:
+    """DirEntry stand-in whose stat fields are zero, as on Windows (X2-6)."""
+
+    def __init__(self, real: object) -> None:
+        self._real = real
+
+    @property
+    def name(self) -> str:
+        return str(self._real.name)  # type: ignore[attr-defined]
+
+    @property
+    def path(self) -> str:
+        return str(self._real.path)  # type: ignore[attr-defined]
+
+    def is_symlink(self) -> bool:
+        return bool(self._real.is_symlink())  # type: ignore[attr-defined]
+
+    def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+        return bool(self._real.is_dir(follow_symlinks=follow_symlinks))  # type: ignore[attr-defined]
+
+    def stat(self, *, follow_symlinks: bool = True) -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(st_dev=0, st_ino=0)
+
+    def inode(self) -> int:
+        return 0
+
+
+def _x2_two_subtrees(tmp_path: Path) -> Path:
+    root = tmp_path / "tree"
+    (root / "case0").mkdir(parents=True)
+    (root / "case1").mkdir()
+    (root / "case0" / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    (root / "case1" / "test_b.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    return root
+
+
+def test_x2_walk_keys_both_subtrees_with_zeroed_direntry_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X2-6: zeroed DirEntry fields (Windows) must not merge sibling dirs."""
+    root = _x2_two_subtrees(tmp_path)
+    real_scandir = os.scandir
+
+    def fake_scandir(path: object = ".") -> _ScandirCtx:
+        with real_scandir(path) as iterator:  # type: ignore[arg-type]
+            return _ScandirCtx([_ZeroStatEntry(entry) for entry in iterator])
+
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+    found = col._rglob_follow_symlinked_dirs(root, "*.py")
+    assert {p.name for p in found} == {"test_a.py", "test_b.py"}
+    assert col._collection_inputs_digest([str(root)], []) is not None
+
+
+def test_x2_walk_stat_failure_descends_directory_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X2-6: an os.stat failure keys the directory by spelling, never crashes."""
+    root = _x2_two_subtrees(tmp_path)
+    failing = root / "case1"
+    real_stat = os.stat
+
+    def fake_stat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)) == failing:
+            raise OSError("simulated stat failure")
+        return real_stat(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    found = col._rglob_follow_symlinked_dirs(root, "*.py")
+    assert {p.name for p in found} == {"test_a.py", "test_b.py"}
+
+
+def _x2_both_spellings_scene(tmp_path: Path) -> tuple[Path, Path]:
+    """Suite holding both real/sub and linksub -> real/sub (X2-7)."""
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_top.py").write_text("def test_top(): pass\n", encoding="utf-8")
+    real = suite / "real" / "sub"
+    real.mkdir(parents=True)
+    hidden = real / "test_hidden.py"
+    hidden.write_text("def test_hidden(): pass\n", encoding="utf-8")
+    try:
+        (suite / "linksub").symlink_to(real, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable in this environment: {exc}")
+    return suite, hidden
+
+
+def _x2_real_first_scandir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Deterministic walk order: the real directory precedes the alias."""
+    real_scandir = os.scandir
+
+    def fake_scandir(path: object = ".") -> _ScandirCtx:
+        with real_scandir(path) as iterator:  # type: ignore[arg-type]
+            entries = list(iterator)
+        entries.sort(key=lambda entry: {"real": 0, "linksub": 1}.get(entry.name, 2))
+        return _ScandirCtx(entries)
+
+    monkeypatch.setattr(os, "scandir", fake_scandir)
+
+
+def test_x2_walk_keys_both_alias_spellings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """X2-7: a non-nested alias is walked under its own spelling too."""
+    suite, _hidden = _x2_both_spellings_scene(tmp_path)
+    _x2_real_first_scandir(monkeypatch)
+    found = col._rglob_follow_symlinked_dirs(suite, "*.py")
+    assert suite / "real" / "sub" / "test_hidden.py" in found
+    assert suite / "linksub" / "test_hidden.py" in found
+
+
+def test_x2_alias_removal_rekeys_digest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """X2-7: removing the alias spelling changes the digest."""
+    suite, _hidden = _x2_both_spellings_scene(tmp_path)
+    _x2_real_first_scandir(monkeypatch)
+    before = col._collection_inputs_digest([str(suite)], [])
+    assert before is not None
+    (suite / "linksub").unlink()
+    assert col._collection_inputs_digest([str(suite)], []) != before
+
+
+def test_x2_alias_removal_serves_fresh_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X2-7 end-to-end: a warm hit after alias removal matches fresh."""
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    suite, _hidden = _x2_both_spellings_scene(tmp_path)
+    env = dict(os.environ)
+    env.pop("PYTEST_ADDOPTS", None)
+    warm1, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    nodeids1 = [item.nodeid for item in warm1]
+    assert "suite/linksub/test_hidden.py::test_hidden" in nodeids1
+    assert "suite/real/sub/test_hidden.py::test_hidden" in nodeids1
+    (suite / "linksub").unlink()
+    warm2, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    fresh_env = dict(env, PKCS11_CHECK_NO_COLLECTION_CACHE="1")
+    fresh2, _ = collect_pytest_items_with_skips(["suite"], [], env=fresh_env)
+    assert [item.nodeid for item in warm2] == [item.nodeid for item in fresh2]
+    assert "suite/linksub/test_hidden.py::test_hidden" not in [item.nodeid for item in warm2]
+
+
+def _x2_addopts_external_scene(tmp_path: Path) -> tuple[Path, Path]:
+    suite = tmp_path / "suite"
+    suite.mkdir()
+    (suite / "test_top.py").write_text("def test_top(): pass\n", encoding="utf-8")
+    external_dir = tmp_path / "real" / "sub"
+    external_dir.mkdir(parents=True)
+    external = external_dir / "test_hidden.py"
+    external.write_text("def test_hidden(): pass\n", encoding="utf-8")
+    return suite, external
+
+
+@pytest.mark.parametrize("kind", ["file", "dir", "nodeid"], ids=["file", "dir", "nodeid"])
+def test_x2_addopts_positional_target_rekeys_on_edit_and_removal(tmp_path: Path, kind: str) -> None:
+    """X2-8: addopts positional targets key like explicit targets."""
+    suite, external = _x2_addopts_external_scene(tmp_path)
+    if kind == "file":
+        token = str(external)
+    elif kind == "dir":
+        token = str(external.parent)
+    else:
+        token = f"{external}::test_hidden"
+    before = col._collection_inputs_digest([str(suite)], [], None, token)
+    assert before is not None
+    external.write_text("def test_hidden(): pass\n\ndef test_hidden2(): pass\n", encoding="utf-8")
+    edited = col._collection_inputs_digest([str(suite)], [], None, token)
+    assert edited is not None and edited != before
+    external.unlink()
+    removed = col._collection_inputs_digest([str(suite)], [], None, token)
+    assert removed is not None and removed != edited and removed != before
+
+
+def test_x2_addopts_external_target_removal_matches_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """X2-8 end-to-end: removing the addopts target errors warm and fresh."""
+    import shlex
+
+    cache_home = tmp_path / "cache-home"
+    cache_home.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    monkeypatch.setenv("LOCALAPPDATA", str(cache_home))
+    monkeypatch.delenv("PKCS11_CHECK_NO_COLLECTION_CACHE", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _suite, external = _x2_addopts_external_scene(tmp_path)
+    env = dict(os.environ)
+    env["PYTEST_ADDOPTS"] = shlex.join([str(external)])
+    warm1, _ = collect_pytest_items_with_skips(["suite"], [], env=env)
+    assert any(item.nodeid.endswith("test_hidden.py::test_hidden") for item in warm1)
+    external.unlink()
+    with pytest.raises(ValueError):
+        collect_pytest_items_with_skips(["suite"], [], env=env)
+    fresh_env = dict(env, PKCS11_CHECK_NO_COLLECTION_CACHE="1")
+    with pytest.raises(ValueError):
+        collect_pytest_items_with_skips(["suite"], [], env=fresh_env)
