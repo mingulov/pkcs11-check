@@ -100,6 +100,7 @@ class TestProfileObjects:
                     label="CKO_PROFILE:CKA_PROFILE_ID readback",
                     reason="not_operational",
                     inherit_mechanism=False,
+                    strict_delivery=True,
                 )
                 if pid is MISSING_ATTRIBUTE:
                     continue
@@ -135,6 +136,7 @@ class TestProfileObjects:
                 label="CKO_PROFILE:CKA_PROFILE_ID readback",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if raw_val is MISSING_ATTRIBUTE:
                 continue
@@ -174,6 +176,7 @@ class TestProfileObjects:
                 label="CKO_PROFILE:CKA_PROFILE_ID readback",
                 reason="not_operational",
                 inherit_mechanism=False,
+                strict_delivery=True,
             )
             if raw_val is MISSING_ATTRIBUTE:
                 pid_omitted = True
@@ -253,6 +256,7 @@ def _read_profile_ids_detailed(rs: Any) -> tuple[set[int], bool]:
             label="CKO_PROFILE:CKA_PROFILE_ID readback",
             reason="not_operational",
             inherit_mechanism=False,
+            strict_delivery=True,
         )
         if raw_val is MISSING_ATTRIBUTE:
             any_omitted = True

@@ -42,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKK_EC,
     CKK_RSA,
+    CKM,
     CKM_EC_EDWARDS_KEY_PAIR_GEN,
     CKO_PUBLIC_KEY,
     CKO_SECRET_KEY,
@@ -391,7 +392,14 @@ def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None
     if rs.has_mechanism_flag(mechanism, flag):
         return
     from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
-    from pkcs11_check.raw.types_std import CKF_DECRYPT, CKF_ENCRYPT, CKF_SIGN, CKF_VERIFY
+    from pkcs11_check.raw.types_std import (
+        CKF_DECRYPT,
+        CKF_ENCRYPT,
+        CKF_SIGN,
+        CKF_UNWRAP,
+        CKF_VERIFY,
+        CKF_WRAP,
+    )
 
     name = (
         MECHANISM_NAMES.get(int(mechanism), str(mechanism))
@@ -403,8 +411,36 @@ def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None
         int(CKF_SIGN): "CKF_SIGN",
         int(CKF_ENCRYPT): "CKF_ENCRYPT",
         int(CKF_DECRYPT): "CKF_DECRYPT",
+        int(CKF_WRAP): "CKF_WRAP",
+        int(CKF_UNWRAP): "CKF_UNWRAP",
     }
     pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
+
+
+def resolve_mechanism_or_skip(name: str) -> CKM:
+    """Resolve *name* to its declared mechanism code point, or skip.
+
+    One explicit resolution step shared by callers that must pack the
+    operator-declared (vendor-registered) or standard code point instead
+    of a local constant: standard metadata wins, then the vendor
+    extension registry. With no unambiguous mapping the caller declines
+    via skip rather than guessing another mechanism's ID.
+    """
+    from pkcs11_check.raw.extensions import lookup_mechanism_id
+    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+
+    ckm_name = name if name.startswith("CKM_") else f"CKM_{name}"
+    for mechanism_id, mechanism_name in MECHANISM_NAMES.items():
+        if mechanism_name == ckm_name:
+            return CKM(mechanism_id, ckm_name)
+    vendor_id = lookup_mechanism_id(ckm_name)
+    if vendor_id is not None:
+        return CKM(vendor_id, ckm_name)
+    bare = ckm_name[4:]
+    pytest.skip(
+        f"{ckm_name}: no code point known to pkcs11-check "
+        f"(pass --p11-vendor-mechanism {bare}=0x... for a vendor mechanism)"
+    )
 
 
 def keygen_key_size_supported(rs: Any, keygen_mech: str | int, bits: int) -> bool:

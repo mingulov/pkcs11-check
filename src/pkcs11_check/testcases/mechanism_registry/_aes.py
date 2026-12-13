@@ -53,7 +53,12 @@ _AES_SIG = CKF_SIGN | CKF_VERIFY
 # an optional capability -- modules may implement encrypt/decrypt without wrap.
 # Only dedicated key-wrap mechanisms (CKM_AES_KEY_WRAP*) are required to
 # advertise CKF_WRAP | CKF_UNWRAP.  For all other AES cipher modes the minimum
-# required flag set is CKF_ENCRYPT | CKF_DECRYPT.
+# required flag set is CKF_ENCRYPT | CKF_DECRYPT.  KW/KWP additionally carry
+# CKF_ENCRYPT | CKF_DECRYPT in their expected flags: this checker exercises
+# their encrypt/decrypt directions (ACVP raw wrap/unwrap, Wycheproof KWP
+# decrypt), so a listing without those directions is one visible metadata
+# discrepancy while operation tests admit only advertised directions. PAD
+# and PKCS7 keep the wrap-only expectation (not extended).
 
 
 def populate(registry: dict[int, MechConfig]) -> None:
@@ -373,7 +378,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),  # key-wrap-only, skip for data operations
         keygen_recipe=_sym,
         multi_part_supported=False,
-        expected_flags=_AES_WRP,
+        expected_flags=_AES_ENC | _AES_WRP,
         notes="AES Key Wrap (RFC 3394): optional 8-byte IV, wraps 128/192/256-bit keys",
     )
 
@@ -400,7 +405,7 @@ def populate(registry: dict[int, MechConfig]) -> None:
         param_recipe=ParamRecipe("none"),  # key-wrap-only, skip for data operations
         keygen_recipe=_sym,
         multi_part_supported=False,
-        expected_flags=_AES_WRP,
+        expected_flags=_AES_ENC | _AES_WRP,
         notes="AES Key Wrap with Padding (RFC 5649): optional 4-byte IV, any-length data",
     )
 

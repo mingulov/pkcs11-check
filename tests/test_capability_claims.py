@@ -29,8 +29,13 @@ def _fresh_validation_cache() -> None:
     cc.reset_validation_object_cache()
 
 
+_TEST_RAW = object()
+
+
 def _rs() -> SimpleNamespace:
-    return SimpleNamespace(raw=object(), sh=1)
+    # One explicit discovery context (shared raw identity and slot), so
+    # presence observations are cacheable within the context.
+    return SimpleNamespace(raw=_TEST_RAW, sh=1, slot_id=1)
 
 
 def _notes_spy(
@@ -134,8 +139,9 @@ def test_validation_object_probe_success_cached(monkeypatch: pytest.MonkeyPatch)
         return [42]
 
     monkeypatch.setattr(cc, "find_objects", counting_find)
-    cc._validation_objects_present(_rs())
-    cc._validation_objects_present(_rs())
+    rs = _rs()
+    cc._validation_objects_present(rs)
+    cc._validation_objects_present(rs)
     assert call_count == 1
 
 

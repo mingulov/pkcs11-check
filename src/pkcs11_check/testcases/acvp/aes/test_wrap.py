@@ -26,6 +26,8 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKF_DECRYPT,
+    CKF_ENCRYPT,
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
     CKR_DEVICE_ERROR,
@@ -44,7 +46,11 @@ from pkcs11_check.testcases._operability import (
 )
 from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base import _import_aes_key, _load_vectors
-from pkcs11_check.testcases.conftest import assert_correct, is_known_error
+from pkcs11_check.testcases.conftest import (
+    assert_correct,
+    is_known_error,
+    skip_unless_mechanism_flag,
+)
 
 # CKR errors that indicate the module correctly rejected invalid ciphertext
 # during unwrap integrity checking.  Some modules return CKR_GENERAL_ERROR
@@ -190,8 +196,7 @@ _KW_ENCRYPT_VECTORS, _KW_DECRYPT_VECTORS = _load_kw_vectors()
 def test_acvp_aes_kw_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """AES-KW wrap via C_Encrypt from NIST ACVP vectors."""
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP"):
-        pytest.skip("AES_KEY_WRAP not supported by module")
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP, CKF_ENCRYPT)
 
     set_mechanism("AES_KEY_WRAP", operation="C_Encrypt", expect_success=True)
 
@@ -229,8 +234,7 @@ def test_acvp_aes_kw_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, A
 def test_acvp_aes_kw_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """AES-KW unwrap via C_Decrypt from NIST ACVP vectors."""
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP"):
-        pytest.skip("AES_KEY_WRAP not supported by module")
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP, CKF_DECRYPT)
 
     set_mechanism(
         "AES_KEY_WRAP", operation="C_Decrypt", expect_success=bool(vec.get("test_passed", True))
@@ -349,8 +353,7 @@ _KWP_ENCRYPT_VECTORS, _KWP_DECRYPT_VECTORS = _load_kwp_vectors()
 def test_acvp_aes_kwp_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """AES-KWP wrap via C_Encrypt from NIST ACVP vectors."""
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP_KWP"):
-        pytest.skip("AES_KEY_WRAP_KWP not supported by module")
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP_KWP, CKF_ENCRYPT)
 
     set_mechanism("AES_KEY_WRAP_KWP", operation="C_Encrypt", expect_success=True)
 
@@ -391,8 +394,7 @@ def test_acvp_aes_kwp_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, 
 def test_acvp_aes_kwp_unwrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
     """AES-KWP unwrap via C_Decrypt from NIST ACVP vectors."""
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP_KWP"):
-        pytest.skip("AES_KEY_WRAP_KWP not supported by module")
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP_KWP, CKF_DECRYPT)
 
     set_mechanism(
         "AES_KEY_WRAP_KWP",

@@ -101,6 +101,7 @@ class TestValidationObjects:
                 attrs,
                 CKA_VALIDATION_TYPE,
                 inherit_mechanism=False,
+                strict_delivery=True,
                 label="CKA_VALIDATION_TYPE:validation-object",
             )
             if vtype is MISSING_ATTRIBUTE:
@@ -131,6 +132,7 @@ class TestValidationObjects:
                 attrs,
                 CKA_VALIDATION_LEVEL,
                 inherit_mechanism=False,
+                strict_delivery=True,
                 label="CKA_VALIDATION_LEVEL:validation-object",
             )
             if level is MISSING_ATTRIBUTE:
@@ -159,6 +161,7 @@ class TestValidationObjects:
                 attrs,
                 CKA_VALIDATION_AUTHORITY_TYPE,
                 inherit_mechanism=False,
+                strict_delivery=True,
                 label="CKA_VALIDATION_AUTHORITY_TYPE:validation-object",
             )
             if auth is MISSING_ATTRIBUTE:
@@ -187,6 +190,7 @@ class TestValidationObjects:
                 attrs,
                 CKA_VALIDATION_MODULE_ID,
                 inherit_mechanism=False,
+                strict_delivery=True,
                 label="CKA_VALIDATION_MODULE_ID:validation-object",
             )
             if mod_id is MISSING_ATTRIBUTE:

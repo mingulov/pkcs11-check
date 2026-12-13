@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import plugin
+from pkcs11_check.raw import extensions
 from pkcs11_check.raw.types_std import CKR_OK
 from pkcs11_check.testcases import test_extended_mechanisms as tem
 
@@ -63,6 +65,16 @@ def _session(raw: Any) -> SimpleNamespace:
     return SimpleNamespace(raw=raw, sh=7, has_mechanism=lambda _name: True)
 
 
+def _register_xof_code_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The helpers resolve the declared code point; register the placeholder
+    # IDs these fakes were written against (restored after the test).
+    monkeypatch.setattr(extensions, "_EXTENSIONS", {})
+    assert plugin.register_cli_vendor_mechanisms(["SHAKE_128=0x418", "SHAKE_256=0x419"]) == {
+        0x418: "CKM_SHAKE_128",
+        0x419: "CKM_SHAKE_256",
+    }
+
+
 def _acvp_hash_module() -> Any:
     return pytest.importorskip("pkcs11_check.testcases.acvp.test_acvp_hash")
 
@@ -75,7 +87,10 @@ def test_shake_xof_case_table_has_hashlib_reference_outputs() -> None:
     assert cases[1].reference(b"abc", 32) == hashlib.shake_256(b"abc").digest(32)
 
 
-def test_shake_xof_single_shot_helper_detects_wrong_output() -> None:
+def test_shake_xof_single_shot_helper_detects_wrong_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register_xof_code_points(monkeypatch)
     case = tem._SHAKE_XOF_CASE_BY_NAME["SHAKE_128"]
     raw = _FakeXofRaw(b"\x00" * 16)
 
@@ -83,7 +98,10 @@ def test_shake_xof_single_shot_helper_detects_wrong_output() -> None:
         tem._shake_xof_single_shot_matches_reference(_session(raw), case, b"abc", 16)
 
 
-def test_shake_xof_multipart_helper_uses_update_extract_and_final() -> None:
+def test_shake_xof_multipart_helper_uses_update_extract_and_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register_xof_code_points(monkeypatch)
     case = tem._SHAKE_XOF_CASE_BY_NAME["SHAKE_256"]
     data_parts = (b"abc", b"def")
     expected = case.reference(b"".join(data_parts), 32)
@@ -115,7 +133,10 @@ def test_acvp_shake_map_uses_digest_xof_mechanisms() -> None:
     }
 
 
-def test_acvp_shake_helper_uses_single_shot_digest_xof() -> None:
+def test_acvp_shake_helper_uses_single_shot_digest_xof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _register_xof_code_points(monkeypatch)
     test_acvp_hash = _acvp_hash_module()
     expected = hashlib.shake_128(b"abc").digest(16)
     raw = _FakeXofRaw(expected)
@@ -134,7 +155,8 @@ def test_acvp_shake_helper_uses_single_shot_digest_xof() -> None:
     ]
 
 
-def test_acvp_shake_helper_detects_wrong_output() -> None:
+def test_acvp_shake_helper_detects_wrong_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    _register_xof_code_points(monkeypatch)
     test_acvp_hash = _acvp_hash_module()
     raw = _FakeXofRaw(b"\x00" * 16)
     vec = {

@@ -41,7 +41,12 @@ def _clear_classifications() -> Generator[None, None, None]:
 
 def _rs(*mechanisms: str) -> SimpleNamespace:
     advertised = set(mechanisms)
-    return SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda name: name in advertised)
+    return SimpleNamespace(
+        raw=object(),
+        sh=1,
+        has_mechanism=lambda name: name in advertised,
+        has_mechanism_flag=lambda _mechanism, _flag: True,
+    )
 
 
 def _boom(label: str) -> Any:

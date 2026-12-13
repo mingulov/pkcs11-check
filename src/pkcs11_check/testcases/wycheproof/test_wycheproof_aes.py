@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
     CKA_VERIFY,
     CKA_WRAP,
     CKF_DECRYPT,
+    CKF_UNWRAP,
     CKK_AES,
     CKK_AES_XTS,
     CKK_GENERIC_SECRET,
@@ -310,8 +311,7 @@ def test_aes_key_wrap(p11_module_session: Any, vec_id: str, vec: dict[str, Any])
     because a fresh correct wrap never matched the modified expected blob.
     """
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP"):
-        pytest.skip("AES_KEY_WRAP not supported")
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP, CKF_UNWRAP)
 
     key_bytes = bytes.fromhex(vec["key"])
     set_params({"aes_bits": str(len(key_bytes) * 8)})
@@ -456,12 +456,7 @@ def test_aes_kwp(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
     supplied ``ct`` through C_Decrypt and compares the recovered message.
     """
     rs = p11_module_session
-    if not rs.has_mechanism("AES_KEY_WRAP_KWP"):
-        pytest.skip("AES_KEY_WRAP_KWP not supported")
-    # Production RawSession exposes has_mechanism_flag; keep lightweight test
-    # doubles that model only named-mechanism discovery usable as well.
-    if hasattr(rs, "has_mechanism_flag"):
-        skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP_KWP, CKF_DECRYPT)
+    skip_unless_mechanism_flag(rs, CKM_AES_KEY_WRAP_KWP, CKF_DECRYPT)
 
     key_bytes = bytes.fromhex(vec["key"])
     set_params({"aes_bits": str(len(key_bytes) * 8)})

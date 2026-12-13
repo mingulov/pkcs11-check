@@ -62,6 +62,9 @@ class _FakeRs:
     def has_mechanism(self, name: str) -> bool:  # noqa: ARG002
         return self._has
 
+    def has_mechanism_flag(self, _mechanism: object, _flag: int) -> bool:
+        return self._has
+
 
 # ---------------------------------------------------------------------------
 # A1: acvp/test_acvp_rsa.py  _skip_rsa_public_import_reject
