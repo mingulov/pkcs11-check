@@ -207,7 +207,6 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
         for vec in vecs:
             inp = vec["input"]
             exp = vec["expected"]
-            key_len_bits = inp.get("keyLen", 0)
             tc_id = inp.get("tcId", 0)
             # An explicit empty msg (msgLen=0) is a positive vector; an absent
             # or non-string msg, or an empty msg whose stated length is not
@@ -216,6 +215,8 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                 raise ValueError(
                     f"ACVP HMAC msg missing or not a string for {alg_name} tcId={tc_id}"
                 )
+            if "msgLen" not in inp:
+                raise ValueError(f"ACVP HMAC msgLen missing for {alg_name} tcId={tc_id}")
             msg_hex: str = inp["msg"]
             if not msg_hex and inp.get("msgLen") != 0:
                 raise ValueError(
@@ -232,6 +233,8 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
             key_hex: str = inp["key"]
             if not key_hex:
                 raise ValueError(f"ACVP HMAC empty key for {alg_name} tcId={tc_id}")
+            if "keyLen" not in inp:
+                raise ValueError(f"ACVP HMAC keyLen missing for {alg_name} tcId={tc_id}")
             if "mac" not in exp or not isinstance(exp.get("mac"), str):
                 raise ValueError(
                     f"ACVP HMAC mac missing or not a string for {alg_name} tcId={tc_id}"
@@ -239,13 +242,15 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
             mac_expected_hex: str = exp["mac"]
             if not mac_expected_hex:
                 raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
-            mac_len_bits = inp.get("macLen", 256)
+            if "macLen" not in inp:
+                raise ValueError(f"ACVP HMAC macLen missing for {alg_name} tcId={tc_id}")
 
             # Decoded lengths rule: bytes.fromhex ignores whitespace, so a
             # whitespace-only key/mac decodes empty, and a stated length in
-            # bits must be a true int matching the decoded width. An absent
-            # length keeps the loader default above; an empty msg with
-            # msgLen=0 stays a positive vector.
+            # bits must be a true int matching the decoded width. All three
+            # lengths are required above whenever their data is carried, so
+            # no default is invented here; an empty msg with msgLen=0 stays
+            # a positive vector.
             key_bytes = bytes.fromhex(key_hex)
             if not key_bytes:
                 raise ValueError(f"ACVP HMAC empty key for {alg_name} tcId={tc_id}")
@@ -253,13 +258,11 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
             mac_bytes = bytes.fromhex(mac_expected_hex)
             if not mac_bytes:
                 raise ValueError(f"ACVP HMAC empty mac for {alg_name} tcId={tc_id}")
-            for field, present, stated, decoded in (
-                ("keyLen", "keyLen" in inp, inp.get("keyLen"), key_bytes),
-                ("msgLen", "msgLen" in inp, inp.get("msgLen"), msg_bytes),
-                ("macLen", "macLen" in inp, inp.get("macLen"), mac_bytes),
+            for field, stated, decoded in (
+                ("keyLen", inp["keyLen"], key_bytes),
+                ("msgLen", inp["msgLen"], msg_bytes),
+                ("macLen", inp["macLen"], mac_bytes),
             ):
-                if not present:
-                    continue
                 if isinstance(stated, bool) or not isinstance(stated, int):
                     raise ValueError(
                         f"ACVP HMAC {field}={stated!r} is not an int for {alg_name} tcId={tc_id}"
@@ -269,6 +272,8 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                         f"ACVP HMAC {field}={stated!r} contradicts decoded length "
                         f"{len(decoded) * 8} bits for {alg_name} tcId={tc_id}"
                     )
+            key_len_bits = inp["keyLen"]
+            mac_len_bits = inp["macLen"]
 
             merged = {
                 "alg": alg_name,

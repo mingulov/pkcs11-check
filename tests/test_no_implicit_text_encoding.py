@@ -65,12 +65,15 @@ the same shadowing disables the special module receivers (``io``,
 fall through to the unknown-receiver rule instead of their module
 contract. A call inside a comprehension directly in a class body resolves
 a bare mode name without the class namespace (comprehensions skip class
-scopes at runtime), in the enclosing function or module scope, while a
-direct class-body call still uses the class binding and a nested
+scopes at runtime), in the enclosing function or module scope, except a
+call in the comprehension's own outermost iterable, which evaluates
+where the comprehension appears and keeps the class binding; a direct
+class-body call still uses the class binding and a nested
 function or lambda keeps never inheriting outer bindings. A def or class
 name binds only after its header (decorators, defaults, annotations,
-bases) executes, and a loop target only after its iterable, so calls in
-those spans still see the prior binding of the same name.
+bases) executes, a loop target only after its iterable, and an except
+as-target only after the handler's type expression, so calls in those
+spans still see the prior binding of the same name.
 Assignments after the call are irrelevant, and nested
 scopes never inherit outer bindings. Any starred positional or
 ``**`` unpacking keyword in the call makes the mode unknown, because the
@@ -124,6 +127,10 @@ def _const_str(expr: ast.expr) -> str | None:
 #: order for the straight-line statement sequences judged here.
 _Pos = tuple[int, int]
 
+#: One comprehension span: (span start, span end, target names,
+#: outermost-iterable start, outermost-iterable end).
+_CompSpan = tuple[_Pos, _Pos, frozenset[str], _Pos, _Pos]
+
 
 def _node_pos(node: ast.AST) -> _Pos:
     return (int(getattr(node, "lineno", 0)), int(getattr(node, "col_offset", 0)))
@@ -157,7 +164,7 @@ def _collect_bindings(
     dict[int, int],
     dict[int, dict[str, list[tuple[_Pos, str]]]],
     dict[int, dict[str, list[_Pos]]],
-    dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    dict[int, list[_CompSpan]],
     dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     list[tuple[_Pos, _Pos]],
     dict[int, int | None],
@@ -206,21 +213,25 @@ def _collect_bindings(
     outright instead of resolving it against a prior binding. Without
     the future import, argument/return annotations are visited in the
     enclosing scope, where they execute at def time. A def/class name taint
-    sits at the END of the whole definition and a loop-target taint at the
-    end of the iterable, because those bindings take effect only after the
-    header defaults/decorators (or bases) and the iterable have executed.
+    sits at the END of the whole definition, a loop-target taint at the
+    end of the iterable, and an except as-target taint at the end of the
+    handler's type expression, because those bindings take effect only
+    after the header defaults/decorators (or bases), the iterable, and the
+    type expression have executed.
     ``scope_parent`` and ``class_scopes`` record the scope chain so a call
     inside a comprehension directly in a class body can skip the class
     scope(s) and resolve mode names in the enclosing function/module scope,
-    mirroring the comprehension's own runtime scope (the span approximation
-    also covers the outermost iterable, as for comp target shadows).
+    mirroring the comprehension's own runtime scope; each recorded span
+    also carries its own outermost iterable span, which the class skip
+    excludes (that iterable evaluates where the comprehension appears),
+    while comp target shadows keep covering the whole span.
     """
     bindings: dict[int, dict[str, list[tuple[int, ast.expr]]]] = {}
     tainted: dict[int, set[str]] = {}
     call_scope: dict[int, int] = {}
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]] = {}
     taint_events: dict[int, dict[str, list[_Pos]]] = {}
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] = {}
+    comp_shadows: dict[int, list[_CompSpan]] = {}
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]] = {}
     unevaluated: list[tuple[_Pos, _Pos]] = []
     function_scopes: set[int] = set()
@@ -412,7 +423,12 @@ def _collect_bindings(
                 taint(scope_id, alias.asname or alias.name.split(".")[0], _node_pos(node))
         elif isinstance(node, ast.ExceptHandler):
             if node.name:
-                taint(scope_id, node.name, _node_pos(node))
+                # The as-target binds only after the handler's type
+                # expression executes, so a call in the type expression
+                # still sees the prior binding (mirrors the loop-target
+                # end-of-iterable rule). A bare handler has no type.
+                pos = _node_end(node.type) if node.type is not None else _node_pos(node)
+                taint(scope_id, node.name, pos)
         elif isinstance(node, ast.Delete):
             for tgt in node.targets:
                 for name in _target_names(tgt):
@@ -422,8 +438,15 @@ def _collect_bindings(
             for gen in node.generators:
                 for name in _target_names(gen.target):
                     shadowed.add(name)
+            outer_iter = node.generators[0].iter
             comp_shadows.setdefault(scope_id, []).append(
-                (_node_pos(node), _node_end(node), frozenset(shadowed))
+                (
+                    _node_pos(node),
+                    _node_end(node),
+                    frozenset(shadowed),
+                    _node_pos(outer_iter),
+                    _node_end(outer_iter),
+                )
             )
         for child in ast.iter_child_nodes(node):
             visit(child, scope_id, False)
@@ -468,7 +491,7 @@ def _resolve_binding(
 
 
 def _comp_shadowed(
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    comp_shadows: dict[int, list[_CompSpan]],
     scope_id: int,
     name: str,
     pos: _Pos,
@@ -476,17 +499,31 @@ def _comp_shadowed(
     """True when pos sits in a comprehension span binding name as target."""
     return any(
         name in shadowed and start <= pos <= end
-        for start, end, shadowed in comp_shadows.get(scope_id, [])
+        for start, end, shadowed, _, _ in comp_shadows.get(scope_id, [])
     )
 
 
-def _in_comp_span(
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+def _in_comp_skip_span(
+    comp_shadows: dict[int, list[_CompSpan]],
     scope_id: int,
     pos: _Pos,
 ) -> bool:
-    """True when pos sits inside any comprehension span recorded for scope."""
-    return any(start <= pos <= end for start, end, _ in comp_shadows.get(scope_id, []))
+    """True when pos sits in a comprehension's class-skipping region.
+
+    The class-skipping region is the comprehension span minus its OWN
+    outermost iterable span: that iterable evaluates where the
+    comprehension appears (class bindings visible), while the element,
+    the conditions, and the inner iterables run in the comprehension
+    scope. Pairing each span with its own iterable keeps nested
+    comprehensions correct: an inner comprehension inside an outer
+    element still skips the class everywhere including its own
+    outermost iterable, which evaluates in the outer comprehension's
+    class-skipping scope.
+    """
+    return any(
+        start <= pos <= end and not (outer_start <= pos <= outer_end)
+        for start, end, _, outer_start, outer_end in comp_shadows.get(scope_id, [])
+    )
 
 
 def _resolve_mode_in_scope(
@@ -528,7 +565,7 @@ def _resolve_mode_in_scope(
 def _resolve_mode_binding(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    comp_shadows: dict[int, list[_CompSpan]],
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     name: str,
     scope_id: int,
@@ -552,8 +589,10 @@ def _resolve_mode_binding(
     statement's first target for a chained assignment, else at the span
     itself). One more scope rule: a call inside a comprehension directly
     in a class body resolves in the enclosing scopes with every CLASS
-    scope skipped (comprehensions cannot see the class namespace), while
-    a nested function or lambda scope keeps the no-inheritance rule.
+    scope skipped (comprehensions cannot see the class namespace), except
+    a call in the comprehension's own outermost iterable, which evaluates
+    where the comprehension appears and keeps the class binding; a nested
+    function or lambda scope keeps the no-inheritance rule.
     """
     if _comp_shadowed(comp_shadows, scope_id, name, before_pos):
         return None
@@ -562,7 +601,7 @@ def _resolve_mode_binding(
         scope_parent is not None
         and class_scopes is not None
         and scope_id in class_scopes
-        and _in_comp_span(comp_shadows, scope_id, before_pos)
+        and _in_comp_skip_span(comp_shadows, scope_id, before_pos)
     ):
         candidates = []
         parent = scope_parent.get(scope_id)
@@ -597,7 +636,7 @@ def _call_has_unpacking(call: ast.Call) -> bool:
 def _resolved_mode_value(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    comp_shadows: dict[int, list[_CompSpan]],
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     expr: ast.expr,
     scope_id: int,
@@ -629,7 +668,7 @@ def _resolved_mode_value(
 def _resolved_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    comp_shadows: dict[int, list[_CompSpan]],
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     call: ast.Call,
     index: int,
@@ -705,7 +744,7 @@ def _receiver_is_path_like(
     scope_id: int,
     lineno: int,
     seen: frozenset[str] = frozenset(),
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]] | None = None,
+    comp_shadows: dict[int, list[_CompSpan]] | None = None,
     call_pos: _Pos | None = None,
     direct: bool = True,
 ) -> bool:
@@ -797,7 +836,7 @@ def _looks_like_mode(value: str) -> bool:
 def _unknown_open_mode(
     literal_bindings: dict[int, dict[str, list[tuple[_Pos, str]]]],
     taint_events: dict[int, dict[str, list[_Pos]]],
-    comp_shadows: dict[int, list[tuple[_Pos, _Pos, frozenset[str]]]],
+    comp_shadows: dict[int, list[_CompSpan]],
     post_events: dict[int, list[tuple[_Pos, _Pos, str, str | None, _Pos]]],
     call: ast.Call,
     scope_id: int,
@@ -1738,6 +1777,95 @@ def test_detector_def_and_loop_targets_bind_after_header() -> None:
         "mode = 'r'\ndef mode():\n    pass\nopen('notes', mode)\n",
         "mode = 'r'\nfor mode in modes:\n    pass\nopen('notes', mode)\n",
         "def mode(handle=open('notes', mode)):\n    pass\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+
+
+def test_detector_class_comprehension_outermost_iterable_uses_class_scope() -> None:
+    """A class-body comprehension's OUTERMOST iterable sees the class (Y2-4).
+
+    Python evaluates the outermost iterable in the scope where the
+    comprehension appears, so a class-body ``[x for x in open('d', mode)]``
+    observes the class binding of ``mode``; only the element, the
+    conditions, and the INNER iterables run in the comprehension scope
+    that skips the class namespace. Single-open shapes pin Codex's false
+    positive (flagged binary) and false negative (missed text); combined
+    shapes pin exactly one offender each, and inner-iterable shapes pin
+    that the class skip still holds there.
+    """
+    flagged = [
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n    xs = [x for x in open('data', mode)]\n",
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n    xs = {x for x in open('data', mode)}\n",
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n    xs = list(x for x in open('data', mode))\n",
+        "mode = 'rb'\nclass Outer:\n    mode = 'rb'\n    class Inner:\n"
+        "        mode = 'r'\n        xs = [x for x in open('data', mode)]\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    xs = [x for x in open('data', mode)]\n",
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    xs = {x for x in open('data', mode)}\n",
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n    xs = list(x for x in open('data', mode))\n",
+        "mode = 'r'\nclass Outer:\n    mode = 'r'\n    class Inner:\n"
+        "        mode = 'rb'\n        xs = [x for x in open('data', mode)]\n",
+    ]
+    for sample in clean:
+        found = offenders_in(sample, "clean.py")
+        assert found == [], f"expected no flag for: {sample} got: {found}"
+    # Combined shapes: the element skips the class while the outermost
+    # iterable sees it, so exactly one of the two calls flags each way.
+    singles = [
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n"
+        "    xs = [open('n', mode) for x in open('d', mode)]\n",
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n"
+        "    xs = [open('n', mode) for x in open('d', mode)]\n",
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n"
+        "    xs = [x for x in open('d', mode) if open('e', mode)]\n",
+    ]
+    for sample in singles:
+        found = offenders_in(sample, "sample.py")
+        assert len(found) == 1, f"expected exactly one flag for: {sample} got: {found}"
+    # Inner iterables still skip the class namespace.
+    inner_flagged = (
+        "mode = 'r'\nclass C:\n    mode = 'rb'\n"
+        "    xs = [x for x in range(1) for y in open('d', mode)]\n"
+    )
+    assert offenders_in(inner_flagged, "sample.py"), f"expected a flag for: {inner_flagged}"
+    inner_clean = (
+        "mode = 'rb'\nclass C:\n    mode = 'r'\n"
+        "    xs = [x for x in range(1) for y in open('d', mode)]\n"
+    )
+    found = offenders_in(inner_clean, "clean.py")
+    assert found == [], f"expected no flag for: {inner_clean} got: {found}"
+
+
+def test_detector_except_target_binds_after_type_expression() -> None:
+    """An `except ... as mode` target binds after the type expr (Y2-5).
+
+    The handler's type expression executes BEFORE the as-target binds, so
+    a call there observes the prior binding of ``mode`` (mirroring the
+    for-iterable end-position rule); calls in the handler body, and calls
+    after the statement, still see the target as bound (unknown). A bare
+    handler without `as` never binds the name at all.
+    """
+    flagged = [
+        'mode = "r"\ndef choose(value): return ValueError\ntry:\n    raise ValueError\n'
+        'except choose(open("notes", mode)) as mode:\n    pass\n',
+        "mode = 'r'\ntry:\n    pass\nexcept open('notes', mode) as mode:\n    pass\n",
+        "mode = 'r'\ntry:\n    pass\nexcept (choose(open('notes', mode)),) as mode:\n    pass\n",
+        "mode = 'r'\ntry:\n    pass\nexcept choose(open('notes', mode)):\n    pass\n",
+    ]
+    for sample in flagged:
+        found = offenders_in(sample, "sample.py")
+        assert found, f"expected a flag for: {sample}"
+    clean = [
+        'mode = "rb"\ndef choose(value): return ValueError\ntry:\n    raise ValueError\n'
+        'except choose(open("notes", mode)) as mode:\n    pass\n',
+        "mode = 'r'\ntry:\n    pass\nexcept ValueError as mode:\n    open('notes', mode)\n",
+        "mode = 'r'\ntry:\n    pass\nexcept ValueError as mode:\n    pass\nopen('notes', mode)\n",
     ]
     for sample in clean:
         found = offenders_in(sample, "clean.py")
