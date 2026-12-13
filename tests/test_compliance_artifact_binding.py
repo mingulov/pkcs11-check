@@ -89,6 +89,63 @@ def _read(
     return json.loads(result.stdout)
 
 
+def _trace_record(node: str, when: str, outcome: str, fn: str | None = None) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "$report_type": "TestReport",
+        "nodeid": node,
+        "when": when,
+        "outcome": outcome,
+        "user_properties": [],
+    }
+    if fn is not None:
+        record["user_properties"] = [["pkcs11_rv_trace", [{"fn": fn, "rv": 0}]]]
+    return record
+
+
+def _read_records(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    outcome: str,
+    counts: dict[str, int],
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    module = tmp_path / "offline.so"
+    module.touch()
+    monkeypatch.setattr(
+        compliance_cmd,
+        "_run_isolated",
+        lambda *a, **k: {"interface_version": "3.2", "mechanisms": {}},
+    )
+    unit = {
+        "target": _DIGEST.split("::")[0],
+        "status": outcome,
+        "returncode": 1,
+        "duration_s": 0.1,
+        "counts": counts,
+        "tests": [{"nodeid": _DIGEST, "outcome": outcome}],
+        "compliance_notes": [_note(_DIGEST)],
+    }
+    payload = {
+        "tool": "pkcs11-check",
+        "kind": "test-run",
+        "contract_version": "1",
+        "summary": {"total": 1, "incomplete": False},
+        "coverage": _coverage("C_GetInfo", 1),
+        "units": [unit],
+    }
+    before = tmp_path / "before.json"
+    before.write_text(json.dumps(payload), encoding="utf-8")
+    (tmp_path / "report.jsonl").write_text(
+        "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+    )
+    result = PlainCliRunner().invoke(
+        app, ["compliance-report", "--module", str(module), "--results", str(before)]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(result.stdout)
+
+
 def test_disjoint_log_cannot_supply_a_function_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -120,6 +177,58 @@ def test_matching_log_supplies_trace_and_deduplicates_notes(
     assert report["functions"]["C_Digest"]["failed"] == 1
     assert report["functions"]["C_Digest"]["status"] == "FAIL"
     assert [n.get("nodeid") for n in report["compliance_notes"]].count(_DIGEST) == 1
+
+
+def test_passing_call_with_failing_teardown_keeps_its_trace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="error",
+        counts={"error": 1},
+        records=[
+            _trace_record(_DIGEST, "call", "passed", "C_Digest"),
+            _trace_record(_DIGEST, "teardown", "failed"),
+        ],
+    )
+    assert report["functions"]["C_Digest"]["error"] == 1
+    assert report["functions"]["C_Digest"]["tests"] == 1
+
+
+def test_call_contradicting_summary_without_teardown_evidence_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="error",
+        counts={"error": 1},
+        records=[_trace_record(_DIGEST, "call", "passed", "C_Digest")],
+    )
+    assert report["functions"]["C_Digest"]["tests"] == 0
+
+
+def test_independent_sessions_do_not_merge_function_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = _read_records(
+        tmp_path,
+        monkeypatch,
+        outcome="failed",
+        counts={"failed": 1},
+        records=[
+            {"$report_type": "SessionStart"},
+            _trace_record(_DIGEST, "call", "failed", "C_Digest"),
+            {"$report_type": "SessionStart"},
+            _trace_record(_DIGEST, "call", "passed", "C_Sign"),
+        ],
+    )
+    assert report["functions"]["C_Digest"]["failed"] == 1
+    assert report["functions"]["C_Digest"]["passed"] == 0
+    assert report["functions"]["C_Sign"]["passed"] == 1
+    assert report["functions"]["C_Sign"]["failed"] == 0
+    assert report["functions"]["C_Sign"]["tests"] == 1
 
 
 def test_counts_without_a_trace_are_not_a_success(
