@@ -1238,6 +1238,7 @@ def _real_scan(
     return _find_in_snapshot(_real_family, _real_trees)
 
 
+@pytest.mark.timeout(300)  # whole-tree scan: ~32s Linux, over CI's 60s cliff on Windows
 def test_synthetic_name_no_false_positive_on_real_tree(
     _real_trees: list[tuple[str, str]], _real_scan: list[Violation], tmp_path: Path
 ) -> None:
@@ -1248,6 +1249,7 @@ def test_synthetic_name_no_false_positive_on_real_tree(
     assert _find_in_snapshot(family, _real_trees) == _real_scan
 
 
+@pytest.mark.timeout(300)  # whole-tree scan: ~13s Linux, near the 60s cliff on Windows
 def test_alias_files_ast_equals_textual(
     _real_family: fakes.DurabilityFamily, _real_trees: list[tuple[str, str]]
 ) -> None:
@@ -1328,6 +1330,7 @@ def test_helper_body_clean(_real_scan: list[Violation]) -> None:
     assert [v for v in _real_scan if v.file == "tests/_durability_fakes.py"] == []
 
 
+@pytest.mark.timeout(300)  # whole-tree walk: ~11s Linux, near the 60s cliff on Windows
 def test_sys_platform_sites_pass(
     _real_trees: list[tuple[str, str]],
     _real_family: fakes.DurabilityFamily,
@@ -1340,6 +1343,7 @@ def test_sys_platform_sites_pass(
     assert not (set(sites) & flagged)
 
 
+@pytest.mark.timeout(300)  # whole-tree walk: ~10s Linux, same flake class as its siblings
 def test_delenv_sites_pass(
     _real_trees: list[tuple[str, str]],
     _real_family: fakes.DurabilityFamily,
