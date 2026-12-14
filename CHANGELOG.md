@@ -1,5 +1,87 @@
 # Changelog
 
+## [0.3.13] - 2026-12-14
+
+Evidence-honesty release, second tranche. Sixty-seven review findings land
+as fixes across reporting, recovery, classification, known-answer tests,
+and documentation: each one corrects a case where a report, a count, a
+label, or a vector verdict was decided from evidence that did not belong
+to it -- a skipped case counted twice, a return code judged against the
+wrong mode, a comparison rendered through markup, or a recovery retried
+blind after an unobserved restart.
+
+### Fixed
+
+- Reports keep distinct observations distinct: the release summary and
+  adoption gates retain surviving failures and known failures instead of
+  dropping them, standardized source and case IDs stay attached to
+  failures and known failures, grouped reports sample complete
+  source/case-ID pairs, the mechanism return aggregate describes only
+  what was actually observed, and tied report themes break by a
+  deterministic cutoff. Merging runs warns before original run metadata
+  would be lost, and a skipped case seen in both the results file and
+  the raw log counts once in the advisory skip bucket.
+- Return-code judgments follow the request as written: the compat and
+  strict modes each judge a preferred return code against its own
+  expectation, the requested judgment mode is reported separately from
+  the observations it produced, the release warning counts observed
+  vector skips rather than scheduled modules, verdict guards run even
+  when no vectors were downloaded, and digest aliases normalize
+  without merging test evidence.
+- Recovery is honest about what it observed: preflight cleanup is
+  bounded separately from confirmed process ownership, a restart is
+  confirmed through a detailed liveness probe, and a restart whose
+  recovery was never observed stops the run with a diagnostic instead
+  of retrying blind -- one daemon death publishes exactly one crash
+  finding. The recovery evidence and strict-warning scope are
+  documented separately from provider findings.
+- Known-answer coverage grows and sharpens: ECDH loaders carry source
+  and case identity end to end, three new generated CFB64 fixtures are
+  checked against two references, stream vectors pin nonce and counter
+  transfer before attaching, one-direction MAC tests survive when
+  verify is unavailable, repeated ID scans no longer re-read selected
+  CCM/GCM vectors, and ML-DSA, HKDF, and SHA-3 exercise scopes are
+  reported separately from external known answers.
+- Counts and comparisons stay literal: call counters record an
+  operation attempt separately from function entry (a call into a
+  function the module does not provide is no longer attributed as an
+  entered call), comparison output renders vector IDs, labels, and
+  verdicts literally instead of through markup, and large comparison
+  inputs are projected one at a time.
+- Documentation now describes the actual scope of the strict return-code
+  flag, the compatibility boundary for reporting two formats in one
+  run, the curve-selection wording, the numeric mechanism identity
+  used by count and name consumers, how to tell an early stop from a
+  genuinely shorter test plan, and a versioned report and
+  compatibility decision matrix for adopters.
+
+### Verdict changes
+
+Compared to 0.3.12, seven previously expected failures now pass (ECDH
+case identity, the compat return-code arm, and stream nonce/counter
+transfer), and one new expected-failure arm appears (the scoped CKR
+receipt pilot). A recovery whose restart was never observed now stops
+the run with a diagnostic instead of continuing; runs whose
+recoveries were all confirmed report as before. The advisory skip
+bucket may show lower counts where it previously double-counted, and
+call-counter detail for unprovided functions moves from entered-call
+attribution to attempt records.
+
+### Known limitations
+
+- The DigestDouble advisory optimization trial is deferred with
+  landing conditions; the architecture trial found no bug, and its
+  prerequisites are absent.
+- One row (ECDH mechanism fixtures) is unassigned pending a scoping
+  ruling and is unchanged in this release.
+- Skip-ownership evidence is collected at publication but the
+  producer threading is held until readback can reconstruct it; the
+  no-alias fallback counts conservatively by design.
+- The scoped CKR receipt pilot arm awaits a run-attribution ruling
+  for which leg proves the designation.
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.12] - 2026-12-13
 
 Evidence-honesty release. Thirty-five review findings land as fixes:
