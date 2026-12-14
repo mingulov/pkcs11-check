@@ -585,9 +585,11 @@ def test_dotdot_config_edit_rekeys_digest(tmp_path: Path, route: str) -> None:
         after = _collection_inputs_digest([str(token)], [], None, "")
     else:
         assert route == "positional"
-        before = _collection_inputs_digest([str(dot)], [], None, str(token))
+        # R23-4: quote the token: shlex would eat raw Windows backslashes.
+        selector = shlex.join([str(token)])
+        before = _collection_inputs_digest([str(dot)], [], None, selector)
         config.write_text("[pytest]\naddopts = -k test_plum\n", encoding="utf-8")
-        after = _collection_inputs_digest([str(dot)], [], None, str(token))
+        after = _collection_inputs_digest([str(dot)], [], None, selector)
     assert before is not None
     assert after is not None
     assert after != before
@@ -653,7 +655,8 @@ def test_symlinked_config_file_both_spellings_scanned(
     assert target_names == expected
     assert positional_names == expected
     assert _collection_inputs_digest([str(conf)], [], None, "") is None
-    assert _collection_inputs_digest([str(conf)], [], None, str(conf)) is None
+    # R23-4: quote the token: shlex would eat raw Windows backslashes.
+    assert _collection_inputs_digest([str(conf)], [], None, shlex.join([str(conf)])) is None
 
 
 @_REQUIRES_ARGFILE
