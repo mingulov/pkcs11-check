@@ -112,6 +112,33 @@ def test_identify_crash_culprit_skips_malformed_nodeid(tmp_path: Path) -> None:
     assert culprit == "test_x.py::test_boom"
 
 
+def test_identify_crash_culprit_keeps_log_position_for_unknown_phases(
+    tmp_path: Path,
+) -> None:
+    """Unknown phases record no signal but keep the node's insertion order.
+
+    Culprit selection scans in insertion order; a node first seen with an
+    unknown phase must still win over a later node, exactly as before the
+    hardening (both lack a valid teardown here).
+    """
+    jsonl = tmp_path / "report.jsonl"
+    _write(
+        jsonl,
+        [
+            _test_report("test_x.py::test_a", "bogus"),
+            _test_report("test_x.py::test_b", "setup"),
+            _test_report("test_x.py::test_b", "call"),
+            _test_report("test_x.py::test_b", "corrupt-teardown"),
+            _test_report("test_x.py::test_a", "setup"),
+        ],
+    )
+
+    culprit, completed = _identify_crash_culprit(jsonl)
+
+    assert culprit == "test_x.py::test_a"
+    assert completed == []
+
+
 def test_identify_crash_culprit_skips_malformed_when(tmp_path: Path) -> None:
     """Unhashable/unknown phases must not abort culprit identification."""
     jsonl = tmp_path / "report.jsonl"

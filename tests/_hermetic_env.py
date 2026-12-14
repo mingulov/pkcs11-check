@@ -35,7 +35,7 @@ def hermetic_subprocess_env(
     (or overrides) caller-specific keys such as ``PYTHONPATH``.
     """
     env = {key: os.environ[key] for key in _BASE_INHERIT if key in os.environ}
-    home_str = str(home)
+    home_str = os.fspath(home)
     env["HOME"] = home_str
     env["USERPROFILE"] = home_str
     if extra:

@@ -60,3 +60,37 @@ def test_extra_merges_and_wins(monkeypatch: pytest.MonkeyPatch) -> None:
     assert env["PYTHONPATH"] == "/x/src"
     assert env["HOME"] == "/override"
     assert env["USERPROFILE"] == "/tmp/scratch"
+
+
+def test_extra_overrides_inherited_base_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os, "environ", {"PATH": "/host/bin"})
+
+    env = hermetic_subprocess_env("/tmp/scratch", {"PATH": "/caller/bin"})
+
+    assert env["PATH"] == "/caller/bin"
+
+
+def test_pytest_addopts_never_inherited(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A leaked PYTEST_ADDOPTS would change child test selection.
+    monkeypatch.setattr(os, "environ", {"PATH": "/bin", "PYTEST_ADDOPTS": "--collect-only"})
+
+    env = hermetic_subprocess_env("/tmp/scratch")
+
+    assert "PYTEST_ADDOPTS" not in env
+
+
+class _DivergentPathLike:
+    """Path-like whose str() and __fspath__() disagree on purpose."""
+
+    def __fspath__(self) -> str:
+        return "/scratch"
+
+    def __str__(self) -> str:
+        return "<_DivergentPathLike>"
+
+
+def test_pathlike_home_uses_fspath() -> None:
+    env = hermetic_subprocess_env(_DivergentPathLike())
+
+    assert env["HOME"] == "/scratch"
+    assert env["USERPROFILE"] == "/scratch"
