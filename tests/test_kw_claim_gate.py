@@ -121,7 +121,15 @@ def observe() -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "acvp/gen-val/json-files").mkdir(parents=True)
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
-        env.update(HOME=tmp, PYTHONPATH=str(root / "src"), PKCS11_CHECK_DATA_DIR=tmp)
+        # Windows ignores HOME for home-dir resolution (USERPROFILE, else
+        # HOMEDRIVE+HOMEPATH); without USERPROFILE Path.home() raises at
+        # import of pkcs11_check.testcases.data. Point both at the hermetic tmp.
+        env.update(
+            HOME=tmp,
+            USERPROFILE=tmp,
+            PYTHONPATH=str(root / "src"),
+            PKCS11_CHECK_DATA_DIR=tmp,
+        )
         try:
             output = subprocess.run(
                 [sys.executable, "-B", "-m", "tests.test_kw_claim_gate"],
