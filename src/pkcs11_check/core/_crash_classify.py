@@ -535,6 +535,8 @@ def _record_crash_phase(
     when = rec.get("when", "")
     if not isinstance(nodeid, str) or not nodeid:
         return
+    if not when:
+        return
     # Tuple membership uses equality, never hashing, so unhashable phases
     # (list/dict from a corrupt log) land here instead of aborting report
     # writing on the crash path. Unknown phases keep the node's log
