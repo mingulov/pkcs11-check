@@ -81,3 +81,50 @@ def test_identify_crash_culprit_skips_non_dict_lines(tmp_path: Path) -> None:
     culprit, _completed = _identify_crash_culprit(jsonl)
 
     assert culprit == "test_x.py::test_boom"
+
+
+def _test_report(nodeid: object, when: object) -> str:
+    return json.dumps(
+        {
+            "$report_type": "TestReport",
+            "nodeid": nodeid,
+            "when": when,
+            "outcome": "passed",
+        }
+    )
+
+
+def test_identify_crash_culprit_skips_malformed_nodeid(tmp_path: Path) -> None:
+    """Unhashable/non-string nodeids must not abort culprit identification."""
+    jsonl = tmp_path / "report.jsonl"
+    _write(
+        jsonl,
+        [
+            _test_report(["not", "a", "string"], "setup"),
+            _test_report({"node": "id"}, "teardown"),
+            _test_report(5, "setup"),
+            _test_report("test_x.py::test_boom", "setup"),
+        ],
+    )
+
+    culprit, _completed = _identify_crash_culprit(jsonl)
+
+    assert culprit == "test_x.py::test_boom"
+
+
+def test_identify_crash_culprit_skips_malformed_when(tmp_path: Path) -> None:
+    """Unhashable/unknown phases must not abort culprit identification."""
+    jsonl = tmp_path / "report.jsonl"
+    _write(
+        jsonl,
+        [
+            _test_report("test_x.py::test_noise", ["setup"]),
+            _test_report("test_x.py::test_noise", {"when": "teardown"}),
+            _test_report("test_x.py::test_noise", "bogus"),
+            _test_report("test_x.py::test_boom", "setup"),
+        ],
+    )
+
+    culprit, _completed = _identify_crash_culprit(jsonl)
+
+    assert culprit == "test_x.py::test_boom"

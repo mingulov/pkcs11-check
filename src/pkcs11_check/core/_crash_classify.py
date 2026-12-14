@@ -531,9 +531,14 @@ def _record_crash_phase(
     """Track pytest phase progress for crash culprit identification."""
     if rec.get("$report_type", "TestReport") != "TestReport":
         return
-    nodeid: str = rec.get("nodeid", "")
-    when: str = rec.get("when", "")
-    if not nodeid or not when:
+    nodeid = rec.get("nodeid", "")
+    when = rec.get("when", "")
+    if not isinstance(nodeid, str) or not nodeid:
+        return
+    # Same phase vocabulary as the report-record builder: unknown (or
+    # unhashable) phases carry no culprit signal, and set insertion of an
+    # unhashable value would abort report writing on the crash path.
+    if when not in ("setup", "call", "teardown"):
         return
     phases.setdefault(nodeid, set()).add(when)
 

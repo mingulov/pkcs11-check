@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from tests._hermetic_env import hermetic_subprocess_env
 
 _SUITE = """
 import pytest
@@ -96,12 +97,13 @@ def _observe(root: Path, *, plugin: bool, only: str = "") -> tuple[int, dict[str
     folder.mkdir(parents=True)
     (root / "pytest.ini").write_text("[pytest]\n", encoding="ascii")
     (folder / "test_numbers.py").write_text(_SUITE, encoding="utf-8")
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
-    env.update(
-        HOME=str(root),
-        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    env = hermetic_subprocess_env(
+        root,
+        {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        },
     )
     # A placeholder label allows the plugin's testcase hooks to run. No module fixture,
     # dynamic marker, native operation or provider file is present.

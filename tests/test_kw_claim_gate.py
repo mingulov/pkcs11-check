@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -20,6 +19,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_WRAP,
     CKM_AES_KEY_WRAP_KWP,
 )
+from tests._hermetic_env import hermetic_subprocess_env
 
 NAMES = {
     "KW": ("AES_KEY_WRAP", int(CKM_AES_KEY_WRAP)),
@@ -120,15 +120,12 @@ def observe() -> dict[str, Any]:
     root = Path(__file__).resolve().parents[1]
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "acvp/gen-val/json-files").mkdir(parents=True)
-        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
-        # Windows ignores HOME for home-dir resolution (USERPROFILE, else
-        # HOMEDRIVE+HOMEPATH); without USERPROFILE Path.home() raises at
-        # import of pkcs11_check.testcases.data. Point both at the hermetic tmp.
-        env.update(
-            HOME=tmp,
-            USERPROFILE=tmp,
-            PYTHONPATH=str(root / "src"),
-            PKCS11_CHECK_DATA_DIR=tmp,
+        env = hermetic_subprocess_env(
+            tmp,
+            {
+                "PYTHONPATH": str(root / "src"),
+                "PKCS11_CHECK_DATA_DIR": tmp,
+            },
         )
         try:
             output = subprocess.run(

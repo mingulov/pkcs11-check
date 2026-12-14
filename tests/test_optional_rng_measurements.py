@@ -26,6 +26,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
 from pkcs11_check.testcases.test_buffers import TestRandomBufferSizes
 from pkcs11_check.testcases.test_slot import TestSessionManagement
+from tests._hermetic_env import hermetic_subprocess_env
 from tests.test_input_random_bytes import _ScriptedRaw
 
 GENERATORS = (
@@ -78,12 +79,13 @@ def clean_absence(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     root = Path(__file__).resolve().parents[1]
     nodes = (*GENERATORS, QUALITY, FLAGS)
     prefix = "src/pkcs11_check/testcases/"
-    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "LANG") if k in os.environ}
-    env.update(
-        HOME=str(base),
-        PYTHONPATH=os.pathsep.join(map(str, (base, root, root / "src"))),
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    env = hermetic_subprocess_env(
+        base,
+        {
+            "PYTHONPATH": os.pathsep.join(map(str, (base, root, root / "src"))),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        },
     )
     proc = subprocess.run(
         [

@@ -10,13 +10,14 @@ unchanged. No provider and no cryptographic operation is involved.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests._hermetic_env import hermetic_subprocess_env
 
 _ALGORITHMS = ("CCM", "CCM-ECMA", "GCM", "GCM-SIV")
 _ROOT = Path(__file__).resolve().parents[1]
@@ -107,15 +108,12 @@ def _run_probe(data_dir: Path, size: int) -> dict[str, Any]:
             ("expectedResults.json", answer_group),
         ):
             (folder / filename).write_text(json.dumps({"testGroups": [group]}), encoding="utf-8")
-    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "LANG") if key in os.environ}
-    # Windows ignores HOME for home-dir resolution (USERPROFILE, else
-    # HOMEDRIVE+HOMEPATH); without USERPROFILE Path.home() raises at
-    # import of pkcs11_check.testcases.data. Point both at the hermetic tmp.
-    env.update(
-        HOME=str(data_dir),
-        USERPROFILE=str(data_dir),
-        PYTHONPATH=str(_ROOT / "src"),
-        PKCS11_CHECK_DATA_DIR=str(data_dir),
+    env = hermetic_subprocess_env(
+        data_dir,
+        {
+            "PYTHONPATH": str(_ROOT / "src"),
+            "PKCS11_CHECK_DATA_DIR": str(data_dir),
+        },
     )
     result = subprocess.run(
         [sys.executable, "-B", "-c", _PROBE],
