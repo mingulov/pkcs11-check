@@ -60,7 +60,7 @@ def test_declared_code_returns_cleanly(row: spec.CkrExpectation, actual: int, st
 
 def test_declared_read_only_code_returns_cleanly_strict() -> None:
     # Strict dispatch checks the declared list and already returns cleanly;
-    # the compat arm is pinned by the xfail test below.
+    # the compat arm passes plain in the test below since the S116 fix.
     row = spec.CKR_WRAP_AUTH["unwrap_auth_attribute_read_only"]
     assert _observe(row, int(ck.CKR_ATTRIBUTE_READ_ONLY), True) == ("returned", [])
 
