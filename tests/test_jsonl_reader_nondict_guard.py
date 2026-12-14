@@ -139,6 +139,35 @@ def test_identify_crash_culprit_keeps_log_position_for_unknown_phases(
     assert completed == []
 
 
+def test_identify_crash_culprit_skips_falsey_when_without_inserting(
+    tmp_path: Path,
+) -> None:
+    """Falsey phases (`[]`, `""`, `0`) record nothing, not even position.
+
+    The base code returned before insertion for falsey `when`; inserting
+    would move the node earlier in culprit-selection order. Here `B` wins
+    because `A`'s empty phase leaves no trace.
+    """
+    jsonl = tmp_path / "report.jsonl"
+    _write(
+        jsonl,
+        [
+            _test_report("test_x.py::test_a", []),
+            _test_report("test_x.py::test_b", "setup"),
+            _test_report("test_x.py::test_b", "call"),
+            _test_report("test_x.py::test_b", "corrupt-teardown"),
+            _test_report("test_x.py::test_a", "setup"),
+            _test_report("test_x.py::test_c", ""),
+            _test_report("test_x.py::test_d", 0),
+        ],
+    )
+
+    culprit, completed = _identify_crash_culprit(jsonl)
+
+    assert culprit == "test_x.py::test_b"
+    assert completed == []
+
+
 def test_identify_crash_culprit_skips_malformed_when(tmp_path: Path) -> None:
     """Unhashable/unknown phases must not abort culprit identification."""
     jsonl = tmp_path / "report.jsonl"
