@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.3.15] - 2026-12-14
+
+Hardening release. Three small fixes: crash-culprit identification no
+longer aborts on malformed report records, the whole-tree encoding
+scan carries the same timeout ceiling as the other slow guards, and
+the probe subprocess environments share one helper instead of five
+copies.
+
+### Fixed
+
+- A corrupt report log can no longer abort crash-culprit
+  identification: records with a missing or malformed test identity
+  are skipped, unrecognized phases keep the test's log position
+  without recording a false signal, and empty phases record nothing
+  at all. Culprit and completion results are unchanged for every log
+  the previous version could read.
+- The whole-tree implicit-encoding scan now runs under the 300-second
+  ceiling the other slow repository guards already carry, instead of
+  risking the 60-second CI cutoff on slower runners.
+
+### Known limitations
+
+- Correction to the 0.3.13 notes: the ECDH mechanism-fixtures item
+  listed there as unassigned was resolved as a duplicate of an
+  earlier compatibility note; nothing is outstanding.
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.14] - 2026-12-14
 
 Evidence-honesty release, final tranche. Nine review findings land: the
