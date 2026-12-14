@@ -535,10 +535,13 @@ def _record_crash_phase(
     when = rec.get("when", "")
     if not isinstance(nodeid, str) or not nodeid:
         return
-    # Same phase vocabulary as the report-record builder: unknown (or
-    # unhashable) phases carry no culprit signal, and set insertion of an
-    # unhashable value would abort report writing on the crash path.
+    # Tuple membership uses equality, never hashing, so unhashable phases
+    # (list/dict from a corrupt log) land here instead of aborting report
+    # writing on the crash path. Unknown phases keep the node's log
+    # position exactly as before (culprit selection scans in insertion
+    # order) but record no phase signal.
     if when not in ("setup", "call", "teardown"):
+        phases.setdefault(nodeid, set())
         return
     phases.setdefault(nodeid, set()).add(when)
 
