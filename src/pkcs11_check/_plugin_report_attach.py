@@ -12,122 +12,14 @@ from typing import Any, cast
 
 import pytest
 
-from pkcs11_check._plugin_selection import (
-    _build_one_stacked_string as _build_one_stacked_string,
-)
-from pkcs11_check._plugin_selection import (
-    _build_stacked_strings as _build_stacked_strings,
-)
-from pkcs11_check._plugin_selection import (
-    _ensure_manifest as _ensure_manifest,
-)
-from pkcs11_check._plugin_selection import (
-    _ensure_mechanism_catalog as _ensure_mechanism_catalog,
-)
-from pkcs11_check._plugin_selection import (
-    _manifest_failure_message as _manifest_failure_message,
-)
-from pkcs11_check._plugin_selection import (
-    _mechanism_rv_state_names as _mechanism_rv_state_names,
-)
-from pkcs11_check._plugin_selection import (
-    _name_set as _name_set,
-)
-from pkcs11_check._plugin_selection import (
-    _record_selection_decision as _record_selection_decision,
-)
-from pkcs11_check._plugin_selection import (
-    _reported_names_for_mechanism as _reported_names_for_mechanism,
-)
-from pkcs11_check._plugin_selection import (
-    _runtime_skip_reason as _runtime_skip_reason,
-)
-from pkcs11_check._plugin_selection import (
-    _selected_entries_for_scenario as _selected_entries_for_scenario,
-)
-from pkcs11_check._plugin_selection import (
-    _selection_param_cache as _selection_param_cache,
-)
-from pkcs11_check._plugin_selection import (
-    _selection_state_names as _selection_state_names,
-)
-from pkcs11_check._plugin_selection import (
-    _selection_telemetry_store as _selection_telemetry_store,
-)
-from pkcs11_check._plugin_selection import (
-    _serialize_selection_telemetry as _serialize_selection_telemetry,
-)
-from pkcs11_check._plugin_state import (
-    _BOOTSTRAP_COLLECTED as _BOOTSTRAP_COLLECTED,
-)
-from pkcs11_check._plugin_state import (
-    _BOOTSTRAP_FUNCTION_COUNTS as _BOOTSTRAP_FUNCTION_COUNTS,
-)
 from pkcs11_check._plugin_state import (
     _CLASSIFICATION_CURSOR as _CLASSIFICATION_CURSOR,
-)
-from pkcs11_check._plugin_state import (
-    _COVERAGE_DATA as _COVERAGE_DATA,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_DETAIL_COUNTS as _CUMULATIVE_DETAIL_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTION_COUNTS as _CUMULATIVE_FUNCTION_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTION_OK_COUNTS as _CUMULATIVE_FUNCTION_OK_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTIONS as _CUMULATIVE_FUNCTIONS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISM_COUNTS as _CUMULATIVE_MECHANISM_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISM_DETAILS as _CUMULATIVE_MECHANISM_DETAILS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISMS as _CUMULATIVE_MECHANISMS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_USED_MECHANISMS as _CUMULATIVE_USED_MECHANISMS,
 )
 from pkcs11_check._plugin_state import (
     _LAST_RV_TRACE as _LAST_RV_TRACE,
 )
 from pkcs11_check._plugin_state import (
-    _MANIFEST_KEY as _MANIFEST_KEY,
-)
-from pkcs11_check._plugin_state import (
-    _MECHANISM_CATALOG_KEY as _MECHANISM_CATALOG_KEY,
-)
-from pkcs11_check._plugin_state import (
-    _MODULE_SESSION_HEALTH_METRICS as _MODULE_SESSION_HEALTH_METRICS,
-)
-from pkcs11_check._plugin_state import (
-    _P11_MODULE as _P11_MODULE,
-)
-from pkcs11_check._plugin_state import (
     _PENDING_CLASSIFICATIONS as _PENDING_CLASSIFICATIONS,
-)
-from pkcs11_check._plugin_state import (
-    _PROVISIONING_COUNTS as _PROVISIONING_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _RAW_INSTANCE as _RAW_INSTANCE,
-)
-from pkcs11_check._plugin_state import (
-    _SELECTION_PARAM_CACHE_KEY as _SELECTION_PARAM_CACHE_KEY,
-)
-from pkcs11_check._plugin_state import (
-    _SELECTION_TELEMETRY_KEY as _SELECTION_TELEMETRY_KEY,
-)
-from pkcs11_check._plugin_state import (
-    _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
-)
-from pkcs11_check._plugin_state import (
-    _has_dynamic_markers as _has_dynamic_markers,
 )
 from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
@@ -144,19 +36,7 @@ from pkcs11_check.core.subprocess_trace import (
     drain_subprocess_rv_trace,
     extract_subprocess_rv_trace,
 )
-
-# Re-export fixtures so pytest discovers them
-from pkcs11_check.fixtures import (  # noqa: F401
-    MODULE_SESSION_CALL_FAILED_ATTR,
-    RawSession,
-    _p11_module_session_holder,
-    p11_config,
-    p11_interface_version,
-    p11_module,
-    p11_module_session,
-    p11_raw_session,
-    p11_session,
-)
+from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 
 _RV_TRACE_RAW_SOURCES = ("p11_raw_session", "p11_session", "p11_module_session", "p11_module")
 

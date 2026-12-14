@@ -57,7 +57,11 @@ from pkcs11_check.testcases.acvp._duplicates import (
     mark_duplicate_pkcs11_inputs,
     skip_duplicate_pkcs11_input,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    ACVP_AVAILABLE,
+    has_acvp_inputs,
+    load_acvp_vectors,
+)
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     require_keygen_key_size,
@@ -185,40 +189,100 @@ def _handle_unsupported_curve(exc: AssertionError, curve: str) -> None:
     raise
 
 
+# Planned positive additions, matched by identity (tcId + pair), never by
+# position: the first explicitly positive example of each in-scope
+# curve/hash pair missing from the historical 20-prefix. If a planned
+# entry vanishes (or stops being positive) on a corpus update, the
+# collector fails loudly instead of silently dropping the pair.
+_PLANNED_SIGVER_POSITIVES: tuple[tuple[int, str, str], ...] = (
+    (111, "P-384", "SHA2-512"),
+    (149, "P-521", "SHA2-256"),
+    (156, "P-521", "SHA2-512"),
+)
+
+
+def _sigver_entry(vec: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """Convert one raw SigVer row, or None when out of loader scope."""
+    group, inp, exp = vec["group"], vec["input"], vec["expected"]
+    curve_name, hash_alg = group.get("curve", ""), group.get("hashAlg", "")
+    if curve_name not in _CURVE_MAP or hash_alg not in _HASH_TO_MECH:
+        return None
+    msg_hex = inp.get("message", "")
+    qx_hex, qy_hex = inp.get("qx", ""), inp.get("qy", "")
+    r_hex, s_hex = inp.get("r", ""), inp.get("s", "")
+    tc_id = inp.get("tcId", 0)
+    if not (msg_hex and qx_hex and qy_hex and r_hex and s_hex):
+        return None
+    _, coord_len = _CURVE_MAP[curve_name]
+    mech_int, mech_name = _HASH_TO_MECH[hash_alg]
+    ec_curve_name, _ = _CURVE_MAP[curve_name]
+    merged: dict[str, Any] = {
+        "curve": curve_name,
+        "hash_alg": hash_alg,
+        "ec_curve_name": ec_curve_name,
+        "mech_int": mech_int,
+        "mech_name": mech_name,
+        "msg": bytes.fromhex(msg_hex),
+        "ec_params": encode_named_curve_parameters(ec_curve_name),
+        "ec_point_der": _build_ec_point(qx_hex, qy_hex, coord_len),
+        "sig": _build_signature(r_hex, s_hex, coord_len),
+        "expected_pass": exp.get("testPassed", True),
+        "tc_id": tc_id,
+    }
+    return (f"ECDSA-SigVer-{curve_name}-{hash_alg}-tc{tc_id}", merged)
+
+
 def _load_ecdsa_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
     """Load ECDSA SigVer ACVP vectors for P-256/384/521. Limits to 20 vectors for speed."""
     all_vecs = load_acvp_vectors("ECDSA-SigVer-FIPS186-5")
+    if not all_vecs and not has_acvp_inputs("ECDSA-SigVer-FIPS186-5"):
+        # No corpus (no pairable inputs): skip path, exactly as before
+        # S75 (integration fix: collection without data must not raise).
+        # A PRESENT corpus runs the drift check below even when it yields
+        # zero rows: paired-but-empty inputs mean the planned positives
+        # vanished (tier-2 R1).
+        return []
     result: list[tuple[str, dict[str, Any]]] = []
     for vec in all_vecs:
-        group, inp, exp = vec["group"], vec["input"], vec["expected"]
-        curve_name, hash_alg = group.get("curve", ""), group.get("hashAlg", "")
-        if curve_name not in _CURVE_MAP or hash_alg not in _HASH_TO_MECH:
+        entry = _sigver_entry(vec)
+        if entry is None:
             continue
-        msg_hex = inp.get("message", "")
-        qx_hex, qy_hex = inp.get("qx", ""), inp.get("qy", "")
-        r_hex, s_hex = inp.get("r", ""), inp.get("s", "")
-        tc_id = inp.get("tcId", 0)
-        if not (msg_hex and qx_hex and qy_hex and r_hex and s_hex):
-            continue
-        _, coord_len = _CURVE_MAP[curve_name]
-        mech_int, mech_name = _HASH_TO_MECH[hash_alg]
-        ec_curve_name, _ = _CURVE_MAP[curve_name]
-        merged: dict[str, Any] = {
-            "curve": curve_name,
-            "hash_alg": hash_alg,
-            "ec_curve_name": ec_curve_name,
-            "mech_int": mech_int,
-            "mech_name": mech_name,
-            "msg": bytes.fromhex(msg_hex),
-            "ec_params": encode_named_curve_parameters(ec_curve_name),
-            "ec_point_der": _build_ec_point(qx_hex, qy_hex, coord_len),
-            "sig": _build_signature(r_hex, s_hex, coord_len),
-            "expected_pass": exp.get("testPassed", True),
-            "tc_id": tc_id,
-        }
-        result.append((f"ECDSA-SigVer-{curve_name}-{hash_alg}-tc{tc_id}", merged))
+        result.append(entry)
         if len(result) >= 20:
             break
+    names = {name for name, _ in result}
+    for tc_id, curve_name, hash_alg in _PLANNED_SIGVER_POSITIVES:
+        match: tuple[str, dict[str, Any]] | None = None
+        for vec in all_vecs:
+            entry = _sigver_entry(vec)
+            if entry is None:
+                continue
+            merged = entry[1]
+            # Planned positives require an EXPLICIT pass marker on the raw
+            # row: the legacy adapter defaults a vanished marker to True,
+            # which would silently accept drift (tier-2 R1). The 20-row
+            # prefix keeps the legacy conversion untouched.
+            if (
+                merged["tc_id"] == tc_id
+                and merged["curve"] == curve_name
+                and merged["hash_alg"] == hash_alg
+                and vec["expected"].get("testPassed") is True
+            ):
+                match = entry
+                break
+        if match is None:
+            raise RuntimeError(
+                "ECDSA SigVer fixture drift: planned positive "
+                f"tc{tc_id} ({curve_name}/{hash_alg}) vanished or is no "
+                "longer an explicit positive; re-review the sample before "
+                "updating _PLANNED_SIGVER_POSITIVES"
+            )
+        if match[0] in names:
+            # Already covered by the prefix: keep the prefix row, skip the
+            # duplicate instead of emitting two nodes with one id.
+            continue
+        names.add(match[0])
+        result.append(match)
     return result
 
 

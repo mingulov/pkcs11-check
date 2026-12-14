@@ -599,7 +599,7 @@ def test_export_preserves_failed_teardown_finalize(
 ) -> None:
     """Finding 3: failed finalization becomes a lifecycle row, never vanishes.
 
-    Outcome detection mirrors ``core/_report_records.py`` ``finalize_outcome``
+    Outcome detection delegates to the ``core/report_log.py`` classifier
     (access-violation -> crashed; ok -> skip; crashed/timeout pass through;
     else error); facets mirror ``report/extract.py``
     ``_classification_from_teardown_finalize`` (reason crash/self_contradiction,

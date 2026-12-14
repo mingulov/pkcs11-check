@@ -19,6 +19,7 @@ from typing import Any
 from pkcs11_check.compliance import ComplianceNote, get_notes
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
+    map_report_outcome,
     map_report_record_outcome,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
@@ -69,11 +70,8 @@ def _outcome_from_status(status: str) -> str:
 
 
 def _outcome_from_pytest_report(outcome: str, wasxfail: Any) -> str:
-    if outcome == "passed" and wasxfail is not None:
-        return "xpassed"
-    if outcome == "skipped" and wasxfail is not None:
-        return "xfailed"
-    return _outcome_from_status(outcome)
+    # Shared marker translation, then this consumer's own status conversion.
+    return _outcome_from_status(map_report_outcome(outcome, wasxfail))
 
 
 def _harness_error_rows(unit: Mapping[str, Any]) -> int:

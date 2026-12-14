@@ -25,6 +25,31 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _REQUIRE_ENV = "PKCS11_CHECK_REQUIRE_GIT_GUARDS"
 
+#: Paths whose presence proves the enclosing checkout is this product tree,
+#: rather than some unrelated repository that happens to contain us.
+_PRODUCT_ANCHORS = ("pyproject.toml", "tests/_git_guard.py")
+
+
+def tracked_paths(root: Path, *patterns: str) -> list[Path]:
+    """List ``root``-relative tracked paths matching ``patterns``, verbatim.
+
+    NUL-delimited output keeps spaces and non-ASCII bytes inside filenames
+    intact (plain git output quotes those, which silently corrupts them).
+    A listing that does not end at a NUL boundary is incomplete input, not
+    a shorter inventory, so it raises instead of truncating quietly.
+    """
+    result = subprocess.run(
+        ["git", "ls-files", "-z", "--", *patterns],
+        cwd=root,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    raw = result.stdout
+    if raw and not raw.endswith(b"\0"):
+        raise ValueError("git ls-files output ended mid-record")
+    return [root / os.fsdecode(record) for record in raw.split(b"\0") if record]
+
 
 def _unavailable_reason() -> str | None:
     """Return why git-tracked enumeration is impossible here, or None if it works."""
@@ -43,6 +68,12 @@ def _unavailable_reason() -> str | None:
         return f"git rev-parse failed: {type(exc).__name__}: {exc}"
     if proc.returncode != 0 or proc.stdout.strip() != "true":
         return f"{REPO_ROOT} is not a git work tree (rc={proc.returncode})"
+    try:
+        owned = tracked_paths(REPO_ROOT, *_PRODUCT_ANCHORS)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"git ls-files failed: {type(exc).__name__}: {exc}"
+    if set(owned) != {REPO_ROOT / anchor for anchor in _PRODUCT_ANCHORS}:
+        return f"{REPO_ROOT} does not track this product's anchor files"
     return None
 
 

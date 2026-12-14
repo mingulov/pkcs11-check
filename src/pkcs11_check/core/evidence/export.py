@@ -71,8 +71,9 @@ shapes below were inspected in ``core/report_log.py``,
   current producers, which never emit them.
 - Every UNSUCCESSFUL ``TeardownFinalize`` record keeps its OWN lifecycle
   row (node_id ``"C_Finalize::teardown"``, phase ``"teardown"``,
-  stream-position shard): outcome detection mirrors ``finalize_outcome``
-  in ``core/_report_records.py`` (a Windows access-violation -- via
+  stream-position shard): outcome detection delegates to the
+  single-event classifier in ``core/report_log.py`` (a Windows
+  access-violation -- via
   ``windows_status`` or a ctypes traceback in ``error`` -- forces
   ``"crashed"``; ``"ok"`` (case-insensitive, and only ``"ok"``) is
   skipped; ``"crashed"``/``"timeout"`` pass through; anything else,
@@ -181,10 +182,6 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import IO, Any, Literal, TextIO
 
-from pkcs11_check.core.crash_codes import (
-    CTYPES_ACCESS_VIOLATION,
-    ctypes_access_violation_from_stderr,
-)
 from pkcs11_check.core.evidence.schema import (
     LEDGER_SCHEMA_VERSION,
     LedgerHeader,
@@ -196,6 +193,9 @@ from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
     map_report_record_outcome,
     user_property,
+)
+from pkcs11_check.core.report_log import (
+    map_teardown_finalize_outcome as _finalize_outcome,
 )
 
 _TEST_PHASES = ("setup", "call", "teardown")
@@ -374,21 +374,6 @@ def _marker_raw_attempt(item: Mapping[str, Any]) -> int | None:
     if isinstance(target, str) and target and type(attempt) is int and attempt >= 0:
         return attempt
     return None
-
-
-def _finalize_outcome(record: Mapping[str, Any]) -> str | None:
-    """Mirror ``core/_report_records.py`` ``finalize_outcome`` exactly."""
-    error = record.get("error")
-    if record.get("windows_status") == CTYPES_ACCESS_VIOLATION or (
-        ctypes_access_violation_from_stderr(str(error)) is not None
-    ):
-        return "crashed"
-    outcome = str(record.get("outcome", "")).casefold()
-    if outcome == "ok":
-        return None
-    if outcome in {"crashed", "timeout"}:
-        return outcome
-    return "error"
 
 
 def _finalize_row(

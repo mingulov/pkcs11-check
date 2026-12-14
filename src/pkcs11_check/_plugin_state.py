@@ -17,19 +17,6 @@ from pkcs11_check.core.preflight import (
     CapabilityManifest,
 )
 
-# Re-export fixtures so pytest discovers them
-from pkcs11_check.fixtures import (  # noqa: F401
-    MODULE_SESSION_CALL_FAILED_ATTR,
-    RawSession,
-    _p11_module_session_holder,
-    p11_config,
-    p11_interface_version,
-    p11_module,
-    p11_module_session,
-    p11_raw_session,
-    p11_session,
-)
-
 _MANIFEST_KEY: pytest.StashKey[CapabilityManifest | None] = pytest.StashKey()
 
 _MECHANISM_CATALOG_KEY: pytest.StashKey[Any] = pytest.StashKey()

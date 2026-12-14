@@ -53,6 +53,21 @@ def require_acvp_vectors() -> None:
         )
 
 
+def has_acvp_inputs(algorithm: str) -> bool:
+    """True when pairable prompt/expectedResults inputs exist for an algorithm.
+
+    Distinguishes an absent corpus (skip quietly) from a present-but-empty
+    one (fixture drift, fail loud). A directory with no pairable files
+    counts as absent: _pair_files yields nothing for it either. A suffix
+    mismatch still raises from load_acvp_vectors before this is consulted
+    (tier-2 R1, S75/F3).
+    """
+    vec_dir = _find_vector_dir(algorithm)
+    if vec_dir is None:
+        return False
+    return bool(_pair_files(vec_dir, algorithm))
+
+
 def _find_vector_dir(algorithm: str) -> Path | None:
     """Find the vector directory for an algorithm."""
     # ACVP_DIR already points to gen-val/json-files/

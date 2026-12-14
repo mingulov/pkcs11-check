@@ -14,6 +14,7 @@ from pkcs11_check.core.report_log import (
     ClassificationOccurrence,
     QualityReportEvidence,
     first_claimed_op,
+    map_report_outcome,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
@@ -964,11 +965,9 @@ def _reason_text_from_record(record: Mapping[str, Any]) -> str:
 
 
 def _normalized_outcome(outcome: str, wasxfail: Any) -> str:
-    if outcome == "passed" and wasxfail is not None:
-        return "xpassed"
-    if outcome == "skipped" and wasxfail is not None:
-        return "xfailed"
-    return outcome
+    # Thin adapter: the marker translation lives in map_report_outcome.
+    # This wrapper keeps the historical ``outcome=`` keyword for callers.
+    return map_report_outcome(outcome, wasxfail)
 
 
 def _unit_key_from_target(target: str) -> str:

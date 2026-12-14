@@ -15,58 +15,10 @@ from typing import Any
 import pytest
 
 from pkcs11_check._plugin_state import (
-    _BOOTSTRAP_COLLECTED as _BOOTSTRAP_COLLECTED,
-)
-from pkcs11_check._plugin_state import (
-    _BOOTSTRAP_FUNCTION_COUNTS as _BOOTSTRAP_FUNCTION_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _COVERAGE_DATA as _COVERAGE_DATA,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_DETAIL_COUNTS as _CUMULATIVE_DETAIL_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTION_COUNTS as _CUMULATIVE_FUNCTION_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTION_OK_COUNTS as _CUMULATIVE_FUNCTION_OK_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_FUNCTIONS as _CUMULATIVE_FUNCTIONS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISM_COUNTS as _CUMULATIVE_MECHANISM_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISM_DETAILS as _CUMULATIVE_MECHANISM_DETAILS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_MECHANISMS as _CUMULATIVE_MECHANISMS,
-)
-from pkcs11_check._plugin_state import (
-    _CUMULATIVE_USED_MECHANISMS as _CUMULATIVE_USED_MECHANISMS,
-)
-from pkcs11_check._plugin_state import (
-    _LAST_RV_TRACE as _LAST_RV_TRACE,
-)
-from pkcs11_check._plugin_state import (
     _MANIFEST_KEY as _MANIFEST_KEY,
 )
 from pkcs11_check._plugin_state import (
     _MECHANISM_CATALOG_KEY as _MECHANISM_CATALOG_KEY,
-)
-from pkcs11_check._plugin_state import (
-    _MODULE_SESSION_HEALTH_METRICS as _MODULE_SESSION_HEALTH_METRICS,
-)
-from pkcs11_check._plugin_state import (
-    _P11_MODULE as _P11_MODULE,
-)
-from pkcs11_check._plugin_state import (
-    _PROVISIONING_COUNTS as _PROVISIONING_COUNTS,
-)
-from pkcs11_check._plugin_state import (
-    _RAW_INSTANCE as _RAW_INSTANCE,
 )
 from pkcs11_check._plugin_state import (
     _SELECTION_PARAM_CACHE_KEY as _SELECTION_PARAM_CACHE_KEY,
@@ -74,34 +26,12 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _SELECTION_TELEMETRY_KEY as _SELECTION_TELEMETRY_KEY,
 )
-from pkcs11_check._plugin_state import (
-    _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
-)
-from pkcs11_check._plugin_state import (
-    _has_dynamic_markers as _has_dynamic_markers,
-)
-from pkcs11_check._plugin_state import (
-    _is_testcase_item as _is_testcase_item,
-)
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
     load_manifest,
     run_preflight_subprocess,
 )
-
-# Re-export fixtures so pytest discovers them
-from pkcs11_check.fixtures import (  # noqa: F401
-    MODULE_SESSION_CALL_FAILED_ATTR,
-    RawSession,
-    _p11_module_session_holder,
-    p11_config,
-    p11_interface_version,
-    p11_module,
-    p11_module_session,
-    p11_raw_session,
-    p11_session,
-    resolve_cli_settings,
-)
+from pkcs11_check.fixtures import resolve_cli_settings
 from pkcs11_check.raw.types_std import (
     CKR_OK,
 )

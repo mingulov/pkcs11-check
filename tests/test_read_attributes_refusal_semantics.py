@@ -3649,26 +3649,25 @@ def test_resolve_refusal_row_surfaces_through_lenient_consumer() -> None:
     assert record.detail.get("unproved_delivery") is True
 
 
+def _retry_then_sentinel_get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+    """Stateless two-pass stimulus: a sized first pass, then a sentinel one."""
+    if count == 1:
+        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        return int(CKR_OK)
+    assert count == 2
+    if tmpl[0].pValue is not None:
+        ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
+    tmpl[0].ulValueLen = 4
+    tmpl[1].ulValueLen = 6
+    return int(CKR_OK)
+
+
 def test_resolve_sentinel_row_surfaces_through_lenient_consumer() -> None:
     """The resolve-sentinel row surfaces verdict-visible even leniently:
     success-then-sentinel is recorded as an unavailable deviation, so
     it can never read as silent capability absence."""
 
-    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
-        if count == 2:
-            if tmpl[0].pValue is None:
-                tmpl[0].ulValueLen = 4
-                tmpl[1].ulValueLen = 6
-            else:
-                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
-                tmpl[0].ulValueLen = 4
-                tmpl[1].ulValueLen = 6
-            return int(CKR_OK)
-        assert count == 1
-        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
-        return int(CKR_OK)
-
-    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    result = read_attributes(_raw(_retry_then_sentinel_get), 1, 1, [CKA_VALUE, CKA_LABEL])
     value = attr_or_record(
         result,
         CKA_VALUE,
@@ -3835,21 +3834,7 @@ def _retry_to_sentinel_result() -> Any:
     the single re-read ends at the sentinel with CKR_OK, so the merge
     carries the mark (R13-1) and no refusal."""
 
-    def _get(_session: int, _handle: int, tmpl: Any, count: int) -> int:
-        if count == 2:
-            if tmpl[0].pValue is None:
-                tmpl[0].ulValueLen = 4
-                tmpl[1].ulValueLen = 6
-            else:
-                ctypes.memmove(tmpl[1].pValue, b"READY!", 6)
-                tmpl[0].ulValueLen = 4
-                tmpl[1].ulValueLen = 6
-            return int(CKR_OK)
-        assert count == 1
-        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
-        return int(CKR_OK)
-
-    result = read_attributes(_raw(_get), 1, 1, [CKA_VALUE, CKA_LABEL])
+    result = read_attributes(_raw(_retry_then_sentinel_get), 1, 1, [CKA_VALUE, CKA_LABEL])
     assert CKA_VALUE not in result
     assert CKA_VALUE in result.unavailable_without_ckr
     assert CKA_VALUE in result.unproved_delivery

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -1019,30 +1019,25 @@ def test_x942_asn1_kdf_other_info_uses_typed_params(
     assert derive_calls == [{"value_len": 16}]
 
 
-@pytest.mark.parametrize(
-    ("case_cls", "method_name", "mechanism", "param_type"),
-    (
-        (
-            test_x942_dh.TestX942DHHybridDerive,
-            "test_hybrid_derive_matches_between_parties",
-            CKM_X9_42_DH_HYBRID_DERIVE,
-            CK_X9_42_DH2_DERIVE_PARAMS,
-        ),
-        (
-            test_x942_dh.TestX942MQVDerive,
-            "test_mqv_derive_matches_between_parties",
-            CKM_X9_42_MQV_DERIVE,
-            CK_X9_42_MQV_DERIVE_PARAMS,
-        ),
-    ),
-)
-def test_x942_extended_derive_tests_reach_c_derive_key_with_typed_params(
+type _X942ExtendedParams = CK_X9_42_DH2_DERIVE_PARAMS | CK_X9_42_MQV_DERIVE_PARAMS
+
+
+def _run_extended_pair_flow(
     monkeypatch: pytest.MonkeyPatch,
-    case_cls: type,
+    case_cls: type[Any],
     method_name: str,
     mechanism: int,
     param_type: type[Any],
+    *,
+    check_params: Callable[[_X942ExtendedParams], None],
+    reply: bytes,
 ) -> None:
+    """Drive one extended-derive pair through fresh per-call fakes.
+
+    The shared flow owns fake handles, canned replies, fixture wiring
+    and the final call counts. Each test keeps its own parameter
+    assertions in ``check_params`` and its own reply payload.
+    """
     assert hasattr(case_cls, method_name)
 
     party_calls = 0
@@ -1092,12 +1087,11 @@ def test_x942_extended_derive_tests_reach_c_derive_key_with_typed_params(
             CK_X9_42_DH2_DERIVE_PARAMS | CK_X9_42_MQV_DERIVE_PARAMS,
             mech_param.params,
         )
-        assert params.ulPublicDataLen > 0
-        assert params.ulPublicDataLen2 > 0
+        check_params(params)
         seen_param_types.append(type(mech_param.params))
         handle = next_handle
         next_handle += 1
-        derived_values[handle] = b"shared x9.42 extended secret!".ljust(32, b"\x00")
+        derived_values[handle] = reply.ljust(32, b"\x00")
         return handle
 
     def _read_attributes(_raw: Any, _sh: int, handle: int, attrs: list[int]) -> dict[int, Any]:
@@ -1118,6 +1112,45 @@ def test_x942_extended_derive_tests_reach_c_derive_key_with_typed_params(
 
     assert party_calls == 2
     assert seen_param_types == [param_type, param_type]
+
+
+@pytest.mark.parametrize(
+    ("case_cls", "method_name", "mechanism", "param_type"),
+    (
+        (
+            test_x942_dh.TestX942DHHybridDerive,
+            "test_hybrid_derive_matches_between_parties",
+            CKM_X9_42_DH_HYBRID_DERIVE,
+            CK_X9_42_DH2_DERIVE_PARAMS,
+        ),
+        (
+            test_x942_dh.TestX942MQVDerive,
+            "test_mqv_derive_matches_between_parties",
+            CKM_X9_42_MQV_DERIVE,
+            CK_X9_42_MQV_DERIVE_PARAMS,
+        ),
+    ),
+)
+def test_x942_extended_derive_tests_reach_c_derive_key_with_typed_params(
+    monkeypatch: pytest.MonkeyPatch,
+    case_cls: type,
+    method_name: str,
+    mechanism: int,
+    param_type: type[Any],
+) -> None:
+    def _check_lengths(params: _X942ExtendedParams) -> None:
+        assert params.ulPublicDataLen > 0
+        assert params.ulPublicDataLen2 > 0
+
+    _run_extended_pair_flow(
+        monkeypatch,
+        case_cls,
+        method_name,
+        mechanism,
+        param_type,
+        check_params=_check_lengths,
+        reply=b"shared x9.42 extended secret!",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1487,82 +1520,20 @@ def test_x942_extended_concatenate_kdf_other_info_uses_typed_params(
     mechanism: int,
     param_type: type[Any],
 ) -> None:
-    assert hasattr(case_cls, method_name)
-
-    party_calls = 0
-    next_handle = 100
-    derived_values: dict[int, bytes] = {}
-    seen_param_types: list[type] = []
-
-    def _import_party_keys(
-        _rs: Any, _first_private: bytes, _second_private: bytes
-    ) -> tuple[
-        int,
-        int,
-        int,
-        int,
-        bytes,
-        bytes,
-    ]:
-        nonlocal party_calls, next_handle
-        party_calls += 1
-        prefix = b"alice" if party_calls == 1 else b"bob"
-        handles = tuple(range(next_handle, next_handle + 4))
-        next_handle += 4
-        return (
-            handles[0],
-            handles[1],
-            handles[2],
-            handles[3],
-            prefix + b"-public-1",
-            prefix + b"-public-2",
-        )
-
-    def _derive_key(
-        _raw: Any,
-        _sh: int,
-        _base_key: int,
-        actual_mechanism: int,
-        *,
-        attrs: dict[int, Any],
-        mech_param: Any,
-    ) -> int:
-        nonlocal next_handle
-        assert actual_mechanism == mechanism
-        assert attrs[CKA_VALUE_LEN] == 32
-        assert int(mech_param.ck.mechanism) == int(mechanism)
-        assert isinstance(mech_param.params, param_type)
-        params = cast(
-            CK_X9_42_DH2_DERIVE_PARAMS | CK_X9_42_MQV_DERIVE_PARAMS,
-            mech_param.params,
-        )
+    def _check_concatenate(params: _X942ExtendedParams) -> None:
         assert params.kdf == CKD_SHA1_KDF_CONCATENATE
         assert params.ulOtherInfoLen > 0
         assert params.pOtherInfo is not None
-        seen_param_types.append(type(mech_param.params))
-        handle = next_handle
-        next_handle += 1
-        derived_values[handle] = b"shared x9.42 extended secret!".ljust(32, b"\x00")
-        return handle
 
-    def _read_attributes(_raw: Any, _sh: int, handle: int, attrs: list[int]) -> dict[int, Any]:
-        assert attrs == [CKA_VALUE]
-        return {CKA_VALUE: derived_values[handle]}
-
-    monkeypatch.setattr(test_x942_dh, "_import_x942_party_keys", _import_party_keys)
-    monkeypatch.setattr(test_x942_dh, "derive_key", _derive_key)
-    monkeypatch.setattr(test_x942_dh, "read_attributes", _read_attributes)
-    monkeypatch.setattr(test_x942_dh, "destroy_quietly", lambda *_args: None)
-    monkeypatch.setattr(pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}"))
-
-    rs = _session_with_mechanisms(
-        "X9_42_DH_HYBRID_DERIVE",
-        "X9_42_MQV_DERIVE",
+    _run_extended_pair_flow(
+        monkeypatch,
+        case_cls,
+        method_name,
+        mechanism,
+        param_type,
+        check_params=_check_concatenate,
+        reply=b"shared x9.42 extended secret!",
     )
-    getattr(case_cls(), method_name)(rs)
-
-    assert party_calls == 2
-    assert seen_param_types == [param_type, param_type]
 
 
 @pytest.mark.parametrize(
@@ -1589,82 +1560,20 @@ def test_x942_extended_asn1_kdf_other_info_uses_typed_params(
     mechanism: int,
     param_type: type[Any],
 ) -> None:
-    assert hasattr(case_cls, method_name)
-
-    party_calls = 0
-    next_handle = 100
-    derived_values: dict[int, bytes] = {}
-    seen_param_types: list[type] = []
-
-    def _import_party_keys(
-        _rs: Any, _first_private: bytes, _second_private: bytes
-    ) -> tuple[
-        int,
-        int,
-        int,
-        int,
-        bytes,
-        bytes,
-    ]:
-        nonlocal party_calls, next_handle
-        party_calls += 1
-        prefix = b"alice" if party_calls == 1 else b"bob"
-        handles = tuple(range(next_handle, next_handle + 4))
-        next_handle += 4
-        return (
-            handles[0],
-            handles[1],
-            handles[2],
-            handles[3],
-            prefix + b"-public-1",
-            prefix + b"-public-2",
-        )
-
-    def _derive_key(
-        _raw: Any,
-        _sh: int,
-        _base_key: int,
-        actual_mechanism: int,
-        *,
-        attrs: dict[int, Any],
-        mech_param: Any,
-    ) -> int:
-        nonlocal next_handle
-        assert actual_mechanism == mechanism
-        assert attrs[CKA_VALUE_LEN] == 32
-        assert int(mech_param.ck.mechanism) == int(mechanism)
-        assert isinstance(mech_param.params, param_type)
-        params = cast(
-            CK_X9_42_DH2_DERIVE_PARAMS | CK_X9_42_MQV_DERIVE_PARAMS,
-            mech_param.params,
-        )
+    def _check_asn1(params: _X942ExtendedParams) -> None:
         assert params.kdf == CKD_SHA1_KDF_ASN1
         assert params.ulOtherInfoLen == len(b"\x04\x03der")
         assert params.pOtherInfo is not None
-        seen_param_types.append(type(mech_param.params))
-        handle = next_handle
-        next_handle += 1
-        derived_values[handle] = b"shared x9.42 extended asn1".ljust(32, b"\x00")
-        return handle
 
-    def _read_attributes(_raw: Any, _sh: int, handle: int, attrs: list[int]) -> dict[int, Any]:
-        assert attrs == [CKA_VALUE]
-        return {CKA_VALUE: derived_values[handle]}
-
-    monkeypatch.setattr(test_x942_dh, "_import_x942_party_keys", _import_party_keys)
-    monkeypatch.setattr(test_x942_dh, "derive_key", _derive_key)
-    monkeypatch.setattr(test_x942_dh, "read_attributes", _read_attributes)
-    monkeypatch.setattr(test_x942_dh, "destroy_quietly", lambda *_args: None)
-    monkeypatch.setattr(pytest, "skip", lambda message: pytest.fail(f"unexpected skip: {message}"))
-
-    rs = _session_with_mechanisms(
-        "X9_42_DH_HYBRID_DERIVE",
-        "X9_42_MQV_DERIVE",
+    _run_extended_pair_flow(
+        monkeypatch,
+        case_cls,
+        method_name,
+        mechanism,
+        param_type,
+        check_params=_check_asn1,
+        reply=b"shared x9.42 extended asn1",
     )
-    getattr(case_cls(), method_name)(rs)
-
-    assert party_calls == 2
-    assert seen_param_types == [param_type, param_type]
 
 
 @pytest.mark.parametrize(

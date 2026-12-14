@@ -818,8 +818,9 @@ def test_real_facade_vacuous() -> None:
         sorted(f"pkcs11_check.core.{path.stem}" for path in facade_dir.glob("_durability_*.py"))
     )
     assert family.leaves == expected_leaves
-    defined: set[str] = set()
+    declarations: dict[str, set[str]] = {}
     for leaf in family.leaves:
+        defined: set[str] = set()
         leaf_path = facade_dir / f"{leaf.split('.')[-1]}.py"
         tree = ast.parse(leaf_path.read_text(encoding="utf-8"))
         for node in tree.body:
@@ -837,10 +838,28 @@ def test_real_facade_vacuous() -> None:
                         targets.append(target.value)
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 defined.add(node.target.id)
-    assert set(family.moved) == defined - set(fakes._DURABILITY_STATE_GLOBALS)
+        declarations[leaf] = defined
+
+    # The union alone cannot distinguish one owner from duplicate owners,
+    # nor a stale extra holder from a live one. Pin both facts per name:
+    # exactly one leaf declares it, and the resolver's holder set agrees
+    # (state names live only with their owner; moved names additionally
+    # sit on the facade).
+    every_defined = set().union(*declarations.values())
+    state_names = set(fakes._DURABILITY_STATE_GLOBALS)
+    assert state_names <= every_defined
+    assert set(family.moved) == every_defined - state_names
     assert "durability_dir" in family.moved
     assert "_dir_cache" not in family.moved
     assert "_replace_fallback_warned" not in family.moved
+    for name in sorted(every_defined):
+        declaring = {leaf for leaf, names in declarations.items() if name in names}
+        assert len(declaring) == 1, (name, declaring)
+        holders = {module.__name__ for module in fakes._resolve_patch_targets(name)}
+        if name in state_names:
+            assert holders == declaring, (name, declaring, holders)
+        else:
+            assert declaring | {family.facade} <= holders, (name, declaring, holders)
 
 
 def test_discovery_caches_per_path(tmp_path: Path) -> None:
