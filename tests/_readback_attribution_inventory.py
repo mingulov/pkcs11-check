@@ -337,7 +337,13 @@ def coordinate_census(root: Path) -> CoordinateCensus:
 
 def registered_definition_coordinates(root: Path) -> tuple[CallerCoordinate, ...]:
     """Return function coordinates currently registered by the analyzer."""
-    analyzer, _ = _cached_tree_analyzer(root)
+    view, _ = _cached_tree_view(root)
+    if isinstance(view, _CompletedTree):
+        return view.definitions
+    return _analyzer_coordinates(view)
+
+
+def _analyzer_coordinates(analyzer: _Analyzer) -> tuple[CallerCoordinate, ...]:
     return tuple(
         sorted(
             CallerCoordinate(
@@ -594,6 +600,10 @@ class _Analyzer:
                 top_level_bindings=top_level,
             )
         self.module_units = {unit.module: unit for unit in self.units.values()}
+        # The module set is fixed for this analyzer, so suffix resolutions are
+        # stable: remember every outcome (including empty and ambiguous ones).
+        # Never shared between analyzers or trees.
+        self._suffix_resolutions: dict[str, tuple[_Unit, ...]] = {}
         self.scopes: dict[str, _Scope] = {}
         self.class_keys: set[str] = set()
         self.class_assignments: dict[str, Mapping[str, tuple[ast.expr, ...]]] = {}
@@ -644,10 +654,15 @@ class _Analyzer:
         exact = self.module_units.get(stripped)
         if exact is not None:
             return (exact,)
-        suffix_matches = tuple(
-            unit for module, unit in self.module_units.items() if module.endswith(f".{stripped}")
-        )
-        return suffix_matches
+        resolved = self._suffix_resolutions.get(stripped)
+        if resolved is None:
+            resolved = tuple(
+                unit
+                for module, unit in self.module_units.items()
+                if module.endswith(f".{stripped}")
+            )
+            self._suffix_resolutions[stripped] = resolved
+        return resolved
 
     def _resolve_module(self, imported: str, current: _Unit) -> _Unit | None:
         del current
@@ -1859,14 +1874,19 @@ class _Analyzer:
             return cached
         self._propagate()
         findings: list[EmitterFinding] = []
+        # Unknown-call findings only ever come from target-less edges. Group
+        # those once by caller so each scope scans its own candidates instead
+        # of re-walking the whole edge list. Order within a caller is kept.
+        targetless_by_caller: dict[str, list[_CallEdge]] = {}
+        for edge in self.edges:
+            if edge.target is None:
+                targetless_by_caller.setdefault(edge.caller, []).append(edge)
         for scope in self.scopes.values():
             for emitter, call in scope.emitters:
                 finding = self._finding(scope, emitter, call)
                 if not readback_only or finding.is_readback:
                     findings.append(finding)
-            for edge in self.edges:
-                if edge.caller != scope.key or edge.target is not None:
-                    continue
+            for edge in targetless_by_caller.get(scope.key, ()):
                 if not isinstance(
                     edge.call.func, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)
                 ):
@@ -1933,25 +1953,34 @@ def scan_source(
     return scan_sources({path: source}, readback_only=readback_only)
 
 
-_TREE_ANALYZER_CACHE: dict[str, _Analyzer] = {}
+@dataclass(frozen=True, slots=True)
+class _CompletedTree:
+    """Finished whole-tree outputs without the ASTs, edges or working domains."""
+
+    definitions: tuple[CallerCoordinate, ...]
+    rows: tuple[EmitterFinding, ...]
+    candidates: tuple[EmitterFinding, ...]
 
 
-def _cached_tree_analyzer(root: Path) -> tuple[_Analyzer, str]:
-    """Return the cached analyzer for the tree under *root* plus its corpus digest.
+_TREE_VIEW_CACHE: dict[str, _Analyzer | _CompletedTree] = {}
+
+
+def _cached_tree_view(root: Path) -> tuple[_Analyzer | _CompletedTree, str]:
+    """Return the cached whole-tree view for *root* plus its corpus digest.
 
     Full-tree scans dominate the gate-file runtime while every tree-level entry
     point re-analyzes identical sources. Sources are still re-read and re-hashed
-    on each call to key the cache; only the analysis is memoized. The analyzer
-    is a pure function of the source mapping, so one entry per corpus digest is
-    exact, never stale.
+    on each call to key the cache; only the analysis is memoized. A
+    definitions-only lookup must not force propagation: the analyzer stays in
+    the cache until the first findings request completes it.
     """
     sources = _tree_sources(root)
     digest = corpus_digest(sources)
-    analyzer = _TREE_ANALYZER_CACHE.get(digest)
-    if analyzer is None:
-        analyzer = _Analyzer(sources)
-        _TREE_ANALYZER_CACHE[digest] = analyzer
-    return analyzer, digest
+    view = _TREE_VIEW_CACHE.get(digest)
+    if view is None:
+        view = _Analyzer(sources)
+        _TREE_VIEW_CACHE[digest] = view
+    return view, digest
 
 
 def scan_tree(
@@ -1960,8 +1989,21 @@ def scan_tree(
     readback_only: bool = False,
 ) -> tuple[EmitterFinding, ...]:
     """Analyze all Python files beneath *root* with root-relative POSIX identities."""
-    analyzer, _ = _cached_tree_analyzer(root)
-    return analyzer.findings(readback_only=readback_only)
+    view, digest = _cached_tree_view(root)
+    if isinstance(view, _Analyzer):
+        # Both projections share one fixed point. Always build the complete
+        # ordered evidence first, then slice it, so a candidates-first query
+        # cannot narrow what the full view would have contained. The cache
+        # entry is replaced only after success; a failed analysis publishes
+        # nothing and the cached analyzer is reused on retry.
+        rows = view.findings(readback_only=False)
+        view = _CompletedTree(
+            _analyzer_coordinates(view),
+            rows,
+            tuple(row for row in rows if row.is_readback),
+        )
+        _TREE_VIEW_CACHE[digest] = view
+    return view.candidates if readback_only else view.rows
 
 
 @dataclass(frozen=True, slots=True)

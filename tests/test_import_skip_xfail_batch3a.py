@@ -216,6 +216,7 @@ def test_importaudit_a10_siggen_import_helper_xfails_on_broad_ckr() -> None:
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a10_siggen_import_helper_propagates_non_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -234,6 +235,7 @@ def test_importaudit_a10_siggen_import_helper_propagates_non_ckr(
         sg.test_rsa_pkcs1_siggen(_session(), None, vec_id, vec)
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a10_siggen_real_function_xfails_on_broad_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -272,6 +274,7 @@ def test_importaudit_a11_oaep_import_helper_xfails_on_broad_ckr() -> None:
         oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a11_oaep_import_helper_propagates_non_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -293,6 +296,7 @@ def test_importaudit_a11_oaep_import_helper_propagates_non_ckr(
         oa._UNSUPPORTED_RSA_KEY_SIZES.clear()
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a11_oaep_cached_keysize_early_exit_xfails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -339,6 +343,7 @@ def _first_valid_oaep_vector(oa: Any) -> tuple[str, dict[str, Any]]:
 # ===========================================================================
 
 
+@pytest.mark.mixed_module_vectors
 def test_negotiation_genuinely_exhausts_before_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
     """The xfail means negotiation EXHAUSTED, not 'first attempt failed'.
 

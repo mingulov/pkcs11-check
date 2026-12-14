@@ -10,10 +10,12 @@ from pathlib import Path
 
 import pkcs11_check.core.recovery as rec
 from pkcs11_check.core.recovery import (
+    Liveness,
     RecoveryConfig,
     RecoveryController,
     RecoveryOutcome,
     probe_provider_liveness,
+    probe_provider_liveness_detailed,
     run_recover_cmd,
 )
 
@@ -36,8 +38,9 @@ def _cfg(**kw) -> RecoveryConfig:
 
 
 class _FakeManifest:
-    def __init__(self, status: str) -> None:
+    def __init__(self, status: str, reason: str | None = None) -> None:
         self.status = status
+        self.reason = reason
 
 
 def test_liveness_maps_preflight_status(monkeypatch) -> None:
@@ -57,6 +60,54 @@ def test_liveness_maps_preflight_status(monkeypatch) -> None:
             Path("m.so"), interface="C_GetFunctionList", slot=0, timeout=5
         )
         assert got is expected, f"status={status}"
+
+
+def test_detailed_liveness_maps_manifests(monkeypatch) -> None:
+    """Tier-2 R2: only observed ok is ALIVE; unreaped is UNKNOWN."""
+    cases = [
+        ("ok", None, Liveness.ALIVE),
+        ("timeout", None, Liveness.DEAD),
+        ("timeout", "preflight_unreaped", Liveness.UNKNOWN),
+        ("error", None, Liveness.DEAD),
+    ]
+    for status, reason, expected in cases:
+        monkeypatch.setattr(
+            rec,
+            "run_preflight_subprocess",
+            lambda *a, **kw: _FakeManifest(status, reason=reason),
+        )
+        assert (
+            probe_provider_liveness_detailed(
+                Path("m.so"), interface="C_GetFunctionList", slot=0, timeout=5
+            )
+            is expected
+        )
+
+
+def test_detailed_liveness_dead_on_exception(monkeypatch) -> None:
+    def _boom(*args: object, **kwargs: object) -> object:
+        raise OSError("no module")
+
+    monkeypatch.setattr(rec, "run_preflight_subprocess", _boom)
+    assert (
+        probe_provider_liveness_detailed(
+            Path("m.so"), interface="C_GetFunctionList", slot=0, timeout=5
+        )
+        is Liveness.DEAD
+    )
+
+
+def test_liveness_unconfirmed_exit_is_not_death(monkeypatch) -> None:
+    """An unreaped probe proves nothing: no death declaration (tier-2 R1 F1a)."""
+    monkeypatch.setattr(
+        rec,
+        "run_preflight_subprocess",
+        lambda *a, **kw: _FakeManifest("timeout", reason="preflight_unreaped"),
+    )
+    assert (
+        probe_provider_liveness(Path("m.so"), interface="C_GetFunctionList", slot=0, timeout=5)
+        is True
+    )
 
 
 def test_liveness_dead_when_preflight_raises(monkeypatch) -> None:
@@ -187,6 +238,31 @@ def test_recover_fails_to_max_attempts_aborts() -> None:
     a = ctrl.assess("t.py", "failed", frozenset({"CKR_DEVICE_REMOVED"}))
     assert a.outcome is RecoveryOutcome.ABORT
     assert len(calls) == 3
+
+
+def test_unconfirmed_recovery_aborts_honestly_without_second_restart() -> None:
+    """Tier-2 R2: UNKNOWN confirmation aborts; one restart, no requeue.
+
+    Tier-2 R3: the diagnostic nests under the single crash finding (one
+    death is one synthetic crash), and the label claims no restart the
+    controller cannot prove (wait mode only sleeps).
+    """
+    recovers: list[int] = []
+    ctrl = RecoveryController(
+        _cfg(mode="wait", max_attempts=3),
+        probe=lambda: False,
+        recover=lambda: recovers.append(1) or True,
+        confirm=lambda: Liveness.UNKNOWN,
+    )
+    a = ctrl.assess("t.py", "crashed", frozenset())
+    assert a.outcome is RecoveryOutcome.ABORT
+    assert a.requeue_units == []
+    assert len(recovers) == 1
+    assert [r["reason"] for r in a.records] == ["crash"]
+    detail = a.records[0]["recovery"]
+    assert detail["reason"] == "recovery_unconfirmed"
+    assert "unconfirmed" in detail["label"]
+    assert "restart" not in detail["label"]
 
 
 def test_repeat_offender_quarantined_on_nth() -> None:

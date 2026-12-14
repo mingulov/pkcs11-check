@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import subprocess
 import sys
 import textwrap
+import warnings
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -1006,24 +1010,78 @@ def outer(raw, session, handle):
     assert _kinds(source) == ["unsafe_subscript"]
 
 
+# A source-tree fingerprint: ordered path spellings plus content hashes. A path
+# set or mtimes would miss same-size same-mtime edits and Windows case-only
+# renames, both of which change analyzer input.
+_SourceStamp = tuple[tuple[str, bytes], ...]
+
+
+def _stamp_sources(paths: list[Path]) -> _SourceStamp:
+    return tuple((str(path), hashlib.sha256(path.read_bytes()).digest()) for path in paths)
+
+
+def _all_parse_without_diagnostics(paths: list[Path]) -> bool:
+    # Never reuse an observation when the parser has anything to say: files
+    # with warnings or syntax errors go through the real analyzer so each
+    # consumer's own warning policy and error reporting still apply.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        try:
+            for path in paths:
+                ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (Warning, SyntaxError):
+            return False
+    return True
+
+
+_PlainScan = Callable[[list[Path]], list[Violation]]
+
+
+@pytest.fixture(scope="module")
+def _shared_plain_scan() -> _PlainScan:
+    """One stable-tree observation for the two identical unconfigured scans.
+
+    The sorting/provenance check and the zero-violation gate ask the same
+    plain ``analyze_paths(paths)`` question, so the second reuses the first's
+    answer when the tree stamp matches and everything still parses cleanly.
+    The ``coverage=`` canary below never uses this fixture: it must keep
+    probing the analyzer independently.
+    """
+    prior: tuple[_SourceStamp, list[Violation]] | None = None
+
+    def scan(paths: list[Path]) -> list[Violation]:
+        nonlocal prior
+        stamp = _stamp_sources(paths)
+        if prior is not None and prior[0] == stamp and _all_parse_without_diagnostics(paths):
+            return prior[1].copy()
+        observed = analyze_paths(paths)
+        # Retain only a stamp-stable observation, never a mid-edit one.
+        prior = (stamp, observed.copy()) if stamp == _stamp_sources(paths) else None
+        return observed
+
+    return scan
+
+
 # Whole-tree AST analysis (~24s on Linux, 2-3x on Windows runners):
 # keep the repo-default timeout, not CI's 60s fail-fast cliff.
 
 
 @pytest.mark.timeout(300)
-def test_all_testcase_sources_are_analyzable() -> None:
+def test_all_testcase_sources_are_analyzable(_shared_plain_scan: _PlainScan) -> None:
     testcase_root = Path(__file__).parents[1] / "src" / "pkcs11_check" / "testcases"
     source_files = sorted(testcase_root.rglob("*.py"))
 
     assert source_files
-    violations = analyze_paths(source_files)
+    violations = _shared_plain_scan(source_files)
 
     assert violations == sorted(violations)
     assert all(violation.path in {str(path) for path in source_files} for violation in violations)
 
 
 @pytest.mark.timeout(300)
-def test_all_testcase_sources_have_zero_attribute_access_violations() -> None:
+def test_all_testcase_sources_have_zero_attribute_access_violations(
+    _shared_plain_scan: _PlainScan,
+) -> None:
     """Release gate: F7 routed every provider-attribute read through the presence helper.
 
     This is the acceptance gate, not just the analyzability check above: it asserts
@@ -1036,7 +1094,7 @@ def test_all_testcase_sources_have_zero_attribute_access_violations() -> None:
     source_files = sorted(testcase_root.rglob("*.py"))
 
     assert source_files
-    violations = analyze_paths(source_files)
+    violations = _shared_plain_scan(source_files)
 
     if violations:
         details = "\n".join(

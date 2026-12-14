@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from pkcs11_check.testcases.data import ACVP_DIR, CCTV_DIR, WYCHEPROOF_DIR
+from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -105,11 +105,17 @@ def _isolate_meta_test_classifications(
 # data. Skip them instead -- missing optional test data is an acceptable skip
 # (unlike a module crash or a wrong return code, which must always surface).
 #
-# Each module maps to the data directories it requires; a file is skipped when
-# ANY required directory is absent. Completeness is enforced by
-# tests/test_no_data_skip_guard.py, which reproduces the no-data condition so a
-# newly added vector-dependent file that forgets to register here is caught
-# locally rather than only in CI.
+# A missing directory skips the module, except in mixed suites: there only
+# cases marked ``mixed_module_vectors`` load vendor vectors, while the other
+# cases exercise the classifier against local doubles and must still run.
+# Completeness is enforced by tests/test_no_data_skip_guard.py, which
+# reproduces the no-data condition so a newly added vector-dependent file
+# that forgets to register here is caught locally rather than only in CI.
+_MIXED_VECTOR_MODULES: dict[str, tuple[Path, ...]] = {
+    # Batch 3b's RFC 6979 inputs are embedded, not read from CCTV_DIR.
+    "test_import_skip_xfail_batch3a.py": (WYCHEPROOF_DIR,),
+    "test_import_skip_xfail_batch3b.py": (WYCHEPROOF_DIR,),
+}
 _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_acvp_ecdh_loader.py": (WYCHEPROOF_DIR,),
     "test_acvp_rsa_pss_loader.py": (ACVP_DIR,),
@@ -126,11 +132,24 @@ _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_wycheproof_xdh_guards.py": (WYCHEPROOF_DIR,),
     # Registered 2026-06-17: these load vendor vectors but were not listed, so
     # they failed in CI (no fetch-data) instead of skipping. See the guard test.
-    "test_import_skip_xfail_batch3a.py": (WYCHEPROOF_DIR,),
-    "test_import_skip_xfail_batch3b.py": (WYCHEPROOF_DIR, CCTV_DIR),
+    **_MIXED_VECTOR_MODULES,
     "test_wycheproof_kryoptic_classification.py": (WYCHEPROOF_DIR,),
     "test_wycheproof_provenance.py": (WYCHEPROOF_DIR,),
 }
+
+#: Fixed reason shape for missing-data skips, shared by the marker producer
+#: below and the terminal-summary reader (which re-recognizes it).
+_VECTOR_REASON_PREFIX = "vector data not fetched: "
+_VECTOR_REASON_SUFFIX = " (run fetch-data)"
+
+
+@pytest.hookimpl(specname="pytest_configure")
+def pytest_configure_mixed_module_vectors(config: pytest.Config) -> None:
+    """Register the mixed-module marker for cases that load vendor vectors."""
+    config.addinivalue_line(
+        "markers",
+        "mixed_module_vectors: this case loads vendor vectors in a mixed module",
+    )
 
 
 def _find_mock_module() -> str | None:
@@ -173,13 +192,6 @@ def mock_module_path() -> str:
     return path
 
 
-# Populated by pytest_collection_modifyitems with the vector-dependent module
-# names it actually skipped in this session (i.e. missing data, not some other
-# skip reason). Read back by pytest_terminal_summary to report the coverage
-# gap -- see that function's docstring for why this exists.
-_vector_skipped_modules: set[str] = set()
-
-
 def pytest_collection_modifyitems(config: pytest.Config, items: Iterable[pytest.Item]) -> None:
     """Skip vector-dependent meta-tests when any required data dir is not fetched."""
     if _SIM_LLP64:
@@ -189,13 +201,19 @@ def pytest_collection_modifyitems(config: pytest.Config, items: Iterable[pytest.
         required = _VECTOR_DEPENDENT_MODULES.get(module_name)
         if required is None:
             continue
+        if (
+            module_name in _MIXED_VECTOR_MODULES
+            and item.get_closest_marker("mixed_module_vectors") is None
+        ):
+            # Mixed suite: only marked cases load vendor vectors; the rest
+            # exercise the classifier against local doubles and must run.
+            continue
         missing = [d for d in required if not d.exists()]
         if missing:
             reason = ", ".join(str(d) for d in missing)
             item.add_marker(
-                pytest.mark.skip(reason=f"vector data not fetched: {reason} (run fetch-data)")
+                pytest.mark.skip(reason=f"{_VECTOR_REASON_PREFIX}{reason}{_VECTOR_REASON_SUFFIX}")
             )
-            _vector_skipped_modules.add(module_name)
 
 
 def pytest_terminal_summary(
@@ -203,27 +221,44 @@ def pytest_terminal_summary(
     exitstatus: int,
     config: pytest.Config,
 ) -> None:
-    """Make a data-less run's reduced coverage visible instead of silent.
+    """Warn about executed missing-data skips, not about collection marks.
 
-    An empty ``data/`` (every fresh git worktree, and CI without fetch-data)
-    makes ``pytest_collection_modifyitems`` above skip every vector-dependent
-    meta-test -- ~290 tests, including 100% of the duplicate-detection guard
-    suite (see ``tests/test_wycheproof_signature_duplicate_guards.py``). The
-    run still exits green, so nothing distinguishes a full release-grade run
-    (~39 skips) from one silently missing that whole defect class (~330
-    skips). This line is the only signal: it costs a normal, vector-less
-    developer run nothing (still passes, still fast, no new failure mode) but
-    makes it impossible to mistake for a release-qualifying run. See
-    docs/releasing.md for the release-gate requirement this backs.
+    Collection marks predate deselection (a ``-k`` filter or ``--collect-only``
+    still leaves them behind) and never cross the xdist worker boundary, so a
+    mark count is the wrong signal. Instead this scans the session's final
+    skipped setup reports for the missing-data reason shape and counts skip
+    occurrences and distinct modules. The warning stays advisory: selection,
+    exit status, and provider behavior are untouched. See docs/releasing.md
+    for the release-gate requirement this backs.
     """
-    if not _vector_skipped_modules:
+    modules: set[str] = set()
+    skips = 0
+    for report in terminalreporter.getreports("skipped"):
+        if getattr(report, "when", None) != "setup" or hasattr(report, "wasxfail"):
+            continue
+        detail = report.longrepr
+        # A skip renders as a tuple locally, but may arrive as a list after
+        # worker transport; either way it is a 3-part (file, line, reason).
+        if not isinstance(detail, (tuple, list)) or len(detail) != 3:
+            continue
+        message = detail[2]
+        if not isinstance(message, str) or not message.endswith(_VECTOR_REASON_SUFFIX):
+            continue
+        if not message.removeprefix("Skipped: ").startswith(_VECTOR_REASON_PREFIX):
+            continue
+        path = report.nodeid.partition("::")[0]
+        if Path(path).name not in _VECTOR_DEPENDENT_MODULES:
+            continue
+        skips += 1
+        modules.add(path)
+    if not skips:
         return
     terminalreporter.write_sep("=", "vector data coverage", yellow=True)
     terminalreporter.write_line(
-        f"{len(_vector_skipped_modules)} vector-dependent test module(s) skipped -- "
-        "Wycheproof/ACVP/CCTV data not fetched under data/. This run is NOT "
-        "release-grade: it silently omits ~290 tests, including the entire "
-        "duplicate-detection guard suite. Run `pkcs11-check fetch-data` and re-run "
-        "before treating results as release evidence; see docs/releasing.md.",
+        f"{skips} meta-test skip{'s' if skips != 1 else ''} in "
+        f"{len(modules)} module{'s' if len(modules) != 1 else ''}: "
+        "vector data not fetched. This run is NOT release-grade. "
+        "Run `pkcs11-check fetch-data` and re-run before treating results as "
+        "release evidence; see docs/releasing.md.",
         yellow=True,
     )

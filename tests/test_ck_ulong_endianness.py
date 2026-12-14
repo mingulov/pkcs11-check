@@ -16,7 +16,9 @@ reason. A blanket sweep over every hardcoded endianness would have broken it.
 
 from __future__ import annotations
 
+import ast
 import re
+from collections import Counter
 from pathlib import Path
 
 TESTCASES = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check" / "testcases"
@@ -26,18 +28,74 @@ SPEC_MANDATED_LITTLE_ENDIAN = {
     "acvp/aes/test_xts.py",  # IEEE 1619 XTS tweak is little-endian by definition
 }
 
+# Line-level mandates: (file, enclosing function qualname, code before the
+# marker). A `# spec-mandated-le:` comment cites the specification at the
+# site; the pin list below must match every marked line exactly -- same
+# function AND same multiplicity -- so a copied statement elsewhere, a new
+# marker, or a stale pin all fail loudly. Prefer this over a file-level
+# exemption for shared files.
+SPEC_MANDATED_LITTLE_ENDIAN_LINES = [
+    (
+        "mechanism_helpers.py",
+        "build_params_from_vector",
+        'counter_value = int.from_bytes(counter_bytes, "little")',
+    ),
+]
+
+_MARKER = "# spec-mandated-le:"
+
+
+def _enclosing_functions(source: str) -> dict[int, str]:
+    """Map each line number to its innermost enclosing function qualname.
+
+    AST-based; lines outside any function map to "<module>". Classes join
+    the qualname (Class.method); lambdas inherit their enclosing function.
+    """
+    tree = ast.parse(source)
+    spans: list[tuple[int, int, str]] = []
+
+    def _walk(node: ast.AST, stack: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                qual = ".".join([*stack, child.name])
+                spans.append((child.lineno, child.end_lineno or child.lineno, qual))
+                _walk(child, [*stack, child.name])
+            else:
+                _walk(child, stack)
+
+    _walk(tree, [])
+    lines: dict[int, str] = {}
+    for lineno in range(1, len(source.splitlines()) + 1):
+        innermost = "<module>"
+        for start, end, qual in spans:
+            if start <= lineno <= end and (innermost == "<module>" or len(qual) > len(innermost)):
+                innermost = qual
+        lines[lineno] = innermost
+    return lines
+
 
 def test_no_hardcoded_little_endian_ck_ulong_decodes() -> None:
     offenders: list[str] = []
+    marked: list[tuple[str, str, str]] = []
     for path in TESTCASES.rglob("*.py"):
         rel = path.relative_to(TESTCASES).as_posix()
         if rel in SPEC_MANDATED_LITTLE_ENDIAN:
             continue
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        text = path.read_text(encoding="utf-8")
+        scopes = _enclosing_functions(text) if _MARKER in text else {}
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if _MARKER in line:
+                marked.append((rel, scopes[lineno], line.split(_MARKER, 1)[0].strip()))
+                continue
             if re.search(r'from_bytes\([^)]*["\']little["\']', line):
                 offenders.append(f"{rel}:{lineno}: {line.strip()}")
     assert offenders == [], (
         "CK_ULONG attribute values are native-endian; use byteorder=sys.byteorder as "
-        "raw/recipes.py does. If a value is little-endian BY SPECIFICATION, add it to "
-        "SPEC_MANDATED_LITTLE_ENDIAN with the citation.\n  " + "\n  ".join(offenders)
+        "raw/recipes.py does. If a value is little-endian BY SPECIFICATION, cite it "
+        "at the site with `# spec-mandated-le:` and pin the line in "
+        "SPEC_MANDATED_LITTLE_ENDIAN_LINES.\n  " + "\n  ".join(offenders)
+    )
+    assert Counter(marked) == Counter(SPEC_MANDATED_LITTLE_ENDIAN_LINES), (
+        "spec-mandated line markers drifted from the pin set "
+        f"(marked={sorted(marked)}, pinned={sorted(SPEC_MANDATED_LITTLE_ENDIAN_LINES)})"
     )

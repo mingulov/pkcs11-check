@@ -182,6 +182,24 @@ PROFILE_TEST_EXCLUDED: frozenset[int] = frozenset(
 )
 
 
+# The six non-vendor profile IDs the PKCS#11 v3.2 header names. Observation
+# vocabulary for the observed-profile property: an inventory is reported as
+# its sorted standard IDs plus a count of other distinct IDs, so Baseline +
+# Extended reads differently from Baseline + Authentication even when the
+# verdicts coincide. Deliberately wider than PROFILE_TABLE: ID 5 is a
+# published name even though no behavioral test enforces it.
+STANDARD_PROFILE_IDS: frozenset[int] = frozenset(
+    {
+        int(CKP_BASELINE_PROVIDER),
+        int(CKP_EXTENDED_PROVIDER),
+        int(CKP_AUTHENTICATION_TOKEN),
+        int(CKP_PUBLIC_CERTIFICATES_TOKEN),
+        CKP_COMPLETE_PROVIDER_VALUE,
+        CKP_HKDF_TLS_TOKEN_VALUE,
+    }
+)
+
+
 def lookup_profile(profile_id: int) -> ProfileRequirements | None:
     """Return the profile requirements record, or None if unknown."""
     return PROFILE_TABLE.get(profile_id)
@@ -198,5 +216,6 @@ __all__ = [
     "PROFILE_TEST_EXCLUDED",
     "PUBLIC_CERTIFICATES_TOKEN",
     "ProfileRequirements",
+    "STANDARD_PROFILE_IDS",
     "lookup_profile",
 ]

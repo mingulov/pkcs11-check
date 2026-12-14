@@ -33,6 +33,9 @@ from pkcs11_check.core._report_records import (
     _COMPLIANCE_NOTE_FIELDS as _COMPLIANCE_NOTE_FIELDS,
 )
 from pkcs11_check.core._report_records import (
+    _LOGICAL_SKIP_REASONS as _LOGICAL_SKIP_REASONS,
+)
+from pkcs11_check.core._report_records import (
     _LOGICAL_TEST_OUTCOMES as _LOGICAL_TEST_OUTCOMES,
 )
 from pkcs11_check.core._report_records import (
@@ -49,6 +52,9 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._report_records import (
     _canonical_executions as _canonical_executions,
+)
+from pkcs11_check.core._report_records import (
+    _CarrierIndex as _CarrierIndex,
 )
 from pkcs11_check.core._report_records import (
     _compliance_notes_from_user_properties as _compliance_notes_from_user_properties,
@@ -499,6 +505,11 @@ def _build_isolated_json_payload(
         _logical = _detail.get(_LOGICAL_TEST_OUTCOMES)
         if isinstance(_logical, Mapping):
             tested_all.update(str(nodeid) for nodeid in _logical)
+    # One shared lazy index for every per-unit helper call below; the
+    # raw set is complete here and its sole ownership passes to the
+    # index (tier-2 R1 F10), so the builder drops its own reference.
+    carrier_index = _CarrierIndex(tested_all)
+    del tested_all
 
     def _d1a_owner_has_result(owner: str) -> bool:
         # D1a owner identity (tier-2 B2): no-result is decided by FILE
@@ -576,6 +587,19 @@ def _build_isolated_json_payload(
         sr = detail.get("skip_reasons")
         if sr:
             unit["skip_reasons"] = sr
+        # Identity evidence for the quality audit's aggregate attribution
+        # (S170/R2): the nodeid -> reason projection only. Static
+        # {reason: count} shapes and empty maps carry no identity and
+        # stay unpublished; counts already live in skip_reasons.
+        logical_skips = detail.get(_LOGICAL_SKIP_REASONS)
+        if isinstance(logical_skips, Mapping):
+            identity = {
+                nodeid: reason
+                for nodeid, reason in logical_skips.items()
+                if isinstance(nodeid, str) and isinstance(reason, str)
+            }
+            if identity:
+                unit[_LOGICAL_SKIP_REASONS] = identity
         if detail.get("file_skip"):
             unit["file_skip"] = True
         execution_key = (
@@ -589,7 +613,7 @@ def _build_isolated_json_payload(
         covered_execution_keys.add(execution_key)
         if unit_has_unexplained_execution(
             executions,
-            tested_all,
+            carrier_index,
             owner_has_result=_d1a_owner_has_result,
         ):
             unit["incomplete"] = True
@@ -634,7 +658,7 @@ def _build_isolated_json_payload(
             d1_unit["executions"] = d1_executions
         if unit_has_unexplained_execution(
             d1_executions,
-            tested_all,
+            carrier_index,
             owner_has_result=_d1a_owner_has_result,
         ):
             d1_unit["incomplete"] = True

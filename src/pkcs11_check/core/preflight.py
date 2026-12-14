@@ -933,6 +933,8 @@ def retain_child_snapshot(
     label: str,
     collect: Callable[[], tuple[list[dict[str, Any]], Callable[[], None]]],
     append: Callable[[list[dict[str, Any]]], int],
+    *,
+    exit_observed: bool,
 ) -> None:
     """Retain one child's counter snapshot: append-before-commit (S129).
 
@@ -942,6 +944,11 @@ def retain_child_snapshot(
     _snapshot_warning, which stays visible under warnings-as-errors) and
     never raise, never alter the caller's result, and never reset warning
     filters. The caller owns the child and the warning label.
+
+    Two independent facts gate consumption: the append must have closed AND
+    the child's exit must have been observed. A retained snapshot whose exit
+    is still unconfirmed keeps its source files for a later verified
+    hand-off (S128).
     """
     try:
         records, commit = collect()
@@ -953,7 +960,11 @@ def retain_child_snapshot(
     except OSError as exc:
         _snapshot_warning(label, "retained", exc)
         return
-    commit()
+    if exit_observed:
+        commit()
+
+
+_CLEANUP_WAIT_SECONDS = 5
 
 
 def run_preflight_subprocess(
@@ -988,6 +999,7 @@ def run_preflight_subprocess(
     process = subprocess.Popen(cmd, env=preflight_child_env(counters))
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
+    observed_exit = False
 
     def _retain(
         status: str, reason: str | None, *, returncode: int | None, timed_out: bool
@@ -1005,14 +1017,24 @@ def run_preflight_subprocess(
                 manifest_reason=reason,
             ),
             lambda records: append_preflight_evidence(counters.evidence_path, records),
+            exit_observed=observed_exit,
         )
 
     try:
         try:
             returncode = process.wait(timeout=timeout)
+            observed_exit = True
         except subprocess.TimeoutExpired:
             process.kill()
-            returncode = process.wait()
+            try:
+                returncode = process.wait(timeout=_CLEANUP_WAIT_SECONDS)
+                observed_exit = True
+            except subprocess.TimeoutExpired:
+                returncode = None
+            # One reason for both the manifest and the retained evidence:
+            # the PreflightNote must preserve the unreaped distinction,
+            # never reduce it to a plain timeout (tier-2 R1 F1).
+            timeout_reason = "preflight_unreaped" if returncode is None else None
             manifest = CapabilityManifest(
                 status="timeout",
                 module_path=str(module),
@@ -1021,12 +1043,13 @@ def run_preflight_subprocess(
                 slot_index=slot,
                 slot_count=None,
                 mechanisms=[],
+                reason=timeout_reason,
                 error=f"preflight timed out after {timeout}s",
                 process_observation=build_process_observation(
                     str(module), "preflight", 0, returncode, timed_out=True
                 ),
             )
-            _retain("timeout", None, returncode=returncode, timed_out=True)
+            _retain("timeout", timeout_reason, returncode=returncode, timed_out=True)
             return manifest
     except BaseException:
         try:
@@ -1035,7 +1058,8 @@ def run_preflight_subprocess(
             pass
         else:
             try:
-                process.wait()
+                process.wait(timeout=_CLEANUP_WAIT_SECONDS)
+                observed_exit = True
             except BaseException:
                 pass
         _retain("aborted", None, returncode=None, timed_out=False)

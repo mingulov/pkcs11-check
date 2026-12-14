@@ -111,7 +111,8 @@ def compare_results_command(
                     baseline_name=baseline.name,
                     current_name=current.name,
                     verbose=verbose,
-                )
+                ),
+                markup=False,
             )
     except json.JSONDecodeError as exc:
         if output == "json":

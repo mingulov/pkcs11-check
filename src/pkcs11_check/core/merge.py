@@ -1320,6 +1320,19 @@ def merge_shard_dirs(
         payloads.append(payload)
         payload_dirs.append(d)
         files_per_shard.append(len(payload.get("units", []) or []))
+        if isinstance(payload.get("shards"), Mapping):
+            # Already-merged input: its leaf run blocks cannot survive a
+            # nested merge (only direct inputs contribute shards.runs).
+            # Advise during the load pass, before any output; this is a
+            # plain note, never a warnings-list entry (those mark the
+            # merge incomplete and would change exit semantics).
+            print(
+                f"[merge] note: {d} is itself a merged artifact; per-run "
+                "metadata from its leaves will not be retained. Merge the "
+                "original shard directories in one merge-shards pass to "
+                "keep every run block.",
+                file=sys.stderr,
+            )
 
     # Cross-shard validation BEFORE any output writes or concatenation:
     # (contract gate first: same helper and verdict as merge_results_payloads.)

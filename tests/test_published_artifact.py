@@ -160,22 +160,55 @@ def test_vector_suite_flips_from_skip_to_collected_when_data_appears(
 
     fetched = tmp_path / "fetched-data" / "wycheproof" / "testvectors_v1"
     fetched.mkdir(parents=True)
-    (fetched / "hmac_sha512_test.json").write_text(
-        json.dumps(
-            {
-                "testGroups": [
-                    {
-                        "tagSize": 512,
-                        "tests": [
-                            {"tcId": 1, "result": "valid", "key": "00", "msg": "00", "tag": "00"}
-                        ],
-                    }
-                ]
-            }
-        ),
-        encoding="utf-8",
+    # Three filename families, four cases each (12 labels): the exact
+    # multiset -- including tc2, which sits outside the gate's fetched
+    # slice, and tc10, whose label merely starts with "tc1" -- must
+    # survive packaging and selection preparation intact.
+    families = (
+        "hmac_sha512_test.json",
+        "hmac_sha512_224_test.json",
+        "hmac_sha512_256_test.json",
     )
+    cases = (
+        (1, "valid", "tc1-valid"),
+        (2, "valid", "tc2-valid"),
+        (3, "invalid", "tc3-invalid"),
+        (10, "valid", "tc10-valid"),
+    )
+    for filename in families:
+        (fetched / filename).write_text(
+            json.dumps(
+                {
+                    "testGroups": [
+                        {
+                            "tagSize": 128,
+                            "tests": [
+                                {
+                                    "tcId": tc_id,
+                                    "result": result,
+                                    "key": "00",
+                                    "msg": "00",
+                                    "tag": "00",
+                                }
+                                for tc_id, result, _label in cases
+                            ],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
     after = _collect_hmac_items(tmp_path / "fetched-data")
-    assert any("hmac_sha512_test.json:tc1-valid" in item.nodeid for item in after), [
-        i.nodeid for i in after
+    # File identity: every collected case resolves to the shipped HMAC
+    # module itself, never a same-named impostor elsewhere on sys.path.
+    assert after, "expected collected cases once data appears"
+    for item in after:
+        assert Path(item.file_path).resolve() == _HMAC_MODULE.resolve(), item.nodeid
+    found = [
+        (m.group(1), m.group(2))
+        for item in after
+        for m in [re.search(r"(hmac_sha512(?:_224|_256)?_test\.json):(tc\d+-\w+)", item.nodeid)]
+        if m is not None
     ]
+    expected = [(f, label) for f in families for _id, _res, label in cases]
+    assert sorted(found) == sorted(expected), [i.nodeid for i in after]

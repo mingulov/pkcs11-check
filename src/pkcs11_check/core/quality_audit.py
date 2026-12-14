@@ -216,6 +216,13 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
 
     lower = text.lower()
 
+    # The unmapped-name gate reason mentions "--p11-vendor-mechanism",
+    # whose "mechanism " substring would otherwise misclassify this
+    # framework-side unknown as missing module capability. Recognize
+    # the exact gate phrasing first; genuine absence stays below.
+    if "no code point known to pkcs11-check" in lower:
+        return "framework_constraint"
+
     if any(
         needle in lower
         for needle in (
@@ -394,6 +401,7 @@ def build_quality_audit(
     coverage: Mapping[str, Any] | None = None,
     report_log_records: Iterable[Mapping[str, Any]] | None = None,
     quality_report_evidence: QualityReportEvidence | None = None,
+    owner_aliases: Any | None = None,
 ) -> dict[str, Any]:
     """Build a conservative quality audit from partial artifact data.
 
@@ -423,6 +431,7 @@ def build_quality_audit(
         results_map,
         seen_record_keys=seen_record_keys,
         seen_skip_keys=seen_skip_keys,
+        owner_aliases=owner_aliases,
     )
     (
         report_outcomes,
@@ -435,10 +444,11 @@ def build_quality_audit(
         explicit_outcomes,
         seen_record_keys=seen_record_keys,
         seen_skip_keys=seen_skip_keys,
+        owner_aliases=owner_aliases,
     )
     warnings.extend(report_warnings)
     _merge_outcomes(explicit_outcomes, report_outcomes)
-    _merge_skip_buckets(explicit_skip_buckets, report_skip_buckets)
+    _merge_report_skip_buckets(explicit_skip_buckets, report_skip_buckets)
     explicit_skip_reasons.update(report_skip_reasons)
 
     aggregated_skip_buckets, aggregated_warnings = _collect_results_skip_reasons(
@@ -446,7 +456,7 @@ def build_quality_audit(
         blocked_reasons=explicit_skip_reasons,
     )
     warnings.extend(aggregated_warnings)
-    _merge_skip_buckets(explicit_skip_buckets, aggregated_skip_buckets)
+    _merge_aggregate_skip_buckets(explicit_skip_buckets, aggregated_skip_buckets)
 
     selection_findings, selection_warning, selected_mechanisms = _collect_selection_findings(
         report_records, coverage_map
@@ -572,15 +582,21 @@ def _mapping_or_empty(value: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-def _normalize_reason_text(reason: str | None) -> str:
+def _normalize_reason_text(
+    reason: str | None, *, strip_pytest_prefix: bool = True, legacy_tuple_cleanup: bool = True
+) -> str:
     if reason is None:
         return ""
     text = str(reason).strip()
     if not text:
         return ""
-    if text.startswith("Skipped:"):
+    if strip_pytest_prefix and text.startswith("Skipped:"):
         text = text[len("Skipped:") :].strip()
-    if "Skipped:" in text and text.startswith(("(", "[")):
+    if legacy_tuple_cleanup and "Skipped:" in text and text.startswith(("(", "[")):
+        # Legacy salvage for stringified longrepr tuples only. Typed skip
+        # messages and writer-normalized aggregate keys bypass this: their
+        # own brackets, inner "Skipped:" text, and closing punctuation are
+        # literal message content, never tuple wrapping (tier-2 R1 F8).
         text = text.rsplit("Skipped:", 1)[-1].strip().rstrip("')\"]")
     return text
 
@@ -614,6 +630,7 @@ def _collect_results_details(
     *,
     seen_record_keys: set[tuple[str, str, str, str, str]] | None = None,
     seen_skip_keys: set[tuple[str, str, str, str, str]] | None = None,
+    owner_aliases: Any | None = None,
 ) -> tuple[
     dict[str, set[str]],
     dict[tuple[str, str], dict[str, Any]],
@@ -625,7 +642,23 @@ def _collect_results_details(
         results,
         seen_record_keys=seen_record_keys if seen_record_keys is not None else set(),
         seen_skip_keys=seen_skip_keys if seen_skip_keys is not None else set(),
+        owner_aliases=owner_aliases,
     )
+
+
+def _owner_unit_key(spelling: str, owner_aliases: Any | None) -> str:
+    if owner_aliases is not None:
+        identity: str | None = owner_aliases.file_identity(spelling)
+        if identity is not None:
+            return identity
+    return spelling.split("::", 1)[0]
+
+
+def _owner_key_nodeid(nodeid: str, owner_aliases: Any | None) -> str | None:
+    if owner_aliases is None:
+        return None
+    canonical: str | None = owner_aliases.canonical_nodeid(nodeid)
+    return canonical
 
 
 def _collect_results_details_with_dedup(
@@ -633,6 +666,7 @@ def _collect_results_details_with_dedup(
     *,
     seen_record_keys: set[tuple[str, str, str, str, str]],
     seen_skip_keys: set[tuple[str, str, str, str, str]],
+    owner_aliases: Any | None = None,
 ) -> tuple[
     dict[str, set[str]],
     dict[tuple[str, str], dict[str, Any]],
@@ -655,7 +689,7 @@ def _collect_results_details_with_dedup(
             warnings.append("results.json contains a non-mapping unit entry")
             continue
 
-        unit_key = _unit_key_from_target(str(unit.get("target", "")))
+        unit_key = _owner_unit_key(str(unit.get("target", "")), owner_aliases)
 
         tests = unit.get("tests")
         if isinstance(tests, list):
@@ -670,6 +704,9 @@ def _collect_results_details_with_dedup(
                     unit_key=unit_key,
                     seen_record_keys=seen_record_keys,
                     seen_skip_keys=seen_skip_keys,
+                    key_nodeid=_owner_key_nodeid(
+                        str(record.get("nodeid", "")).strip(), owner_aliases
+                    ),
                 )
                 if seen:
                     test_record_count += 1
@@ -688,11 +725,40 @@ def _collect_results_details_with_dedup(
     return outcomes_by_nodeid, skip_buckets, explicit_skip_reasons, warnings, test_record_count
 
 
+def _attributed_skip_nodeids(logical: Any) -> dict[tuple[str, str], set[str]]:
+    """Attribute aggregate skips to nodeids via the writer's logical map.
+
+    Ran-file details carry nodeid -> reason (proven owner identity: the
+    writer counted exactly these nodeids into ``skip_reasons``). Static
+    file-skips carry reason -> count (int values, unattributed) and legacy
+    files carry nothing: both yield no attribution and keep the plain
+    count-add, never a silent drop (tier-2 R1 F2).
+    """
+    attributed: dict[tuple[str, str], set[str]] = {}
+    if not isinstance(logical, Mapping):
+        return attributed
+    for nodeid, mapped_reason in logical.items():
+        if not isinstance(nodeid, str) or not isinstance(mapped_reason, str):
+            continue
+        nodeid = nodeid.strip()
+        if not nodeid:
+            continue
+        reason = _normalize_reason_text(
+            mapped_reason, strip_pytest_prefix=False, legacy_tuple_cleanup=False
+        )
+        category = classify_skip_reason(reason)
+        attributed.setdefault((category, reason), set()).add(nodeid)
+    return attributed
+
+
 def _collect_results_skip_reasons(
     results: Mapping[str, Any],
     *,
     blocked_reasons: set[tuple[str, str]],
 ) -> tuple[dict[tuple[str, str], dict[str, Any]], list[str]]:
+    # Lazy: _report_records imports this module for build_quality_audit.
+    from pkcs11_check.core._report_records import _LOGICAL_SKIP_REASONS
+
     skip_buckets: dict[tuple[str, str], dict[str, Any]] = {}
     warnings: list[str] = []
 
@@ -708,14 +774,28 @@ def _collect_results_skip_reasons(
         skip_reasons = unit.get("skip_reasons")
         if not isinstance(skip_reasons, Mapping):
             continue
+        attributed = _attributed_skip_nodeids(unit.get(_LOGICAL_SKIP_REASONS))
 
         for raw_reason, raw_count in skip_reasons.items():
-            reason = _normalize_reason_text(str(raw_reason))
-            if (unit_key, reason) in blocked_reasons:
-                continue
+            # Aggregate keys are already single-stripped by the detail
+            # builder (old and new); stripping again would split an
+            # adversarial double-prefixed reason into two buckets
+            # (S180 check 6). Writer-normalized keys bypass both cleanups.
+            reason = _normalize_reason_text(
+                str(raw_reason), strip_pytest_prefix=False, legacy_tuple_cleanup=False
+            )
             category = classify_skip_reason(reason)
+            key = (category, reason)
+            if (unit_key, reason) in blocked_reasons and not attributed.get(key):
+                # Unattributed (legacy/static) and the explicit side
+                # already covers this unit+reason: subsumed (base kept).
+                # Attributed aggregates always flow to the merge, which
+                # subtracts only proven overlap -- a covered ID never
+                # drops its unattributed remainder (tier-2 R2).
+                continue
             bucket = _ensure_skip_bucket(skip_buckets, reason, category)
             bucket["count"] += _coerce_int(raw_count, default=1)
+            bucket["nodeids"].update(attributed.get(key, set()))
             bucket["sources"].add("results.skip_reasons")
 
     return skip_buckets, warnings
@@ -727,6 +807,7 @@ def _collect_report_log_details(
     *,
     seen_record_keys: set[tuple[str, str, str, str, str]] | None = None,
     seen_skip_keys: set[tuple[str, str, str, str, str]] | None = None,
+    owner_aliases: Any | None = None,
 ) -> tuple[
     dict[str, set[str]],
     dict[tuple[str, str], dict[str, Any]],
@@ -739,6 +820,7 @@ def _collect_report_log_details(
         seen_outcomes,
         seen_record_keys=seen_record_keys if seen_record_keys is not None else set(),
         seen_skip_keys=seen_skip_keys if seen_skip_keys is not None else set(),
+        owner_aliases=owner_aliases,
     )
 
 
@@ -748,6 +830,7 @@ def _collect_report_log_details_with_dedup(
     *,
     seen_record_keys: set[tuple[str, str, str, str, str]],
     seen_skip_keys: set[tuple[str, str, str, str, str]],
+    owner_aliases: Any | None = None,
 ) -> tuple[
     dict[str, set[str]],
     dict[tuple[str, str], dict[str, Any]],
@@ -775,7 +858,8 @@ def _collect_report_log_details_with_dedup(
         if when == "teardown" and raw_outcome == "skipped":
             continue
 
-        unit_key = _unit_key_from_nodeid(str(record.get("nodeid", "")).strip())
+        raw_nodeid = str(record.get("nodeid", "")).strip()
+        unit_key = _owner_unit_key(raw_nodeid, owner_aliases)
         seen, skip_reason = _observe_test_record(
             record,
             outcomes_by_nodeid,
@@ -783,6 +867,7 @@ def _collect_report_log_details_with_dedup(
             unit_key=unit_key,
             seen_record_keys=seen_record_keys,
             seen_skip_keys=seen_skip_keys,
+            key_nodeid=_owner_key_nodeid(raw_nodeid, owner_aliases),
         )
         if not seen:
             continue
@@ -800,6 +885,7 @@ def _observe_test_record(
     unit_key: str,
     seen_record_keys: set[tuple[str, str, str, str, str]],
     seen_skip_keys: set[tuple[str, str, str, str, str]],
+    key_nodeid: str | None = None,
 ) -> tuple[bool, str | None]:
     nodeid = str(record.get("nodeid", "")).strip()
     if not nodeid:
@@ -810,9 +896,11 @@ def _observe_test_record(
     if outcome not in _KNOWN_OUTCOMES:
         return False, None
 
-    reason = _normalize_reason_text(_reason_text_from_record(record))
+    raw_reason = _reason_text_from_record(record)
+    typed = _typed_skip_message(record.get("longrepr")) is not None
+    reason = _normalize_reason_text(raw_reason, legacy_tuple_cleanup=not typed)
     record_phase = when if outcome != "skipped" else ""
-    record_key = (unit_key, nodeid, record_phase, outcome, reason)
+    record_key = (unit_key, key_nodeid or nodeid, record_phase, outcome, reason)
     if record_key in seen_record_keys:
         return False, None
     seen_record_keys.add(record_key)
@@ -842,12 +930,36 @@ def _observe_test_record(
     return True, reason
 
 
+def _typed_skip_message(longrepr: Any) -> str | None:
+    """The verbatim message of a typed skip triple, else None.
+
+    Pytest reports a skip as (file, line, message); the third field is the
+    message itself, never a stringified tuple, so it takes only the
+    single-prefix strip -- never the legacy tuple salvage (tier-2 R1 F8).
+    """
+    if (
+        isinstance(longrepr, (list, tuple))
+        and len(longrepr) >= 3
+        and isinstance(longrepr[1], int)
+        and not isinstance(longrepr[1], bool)
+        and isinstance(longrepr[2], str)
+    ):
+        return longrepr[2]
+    return None
+
+
 def _reason_text_from_record(record: Mapping[str, Any]) -> str:
     longrepr = record.get("longrepr")
     if isinstance(longrepr, str):
         return longrepr
     if longrepr is None:
         return ""
+    typed = _typed_skip_message(longrepr)
+    if typed is not None:
+        # Typed skip triple: read the third field itself. Stringifying
+        # the whole triple lets the legacy normalizer eat the message's
+        # own closing punctuation and split one skip into two buckets.
+        return typed
     return str(longrepr)
 
 
@@ -914,12 +1026,67 @@ def _merge_skip_bucket(
     merged["sources"].update(bucket.get("sources", set()))
 
 
-def _merge_skip_buckets(
+def _merge_aggregate_skip_buckets(
     target: MutableMapping[tuple[str, str], dict[str, Any]],
     source: Mapping[tuple[str, str], dict[str, Any]],
 ) -> None:
+    """Merge results-side aggregates, subtracting only proven overlap.
+
+    An attributed aggregate nodeid already present on the explicit side is
+    the same skip seen twice (a literal pytest nodeid is proven owner
+    identity); every other aggregate count -- unattributed remainder or
+    attributed-but-unmatched -- is added in full, never dropped
+    (tier-2 R1 F2). The floor guards hand-built files whose map claims
+    more nodeids than their count; same-run writer output always has
+    count == attributed, so the floor never fires there.
+    """
     for bucket in source.values():
-        _merge_skip_bucket(target, bucket)
+        key = (str(bucket["category"]), str(bucket["reason"]))
+        merged = target.get(key)
+        if merged is None:
+            _merge_skip_bucket(target, bucket)
+            continue
+        overlap = set(bucket.get("nodeids", set())) & set(merged.get("nodeids", set()))
+        add = _coerce_int(bucket.get("count"), default=0) - len(overlap)
+        merged["count"] = _coerce_int(merged.get("count"), default=0) + max(0, add)
+        merged["nodeids"].update(bucket.get("nodeids", set()))
+        merged["sources"].update(bucket.get("sources", set()))
+
+
+def _merge_report_skip_buckets(
+    target: MutableMapping[tuple[str, str], dict[str, Any]],
+    source: Mapping[tuple[str, str], dict[str, Any]],
+) -> None:
+    """Merge raw-log skip buckets without double-counting known nodeids.
+
+    Results-unit targets and raw nodeids can spell the same file
+    differently (absolute unit target vs pytest-relative nodeid), so
+    the per-collector dedup keys never meet and a plain count-add
+    counts one skipped case twice. Nodeids themselves coincide, and
+    within one collector each (nodeid, reason) counted at most once,
+    so the report side contributes only nodeids the results side has
+    not already counted in the same bucket. Distinct raw skips still
+    count in full; nothing is dropped by reason alone.
+    """
+    for bucket in source.values():
+        key = (str(bucket["category"]), str(bucket["reason"]))
+        merged = target.get(key)
+        if merged is None:
+            _merge_skip_bucket(target, bucket)
+            continue
+        report_nodeids = set(bucket.get("nodeids", set()))
+        if not report_nodeids:
+            # No identity to join on: keep the plain count-add rather
+            # than silently dropping unattributed evidence.
+            merged["count"] = _coerce_int(merged.get("count"), default=0) + _coerce_int(
+                bucket.get("count"), default=0
+            )
+            merged["sources"].update(bucket.get("sources", set()))
+            continue
+        new_nodeids = report_nodeids - set(merged.get("nodeids", set()))
+        merged["count"] = _coerce_int(merged.get("count"), default=0) + len(new_nodeids)
+        merged["nodeids"].update(bucket.get("nodeids", set()))
+        merged["sources"].update(bucket.get("sources", set()))
 
 
 def _serialize_skip_buckets(

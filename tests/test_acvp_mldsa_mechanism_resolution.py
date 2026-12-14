@@ -13,6 +13,7 @@ and the sign/verify call.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -264,3 +265,59 @@ def test_pinned_data_ml_dsa_collection_counts() -> None:
     assert len(helpers.load_mldsa_keygen_vectors()) == 75
     assert len(helpers.load_mldsa_siggen_vectors()) == 258
     assert len(helpers.load_mldsa_sigver_vectors()) == 82
+
+
+def test_siggen_loader_retains_interface_and_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Source interface and requested mode survive loading; absent stays unknown."""
+    vec_dir = tmp_path / "ML-DSA-sigGen-FIPS204"
+    vec_dir.mkdir()
+    base_test = {
+        "message": "ab" * 16,
+        "signature": "cd" * 64,
+        "context": "",
+        "sk": "01" * 32,
+        "pk": "02" * 32,
+        "hashAlg": "SHA2-256",
+    }
+    payload = {
+        "testGroups": [
+            {
+                "parameterSet": "ML-DSA-44",
+                "preHash": "preHash",
+                "signatureInterface": "external",
+                "deterministic": True,
+                "tests": [{**base_test, "tcId": 1}],
+            },
+            {
+                "parameterSet": "ML-DSA-44",
+                "preHash": "none",
+                "tests": [{**base_test, "tcId": 2, "hashAlg": ""}],
+            },
+        ]
+    }
+    (vec_dir / "internalProjection.json").write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(helpers, "ACVP_DIR", tmp_path)
+
+    vectors = helpers.load_mldsa_siggen_vectors()
+
+    assert [(v["signature_interface"], v["deterministic"]) for _, v in vectors] == [
+        ("external", True),
+        (None, None),
+    ]
+
+
+@pytest.mark.skipif(not ACVP_AVAILABLE, reason="ACVP vectors not cloned")
+def test_pinned_siggen_partition_by_interface() -> None:
+    """258 selected rows split 168 external round-trip + 90 internal-message."""
+    vectors = helpers.load_mldsa_siggen_vectors()
+    assert len(vectors) == 258
+    counts = Counter(v.get("signature_interface") for _, v in vectors)
+    assert counts == {"external": 168, "internal": 90}
+    external_det = sum(
+        1
+        for _, v in vectors
+        if v.get("signature_interface") == "external" and v.get("deterministic") is True
+    )
+    assert external_det == 84

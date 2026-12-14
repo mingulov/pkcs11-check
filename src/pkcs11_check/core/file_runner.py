@@ -439,10 +439,12 @@ from pkcs11_check.core.collection_errors import (
 from pkcs11_check.core.nodeids import literal_pytest_target
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.recovery import (
+    Liveness,
     RecoveryConfig,
     RecoveryController,
     RecoveryOutcome,
     probe_provider_liveness,
+    probe_provider_liveness_detailed,
     run_recover_cmd,
 )
 from pkcs11_check.core.report_log import QualityReportEvidence, iter_report_log_records
@@ -1845,13 +1847,27 @@ def _build_recovery_controller(
             timeout=int(recovery_config.probe_timeout_s),
         )
 
+    def _confirm() -> Liveness:
+        # Post-restart confirmation: observed liveness only. A single
+        # detailed probe per attempt (the loop itself retries); UNKNOWN
+        # aborts the episode honestly -- never a RECOVERED verdict on an
+        # exit nobody observed (tier-2 R2).
+        if not module_path:
+            return Liveness.ALIVE  # unreachable (no module never recovers); match _probe
+        return probe_provider_liveness_detailed(
+            Path(module_path),
+            interface=interface,
+            slot=slot,
+            timeout=int(recovery_config.probe_timeout_s),
+        )
+
     def _recover() -> bool:
         if recovery_config.mode == "cmd" and recovery_config.recover_cmd:
             run_recover_cmd(recovery_config.recover_cmd, timeout=recovery_config.cmd_timeout_s)
         time.sleep(recovery_config.wait_s)
         return True
 
-    return RecoveryController(recovery_config, probe=_probe, recover=_recover)
+    return RecoveryController(recovery_config, probe=_probe, recover=_recover, confirm=_confirm)
 
 
 @dataclass
@@ -2249,10 +2265,23 @@ def _apply_recovery_between_units(
             trigger = record.get("trigger_unit", result.target)
             console.print(f"[red]DAEMON UNREACHABLE[/red] after {trigger} (liveness probe failed)")
         if assessment.outcome is RecoveryOutcome.ABORT:
-            console.print(
-                "[red]Provider unrecoverable[/red] - stopping this run (recovery attempts or "
-                "global budget exhausted). Remaining units not run."
+            # An unconfirmed abort ends the FIRST attempt (neither attempts
+            # nor budget exhausted); it gets its own honest message (tier-2 R3).
+            unconfirmed = any(
+                isinstance(record.get("recovery"), dict)
+                and record["recovery"].get("reason") == "recovery_unconfirmed"
+                for record in assessment.records
             )
+            if unconfirmed:
+                console.print(
+                    "[red]Provider recovery unconfirmed[/red] - liveness was never observed "
+                    "after the recovery attempt; stopping this run. Remaining units not run."
+                )
+            else:
+                console.print(
+                    "[red]Provider unrecoverable[/red] - stopping this run (recovery attempts or "
+                    "global budget exhausted). Remaining units not run."
+                )
             action.abort = True
             return action
         if assessment.outcome is RecoveryOutcome.RECOVERED_RETRY:

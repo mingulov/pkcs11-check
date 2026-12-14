@@ -162,6 +162,7 @@ def _first_valid_ecdsa_p256_vec(wy: Any) -> dict[str, Any]:
     pytest.skip("no usable ECDSA P-256 vector")
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a13_p256_real_function_xfails_on_broad_ckr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -181,6 +182,7 @@ def test_importaudit_a13_p256_real_function_xfails_on_broad_ckr(
         pytest.fail(f"skipped instead of xfailing: {exc}")
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a13_p256_curve_unsupported_real_function_skips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -198,6 +200,7 @@ def test_importaudit_a13_p256_curve_unsupported_real_function_skips(
     )
 
 
+@pytest.mark.mixed_module_vectors
 def test_importaudit_a13_negotiation_genuinely_exhausts_before_xfail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

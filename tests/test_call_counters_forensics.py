@@ -49,7 +49,7 @@ from pkcs11_check.core.file_runner import (
     _append_process_observation,
     run_isolated_pytest_units,
 )
-from pkcs11_check.core.recovery import RecoveryConfig
+from pkcs11_check.core.recovery import Liveness, RecoveryConfig
 from pkcs11_check.core.report_log import iter_report_log_records
 
 # Five calls through the counting fake module before the stub dies mid-first-test.
@@ -376,11 +376,20 @@ def _run_recovery_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> di
     oracle1 = tmp_path / "oracle1.json"
     oracle2 = tmp_path / "oracle2.json"
     _write_fail_once_stub(stub, marker, oracle1, oracle2)
-    script = iter([False, False, True])
+    # Both liveness seams are scripted (tier-2 R2): the bool probe answers
+    # the death question twice (initial + reconfirm), the detailed probe
+    # confirms the post-restart recovery once.
+    script = iter([False, False])
+    confirmed = iter([Liveness.ALIVE])
     monkeypatch.setattr(
         file_runner_mod,
         "probe_provider_liveness",
         lambda *args, **kwargs: next(script),
+    )
+    monkeypatch.setattr(
+        file_runner_mod,
+        "probe_provider_liveness_detailed",
+        lambda *args, **kwargs: next(confirmed),
     )
     config = RecoveryConfig(
         mode="wait",

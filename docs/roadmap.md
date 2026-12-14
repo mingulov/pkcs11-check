@@ -6,14 +6,16 @@ behavior is documented in the README and the rest of `docs/`.
 
 ## Planned / under consideration
 
-- *Rate-limit-aware retry and backoff.* Some providers - notably cloud KMS
-  bridges and network HSMs - throttle a client by returning an error (a busy,
-  throttle, or device-error return code) instead of blocking. pkcs11-check
-  should recognize such throttle responses and apply a bounded
-  backoff-and-retry at the operation layer (much like the existing
-  provider-restart recovery), so transient rate limiting does not surface as
-  spurious findings. This will be opt-in / configurable, so strict runs can
-  still treat every return code at face value.
+- *Rate-limit-aware results.* Tell a documented throttle signal apart from a
+  generic error: `CKR_DEVICE_ERROR` by itself does not prove rate limiting.
+  [Bootstrap recovery](architecture.md#key-design-decisions) is not a
+  test-body retry, and `--ckr-strict` governs selected return-value
+  comparisons, not retries inside an SDK. Before any opt-in retry is
+  considered, name the provider-specific signal, what the client already
+  retries, and which operations are safe to repeat. Keep the first
+  observation and every FAIL or XFAIL separate from any later success.
+  Leave the default verdict and coverage untouched, and infer no
+  service-request counts from test or session counts.
 
 - *Easier scoping-out of unsupported curves and mechanisms.* PKCS#11 has no
   per-curve or per-key-size capability flag, so the suite finds an unsupported

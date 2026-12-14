@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -59,6 +60,7 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
     # required data directory resolves to absent (mirrors CI without fetch-data).
     env = {**os.environ, "PKCS11_CHECK_DATA_DIR": str(empty_data)}
 
+    ledger = tmp_path / "vendor-free.xml"
     proc = subprocess.run(
         [
             sys.executable,
@@ -66,6 +68,8 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
             "pytest",
             *(f"tests/{f}" for f in files),
             "-q",
+            "--junitxml",
+            str(ledger),
             "--no-header",
             "--tb=line",
             "-p",
@@ -91,4 +95,34 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
         f"pytest exit={proc.returncode}\n"
         f"--- stdout (tail) ---\n{proc.stdout[-3000:]}\n"
         f"--- stderr (tail) ---\n{proc.stderr[-1000:]}"
+    )
+
+    # Exit 0 alone could mean every verdict guard skipped itself. Reuse this
+    # child's JUnit ledger -- no second launch -- to prove data-independent
+    # checks in the mixed modules actually passed.
+    passed = {
+        (case.get("classname"), case.get("name"))
+        for case in ET.parse(ledger).findall(".//testcase")
+        if all(case.find(status) is None for status in ("error", "failure", "skipped"))
+    }
+    independent = {
+        (
+            "tests.test_import_skip_xfail_batch3a",
+            "test_importaudit_a10_siggen_import_helper_xfails_on_broad_ckr",
+        ),
+        (
+            "tests.test_import_skip_xfail_batch3a",
+            "test_importaudit_f1_secret_key_import_helper_propagates_non_ckr",
+        ),
+        (
+            "tests.test_import_skip_xfail_batch3b",
+            "test_importaudit_a13_classify_helper_curve_unsupported_skips",
+        ),
+        (
+            "tests.test_import_skip_xfail_batch3b",
+            "test_importaudit_a15_helper_propagates_non_ckr",
+        ),
+    }
+    assert independent <= passed, (
+        f"data-independent checks did not pass: {sorted(independent - passed)}"
     )

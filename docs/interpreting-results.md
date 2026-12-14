@@ -65,6 +65,25 @@ The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
+## What `--ckr-strict` changes
+
+`pkcs11-check test --ckr-strict ...` (or pytest with `--ckr-strict`) only
+changes the judgment of checks that hand the flag to the CKR table
+assertion. It converts no other XFAIL to FAIL, selects no extra tests,
+and certifies no provider.
+
+Concretely, a table row can judge `CKR_FUNCTION_FAILED` where the spec
+prefers `CKR_MECHANISM_INVALID` as XFAIL by default (`nonspec_reject`)
+and FAIL in strict mode (`self_contradiction`): one observed return code,
+two judgments, both worth reviewing. Other checks judge for themselves,
+and a table entry may allow success or record leniency in both modes.
+
+Record the checker version and whether strict mode was on, not a command
+line holding credentials. A classification's `detail.ckr_mode`, when
+present, describes that occurrence only; its absence does not prove the
+default mode. Keep each run's raw log beside its summary in a fresh
+directory.
+
 ## `crash_limited` and incomplete coverage
 
 When a module crashes repeatedly in one file, the runner abandons that file's remaining tests after `--max-crashes-per-file` (default 10) and records them as `crash_limited` (a skipped-class outcome counted in `total`). `summary.incomplete` is then true and the report shows an INCOMPLETE COVERAGE banner. These tests' true outcome is unknown - re-run to probe them.

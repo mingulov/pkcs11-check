@@ -295,6 +295,21 @@ def _mechanism_rv_state_names(
     return accepted, rejected_cleanly
 
 
+#: The one test body parametrized per one-way MAC answer rather than per
+#: two-way round trip. Matched by module + qualname so the plugin need not
+#: import the test module at collection time.
+_SIGN_KAT_BODY = (
+    "pkcs11_check.testcases.test_mech_sign",
+    "TestMechSignKAT.test_kat_vector",
+)
+
+
+def is_sign_kat_body(function: Any) -> bool:
+    """Whether *function* is the sign KAT body (one-way MAC selection)."""
+    got = (getattr(function, "__module__", ""), getattr(function, "__qualname__", ""))
+    return got == _SIGN_KAT_BODY
+
+
 def _selected_entries_for_scenario(
     catalog: Any,
     config: pytest.Config,

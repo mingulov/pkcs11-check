@@ -219,6 +219,15 @@ the preferred fields for distinguishing registry-only visibility, selected but
 unreached mechanisms, clean operational refusals, capability skips, and
 crash/timeout outcomes; older `invoked*` fields remain for compatibility.
 
+Mechanism `available` and `invoked` count **names**, not distinct IDs or
+operations. A single `0x1040` can surface as both `CKM_EC_KEY_PAIR_GEN`
+and `CKM_ECDSA_KEY_PAIR_GEN`: one recorded attempt may add both names
+while `invoked_counts` gains a single counter. Compare standard profile
+entries by ID within one registry version. Keep the original labels and
+flag unresolved entries on their own: an unknown or ambiguous identifier
+may be missing from `advertised_names` even when it was listed. An
+invocation is evidence of an attempt, not of success on its own.
+
 ### `quality.json`
 A conservative quality audit (summary counts, per-finding details, warnings)
 derived purely from `results.json` + `coverage.json` + the report log. Treat its
@@ -307,6 +316,14 @@ isolated runs keep the counters the runner extracted before the skipped splice (
 non-isolated path splices into a temp log before extracting, so it never collides).
 Daemon-recovery evidence uses `RecoveryAttempt` and `RecoveryEvent` records. Consumers that do not
 understand custom record types may ignore them, but must not reinterpret them as `TestReport`.
+Case status, classified findings, and grouped display are different
+populations: a logical summary can count an XFAIL that carries no
+classification (for example a plain pytest xfail marker), and a
+classification can exist for a case whose logical status was decided
+by another phase. Keep the logical summary, raw per-phase
+observations, and grouped findings side by side; do not combine or
+substitute their totals, infer a call from setup, or drop an XFAIL
+because the same case also failed.
 Call-phase `TestReport` records may carry serialized `pkcs11_classification` entries. Their
 `reason`/`outcome`/`severity` fields are the source evidence used by the per-provider report;
 reserved runtime-gate `unclassified` entries are fail-closed provider evidence, rendered and

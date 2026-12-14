@@ -196,6 +196,8 @@ def _load_ecdh_vectors() -> list[tuple[str, dict[str, Any]]]:
                 test["_curve"] = curve
                 test["_encoding"] = encoding_name
                 test["_file"] = filename
+                test["_source"] = f"wycheproof:{filename}"
+                test["_vector_id"] = f"tcId={test['tcId']}"
                 vec_id = f"{filename}:tc{test['tcId']}-{test['result']}"
                 fingerprint = _pkcs11_ecdh_fingerprint(test)
                 if fingerprint is not None:

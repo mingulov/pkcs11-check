@@ -197,7 +197,14 @@ class TestMechEncryptKAT:
                         retry_on_buffer_too_small=config.auth_tag_included,
                     )
                 except AssertionError as exc:
-                    if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:encrypt"):
+                    if claim_refusal_passes(
+                        exc,
+                        rs,
+                        probe_key=f"{entry.mech_name}:encrypt",
+                        operation=getattr(exc, "operation", None),
+                        source=config.vector_file,
+                        vector_id=vec.get("id"),
+                    ):
                         return
                 expected_ct = bytes.fromhex(vec["ciphertext_hex"])
                 tag_hex = vec.get("tag_hex", "")

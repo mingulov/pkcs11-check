@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.raw import types_std as _types_std
 from pkcs11_check.testcases.data import load_json_cached
 
 _VECTOR_DIR = Path(__file__).parent / "data" / "mechanism_vectors"
@@ -35,3 +37,37 @@ def available_vector_files() -> list[str]:
     if not _VECTOR_DIR.exists():
         return []
     return sorted(f.name for f in _VECTOR_DIR.glob("*.json"))
+
+
+def vector_mechanism_id(vec_mech: object) -> int | None:
+    """Resolve a vector ``mechanism_name`` to its typed numeric mechanism id.
+
+    Matching is by numeric identity through the typed constants, so true
+    aliases sharing an id (CAST128/CAST5) match while distinct mechanisms
+    with similar names (ECDSA vs ECDSA_SHA256) do not. Unknown names resolve
+    to None (no match).
+    """
+    if not isinstance(vec_mech, str) or not vec_mech:
+        return None
+    name = vec_mech if vec_mech.startswith("CKM_") else f"CKM_{vec_mech}"
+    value = getattr(_types_std, name, None)
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def vector_row_matches_mechanism(row: Mapping[str, Any], mech_id: int) -> bool:
+    """Whether a vector row addresses this mechanism (shared filter).
+
+    The ONE predicate shared by collection (``mac_kat`` selection) and
+    execution (the KAT body), so selection can never silently omit a row
+    the body would run. A falsy/absent ``mechanism_name`` selects
+    (unlabelled rows apply to any entry of the file); otherwise numeric
+    identity through the typed constants, so true aliases sharing an id
+    match while unknown names never do (S61, tier-2 R1 F3).
+    """
+    vec_mech = row.get("mechanism_name")
+    return not vec_mech or vector_mechanism_id(vec_mech) == int(mech_id)

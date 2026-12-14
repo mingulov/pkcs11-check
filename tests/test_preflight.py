@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -10,6 +11,7 @@ import pytest
 
 from pkcs11_check.core.preflight import (
     CapabilityManifest,
+    PreflightCounters,
     load_manifest,
     probe_capabilities,
     run_preflight_subprocess,
@@ -285,6 +287,13 @@ def test_manifest_serialization_roundtrip_with_and_without_functions(tmp_path: P
     assert loaded.process_observation is None
 
 
+def _assert_cleanup_budget(waits: list[int | None], *, cleanup_calls: int) -> None:
+    """Every cleanup wait carries its own finite allowance (S128 policy 1)."""
+    assert len(waits) == cleanup_calls + 1 and waits[0] == 1
+    for allowance in waits[1:]:
+        assert allowance is not None and 0 < allowance <= 5
+
+
 def test_preflight_timeout_returns_structured_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,7 +333,7 @@ def test_preflight_timeout_returns_structured_observation(
     )
 
     assert manifest.status == "timeout"
-    assert wait_calls == [1, None]
+    _assert_cleanup_budget(wait_calls, cleanup_calls=1)
     assert process.killed is True
     assert manifest.process_observation == {
         "target": str(module),
@@ -377,7 +386,7 @@ def test_preflight_keyboard_interrupt_kills_and_reaps_child(
 
     assert exc_info.value is interrupt
     assert process.killed is True
-    assert wait_calls == [1, None]
+    _assert_cleanup_budget(wait_calls, cleanup_calls=1)
 
 
 def test_preflight_interrupt_preserved_when_cleanup_kill_fails(
@@ -458,7 +467,91 @@ def test_preflight_interrupt_during_timeout_reap_is_preserved(
 
     assert exc_info.value is interrupt
     assert kill_calls == 2
-    assert wait_calls == [1, None, None]
+    _assert_cleanup_budget(wait_calls, cleanup_calls=2)
+
+
+def test_preflight_unreaped_exit_keeps_no_late_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scripted exit past every finite allowance leaves raw_code empty."""
+    waits: list[int | None] = []
+    kills: list[bool] = []
+
+    class LateProcess:
+        def wait(self, timeout: int | None = None) -> int:
+            waits.append(timeout)
+            if timeout is None:  # pragma: no cover - unbounded waits are gone
+                return -9
+            raise subprocess.TimeoutExpired(cmd="preflight", timeout=timeout)
+
+        def kill(self) -> None:
+            kills.append(True)
+
+    child = LateProcess()
+    monkeypatch.setattr(
+        "pkcs11_check.core.preflight.subprocess.Popen", lambda command, **kwargs: child
+    )
+    manifest = run_preflight_subprocess(
+        tmp_path / "module.so",
+        interface="auto",
+        slot=0,
+        timeout=1,
+        output_path=tmp_path / "manifest.json",
+    )
+    assert manifest.status == "timeout"
+    assert manifest.process_observation is not None
+    termination = manifest.process_observation["termination"]
+    assert termination["kind"] == "timeout"
+    assert termination["raw_code"] is None
+    assert manifest.reason == "preflight_unreaped"
+    assert len(kills) == 1
+    _assert_cleanup_budget(waits, cleanup_calls=1)
+
+
+def test_preflight_unreaped_note_preserves_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retained PreflightNote keeps preflight_unreaped (tier-2 R1 F1b)."""
+
+    class LateProcess:
+        pid = 4242
+
+        def wait(self, timeout: int | None = None) -> int:
+            if timeout is None:  # pragma: no cover - unbounded waits are gone
+                return -9
+            raise subprocess.TimeoutExpired(cmd="preflight", timeout=timeout)
+
+        def kill(self) -> None:
+            pass
+
+    monkeypatch.setattr(
+        "pkcs11_check.core.preflight.subprocess.Popen", lambda command, **kwargs: LateProcess()
+    )
+    evidence = tmp_path / "preflight-counters.jsonl"
+    counters = PreflightCounters(
+        counters_dir=tmp_path / "counters",
+        run_id="f1-unreaped-note",
+        unit="preflight",
+        attempt=0,
+        evidence_path=evidence,
+    )
+    manifest = run_preflight_subprocess(
+        tmp_path / "module.so",
+        interface="auto",
+        slot=0,
+        timeout=1,
+        output_path=tmp_path / "manifest.json",
+        counters=counters,
+    )
+    assert manifest.reason == "preflight_unreaped"
+    notes = [
+        json.loads(row)
+        for row in evidence.read_text(encoding="utf-8").splitlines()
+        if json.loads(row).get("$report_type") == "PreflightNote"
+    ]
+    assert len(notes) == 1
+    assert notes[0]["status"] == "timeout"
+    assert notes[0]["reason"] == "preflight_unreaped"
 
 
 def test_preflight_crash_returns_exact_structured_observation(

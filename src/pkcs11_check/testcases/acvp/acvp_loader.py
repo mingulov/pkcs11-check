@@ -24,6 +24,17 @@ from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 ACVP_AVAILABLE = ACVP_DIR.exists()
 
 
+def has_direct_message(inp: dict[str, Any]) -> bool:
+    """True when an ACVP input carries a direct one-shot message.
+
+    One-shot digest needs a direct message. Large-data descriptors carry
+    no "msg" and must not degrade into an empty-message case; a true
+    empty AFT message has msg="". Shared by the hash and SHA-3 loaders
+    (S39) so LDT-shape edits cannot diverge them.
+    """
+    return "msg" in inp
+
+
 def require_acvp_vectors() -> None:
     """Skip the calling test module when ACVP vectors are not present.
 

@@ -299,6 +299,8 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                 "mac_len_bits": mac_len_bits,
                 "mac_expected": mac_bytes,
                 "tc_id": tc_id,
+                "_source": vec.get("_source"),
+                "_vector_id": vec.get("_vector_id"),
             }
             vec_id = f"{alg_name}-tc{tc_id}"
             all_vecs.append((vec_id, merged))

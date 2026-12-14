@@ -72,7 +72,14 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
         # mechanisms the harness probed but the module never advertised (so the raw
         # invoked count exceeded advertised); those extras are surfaced separately
         # rather than folded into the funnel.
-        adv = set(mech.get("advertised_names", []))
+        # Field presence, not a version guess: legacy writers emitted
+        # only available_names; fall back to it only when
+        # advertised_names is absent (an explicit empty list is a
+        # measured zero). Mirrors the raw coverage reader.
+        if "advertised_names" in mech:
+            adv = set(mech.get("advertised_names") or [])
+        else:
+            adv = set(mech.get("available_names") or [])
         advertised = len(adv)
         inv_names = mech.get("invoked_names")
         if inv_names:
@@ -82,12 +89,19 @@ def coverage_funnel(coverage: dict[str, Any] | None) -> str | None:
         else:
             invoked = int(mech.get("invoked", 0))
             extra = 0
-        accepted = len(adv & set(mech.get("accepted_names", [])))
-        rejected = len(adv & set(mech.get("rejected_cleanly_names", [])))
-        line = (
-            f"mechanisms advertised {advertised} -> invoked {invoked} -> "
-            f"accepted {accepted} (rejected {rejected})"
-        )
+        line = f"mechanisms advertised {advertised} -> invoked {invoked}"
+        # Verdict buckets are additive fields: absent in legacy records,
+        # where printing zeros would invent measurements that never
+        # happened. Present-but-empty stays a measured zero. Each side
+        # renders only when its own field was measured (tier-2 R1 F7).
+        verdict_parts = []
+        if "accepted_names" in mech:
+            verdict_parts.append(f"accepted {len(adv & set(mech.get('accepted_names') or []))}")
+        if "rejected_cleanly_names" in mech:
+            count = len(adv & set(mech.get("rejected_cleanly_names") or []))
+            verdict_parts.append(f"(rejected {count})" if verdict_parts else f"rejected {count}")
+        if verdict_parts:
+            line += " -> " + " ".join(verdict_parts)
         if extra:
             line += f"; +{extra} invoked not advertised"
         parts.append(line)

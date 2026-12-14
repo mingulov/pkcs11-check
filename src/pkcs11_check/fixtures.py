@@ -591,6 +591,42 @@ class RawSession:
         """Check if a mechanism is supported by name (prefix-optional)."""
         return name in self.mechanisms
 
+    def advertised_mechanism_id(self, mechanism: str | int) -> int | None:
+        """Resolve *mechanism* to one advertised CKM id, else None.
+
+        *mechanism* is a CKM int or a name (with or without the ``CKM_``
+        prefix). Names resolve exactly as in :meth:`has_mechanism_flag`
+        (standard constants first, then the vendor extension registry);
+        ints -- zero included -- must be members of the advertised id set.
+        Returns None for an unadvertised id, an unknown name, or a name with
+        no known code point. Used by selectors that must query
+        C_GetMechanismInfo for exactly one advertised mechanism.
+        """
+        if isinstance(mechanism, str):
+            if not self.has_mechanism(mechanism):
+                return None
+            from pkcs11_check.raw import types_std
+            from pkcs11_check.raw.extensions import lookup_mechanism_id
+
+            name = mechanism if mechanism.startswith("CKM_") else "CKM_" + mechanism
+            mech_int_opt = getattr(types_std, name, None)
+            if mech_int_opt is None:
+                # Vendor-registered name (e.g. --p11-vendor-mechanism): resolve via
+                # the extension registry instead of the standard constants.
+                mech_int_opt = lookup_mechanism_id(name)
+            if mech_int_opt is None:
+                return None
+            return int(mech_int_opt)
+        mech_int = int(mechanism)
+        if self._mechanisms is None:
+            _ = self.mechanisms  # populate the id set alongside names
+        advertised = getattr(self, "_mechanism_ids", None)
+        if advertised is not None and mech_int not in advertised:
+            # Same advertisement check the str branch performs; a reverse
+            # name lookup would wrongly exclude advertised vendor ids.
+            return None
+        return mech_int
+
     def has_mechanism_flag(self, mechanism: str | int, flag: int) -> bool:
         """True if C_GetMechanismInfo reports *flag* set for *mechanism*.
 

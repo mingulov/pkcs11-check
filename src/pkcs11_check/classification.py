@@ -158,7 +158,9 @@ _CURVE_ALIASES: dict[str, str] = {
 # Hash aliases: the CKM/CKK HMAC mechanism spellings map to the bare digest in the
 # canonical dash form, so a digest named in HMAC form (SHA512_HMAC) and the same
 # digest from an RSA/ECDSA vector (SHA-512) share one report bucket. Already-canonical
-# dash forms (SHA-512, SHA3-256, SHA-512/256) only need lower-casing.
+# dash forms (SHA-512, SHA3-256, SHA-512/256) only need lower-casing. The Wycheproof
+# PBKDF2/PBES2 PRF spellings (hmacsha256 and siblings) name the same digests, so
+# they join the table rather than fragmenting the hash histogram.
 _HASH_ALIASES: dict[str, str] = {
     "sha_1_hmac": "sha-1",
     "sha224_hmac": "sha-224",
@@ -171,6 +173,11 @@ _HASH_ALIASES: dict[str, str] = {
     "sha3_256_hmac": "sha3-256",
     "sha3_384_hmac": "sha3-384",
     "sha3_512_hmac": "sha3-512",
+    "hmacsha1": "sha-1",
+    "hmacsha224": "sha-224",
+    "hmacsha256": "sha-256",
+    "hmacsha384": "sha-384",
+    "hmacsha512": "sha-512",
 }
 
 

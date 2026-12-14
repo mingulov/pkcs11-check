@@ -112,11 +112,11 @@ pkcs11-check test --module /usr/lib/softhsm/libsofthsm2.so --pin 1234 --slot 0 \
 
 That writes into `./reports/`:
 
-- **`report.jsonl`** - one JSON record per test (outcome, return code, notes)
+- **`report.jsonl`** - raw pytest events: test phases plus framework records, so its line count is not the test count
 - **`results.json`** - the consolidated run summary (counts, crashes, environment)
 - **`results.refused.json`** - instead of `results.json`, when a resumed
   run is refused as another provider's state (the prior summary is kept)
-- **`quality.json`** - the per-outcome classification report
+- **`quality.json`** - derived run-quality findings and warnings, not a per-test log
 - **`coverage.json`** - mechanism coverage, only when the run collected
   coverage data (absent otherwise, not an empty file)
 
@@ -211,7 +211,7 @@ src/pkcs11_check/
 
 - **`pkcs11_check.raw`** - pure Python ctypes binding with v2.40/v3.0/v3.1/v3.2 interface negotiation, PQC mechanisms (ML-KEM, ML-DSA, SLH-DSA), all 68 standard functions
 - **Crash-safe by default** - `--isolation auto` runs each test unit in its own subprocess, so a provider crash is recorded as that unit's result instead of killing the suite. `disabled-tests` files are for hangs/crashes you deliberately exclude up front, not a crash workaround
-- **CKR return-code compliance** - `testcases/ckr/` checks exact OASIS spec CKR codes (not just "any error"). Pass `--ckr-strict` for the strictest spec reading (`pkcs11-check test --ckr-strict ...`, or bare `uv run pytest src/pkcs11_check/testcases/ckr/ --ckr-strict --p11-module <module> --p11-pin <pin>`)
+- **CKR return codes** - for checks driven by the CKR table policy, `pkcs11-check test --ckr-strict ...` turns a recognized but nonpreferred rejection from XFAIL into FAIL. Review both outcomes; the flag enables no extra checks and certifies nothing. See [interpreting results](https://github.com/mingulov/pkcs11-check/blob/main/docs/interpreting-results.md).
 - **Wycheproof + ACVP vectors** - cross-verification against C2SP and NIST test vectors
 
 ## Documentation

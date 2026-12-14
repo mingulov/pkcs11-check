@@ -232,6 +232,8 @@ def _load_wycheproof_ecdh_vectors(
                 "ec_point_der": ec_point_der,
                 "expected_shared": bytes.fromhex(shared_hex),
                 "comment": test.get("comment", ""),
+                "_source": f"wycheproof:{filename}",
+                "_vector_id": f"tcId={tc_id}",
             }
 
             results.append((f"Wycheproof-ECDH-{curve}-tc{tc_id}", test_data))
@@ -424,7 +426,12 @@ class TestEcdhKeyAgreement:
 
     @pytest.mark.parametrize("curve", ["P-256", "P-384", "P-521"])
     def test_ecdh_key_agreement_basic(self, p11_module_session: RawSession, curve: str) -> None:
-        """Basic ECDH key agreement with module-generated keys."""
+        """ECDH round trip with module-generated keys (no stored vector).
+
+        This exercise checks agreement between two module-generated
+        keypairs; it does not compare against stored expected bytes,
+        unlike the parametrized shared-secret vectors above.
+        """
         rs = p11_module_session
 
         if not rs.has_mechanism("ECDH1_DERIVE"):

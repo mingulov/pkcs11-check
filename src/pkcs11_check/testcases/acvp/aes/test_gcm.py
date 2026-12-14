@@ -80,13 +80,8 @@ def _load_gcm_vectors() -> tuple[
         encrypt_fields,  # type: ignore[arg-type]
         decrypt_fields,  # type: ignore[arg-type]
         extra_group_fields={"tag_len_bits": "tagLen"},
+        include_decrypt_expectation=True,
     )
-    raw = load_acvp_vectors("ACVP-AES-GCM-1.0")
-    for vec_id, vec in dec_vecs:
-        for rv in raw:
-            if rv["input"].get("tcId") == vec["tc_id"]:
-                vec["test_passed"] = rv["expected"].get("testPassed", True)
-                break
     return enc_vecs, dec_vecs
 
 
@@ -141,13 +136,8 @@ def _load_gcm_siv_vectors() -> tuple[
         "ACVP-AES-GCM-SIV-1.0",
         encrypt_fields,  # type: ignore[arg-type]
         decrypt_fields,  # type: ignore[arg-type]
+        include_decrypt_expectation=True,
     )
-    raw = load_acvp_vectors("ACVP-AES-GCM-SIV-1.0")
-    for vec_id, vec in dec_vecs:
-        for rv in raw:
-            if rv["input"].get("tcId") == vec["tc_id"]:
-                vec["test_passed"] = rv["expected"].get("testPassed", True)
-                break
     return enc_vecs, dec_vecs
 
 
