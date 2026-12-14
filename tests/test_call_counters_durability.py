@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25795,35 +25796,12 @@ def test_clean_tail_partial_present_holds(tmp_path: Path) -> None:
     assert any("partially appended" in text for text in texts), texts
 
 
-def test_evolved_batch_holds_on_published_version(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#88R44-F3r4: an evolved batch holds when its scope already published.
+def _append_fault_opener(child: Path) -> Callable[..., Any]:
+    """Open normally except: the first append open faults on its second write.
 
-    The R4 repro: a two-call partial lands with a final LF, the next
-    write faults, then the retained checkpoint advances to seven
-    calls. The retry must NOT append the seven-call batch (the
-    extractor folds first-wins per producer+scope, so the new counts
-    would shadow-delete while their checkpoint consumes): it holds
-    all consumption loudly until the report is reconciled.
+    State and the captured path are fresh per call. Reopening the child
+    after the faulted write is clean.
     """
-    import warnings
-
-    base = tmp_path
-    root = base / "counters"
-    root.mkdir()
-    pid_a, birth_a = _dead_pid_with_birth()
-    fix_a = _plant_producer(
-        root,
-        uuid=_UUID_A,
-        pid=pid_a,
-        birth=birth_a,
-        in_progress=_counts_block(2, fn="C_Digest"),
-        lost_keys=[_lost_key(_UUID_B, 1)],
-        probes_lost=1,
-    )
-    child = base / "child.jsonl"
-    child.write_text('{"n": 1}\n', encoding="utf-8")
     real_open = open
     writes = {"n": 0}
 
@@ -25850,16 +25828,47 @@ def test_evolved_batch_holds_on_published_version(
             return _FailSecondWrite(fh)
         return fh
 
-    patch_durability(monkeypatch, "open", _fail_once)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
-    assert Path(fix_a["sidecar"]).exists(), "the uncertain producer retains (premise)"
-    assert len(child.read_bytes().splitlines()) == 2, "one partial record landed (premise)"
-    sidecar = json.loads(Path(fix_a["sidecar"]).read_text(encoding="utf-8"))
-    sidecar["in_progress"] = _counts_block(7, fn="C_Digest")
-    Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
-    patch_durability(monkeypatch, "open", real_open)
+    return _fail_once
+
+
+def test_evolved_batch_holds_on_published_version(tmp_path: Path) -> None:
+    """#88R44-F3r4: an evolved batch holds when its scope already published.
+
+    The R4 repro: a two-call partial lands with a final LF, the next
+    write faults, then the retained checkpoint advances to seven
+    calls. The retry must NOT append the seven-call batch (the
+    extractor folds first-wins per producer+scope, so the new counts
+    would shadow-delete while their checkpoint consumes): it holds
+    all consumption loudly until the report is reconciled.
+    """
+    import warnings
+
+    base = tmp_path
+    root = base / "counters"
+    root.mkdir()
+    pid_a, birth_a = _dead_pid_with_birth()
+    fix_a = _plant_producer(
+        root,
+        uuid=_UUID_A,
+        pid=pid_a,
+        birth=birth_a,
+        in_progress=_counts_block(2, fn="C_Digest"),
+        lost_keys=[_lost_key(_UUID_B, 1)],
+        probes_lost=1,
+    )
+    child = base / "child.jsonl"
+    child.write_text('{"n": 1}\n', encoding="utf-8")
+    with patch_durability_object(durability, "open", _append_fault_opener(child)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            durability.collect_unit(
+                root, unit="a.py", child_jsonl=child, status="passed", returncode=0
+            )
+        assert Path(fix_a["sidecar"]).exists(), "the uncertain producer retains (premise)"
+        assert len(child.read_bytes().splitlines()) == 2, "one partial record landed (premise)"
+        sidecar = json.loads(Path(fix_a["sidecar"]).read_text(encoding="utf-8"))
+        sidecar["in_progress"] = _counts_block(7, fn="C_Digest")
+        Path(fix_a["sidecar"]).write_text(json.dumps(sidecar), encoding="utf-8")
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         records = durability.collect_unit(
@@ -25902,33 +25911,8 @@ def test_shadowed_exact_retry_holds(tmp_path: Path) -> None:
     )
     child = base / "child.jsonl"
     child.write_text('{"n": 1}\n', encoding="utf-8")
-    real_open = open
-    writes = {"n": 0}
 
-    class _FailSecondWrite:
-        def __init__(self, fh: Any) -> None:
-            self._fh = fh
-
-        def write(self, data: str) -> int:
-            writes["n"] += 1
-            if writes["n"] == 2:
-                raise OSError("simulated mid-append failure")
-            return self._fh.write(data)
-
-        def __enter__(self) -> _FailSecondWrite:
-            self._fh.__enter__()
-            return self
-
-        def __exit__(self, *exc: Any) -> None:
-            self._fh.__exit__(*exc)
-
-    def _fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        fh = real_open(file, mode, *args, **kwargs)
-        if str(file) == str(child) and "a" in str(mode) and writes["n"] == 0:
-            return _FailSecondWrite(fh)
-        return fh
-
-    with patch_durability_object(durability, "open", _fail_once):
+    with patch_durability_object(durability, "open", _append_fault_opener(child)):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             durability.collect_unit(
@@ -26310,7 +26294,7 @@ def test_preappend_gate_holds_landed_batch(tmp_path: Path, monkeypatch: pytest.M
     assert any("rerun" in text for text in texts), texts
 
 
-def test_hold_all_retry_never_duplicates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_hold_all_retry_never_duplicates(tmp_path: Path) -> None:
     """#88R44-F3r3: a hold-all retry neither duplicates nor completes a partial."""
     import warnings
 
@@ -26329,43 +26313,18 @@ def test_hold_all_retry_never_duplicates(tmp_path: Path, monkeypatch: pytest.Mon
     )
     child = base / "child.jsonl"
     child.write_text('{"n": 1}\n', encoding="utf-8")
-    real_open = open
-    writes = {"n": 0}
-
-    class _FailSecondWrite:
-        def __init__(self, fh: Any) -> None:
-            self._fh = fh
-
-        def write(self, data: str) -> int:
-            writes["n"] += 1
-            if writes["n"] == 2:
-                raise OSError("simulated mid-append failure")
-            return self._fh.write(data)
-
-        def __enter__(self) -> _FailSecondWrite:
-            self._fh.__enter__()
-            return self
-
-        def __exit__(self, *exc: Any) -> None:
-            self._fh.__exit__(*exc)
-
-    def _fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        fh = real_open(file, mode, *args, **kwargs)
-        if str(file) == str(child) and "a" in str(mode) and writes["n"] == 0:
-            return _FailSecondWrite(fh)
-        return fh
-
-    patch_durability(monkeypatch, "open", _fail_once)
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always")
-        durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
-    texts = [str(found.message) for found in seen]
-    assert any("holds all consumption" in text for text in texts), texts
-    assert Path(fix_a["sidecar"]).exists(), "the uncertain producer retains"
-    lines_after_fail = child.read_bytes().splitlines()
+    with patch_durability_object(durability, "open", _append_fault_opener(child)):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            durability.collect_unit(
+                root, unit="a.py", child_jsonl=child, status="passed", returncode=0
+            )
+        texts = [str(found.message) for found in seen]
+        assert any("holds all consumption" in text for text in texts), texts
+        assert Path(fix_a["sidecar"]).exists(), "the uncertain producer retains"
+        lines_after_fail = child.read_bytes().splitlines()
     # Retry untouched: the partial landing holds again -- it neither
     # completes (order risk) nor duplicates.
-    patch_durability(monkeypatch, "open", real_open)
     with warnings.catch_warnings(record=True) as seen2:
         warnings.simplefilter("always")
         retry_records = durability.collect_unit(
@@ -26452,33 +26411,8 @@ def test_voice_hold_all_names_quarantined_originals(
     )
     child = base / "child.jsonl"
     child.write_text('{"n": 1}\n', encoding="utf-8")
-    real_open = open
-    writes = {"n": 0}
 
-    class _FailSecondWrite:
-        def __init__(self, fh: Any) -> None:
-            self._fh = fh
-
-        def write(self, data: str) -> int:
-            writes["n"] += 1
-            if writes["n"] == 2:
-                raise OSError("simulated mid-append failure")
-            return self._fh.write(data)
-
-        def __enter__(self) -> _FailSecondWrite:
-            self._fh.__enter__()
-            return self
-
-        def __exit__(self, *exc: Any) -> None:
-            self._fh.__exit__(*exc)
-
-    def _fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        fh = real_open(file, mode, *args, **kwargs)
-        if str(file) == str(child) and "a" in str(mode) and writes["n"] == 0:
-            return _FailSecondWrite(fh)
-        return fh
-
-    patch_durability(monkeypatch, "open", _fail_once)
+    patch_durability(monkeypatch, "open", _append_fault_opener(child))
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)
@@ -26560,33 +26494,8 @@ def test_voice_hold_all_names_fallback_pair(
     )
     child = base / "child.jsonl"
     child.write_text('{"n": 1}\n', encoding="utf-8")
-    real_open = open
-    writes = {"n": 0}
 
-    class _FailSecondWrite:
-        def __init__(self, fh: Any) -> None:
-            self._fh = fh
-
-        def write(self, data: str) -> int:
-            writes["n"] += 1
-            if writes["n"] == 2:
-                raise OSError("simulated mid-append failure")
-            return self._fh.write(data)
-
-        def __enter__(self) -> _FailSecondWrite:
-            self._fh.__enter__()
-            return self
-
-        def __exit__(self, *exc: Any) -> None:
-            self._fh.__exit__(*exc)
-
-    def _fail_once(file: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        fh = real_open(file, mode, *args, **kwargs)
-        if str(file) == str(child) and "a" in str(mode) and writes["n"] == 0:
-            return _FailSecondWrite(fh)
-        return fh
-
-    patch_durability(monkeypatch, "open", _fail_once)
+    patch_durability(monkeypatch, "open", _append_fault_opener(child))
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         durability.collect_unit(root, unit="a.py", child_jsonl=child, status="passed", returncode=0)

@@ -32,12 +32,11 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests._git_guard import requires_git_tracked_files
+from tests._git_guard import requires_git_tracked_files, tracked_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -263,18 +262,10 @@ IDENT_ALLOWLIST: dict[tuple[str, str], str] = {
 
 
 def _tracked_test_files() -> list[Path]:
-    out = subprocess.run(
-        ["git", "ls-files", "--", "*.py"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    ).stdout.split()
     return [
-        ROOT / p
-        for p in out
-        if p.startswith("tests/") or p.startswith("src/pkcs11_check/testcases/")
+        path
+        for path in tracked_paths(ROOT, "*.py")
+        if path.relative_to(ROOT).as_posix().startswith(("tests/", "src/pkcs11_check/testcases/"))
     ]
 
 

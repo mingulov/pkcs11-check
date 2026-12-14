@@ -925,6 +925,40 @@ def _accumulate_mechanism_rv_counts(
             target[mechanism].update(counts)
 
 
+def _fold_drained_subprocess_coverage(
+    session: pytest.Session,
+    cumulative: set[str],
+    drained: tuple[Counter[str], Counter[int], Counter[str], dict[int, Counter[int]]],
+) -> None:
+    """Fold one already-drained coverage receipt into the session stash.
+
+    The two readers (raw and preamble) drain separately; only this
+    post-read fold is shared. Each stash block keeps its own KeyError
+    guard, matching the pre-extraction behaviour block for block.
+    """
+    sub_func, sub_mech, sub_func_ok, sub_mech_rv = drained
+    if sub_func:
+        cumulative.update(sub_func.keys())
+        try:
+            session.config.stash[_CUMULATIVE_FUNCTION_COUNTS].update(sub_func)
+            session.config.stash[_CUMULATIVE_FUNCTION_OK_COUNTS].update(sub_func_ok)
+        except KeyError:
+            pass
+    if sub_mech:
+        try:
+            session.config.stash[_CUMULATIVE_MECHANISM_COUNTS].update(sub_mech)
+            session.config.stash[_CUMULATIVE_USED_MECHANISMS].update(sub_mech)
+        except KeyError:
+            pass
+    try:
+        _accumulate_mechanism_rv_counts(
+            session.config.stash[_CUMULATIVE_MECHANISM_RV_COUNTS],
+            sub_mech_rv,
+        )
+    except KeyError:
+        pass
+
+
 def _framework_repo_root() -> Path | None:
     from pkcs11_check.provenance import framework_repo_root
 
@@ -1047,53 +1081,13 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     try:
         from pkcs11_check.testcases._raw_subprocess import get_raw_subprocess_coverage
 
-        sub_func, _sub_mech, sub_func_ok, sub_mech_rv = get_raw_subprocess_coverage()
-        if sub_func:
-            cumulative.update(sub_func.keys())
-            try:
-                session.config.stash[_CUMULATIVE_FUNCTION_COUNTS].update(sub_func)
-                session.config.stash[_CUMULATIVE_FUNCTION_OK_COUNTS].update(sub_func_ok)
-            except KeyError:
-                pass
-        if _sub_mech:
-            try:
-                session.config.stash[_CUMULATIVE_MECHANISM_COUNTS].update(_sub_mech)
-                session.config.stash[_CUMULATIVE_USED_MECHANISMS].update(_sub_mech)
-            except KeyError:
-                pass
-        try:
-            _accumulate_mechanism_rv_counts(
-                session.config.stash[_CUMULATIVE_MECHANISM_RV_COUNTS],
-                sub_mech_rv,
-            )
-        except KeyError:
-            pass
+        _fold_drained_subprocess_coverage(session, cumulative, get_raw_subprocess_coverage())
     except ImportError:
         pass
     try:
         from pkcs11_check.testcases._subprocess_preamble import get_preamble_subprocess_coverage
 
-        sub_func, _sub_mech, sub_func_ok, sub_mech_rv = get_preamble_subprocess_coverage()
-        if sub_func:
-            cumulative.update(sub_func.keys())
-            try:
-                session.config.stash[_CUMULATIVE_FUNCTION_COUNTS].update(sub_func)
-                session.config.stash[_CUMULATIVE_FUNCTION_OK_COUNTS].update(sub_func_ok)
-            except KeyError:
-                pass
-        if _sub_mech:
-            try:
-                session.config.stash[_CUMULATIVE_MECHANISM_COUNTS].update(_sub_mech)
-                session.config.stash[_CUMULATIVE_USED_MECHANISMS].update(_sub_mech)
-            except KeyError:
-                pass
-        try:
-            _accumulate_mechanism_rv_counts(
-                session.config.stash[_CUMULATIVE_MECHANISM_RV_COUNTS],
-                sub_mech_rv,
-            )
-        except KeyError:
-            pass
+        _fold_drained_subprocess_coverage(session, cumulative, get_preamble_subprocess_coverage())
     except ImportError:
         pass
 

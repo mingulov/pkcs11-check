@@ -77,10 +77,6 @@ from pkcs11_check.core._run_units import (
     normalize_policy_file_key as normalize_policy_file_key,
 )
 from pkcs11_check.core.collection import CollectedPytestItem
-from pkcs11_check.core.crash_codes import (
-    CTYPES_ACCESS_VIOLATION,
-    ctypes_access_violation_from_stderr,
-)
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.quality_audit import build_quality_audit
 from pkcs11_check.core.report_log import (
@@ -112,6 +108,9 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
+)
+from pkcs11_check.core.report_log import (
+    map_teardown_finalize_outcome as _map_finalize_outcome,
 )
 
 
@@ -2219,19 +2218,9 @@ def _build_detail_from_report_records(
             result_record_hook({**rec, "nodeid": nodeid, "outcome": "error"})
 
     if finalize_events:
-
-        def finalize_outcome(rec: Mapping[str, Any]) -> str | None:
-            error = rec.get("error")
-            if rec.get("windows_status") == CTYPES_ACCESS_VIOLATION or (
-                ctypes_access_violation_from_stderr(str(error)) is not None
-            ):
-                return "crashed"
-            outcome = str(rec.get("outcome", "")).casefold()
-            if outcome == "ok":
-                return None
-            if outcome in {"crashed", "timeout"}:
-                return outcome
-            return "error"
+        # Single-event classification lives in core/report_log.py; this
+        # consumer keeps its own strongest-event selection below.
+        finalize_outcome = _map_finalize_outcome
 
         priority = {None: 0, "error": 1, "crashed": 2, "timeout": 3}
         finalize = max(finalize_events, key=lambda rec: priority[finalize_outcome(rec)])

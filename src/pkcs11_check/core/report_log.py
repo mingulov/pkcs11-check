@@ -14,7 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from pkcs11_check.core.crash_codes import CTYPES_ACCESS_VIOLATION
+from pkcs11_check.core.crash_codes import (
+    CTYPES_ACCESS_VIOLATION,
+    ctypes_access_violation_from_stderr,
+)
 from pkcs11_check.core.nodeids import normalize_nodeid
 
 
@@ -198,6 +201,27 @@ def map_report_record_outcome(record: Mapping[str, Any]) -> str:
         ):
             return "crashed"
     return map_report_outcome(raw_outcome, record.get("wasxfail"))
+
+
+def map_teardown_finalize_outcome(record: Mapping[str, Any]) -> str | None:
+    """Classify one session-finalization event; aggregation stays with callers.
+
+    A Windows access violation (via ``windows_status`` or a ctypes
+    traceback in ``error``) forces ``"crashed"``; ``"ok"``
+    (case-insensitive) maps to None; ``"crashed"``/``"timeout"`` pass
+    through; anything else, including a missing outcome, is ``"error"``.
+    """
+    error = record.get("error")
+    if record.get("windows_status") == CTYPES_ACCESS_VIOLATION or (
+        ctypes_access_violation_from_stderr(str(error)) is not None
+    ):
+        return "crashed"
+    outcome = str(record.get("outcome", "")).casefold()
+    if outcome == "ok":
+        return None
+    if outcome in {"crashed", "timeout"}:
+        return outcome
+    return "error"
 
 
 def iter_user_properties(record: Mapping[str, Any]) -> Iterator[Any]:

@@ -11,10 +11,9 @@ public-readiness branch are complete.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
-from tests._git_guard import requires_git_tracked_files
+from tests._git_guard import requires_git_tracked_files, tracked_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,11 +26,7 @@ TESTCASES_DIR = SRC_DIR / "pkcs11_check" / "testcases"
 
 def _git_ls_files(*patterns: str) -> list[Path]:
     """Return tracked files matching the given git-ls-files patterns."""
-    cmd = ["git", "ls-files", *patterns]
-    result = subprocess.run(
-        cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=True, encoding="utf-8"
-    )
-    return [REPO_ROOT / p for p in result.stdout.splitlines() if p]
+    return tracked_paths(REPO_ROOT, *patterns)
 
 
 def _files_under(*roots: Path, suffix: str = ".py") -> list[Path]:
@@ -47,15 +42,7 @@ def _files_under(*roots: Path, suffix: str = ".py") -> list[Path]:
 
 def _tracked_files_under(*prefixes: str) -> list[Path]:
     """Return git-tracked files under the given repo-relative path prefixes."""
-    result = subprocess.run(
-        ["git", "ls-files", *prefixes],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-        encoding="utf-8",
-    )
-    return [REPO_ROOT / p for p in result.stdout.splitlines() if p]
+    return tracked_paths(REPO_ROOT, *prefixes)
 
 
 # The guard file itself necessarily names the forbidden tokens; exclude it from
