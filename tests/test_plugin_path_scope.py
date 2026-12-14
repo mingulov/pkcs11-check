@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
 import pytest
+
+from tests._hermetic_env import hermetic_subprocess_env
 
 _CASES = {
     "plain": "tests/test_arithmetic.py",
@@ -81,12 +82,13 @@ def _probe(
 @pytest.fixture(scope="module")
 def observations(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     root = tmp_path_factory.mktemp("scope")
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "SYSTEMROOT") if k in os.environ}
-    env.update(
-        HOME=str(root),
-        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+    env = hermetic_subprocess_env(
+        root,
+        {
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        },
     )
     return _probe(root, env, ("-p", "pytest_timeout", "-p", "pkcs11_check.plugin"))
 

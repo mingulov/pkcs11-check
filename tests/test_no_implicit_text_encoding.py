@@ -102,6 +102,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[1]
 _TREES = (_ROOT / "src", _ROOT / "tests", _ROOT / "scripts")
 
@@ -1313,6 +1315,7 @@ def offenders_in(source: str, label: str) -> list[str]:
     return found
 
 
+@pytest.mark.timeout(300)
 def test_no_implicit_text_encoding() -> None:
     bad: list[str] = []
     for tree in _TREES:
