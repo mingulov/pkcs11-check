@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.3.14] - 2026-12-14
+
+Evidence-honesty release, final tranche. Nine review findings land: the
+ECDSA known-answer sample gains three verified positive pairs and fails
+loud when the pinned corpus drifts, and the remaining eight are internal
+hardening -- shared report classifiers, removed dead plugin imports, one
+path decoder for test-tree inventory, and stronger test guards -- with
+no behavior change beyond the vectors.
+
+### Fixed
+
+- The ECDSA signature-verification sample now covers three more
+  curve/hash pairs with verified positive cases (P-384 with SHA-512,
+  P-521 with SHA-256 and SHA-512), doubling the positive pairs from
+  three to six; if a pinned vector, marker, or planned positive
+  disappears from a present corpus, loading raises instead of silently
+  narrowing the sample, while a missing corpus still skips quietly.
+- Report outcome classification is shared instead of duplicated: marker
+  and lifecycle values reduce to one classifier, proven equivalent on
+  every branch, so future verdict changes have a single owner.
+- Test infrastructure is stricter and less duplicated: one path decoder
+  serves the test-tree inventory readers with a product-root gate, a
+  stricter durability-facade move check pins the compatibility surface,
+  and child-coverage folding is extracted behind drain-order regression
+  tests. One hundred forty-eight unused private plugin import aliases
+  are removed; the public plugin entry point is unchanged.
+
+### Known limitations
+
+- The child-coverage accumulator unification is deferred: no defect was
+  claimed for the current independent-reader design, so only the
+  regression tests and the fold extraction land in this release.
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.13] - 2026-12-14
 
 Evidence-honesty release, second tranche. Sixty-seven review findings land
