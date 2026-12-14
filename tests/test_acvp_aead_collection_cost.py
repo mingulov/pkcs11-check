@@ -108,8 +108,12 @@ def _run_probe(data_dir: Path, size: int) -> dict[str, Any]:
         ):
             (folder / filename).write_text(json.dumps({"testGroups": [group]}), encoding="utf-8")
     env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "LANG") if key in os.environ}
+    # Windows ignores HOME for home-dir resolution (USERPROFILE, else
+    # HOMEDRIVE+HOMEPATH); without USERPROFILE Path.home() raises at
+    # import of pkcs11_check.testcases.data. Point both at the hermetic tmp.
     env.update(
         HOME=str(data_dir),
+        USERPROFILE=str(data_dir),
         PYTHONPATH=str(_ROOT / "src"),
         PKCS11_CHECK_DATA_DIR=str(data_dir),
     )
