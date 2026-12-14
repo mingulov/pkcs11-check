@@ -2189,13 +2189,13 @@ def find_objects(
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
     else:
         rv = raw.C_FindObjectsInit(session, None, 0)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
 
     handles = (CK_OBJECT_HANDLE * max_count)()
     found = CK_ULONG(0)
     try:
         rv = raw.C_FindObjects(session, handles, max_count, byref(found))
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, operation="C_FindObjects")
     except BaseException:
         # C_FindObjects raised after C_FindObjectsInit succeeded: release the
         # active search operation (its terminator is C_FindObjectsFinal) so a
@@ -2207,7 +2207,7 @@ def find_objects(
         raise
 
     rv = raw.C_FindObjectsFinal(session)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
 
     return [handles[i] for i in range(found.value)]
 
@@ -2262,14 +2262,14 @@ def find_objects_exhaustive(
         rv = raw.C_FindObjectsInit(session, tmpl.ptr, tmpl.count)
     else:
         rv = raw.C_FindObjectsInit(session, None, 0)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
     out: list[int] = []
     try:
         for _page in range(max_pages):
             handles = (CK_OBJECT_HANDLE * page_size)()
             found = CK_ULONG(0)
             rv = raw.C_FindObjects(session, handles, page_size, byref(found))
-            expect_rv(rv, CKR_OK)
+            expect_rv(rv, CKR_OK, operation="C_FindObjects")
             raw_count = int(found.value)
             if raw_count > page_size:
                 raise AssertionError(
@@ -2289,7 +2289,7 @@ def find_objects_exhaustive(
             pass
         raise
     rv = raw.C_FindObjectsFinal(session)
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
     return out
 
 

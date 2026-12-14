@@ -199,7 +199,12 @@ class TestMlDsaSigGen:
         mech_name = resolved.name
         if not rs.has_mechanism(mech_name):
             pytest.skip(f"{mech_name} mechanism not supported by module")
-        set_params({"mldsa": str(vec.get("param_set", "")).removeprefix("ML-DSA-")})
+        siggen_params = {"mldsa": str(vec.get("param_set", "")).removeprefix("ML-DSA-")}
+        if vec.get("signature_interface"):
+            siggen_params["sig_interface"] = str(vec["signature_interface"])
+        if vec.get("deterministic") is not None:
+            siggen_params["deterministic"] = str(bool(vec["deterministic"])).lower()
+        set_params(siggen_params)
         set_mechanism(mech_name, operation="C_Sign", expect_success=True)
 
         priv_key = 0

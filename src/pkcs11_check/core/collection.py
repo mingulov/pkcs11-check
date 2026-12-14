@@ -14,7 +14,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Generator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, TypeGuard
 
@@ -1042,8 +1042,47 @@ def _read_collection_cache(cache: Path) -> list[CollectedPytestItem] | None:
         return None  # cold, corrupt, or malformed cache -> fresh collection
 
 
-def _write_collection_cache(cache: Path, items: list[CollectedPytestItem]) -> None:
-    """Atomically write the cache as compact JSON (mkstemp gives 0o600 files)."""
+# Rows per encoded batch in the items-only cache writer: a bound on row count,
+# not on bytes, and not tuned -- just small enough that neither the projected
+# rows nor one encoded batch ever hold the whole list.
+_CACHE_BATCH_ROWS = 512
+
+
+def _cache_items_are_flat(items: list[CollectedPytestItem]) -> bool:
+    """Whether *items* match the flat cache schema exactly (batchable).
+
+    The batched writer projects the exact current field set with exact-type
+    scalars; anything else -- a subclass, a drifted field, an odd container --
+    takes the legacy whole-payload path instead of risking a shape change.
+    """
+    if type(items) is not list:
+        return False
+    names = tuple(field.name for field in fields(CollectedPytestItem))
+    if names != ("nodeid", "file_path", "markers"):
+        return False
+    return all(
+        type(row) is CollectedPytestItem
+        and type(row.nodeid) is str
+        and type(row.file_path) is str
+        and type(row.markers) is list
+        and all(type(marker) is str for marker in row.markers)
+        for row in items
+    )
+
+
+def _project_cache_item(value: Any) -> dict[str, Any]:
+    """Project one cache row to its flat JSON shape (a json ``default`` hook)."""
+    if type(value) is CollectedPytestItem:
+        return {
+            "nodeid": value.nodeid,
+            "file_path": value.file_path,
+            "markers": value.markers,
+        }
+    raise TypeError(f"cannot encode cache item of type {type(value).__name__}")
+
+
+def _write_collection_cache_whole(cache: Path, items: list[CollectedPytestItem]) -> None:
+    """Legacy whole-payload cache write (fallback for non-flat inputs)."""
     payload = json.dumps({"items": [asdict(item) for item in items]})
     try:
         fd, tmp = tempfile.mkstemp(dir=cache.parent, suffix=".tmp")
@@ -1055,6 +1094,47 @@ def _write_collection_cache(cache: Path, items: list[CollectedPytestItem]) -> No
         os.replace(tmp, cache)
     except OSError:
         Path(tmp).unlink(missing_ok=True)
+
+
+def _write_collection_cache_batched(cache: Path, items: list[CollectedPytestItem]) -> None:
+    """Write the cache in small encoded batches (flat inputs only).
+
+    Emits ordinary encoded batches inside the existing ``{"items": [...]}``
+    framing, so the bytes are identical to the whole-payload writer's. The
+    temp file is dropped on any failure and the previous value retained.
+    """
+    try:
+        fd, tmp = tempfile.mkstemp(dir=cache.parent, suffix=".tmp")
+    except OSError:
+        return
+    committed = False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write('{"items": [')
+            for start in range(0, len(items), _CACHE_BATCH_ROWS):
+                if start:
+                    f.write(", ")
+                block = json.dumps(
+                    items[start : start + _CACHE_BATCH_ROWS],
+                    default=_project_cache_item,
+                )
+                f.write(block[1:-1])
+            f.write("]}")
+        os.replace(tmp, cache)
+        committed = True
+    except OSError:
+        return
+    finally:
+        if not committed:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def _write_collection_cache(cache: Path, items: list[CollectedPytestItem]) -> None:
+    """Atomically write the cache as compact JSON (mkstemp gives 0o600 files)."""
+    if _cache_items_are_flat(items):
+        _write_collection_cache_batched(cache, items)
+    else:
+        _write_collection_cache_whole(cache, items)
 
 
 @dataclass(frozen=True)
@@ -1296,13 +1376,29 @@ def _refuse_ambiguous_items(items: list[CollectedPytestItem]) -> None:
     through untouched. Node-ids normalize before keying (parity with
     the listing path).
     """
-    owners: dict[str, set[str]] = {}
+    # A full-id collision implies a head collision, so the per-id index is only
+    # needed once some head is about to acquire a second file. Until then only
+    # the head index is kept (healthy space scales with distinct files, not
+    # selectors); the complete earlier prefix is reconstructed from its
+    # singleton head sets before the second file is inserted. Every row is
+    # still resolved exactly once, in order, so a late I/O error surfaces and
+    # an exact collision still outranks a head-only one.
     heads: dict[str, set[str]] = {}
-    for item in items:
+    owners: dict[str, set[str]] | None = None
+    for index, item in enumerate(items):
         nodeid = normalize_nodeid(item.nodeid)
         resolved = str(Path(item.file_path).resolve())
-        owners.setdefault(nodeid, set()).add(resolved)
-        heads.setdefault(nodeid.partition("::")[0], set()).add(resolved)
+        files = heads.setdefault(nodeid.partition("::")[0], set())
+        if owners is None and files and resolved not in files:
+            owners = {}
+            for prior_index in range(index):
+                prior_id = normalize_nodeid(items[prior_index].nodeid)
+                owners.setdefault(prior_id, set()).update(heads[prior_id.partition("::")[0]])
+        files.add(resolved)
+        if owners is not None:
+            owners.setdefault(nodeid, set()).add(resolved)
+    if owners is None:
+        return
     collisions = sorted(nodeid for nodeid, files in owners.items() if len(files) > 1)
     if collisions:
         # Joined (not a list repr): repr would double Windows

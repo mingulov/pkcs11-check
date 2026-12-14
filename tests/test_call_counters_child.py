@@ -1057,12 +1057,14 @@ def _make_call_double(stub_map: dict[str, Any]) -> Any:
 
 def test_call_missing_function_counts_nothing() -> None:
     # The module was never invoked (no funclist entry), so no counter entry.
-    # The legacy call log still records the attempt (its semantics unchanged).
+    # Since S143 the legacy call log is entry-based as well: a missing
+    # function is a request, never an invocation, so it records nothing.
+    # (The request itself surfaces as the AttributeError / skip.)
     raw = _make_call_double({})
     with pytest.raises(AttributeError, match="not available"):
         raw._call("C_GetInfo")
     assert call_counters.serialize_current()["total_calls"] == 0
-    assert raw.call_log == {"C_GetInfo": 1}
+    assert raw.call_log == {}
 
 
 def test_call_crash_counts_entry_without_exit() -> None:

@@ -658,16 +658,45 @@ jobs:
           import sys
           # ${{ matrix.artifact }} is substituted by GitHub before bash runs.
           leg = f"{os.environ.get('INDEX', '?')} {os.environ.get('RUNNER_OS', '?')} ${{ matrix.artifact }}"
-          try:
-              smoke = json.load(open(sys.argv[1], encoding="utf-8")).get("summary", {})
-              vec = json.load(open(sys.argv[2], encoding="utf-8")).get("summary", {})
-              print(f"### pkcs11-check {os.environ['VERSION']} ({leg}): "
-                    f"smoke {smoke.get('passed', 0)}/{smoke.get('total', 0)} passed, "
-                    f"{smoke.get('failed', 0)} failed, {smoke.get('xfailed', 0)} xfailed; "
-                    f"vector slice {vec.get('passed', 0)}/{vec.get('total', 0)} passed, "
-                    f"{vec.get('failed', 0)} failed")
-          except Exception as e:  # noqa: BLE001
-              print(f"### pkcs11-check {os.environ.get('VERSION', '?')} ({leg}): no JSON report ({e})")
+          EXTRA = ("skipped", "xpassed", "error", "crashed", "timeout", "crash_limited")
+
+          def _count(summary, key):
+              value = summary.get(key, 0)
+              if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                  raise ValueError(f"invalid {key} count")
+              return value
+
+          def _slice(path, label):
+              try:
+                  with open(path, encoding="utf-8") as handle:
+                      summary = json.load(handle).get("summary")
+              except FileNotFoundError:
+                  return f"{label} not available (missing)"
+              except Exception as exc:  # noqa: BLE001
+                  return f"{label} not available (invalid: {exc})"
+              if not isinstance(summary, dict) or "total" not in summary or "passed" not in summary:
+                  return f"{label} invalid counts"
+              try:
+                  passed = _count(summary, "passed")
+                  total = _count(summary, "total")
+                  parts = [f"{passed}/{total} passed",
+                           f"{_count(summary, 'failed')} failed",
+                           f"{_count(summary, 'xfailed')} xfailed"]
+                  for key in EXTRA:
+                      value = _count(summary, key)
+                      if value:
+                          parts.append(f"{value} {key}")
+              except ValueError:
+                  return f"{label} invalid counts"
+              if passed > total:
+                  return f"{label} invalid counts"
+              if summary.get("incomplete"):
+                  parts.append("incomplete")
+              return f"{label} " + ", ".join(parts)
+
+          print(f"### pkcs11-check {os.environ.get('VERSION', '?')} ({leg}): "
+                + _slice(sys.argv[1], "smoke") + "; "
+                + _slice(sys.argv[2], "vector slice"))
           PY
 
       - name: Upload gate evidence

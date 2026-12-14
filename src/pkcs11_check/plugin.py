@@ -136,6 +136,9 @@ from pkcs11_check._plugin_selection import (
 from pkcs11_check._plugin_selection import (
     _serialize_selection_telemetry as _serialize_selection_telemetry,
 )
+from pkcs11_check._plugin_selection import (
+    is_sign_kat_body as is_sign_kat_body,
+)
 from pkcs11_check._plugin_state import (
     _BOOTSTRAP_COLLECTED as _BOOTSTRAP_COLLECTED,
 )
@@ -251,6 +254,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.mechanism_selection import (
     ENCRYPT_ROUNDTRIP,
+    MAC_KAT,
     MULTIPART_ENCRYPT_ROUNDTRIP,
     MULTIPART_SIGN_VERIFY_ROUNDTRIP,
     SIGN_VERIFY_ROUNDTRIP,
@@ -642,10 +646,17 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     entries: list[Any] = []
     if catalog is not None:
         if requested in _SCENARIO_BY_FIXTURE:
+            scenario = _SCENARIO_BY_FIXTURE[requested]
+            if requested == "mech_sign_entry" and is_sign_kat_body(
+                getattr(metafunc, "function", None)
+            ):
+                # The KAT body compares one-way MAC answers; it selects per
+                # answer, not per two-way round trip (S61).
+                scenario = MAC_KAT
             entries = _selected_entries_for_scenario(
                 catalog,
                 metafunc.config,
-                _SCENARIO_BY_FIXTURE[requested],
+                scenario,
             )
         else:
             flag = _LEGACY_FLAG_BY_FIXTURE[requested]

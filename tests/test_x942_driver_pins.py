@@ -1,16 +1,12 @@
-"""x942 runtime-driver fakes characterization pins (W 52x3).
+"""x942 runtime-driver fakes characterization pins.
 
-Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding;
-they stay alongside the shared x942 runtime-driver fakes helper).
-Consumer: the x942 runtime-driver fakes shared helper (the nested party-import / derive /
-readback fakes shared by the three typed-params meta-tests in
-``tests/test_x942_dh_runtime_classification.py``) and the suite.
-
-Characterization record (frozen): occurrences at 1040, 1484, 1586; fp
-``a119d887cc07fa07``; all IN-PLACE. Each pin drives the real meta-test
-(whose own asserts also run, the positive control) and then probes the
-test-installed fakes with sabotaged inputs: every in-block assert must
-fire, and the import fake's allocation shape is pinned exactly.
+Lifetime: PERMANENT regression coverage (N-M4-3: pins are not scaffolding).
+Each pin drives one real typed-params meta-test in
+``tests/test_x942_dh_runtime_classification.py`` (whose own asserts are the
+positive control), keeps the mechanism packets the meta-test built, and then
+probes the test-installed fakes starting from those known-valid packets:
+first the packets pass unmodified, then exactly one field at a time is
+varied. The import fake's allocation shape is pinned exactly.
 """
 
 from __future__ import annotations
@@ -24,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CK_X9_42_DH2_DERIVE_PARAMS,
     CK_X9_42_MQV_DERIVE_PARAMS,
     CKA_VALUE_LEN,
+    CKD_NULL,
     CKM_X9_42_DH_HYBRID_DERIVE,
     CKM_X9_42_MQV_DERIVE,
 )
@@ -89,13 +86,16 @@ def _drive(monkeypatch: pytest.MonkeyPatch, case: _Case) -> dict[str, Any]:
     """Run one meta-test, then return its installed fakes for sabotage probing."""
     meta_name, cls_name, method_name, mechanism, shape = case
     pubs: list[bytes] = []
+    packets: list[Any] = []
     real_dh2 = getattr(test_x942_dh, "_build_x942_dh2_derive_mech")
     real_mqv = getattr(test_x942_dh, "_build_x942_mqv_derive_mech")
 
     def _recording_builder(real: Any) -> Any:
         def _wrap(*args: Any, **kwargs: Any) -> Any:
             pubs.extend(entry for entry in args if isinstance(entry, bytes))
-            return real(*args, **kwargs)
+            packet = real(*args, **kwargs)
+            packets.append(packet)
+            return packet
 
         return _wrap
 
@@ -117,14 +117,17 @@ def _drive(monkeypatch: pytest.MonkeyPatch, case: _Case) -> dict[str, Any]:
         "mechanism": mechanism,
         "param_type": _PARAM_TYPES[shape],
         "pubs": pubs,
+        "packets": packets,
     }
 
 
-def _valid_mech_param(mechanism: int, param_type: type[Any]) -> Any:
-    params = param_type()
-    params.ulPublicDataLen = 1
-    params.ulPublicDataLen2 = 1
-    return SimpleNamespace(ck=SimpleNamespace(mechanism=mechanism), params=params)
+def _family(case: _Case) -> str:
+    """Classify a pin case by which length predicate its derive fake checks."""
+    method = case[2]
+    if method.endswith("matches_between_parties"):
+        return "agreement"
+    assert method.endswith(("concatenate_other_info", "asn1_other_info")), method
+    return "asn1" if "asn1" in method else "concatenate"
 
 
 @pytest.mark.parametrize("case", CASES, ids=IDS)
@@ -150,11 +153,11 @@ _SABOTAGES = ["wrong_mechanism", "wrong_len", "wrong_param_type", "zero_lengths"
 @pytest.mark.parametrize("case", CASES, ids=IDS)
 @pytest.mark.parametrize("sabotage", _SABOTAGES)
 def test_derive_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case, sabotage: str) -> None:
-    """Each derive fake rejects its sabotaged input and no other arm fires first."""
+    """Each derive fake rejects one varied field of an otherwise valid packet."""
     fakes = _drive(monkeypatch, case)
     mechanism = fakes["mechanism"]
     attrs = {int(CKA_VALUE_LEN): 32}
-    mech_param = _valid_mech_param(mechanism, fakes["param_type"])
+    mech_param = fakes["packets"][0]
     call_mechanism = mechanism
     if sabotage == "wrong_mechanism":
         call_mechanism = mechanism ^ 0xFF
@@ -163,9 +166,21 @@ def test_derive_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case, sabotag
     elif sabotage == "wrong_param_type":
         mech_param = SimpleNamespace(ck=SimpleNamespace(mechanism=mechanism), params=object())
     elif sabotage == "zero_lengths":
-        mech_param.params.ulPublicDataLen = 0
-        mech_param.params.ulPublicDataLen2 = 0
-    with pytest.raises(AssertionError):
+        # Keep the existing ID. Vary only the length predicate this fake owns:
+        # KDF legs check OtherInfo length, agreement legs the public lengths.
+        if _family(case) == "agreement":
+            mech_param.params.ulPublicDataLen = 0
+        else:
+            mech_param.params.ulOtherInfoLen = 0
+    if sabotage == "zero_lengths":
+        # Pin the length predicate by name: the rewritten assert message
+        # carries the field expression, so firing at the KDF-label check
+        # (old generic seed) fails instead of passing vacuously.
+        length_field = "ulPublicDataLen" if _family(case) == "agreement" else "ulOtherInfoLen"
+        raises: Any = pytest.raises(AssertionError, match=length_field)
+    else:
+        raises = pytest.raises(AssertionError)
+    with raises:
         fakes["derive"](object(), 0, 0, call_mechanism, attrs=attrs, mech_param=mech_param)
 
 
@@ -184,3 +199,59 @@ def test_read_strictness(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
     assert served[int(CKA_VALUE)] == expected
     with pytest.raises(AssertionError):
         fakes["read"](object(), 0, 108, [999])
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+def test_built_packets_pass_before_any_change(monkeypatch: pytest.MonkeyPatch, case: _Case) -> None:
+    """Both meta-test packets are accepted unmodified, in handle order."""
+    fakes = _drive(monkeypatch, case)
+    mechanism = fakes["mechanism"]
+    assert len(fakes["packets"]) == 2
+    for handle, packet in enumerate(fakes["packets"], start=110):
+        result = fakes["derive"](
+            object(),
+            0,
+            0,
+            mechanism,
+            attrs={int(CKA_VALUE_LEN): 32},
+            mech_param=packet,
+        )
+        assert result == handle
+
+
+@pytest.mark.parametrize("case", CASES, ids=IDS)
+def test_remaining_variant_fields_reject_one_change(
+    monkeypatch: pytest.MonkeyPatch, case: _Case
+) -> None:
+    """The packed label and the other family predicates each fire alone."""
+    fakes = _drive(monkeypatch, case)
+    mechanism = fakes["mechanism"]
+    packet = fakes["packets"][0]
+
+    def probe(candidate: Any) -> None:
+        fakes["derive"](
+            object(),
+            0,
+            0,
+            mechanism,
+            attrs={int(CKA_VALUE_LEN): 32},
+            mech_param=candidate,
+        )
+
+    relabeled = SimpleNamespace(ck=SimpleNamespace(mechanism=mechanism ^ 1), params=packet.params)
+    with pytest.raises(AssertionError):
+        probe(relabeled)
+    family = _family(case)
+    if family == "agreement":
+        variations: list[tuple[str, Any]] = [("ulPublicDataLen2", 0)]
+    else:
+        variations = [("kdf", int(CKD_NULL)), ("pOtherInfo", None)]
+        if family == "asn1":
+            # Exact size, not just any positive size.
+            variations.append(("ulOtherInfoLen", packet.params.ulOtherInfoLen + 1))
+    for field, value in variations:
+        with monkeypatch.context() as one:
+            one.setattr(packet.params, field, value)
+            with pytest.raises(AssertionError):
+                probe(packet)
+        probe(packet)

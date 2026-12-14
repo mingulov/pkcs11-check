@@ -153,6 +153,11 @@ def _load_internal_vectors(algorithm: str) -> list[tuple[str, dict[str, Any]]]:
                 "context": ctx_bytes,
                 "pre_hash": tg.get("preHash", "pure"),
                 "hash_alg": test.get("hashAlg", ""),
+                # Source interface and requested mode ride along so the
+                # intended check can be counted apart from the file name.
+                # Absent metadata stays unknown (None), never guessed.
+                "signature_interface": tg.get("signatureInterface") or None,
+                "deterministic": tg.get("deterministic"),
                 "_source": f"acvp:{algorithm}",
                 "_vector_id": f"tcId={tc_id}",
             }

@@ -771,9 +771,47 @@ def execution_termination_ok(execution: Mapping[str, Any]) -> bool:
     return termination.get("kind") == "exit" and termination.get("raw_code") == 0
 
 
+class _CarrierIndex:
+    """Payload-owned carrier membership with lazy canonical derivation.
+
+    Builders construct one index per report from their raw genuine-ID
+    set (never mutated afterwards) and share it across every per-unit
+    helper call. The normalized membership set is derived only on the
+    first membership query, so outer-only groups cost zero carrier
+    normalizations. A plain ``set`` here would be indistinguishable
+    from a raw set, so the distinct type carries the invariant: raw
+    spellings in, canonical membership out.
+    """
+
+    __slots__ = ("_canonical", "_raw")
+
+    def __init__(self, raw_nodeids: Iterable[str]) -> None:
+        # Sole ownership of the one raw set (tier-2 R1 F10): a finished
+        # frozenset transfers without a copy; a finished set is frozen
+        # once here (the single retained copy -- builders drop their own
+        # reference and read marker suppression via index.raw). Only
+        # general iterables pay per-element coercion.
+        if isinstance(raw_nodeids, frozenset):
+            self._raw = raw_nodeids
+        elif isinstance(raw_nodeids, set):
+            self._raw = frozenset(raw_nodeids)
+        else:
+            self._raw = frozenset(str(nodeid) for nodeid in raw_nodeids)
+        self._canonical: set[str] | None = None
+
+    @property
+    def raw(self) -> frozenset[str]:
+        return self._raw
+
+    def __contains__(self, normalized_nodeid: str) -> bool:
+        if self._canonical is None:
+            self._canonical = {normalize_nodeid(nodeid) for nodeid in self._raw}
+        return normalized_nodeid in self._canonical
+
+
 def unit_has_unexplained_execution(
     executions: Iterable[Mapping[str, Any]],
-    tested_nodeids: Iterable[str],
+    tested_nodeids: Iterable[str] | _CarrierIndex,
     *,
     owner_has_result: Callable[[str], bool],
 ) -> bool:
@@ -793,7 +831,15 @@ def unit_has_unexplained_execution(
     discard them upstream). Both sides normalize here, so callers
     pass raw spellings.
     """
-    tested = {normalize_nodeid(str(nodeid)) for nodeid in tested_nodeids}
+    # Shared-index callers derive canonically at most once (lazily, on
+    # first membership need); direct iterable callers keep the eager
+    # materialization, including one-shot iterator consumption.
+    carrier: _CarrierIndex | None = None
+    tested: set[str] = set()
+    if isinstance(tested_nodeids, _CarrierIndex):
+        carrier = tested_nodeids
+    else:
+        tested = {normalize_nodeid(str(nodeid)) for nodeid in tested_nodeids}
     for execution in executions:
         if not isinstance(execution, Mapping):
             continue
@@ -810,7 +856,12 @@ def unit_has_unexplained_execution(
             continue
         text = parent if isinstance(parent, str) else str(parent)
         normalized = normalize_nodeid(text.strip())
-        if not normalized or normalized not in tested:
+        if not normalized:
+            return True
+        if carrier is not None:
+            if normalized not in carrier:
+                return True
+        elif normalized not in tested:
             return True
     return False
 
@@ -1395,6 +1446,7 @@ def write_quality_json_report(
     coverage: Mapping[str, Any] | None = None,
     report_log_records: Iterable[Mapping[str, Any]] | None = None,
     quality_report_evidence: QualityReportEvidence | None = None,
+    owner_aliases: Any | None = None,
 ) -> None:
     """Write the quality audit artifact.
 
@@ -1408,6 +1460,7 @@ def write_quality_json_report(
         coverage=coverage,
         report_log_records=report_log_records,
         quality_report_evidence=quality_report_evidence,
+        owner_aliases=owner_aliases,
     )
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -1936,7 +1989,10 @@ def _build_detail_from_report_records(
     seen_compliance_notes: set[tuple[tuple[str, str], ...]] = set()
     skip_reasons: dict[str, int] = {}
     logical_outcomes: dict[str, str] = {}
-    logical_records: dict[str, Mapping[str, Any]] = {}
+    # Sparse lifecycle labels of current winners only: replaced winners
+    # drop their label, ties keep it. The full winning record is never
+    # retained for the hook -- only (nodeid, effective outcome, label).
+    winning_lifecycle: set[str] = set()
     logical_skip_reasons: dict[str, str] = {}
     diagnostic_counts = _empty_counts()
     collect_errors: list[Mapping[str, Any]] = []
@@ -2053,14 +2109,30 @@ def _build_detail_from_report_records(
         logical_nodeid = str(nodeid)
         if _outcome_is_higher(effective_outcome, logical_outcomes.get(logical_nodeid)):
             logical_outcomes[logical_nodeid] = effective_outcome
-            if result_record_hook is not None:
-                logical_records[logical_nodeid] = (
-                    rec if effective_outcome == mapped else {**rec, "outcome": effective_outcome}
-                )
+            if rec.get("lifecycle") == "session-teardown":
+                winning_lifecycle.add(logical_nodeid)
+            else:
+                winning_lifecycle.discard(logical_nodeid)
             if effective_outcome == "skipped":
-                reason = _flatten_longrepr(rec.get("longrepr")) or "skipped"
-                if "Skipped:" in reason:
-                    reason = reason.split("Skipped:", 1)[1].strip().rstrip("')")
+                raw_longrepr = rec.get("longrepr")
+                if (
+                    isinstance(raw_longrepr, (list, tuple))
+                    and len(raw_longrepr) >= 3
+                    and isinstance(raw_longrepr[1], int)
+                    and not isinstance(raw_longrepr[1], bool)
+                    and isinstance(raw_longrepr[2], str)
+                ):
+                    # Typed skip triple: the third field is the message
+                    # verbatim. Strip only the leading pytest prefix --
+                    # trailing punctuation belongs to the reason.
+                    reason = raw_longrepr[2].strip()
+                    if reason.startswith("Skipped:"):
+                        reason = reason[len("Skipped:") :].strip()
+                    reason = reason or "skipped"
+                else:
+                    reason = _flatten_longrepr(raw_longrepr) or "skipped"
+                    if "Skipped:" in reason:
+                        reason = reason.split("Skipped:", 1)[1].strip().rstrip("')")
                 logical_skip_reasons[logical_nodeid] = reason
             else:
                 logical_skip_reasons.pop(logical_nodeid, None)
@@ -2096,7 +2168,13 @@ def _build_detail_from_report_records(
     for nodeid, effective_outcome in logical_outcomes.items():
         counts[effective_outcome] = counts.get(effective_outcome, 0) + 1
         if result_record_hook is not None:
-            result_record_hook(logical_records[nodeid])
+            projection: dict[str, Any] = {
+                "nodeid": nodeid,
+                "outcome": effective_outcome,
+            }
+            if nodeid in winning_lifecycle:
+                projection["lifecycle"] = "session-teardown"
+            result_record_hook(projection)
         if effective_outcome == "skipped":
             reason = logical_skip_reasons[nodeid]
             skip_reasons[reason] = skip_reasons.get(reason, 0) + 1

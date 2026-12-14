@@ -454,12 +454,21 @@ def keygen_key_size_supported(rs: Any, keygen_mech: str | int, bits: int) -> boo
     mechanism is not advertised, its name is unknown, or the size is out of
     range. An advertised mechanism-info failure remains visible.
     """
-    if not rs.has_mechanism(keygen_mech):
-        return False
     from pkcs11_check.raw.recipes import get_mechanism_info
 
-    # Resolve a name -> CKM int exactly as has_mechanism_flag does.
-    if isinstance(keygen_mech, str):
+    # Resolve the str|int selector to one advertised CKM id before the
+    # metadata query, so a numeric id is honored instead of failing the
+    # name-only check unconditionally (zero stays a valid id).
+    if hasattr(rs, "advertised_mechanism_id"):
+        mech_int_opt = rs.advertised_mechanism_id(keygen_mech)
+        if mech_int_opt is None:
+            return False
+        mech_int = int(mech_int_opt)
+    elif not isinstance(keygen_mech, str) or not rs.has_mechanism(keygen_mech):
+        # Duck-typed session without the shared selector (meta-test stubs):
+        # keep the historical str-only boundary.
+        return False
+    else:
         from pkcs11_check.raw import types_std
 
         name = keygen_mech if keygen_mech.startswith("CKM_") else "CKM_" + keygen_mech
@@ -467,8 +476,6 @@ def keygen_key_size_supported(rs: Any, keygen_mech: str | int, bits: int) -> boo
         if mech_int_opt is None:
             return False
         mech_int = int(mech_int_opt)
-    else:
-        mech_int = int(keygen_mech)
 
     info = get_mechanism_info(rs.raw, rs.slot_id, mech_int)
     return info["min_key_size"] <= bits <= info["max_key_size"]

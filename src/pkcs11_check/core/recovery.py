@@ -51,6 +51,20 @@ def reset_probe_attempts_for_tests() -> None:
 _FAILURE_STATUSES = frozenset({"failed", "crashed", "error", "timeout"})
 
 
+class Liveness(Enum):
+    """A probe's answer to "is the provider live": proven alive, proven dead, or unknown.
+
+    UNKNOWN is an unconfirmed child exit (``preflight_unreaped``): the probe
+    was killed but never reaped, so nobody observed whether the provider
+    answered. Unknown authorizes neither a death declaration nor a recovery
+    confirmation (S128 policy 3, tier-2 R2).
+    """
+
+    ALIVE = "alive"
+    DEAD = "dead"
+    UNKNOWN = "unknown"
+
+
 def _next_recovery_attempt() -> int:
     """Return the next recovery-probe attempt number (1-based; 0 is the census)."""
     global _recovery_probe_attempt
@@ -58,20 +72,22 @@ def _next_recovery_attempt() -> int:
     return _recovery_probe_attempt
 
 
-def probe_provider_liveness(
+def probe_provider_liveness_detailed(
     module: Path,
     *,
     interface: str,
     slot: int,
     timeout: int,
     counters: PreflightCounters | None = None,
-) -> bool:
-    """Return True iff the provider is reachable, via a fresh-subprocess liveness probe.
+) -> Liveness:
+    """Probe provider liveness in a fresh subprocess; answer ALIVE/DEAD/UNKNOWN.
 
-    Wraps ``run_preflight_subprocess`` (C_Initialize + C_GetSlotList/mechanism enumeration in an
-    isolated subprocess) and returns True iff its manifest status is ``"ok"``. Any exception (a
-    module that cannot even be loaded) is treated as dead. Running in a subprocess is deliberate:
-    a probe against a crashing provider must not take the runner down with it.
+    ALIVE iff the manifest status is ``"ok"`` (observed liveness -- the only
+    answer that permits a recovery confirmation). UNKNOWN iff the child exit
+    was never observed (``preflight_unreaped``). Anything else, including any
+    exception (a module that cannot even be loaded), is DEAD. Running in a
+    subprocess is deliberate: a probe against a crashing provider must not
+    take the runner down with it.
 
     Counter engagement: an explicit ``counters`` wins; otherwise the probe
     resolves from the environment (counters dir + run id + evidence path,
@@ -102,13 +118,47 @@ def probe_provider_liveness(
             counters=engaged,
         )
     except (OSError, ValueError):
-        return False
+        return Liveness.DEAD
     finally:
         try:
             output_path.unlink()
         except (OSError, NameError, UnboundLocalError):
             pass
-    return getattr(manifest, "status", None) == "ok"
+    if getattr(manifest, "reason", None) == "preflight_unreaped":
+        return Liveness.UNKNOWN
+    if getattr(manifest, "status", None) == "ok":
+        return Liveness.ALIVE
+    return Liveness.DEAD
+
+
+def probe_provider_liveness(
+    module: Path,
+    *,
+    interface: str,
+    slot: int,
+    timeout: int,
+    counters: PreflightCounters | None = None,
+) -> bool:
+    """Return True iff the provider is not proven dead (the death question).
+
+    An unconfirmed child exit (``preflight_unreaped``) proves neither
+    liveness nor death, so it reads as not-dead: recovery requires proven
+    death, and must never restart a provider -- or authorize another
+    attempt -- on the basis of an exit nobody observed (S128 policy 3).
+    The unit's own failures stay recorded verbatim; only the death
+    declaration is withheld. Recovery CONFIRMATION needs observed liveness
+    instead: see ``probe_provider_liveness_detailed``.
+    """
+    return (
+        probe_provider_liveness_detailed(
+            module,
+            interface=interface,
+            slot=slot,
+            timeout=timeout,
+            counters=counters,
+        )
+        is not Liveness.DEAD
+    )
 
 
 def run_recover_cmd(argv: list[str], *, timeout: float) -> bool:
@@ -212,6 +262,12 @@ class RecoveryController:
     ``recover`` performs one recovery cycle (wait-only in ``wait`` mode, or run the command then
     wait in ``cmd`` mode) and returns whether it ran without error. Inert when ``config.mode`` is
     ``"off"``: ``assess`` returns CONTINUE without ever probing.
+
+    ``confirm`` (optional) answers the post-restart question with observed
+    liveness: only ALIVE permits a RECOVERED verdict; UNKNOWN aborts the
+    episode honestly instead of requeueing on an unobserved exit (S128
+    policy 3, tier-2 R2). Defaults to deriving ALIVE/DEAD from ``probe``
+    (no UNKNOWN), so probe-only tests keep their exact behavior.
     """
 
     def __init__(
@@ -220,10 +276,12 @@ class RecoveryController:
         *,
         probe: Callable[[], bool],
         recover: Callable[[], bool],
+        confirm: Callable[[], Liveness] | None = None,
     ) -> None:
         self.config = config
         self._probe = probe
         self._recover = recover
+        self._confirm = confirm
         self._streak: list[str] = []
         self._recover_counts: dict[str, int] = {}
         self._total = 0
@@ -240,6 +298,24 @@ class RecoveryController:
             "label": "provider became unreachable (liveness probe failed)",
             "trigger_unit": trigger_unit,
             "streak": list(self._streak),
+        }
+
+    def _unconfirmed_detail(self) -> dict[str, Any]:
+        """The honest diagnostic for a recovery whose liveness was never observed.
+
+        Nested under the single crash finding (never a second record: one
+        daemon death is exactly one synthetic crash). Mode-neutral -- the
+        controller cannot know whether the injected recover step restarted
+        anything (wait mode only sleeps), so the label claims only what was
+        observed: the attempt ran, the confirmation probe's exit never did.
+        """
+        return {
+            "reason": "recovery_unconfirmed",
+            "label": (
+                "liveness remained unconfirmed after the recovery attempt "
+                "(probe child never reaped); stopping rather than "
+                "retrying blind"
+            ),
         }
 
     def assess(
@@ -285,9 +361,20 @@ class RecoveryController:
         recovered = False
         for _ in range(cfg.max_attempts):
             self._recover()
-            if self._probe():
+            if self._confirm is None:
+                confirmed = Liveness.ALIVE if self._probe() else Liveness.DEAD
+            else:
+                confirmed = self._confirm()
+            if confirmed is Liveness.ALIVE:
                 recovered = True
                 break
+            if confirmed is Liveness.UNKNOWN:
+                # The recovery step ran (on proven death), but nobody
+                # observed the provider come back: no further restarts,
+                # no requeue -- abort with the single crash finding
+                # carrying the unconfirmed diagnostic (tier-2 R3).
+                event["recovery"] = self._unconfirmed_detail()
+                return RecoveryAssessment(RecoveryOutcome.ABORT, records=[event])
         if not recovered:
             return RecoveryAssessment(RecoveryOutcome.ABORT, records=[event])
 

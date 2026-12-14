@@ -8,6 +8,7 @@ v2.40 modules.
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -53,6 +54,34 @@ def _requires_v30(p11_interface_version: str) -> None:
         pytest.skip("CKO_PROFILE requires PKCS#11 v3.0+")
 
 
+# Stack (normally zero or one deep) of call-time property recorders. The
+# autouse fixture below appends to the running item's own
+# ``user_properties`` list -- the same list pytest-reportlog serializes --
+# instead of requesting pytest's ``record_property`` fixture, which warns
+# (and errors under promotion) with ``junit_family=xunit2`` for every test
+# in this module (tier-2 R1 F4). Direct non-pytest callers run with an
+# empty stack and record nothing. A stack rather than a single slot so
+# nested pytester-style runs cannot lose an outer recorder.
+_property_recorder: list[Any] = []
+
+
+@pytest.fixture(autouse=True)
+def _install_property_recorder(request: pytest.FixtureRequest) -> Iterator[None]:
+    node = request.node
+    props = getattr(node, "user_properties", None)
+    if props is None:
+        props = node.user_properties = []
+
+    def _record(name: str, value: Any) -> None:
+        props.append((name, value))
+
+    _property_recorder.append(_record)
+    try:
+        yield
+    finally:
+        _property_recorder.pop()
+
+
 class TestProfileObjects:
     """Tests for CKO_PROFILE object enumeration (PKCS#11 v3.0+)."""
 
@@ -69,7 +98,13 @@ class TestProfileObjects:
                 template_from_dict({CKA_CLASS: CKO_PROFILE}),
             )
         except CkrAssertionError as exc:
-            reject_or_classify(exc, (), label="CKO_PROFILE enumeration", kind="metadata")
+            reject_or_classify(
+                exc,
+                (),
+                label="CKO_PROFILE enumeration",
+                kind="metadata",
+                operation=exc.operation,
+            )
             raise
 
     def test_profile_object_enumeration(self, p11_raw_session: Any) -> None:
@@ -234,7 +269,13 @@ def _read_profile_ids_detailed(rs: Any) -> tuple[set[int], bool]:
             rs.raw, rs.sh, template_from_dict({CKA_CLASS: CKO_PROFILE})
         )
     except CkrAssertionError as exc:
-        reject_or_classify(exc, (), label="CKO_PROFILE enumeration", kind="metadata")
+        reject_or_classify(
+            exc,
+            (),
+            label="CKO_PROFILE enumeration",
+            kind="metadata",
+            operation=exc.operation,
+        )
         raise
 
     pids: set[int] = set()
@@ -294,14 +335,33 @@ class TestProfileBehavioralConformance:
 
     def test_advertised_profiles_have_required_functions(self, p11_raw_session: Any) -> None:
         """Every advertised profile's mandatory functions must be in the
-        module's function list (`C_GetInterface`-resolved)."""
+        module's function list (`C_GetInterface`-resolved).
+
+        The observed inventory is also attached as a call-time user property,
+        so two runs with identical verdicts but different profile sets stay
+        distinguishable in the raw report log. Computed from the one detailed
+        read above: no extra inventory or attribute calls. The recorder comes
+        from the module autouse fixture below; direct (non-pytest) callers
+        have none installed, so they simply record no property.
+        """
         from pkcs11_check.compliance_profiles import (
             PROFILE_TEST_EXCLUDED,
+            STANDARD_PROFILE_IDS,
             lookup_profile,
         )
 
         rs = p11_raw_session
         pids, any_omitted = _read_profile_ids_detailed(rs)
+        if _property_recorder:
+            _property_recorder[-1](
+                "pkcs11_profile_observed_v1",
+                {
+                    "scope": "observed-only",
+                    "standard_ids": sorted(pids & STANDARD_PROFILE_IDS),
+                    "other_distinct_ids": len(pids - STANDARD_PROFILE_IDS),
+                    "omission_recorded": any_omitted,
+                },
+            )
         if not pids:
             pytest.skip(_skip_reason_for_no_profile_ids(any_omitted))
 

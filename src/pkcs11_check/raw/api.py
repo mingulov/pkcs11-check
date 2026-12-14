@@ -742,17 +742,13 @@ class RawPKCS11:
         return cls(lib_path=lib_path, interface=interface)
 
     def _call(self, name: str, *args: Any) -> CKR:
-        self._call_log[name] += 1
         tracing = self._rv_trace is not None or self._journal is not None
         mech_id: int | None = None
         mech_params: dict[str, int] | None = None
         if name in _MECHANISM_ARG_FUNCS and len(args) >= 2:
             try:
                 obj = args[1]._obj
-                m = obj.mechanism
-                self._used_mechanisms.add(m)
-                self._mechanism_counts[m] += 1
-                mech_id = m
+                mech_id = obj.mechanism
                 if tracing:
                     sub = getattr(obj, "_rv_trace_sub", None)
                     if sub:
@@ -762,6 +758,13 @@ class RawPKCS11:
         func = self._funcs.get(name)
         if func is None:
             raise AttributeError(f"{name} not available in this module")
+        # Invocation is recorded only at the entry boundary, once the
+        # callback exists: a missing function is a request, never an
+        # invocation, while an entered refusal still counts.
+        self._call_log[name] += 1
+        if mech_id is not None:
+            self._used_mechanisms.add(mech_id)
+            self._mechanism_counts[mech_id] += 1
         in_len = _read_in_len(name, args) if tracing else None
         journal_i = (
             self._journal.before(name, mech_id, mech_params, in_len)

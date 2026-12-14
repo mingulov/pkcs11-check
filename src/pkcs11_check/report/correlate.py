@@ -63,13 +63,23 @@ def correlate(provider_groups: dict[str, list[dict[str, Any]]]) -> dict[str, Any
         else:
             outliers.append(entry)
 
+    # Tiebreakers after the established keys: mechanism presence, then
+    # kind presence and kind text. Without them, equal-key themes keep
+    # dict insertion order, so reordering --report-log arguments could
+    # change which tied theme lands in the top ten. Lexical kind order
+    # is a reproducibility choice, not a severity judgment.
     universal.sort(
         key=lambda e: (
             -int(e["providers"]),
             str(e["reason"]),
             _mechanism_sort_label(e["mechanism"]),
+            e["mechanism"] is not None,
+            e["kind"] is not None,
+            str(e["kind"] or ""),
         )
     )
+    # Outlier order intentionally untouched (S182 check 6: no reorder of
+    # single-label outliers); only the universal top-ten gains tiebreakers.
     outliers.sort(key=lambda e: (str(e["provider_names"]), str(e["reason"])))
     return {"universal_themes": universal, "outliers": outliers}
 

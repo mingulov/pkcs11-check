@@ -23,6 +23,8 @@ def _load_vectors(
     decrypt_fields: Mapping[str, str | tuple[str, Callable[[str], Any]]],
     tag_len_bits: int | None = None,
     extra_group_fields: Mapping[str, str] | None = None,
+    *,
+    include_decrypt_expectation: bool = False,
 ) -> tuple[list[tuple[str, dict[str, Any]]], list[tuple[str, dict[str, Any]]]]:
     """Generic ACVP vector loader.
 
@@ -33,6 +35,9 @@ def _load_vectors(
         decrypt_fields: Mapping of field names to input/expected keys for decrypt direction.
         tag_len_bits: Optional tag length from group data
         extra_group_fields: Additional fields to extract from group data
+        include_decrypt_expectation: When true, every decrypt row carries
+            ``test_passed`` from its own paired answer (missing field means
+            expected success). Opt-in so other callers keep prior behavior.
 
     Returns:
         Tuple of (encrypt_vectors, decrypt_vectors), each a list of (vec_id, merged_dict)
@@ -194,8 +199,10 @@ def _load_vectors(
             if not valid:
                 continue
 
-            # Add testPassed if present
-            if "testPassed" in exp:
+            # Preserve the row's own expectation. Opt-in callers get an
+            # explicit entry on every decrypt row; others keep the
+            # present-only behavior.
+            if include_decrypt_expectation or "testPassed" in exp:
                 merged["test_passed"] = exp.get("testPassed", True)
 
             # Add extra group fields

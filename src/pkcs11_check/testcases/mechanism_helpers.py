@@ -193,8 +193,8 @@ def _pick_generated_key_size(
         return pick_key_size(entry, config)
     low = max(op_range[0], gen_range[0])
     high = min(op_range[1], gen_range[1])
+    gen_name = MECHANISM_NAMES.get(int(keygen_mech), f"0x{int(keygen_mech):x}")
     if low > high:
-        gen_name = MECHANISM_NAMES.get(int(keygen_mech), f"0x{int(keygen_mech):x}")
         pytest.skip(
             f"{entry.mech_name}: no common key size between operation range "
             f"{op_range[0]}-{op_range[1]} bits and {gen_name} range "
@@ -203,7 +203,20 @@ def _pick_generated_key_size(
     for size in sorted(config.key_sizes):
         if low <= size <= high:
             return size
-    return pick_key_size(entry, config)
+    if not config.key_sizes:
+        # Open-ended registry (e.g. variable-length secrets): the caller
+        # derives the request from the advertised range instead of skipping
+        # advertised coverage.
+        return pick_key_size(entry, config)
+    # Overlapping intervals without a common discrete candidate: withholding
+    # the request is a setup constraint, not a provider failure. Falling back
+    # to the operation range here would request a size the generator never
+    # advertised.
+    pytest.skip(
+        f"{entry.mech_name}: operation range {op_range[0]}-{op_range[1]} bits and "
+        f"{gen_name} range {gen_range[0]}-{gen_range[1]} bits overlap but share "
+        "no registry key size (setup constraint; not exercised)"
+    )
 
 
 def _fallback_generator_key_size(entry: MechEntry) -> int:
@@ -1388,6 +1401,55 @@ def build_params_from_vector(mech_id: int, recipe: ParamRecipe, vec: dict[str, A
     if style == "mac_general":
         mac_len_general: int = vp.get("mac_len", d.get("mac_len", 8))
         return mech_ulong(CKM(mech_id), mac_len_general)
+
+    if style in ("chacha20", "salsa20"):
+        # IETF 96/32 and classic Salsa20 64/64 (nonce/counter in bits):
+        # fixed widths, validated on the decoded bytes before integer
+        # conversion (S161 check 3, tier-2 R1 F6). Only a wholly ABSENT
+        # pair keeps the ordinary round-trip recipe; a present key --
+        # even null -- selects the deterministic path, and null or
+        # non-string values are local data issues (tier-2 R2).
+        if "iv_hex" not in vp and "counter_le_hex" not in vp:
+            return build_test_params(mech_id, recipe)
+
+        def _hex_field(label: str, value: object) -> str:
+            if value is None:
+                raise ValueError(
+                    f"{style} vector stream metadata is incomplete "
+                    f"({label} is missing or null); refusing to randomize"
+                )
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"{style} vector {label} must be a hex string, "
+                    f"got {type(value).__name__}; refusing to randomize"
+                )
+            return value
+
+        iv_hex_stream = _hex_field("iv_hex", vp.get("iv_hex"))
+        counter_hex = _hex_field("counter_le_hex", vp.get("counter_le_hex"))
+        nonce_bytes = bytes.fromhex(iv_hex_stream)
+        counter_bytes = bytes.fromhex(counter_hex)
+        expected_nonce, expected_counter = (12, 4) if style == "chacha20" else (8, 8)
+        if len(nonce_bytes) != expected_nonce or len(counter_bytes) != expected_counter:
+            raise ValueError(
+                f"{style} vector widths are nonce {len(nonce_bytes)} / counter "
+                f"{len(counter_bytes)} bytes; style needs {expected_nonce} / "
+                f"{expected_counter} (IETF 96/32, classic Salsa20 64/64)"
+            )
+        # Spec-mandated LE decode (NOT a CK_ULONG): stream counter words
+        # are little-endian (RFC 8439 s2.3; S161 counter_le_hex contract).
+        counter_value = int.from_bytes(counter_bytes, "little")  # spec-mandated-le: pinned
+        if style == "chacha20":
+            return mech_chacha20(
+                CKM(mech_id),
+                nonce=nonce_bytes,
+                counter=counter_value,
+            )
+        return mech_salsa20(
+            CKM(mech_id),
+            nonce=nonce_bytes,
+            counter=counter_value,
+        )
 
     if style == "chacha20_poly1305":
         iv_hex_cp: str | None = vp.get("iv_hex")

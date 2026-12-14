@@ -62,6 +62,15 @@ _SHA_HASH_MECHS: dict[str, int] = {
     "SHA-512": CKM_SHA512,
 }
 
+# Hash output sizes in bytes. PKCS #11 specifies a hash-sized HKDF base
+# key, so the IKM width is recorded against the selected hash output size.
+_SHA_OUTPUT_BYTES: dict[str, int] = {
+    "SHA-1": 20,
+    "SHA-256": 32,
+    "SHA-384": 48,
+    "SHA-512": 64,
+}
+
 # Wycheproof's only HKDF invalid vectors request an output larger than the
 # mechanism permits; C_DeriveKey specifies CKR_KEY_SIZE_RANGE for that case.
 _HKDF_NEGATIVE_REJECT_CKRS = (CKR_KEY_SIZE_RANGE,)
@@ -106,7 +115,18 @@ def test_hkdf(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None
     hash_mech = _SHA_HASH_MECHS.get(sha)
     if hash_mech is None:
         pytest.skip(f"No hash mechanism mapping for {sha}")
-    set_params({"hash": sha})
+    ikm_bits = 8 * len(ikm)
+    hash_bytes = _SHA_OUTPUT_BYTES.get(sha)
+    ikm_vs_hash = (
+        "unknown"
+        if hash_bytes is None
+        else "shorter"
+        if len(ikm) < hash_bytes
+        else "equal"
+        if len(ikm) == hash_bytes
+        else "longer"
+    )
+    set_params({"hash": sha, "ikm_bits": str(ikm_bits), "ikm_vs_hash": ikm_vs_hash})
 
     # Import IKM as a generic secret key. The IKM is the subject key of the
     # advertised HKDF op (it is what the derive runs FROM), so its negotiated

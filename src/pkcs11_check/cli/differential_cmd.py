@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 from pkcs11_check.core.differential import (
     ProvenanceFingerprint,
@@ -297,9 +298,10 @@ def differential_command(
     for d in disagreements:
         verdicts = ", ".join(f"{p}={c}" for p, c in sorted(d.outcomes.items()))
         console.print(
-            f"[yellow]DISAGREE[/yellow] {d.nodeid}\n"
-            f"  majority={d.majority}  odd-one-out={', '.join(d.minority_providers)}\n"
-            f"  verdicts: {verdicts}"
+            f"[yellow]DISAGREE[/yellow] {escape(d.nodeid)}\n"
+            f"  majority={escape(d.majority)}  "
+            f"odd-one-out={escape(', '.join(d.minority_providers))}\n"
+            f"  verdicts: {escape(verdicts)}"
         )
     _err.print(
         f"[dim]{len(disagreements)} disagreement(s) across {len(per_provider)} providers; "

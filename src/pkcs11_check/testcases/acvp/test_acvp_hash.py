@@ -47,7 +47,11 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    ACVP_AVAILABLE,
+    has_direct_message,
+    load_acvp_vectors,
+)
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     resolve_mechanism_or_skip,
@@ -136,6 +140,9 @@ def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
             if not md_hex:
                 continue
 
+            if not has_direct_message(inp):
+                continue
+
             # Skip partial-bit messages (PKCS#11 only supports full-byte inputs)
             if msg_len % 8 != 0:
                 continue
@@ -149,6 +156,8 @@ def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
                 "msg_len": msg_len,
                 "expected_md": bytes.fromhex(md_hex),
                 "tc_id": tc_id,
+                "_source": vec.get("_source"),
+                "_vector_id": vec.get("_vector_id"),
             }
             vec_id = f"{alg_name}-tc{tc_id}"
             result.append((vec_id, merged))
@@ -206,6 +215,8 @@ def _load_shake_vectors() -> list[tuple[str, dict[str, Any]]]:
                 "out_len_bytes": out_len_bytes,
                 "expected_md": bytes.fromhex(md_hex),
                 "tc_id": tc_id,
+                "_source": vec.get("_source"),
+                "_vector_id": vec.get("_vector_id"),
             }
             vec_id = f"{alg_name}-tc{tc_id}"
             result.append((vec_id, merged))

@@ -686,6 +686,56 @@ def test_metadata_child_double_interrupt_still_retains(
     assert len(lines) == 5  # start + note + partial + lost + finish (aborted keeps evidence)
 
 
+@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("reaped", [False, True])
+def test_metadata_snapshot_waits_for_observed_exit_before_discard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool, reaped: bool
+) -> None:
+    """Evidence is retained either way; sources go only after an observed exit."""
+    counters = _counters(tmp_path)
+    worker = _plant_metadata_producer(counters.counters_dir, _metadata_block())
+    source = {path: path.read_bytes() for path in counters.counters_dir.rglob("*.json")}
+    assert len(source) == 2
+    signal = KeyboardInterrupt()
+    first: BaseException = signal if interrupt else subprocess.TimeoutExpired("synthetic", 1)
+    second: Any = -9 if reaped else subprocess.TimeoutExpired("synthetic", 5)
+    child = _FakePopen(wait_results=[first, second])
+    _patch_popen(monkeypatch, child)
+
+    def _invoke() -> metadata_probe.MetadataResult:
+        return metadata_probe.run_metadata_child(
+            tmp_path / "synthetic",
+            timeout=1,
+            post_kill_wait=5,
+            output_path=tmp_path / "metadata.json",
+            counters=counters,
+        )
+
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            _invoke()
+        assert caught.value is signal
+    else:
+        outcome = _invoke()
+        assert outcome.status == "timeout" and outcome.abandoned is (not reaped)
+    assert child.killed
+    rows = [
+        json.loads(line) for line in counters.evidence_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert [row["$report_type"] for row in rows] == [
+        "SessionStart",
+        "PreflightNote",
+        "CallCountersPartial",
+        "CallCountersLost",
+        "SessionFinish",
+    ]
+    assert rows[1]["status"] == ("aborted" if interrupt else "timeout")
+    assert rows[2]["worker_uuid"] == rows[3]["worker_uuid"] == worker
+    assert rows[2]["total_calls"] == 3 and rows[2]["truncated"] is True
+    remaining = {path: path.read_bytes() for path in source if path.exists()}
+    assert remaining == ({} if reaped else source)
+
+
 def test_metadata_child_clean_exit_without_output_is_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -37,6 +37,7 @@ from pkcs11_check.core.evidence.export import export_ledger, load_ledger
 from pkcs11_check.core.evidence.obligations import compile_obligations
 from pkcs11_check.core.evidence.schema import LedgerHeader, LedgerRow
 from pkcs11_check.core.report_log import iter_report_log_records
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 console = Console()
 
@@ -511,6 +512,16 @@ def evidence_export_command(
                 f"  malformed_lines: {header.malformed_lines}  "
                 f"incomplete: {header.counters.get('incomplete', 0)}"
             )
+            # Phase-row outcomes, not test verdicts: a clean export can
+            # still carry failed/xfailed/skipped phase rows. Passed rows
+            # stay implicit in the total above.
+            phase_parts = [
+                f"{key}={header.counters[key]}"
+                for key in RESULT_OUTCOME_KEYS
+                if key != "passed" and header.counters.get(key, 0) > 0
+            ]
+            if phase_parts:
+                console.print(f"  phase rows: {' '.join(phase_parts)}")
             if red:
                 console.print("[red]evidence failure:[/red] exported ledger is not clean")
             else:

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base import (
     _load_vectors,
     run_ccm_decrypt_test,
@@ -56,16 +56,8 @@ def _load_ccm_vectors() -> tuple[
             "nonce_len": "ivLen",
             "tag_len": "tagLen",
         },
+        include_decrypt_expectation=True,
     )
-
-    # Add test_passed to decrypt vectors and normalize lengths
-    raw = load_acvp_vectors("ACVP-AES-CCM-1.0")
-    for vec_id, vec in decrypt_vecs:
-        tc_id = vec["tc_id"]
-        for raw_vec in raw:
-            if raw_vec["input"].get("tcId") == tc_id:
-                vec["test_passed"] = raw_vec["expected"].get("testPassed", True)
-                break
 
     # Normalize ivLen and tagLen to bytes
     for vec_id, vec in encrypt_vecs + decrypt_vecs:
@@ -171,16 +163,8 @@ def _load_ccm_ecma_vectors() -> tuple[
             "nonce_len": "ivLen",
             "tag_len": "tagLen",
         },
+        include_decrypt_expectation=True,
     )
-
-    # Add test_passed to decrypt vectors and normalize lengths
-    raw = load_acvp_vectors("ACVP-AES-CCM-ECMA-1.0")
-    for vec_id, vec in decrypt_vecs:
-        tc_id = vec["tc_id"]
-        for raw_vec in raw:
-            if raw_vec["input"].get("tcId") == tc_id:
-                vec["test_passed"] = raw_vec["expected"].get("testPassed", True)
-                break
 
     # Normalize ivLen and tagLen to bytes
     for vec_id, vec in encrypt_vecs + decrypt_vecs:

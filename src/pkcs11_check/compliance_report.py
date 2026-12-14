@@ -1958,6 +1958,7 @@ def _load_artifact_compliance_notes(
     mismatches: list[dict[str, str]] | None = None,
     payload: Mapping[str, Any] | None = None,
     selected_snapshot: _SelectedFileSnapshot | None = None,
+    fused_log: dict[str, Any] | None = None,
 ) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     seen: set[tuple[tuple[str, str], ...]] = set()
@@ -1974,8 +1975,15 @@ def _load_artifact_compliance_notes(
 
     sidecar_log = _sidecar_path(results_path, "report.jsonl", effective_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
-        for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
-            _append_unique_compliance_note(notes, seen, note)
+        if fused_log is not None and fused_log.get("streamed"):
+            # The trace-counts pass already streamed this log under the
+            # same association; reuse its ordered notes (payload notes
+            # above keep their first position via the shared dedup).
+            for note in fused_log.get("notes", []):
+                _append_unique_compliance_note(notes, seen, note)
+        else:
+            for note in _compliance_notes_from_report_jsonl(sidecar_log, association, mismatches):
+                _append_unique_compliance_note(notes, seen, note)
 
     return notes
 
@@ -2019,6 +2027,7 @@ def _counts_from_report_jsonl(
     jsonl_path: Path,
     association: _ArtifactAssociation | None = None,
     mismatches: list[dict[str, str]] | None = None,
+    notes_out: list[dict[str, str]] | None = None,
 ) -> dict[str, dict[str, int]] | None:
     """Count traced functions once per logical testcase and retained attempt.
 
@@ -2042,6 +2051,7 @@ def _counts_from_report_jsonl(
     would fabricate a testcase.
     """
     counts: dict[str, dict[str, int]] = {}
+    _fused_notes_seen: set[tuple[tuple[str, str], ...]] = set()
     logical_outcomes: dict[tuple[str, int | None, int], str] = {}
     touched: dict[tuple[str, int | None, int], set[str]] = {}
     current_attempt: int | None = None
@@ -2102,6 +2112,15 @@ def _counts_from_report_jsonl(
             if reason is not None:
                 _append_mismatch(mismatches, reason, str(record.get("nodeid") or ""))
                 continue
+        if notes_out is not None:
+            # Fused notes pass: identical acceptance to the standalone
+            # notes reader (same shared iterator, same refusal gate),
+            # collected in encounter order with ordered dedup.
+            for note in _compliance_notes_from_user_properties(
+                record.get("user_properties"),
+                nodeid=str(record.get("nodeid", "")),
+            ):
+                _append_unique_compliance_note(notes_out, _fused_notes_seen, note)
         trace = _rv_trace_from_user_properties(record.get("user_properties"))
         nodeid = str(record.get("nodeid") or "")
         mapped = map_report_record_outcome(record)
@@ -2143,6 +2162,7 @@ def _load_observed_function_coverage(
     mismatches: list[dict[str, str]] | None = None,
     payload: Mapping[str, Any] | None = None,
     selected_snapshot: _SelectedFileSnapshot | None = None,
+    fused_log: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, int]] | None:
     """Load observed C_* coverage from results/coverage/report-log artifacts.
 
@@ -2197,7 +2217,12 @@ def _load_observed_function_coverage(
 
     sidecar_log = _sidecar_path(results_path, "report.jsonl", effective_snapshot)
     if not _is_same_selected_file(sidecar_log, results_path, effective_snapshot):
-        report_counts = _counts_from_report_jsonl(sidecar_log, association, mismatches)
+        fused_notes = fused_log.setdefault("notes", []) if fused_log is not None else None
+        report_counts = _counts_from_report_jsonl(
+            sidecar_log, association, mismatches, notes_out=fused_notes
+        )
+        if fused_log is not None:
+            fused_log["streamed"] = True
         if report_counts:
             observed.update(report_counts)
 
@@ -2454,6 +2479,7 @@ def generate_report(
     test_counts: dict[str, dict[str, int]] | None = None
     artifact_association: _ArtifactAssociation | None = None
     artifact_mismatches: list[dict[str, str]] = []
+    fused_log: dict[str, Any] = {}
     selected_summary: Mapping[str, Any] | None = None
     selected: Any = None
     selected_snapshot: _SelectedFileSnapshot | None = None
@@ -2494,6 +2520,7 @@ def generate_report(
             artifact_mismatches,
             selected_summary,
             selected_snapshot,
+            fused_log,
         )
         if observed_function_counts is not None:
             functions = _classify_functions_from_observed_coverage(
@@ -2538,6 +2565,7 @@ def generate_report(
             artifact_mismatches,
             selected_summary,
             selected_snapshot,
+            fused_log,
         )
         harness_errors, incomplete_units = _unit_diagnostics(test_results_path, selected_summary)
     compliance_notes = _merge_compliance_notes(

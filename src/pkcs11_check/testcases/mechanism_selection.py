@@ -25,6 +25,7 @@ ScenarioName = Literal[
     "sign_verify_roundtrip",
     "multipart_encrypt_roundtrip",
     "multipart_sign_verify_roundtrip",
+    "mac_kat",
 ]
 
 WRAP_ROUNDTRIP: ScenarioName = "wrap_roundtrip"
@@ -32,6 +33,7 @@ ENCRYPT_ROUNDTRIP: ScenarioName = "encrypt_roundtrip"
 SIGN_VERIFY_ROUNDTRIP: ScenarioName = "sign_verify_roundtrip"
 MULTIPART_ENCRYPT_ROUNDTRIP: ScenarioName = "multipart_encrypt_roundtrip"
 MULTIPART_SIGN_VERIFY_ROUNDTRIP: ScenarioName = "multipart_sign_verify_roundtrip"
+MAC_KAT: ScenarioName = "mac_kat"
 
 SelectionDetail = tuple[str, ...] | bool | str | None
 
@@ -209,6 +211,74 @@ def multipart_encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     )
 
 
+def _has_usable_mac_vector(entry: _EntryLike) -> bool:
+    """Whether the registry links a one-way MAC row this entry can answer.
+
+    Symmetric mechanisms only: a keypair KAT needs its verify half, so it
+    never qualifies here. A row is usable when it selects for this entry
+    under the SAME numeric predicate the KAT body applies (aliases sharing
+    an id match; unknown names never do) and carries both the fixture
+    key and the expected MAC -- the same two fields the KAT body requires
+    before importing. A missing file loads as no rows, never an error.
+    """
+    config = entry.config
+    if config is None or config.is_keypair or not config.vector_file:
+        return False
+    from pkcs11_check.testcases.mechanism_vectors import (
+        load_positive_vectors,
+        vector_row_matches_mechanism,
+    )
+
+    return any(
+        vector_row_matches_mechanism(row, int(entry.mech_id))
+        and row.get("key_hex")
+        and row.get("mac_hex")
+        for row in load_positive_vectors(config.vector_file)
+    )
+
+
+def mac_kat(entry: _EntryLike) -> SelectionDecision:
+    """Select mechanisms whose MAC answer the KAT body can attempt one-way.
+
+    Two-way mechanisms select exactly as under ``sign_verify_roundtrip``;
+    a sign-only mechanism additionally selects when it has a usable
+    symmetric-MAC vector row. Sign-only asymmetric mechanisms stay out
+    (their KAT needs verify), as do sign-only symmetric mechanisms with
+    an empty or unusable fixture -- each with its own reason code.
+    """
+
+    decision = _select_required_flags(entry, MAC_KAT, int(CKF_SIGN))
+    if decision.rejected:
+        return decision
+    if int(entry.flags) & int(CKF_VERIFY):
+        return decision
+    if entry.config is not None and entry.config.is_keypair:
+        reasons = (
+            *decision.reasons,
+            SelectionReason(
+                code="asymmetric_requires_verify",
+                field="flags",
+                expected=_flag_names(int(CKF_SIGN) | int(CKF_VERIFY)),
+                actual=_flag_names(int(entry.flags)),
+                missing=("CKF_VERIFY",),
+            ),
+        )
+        return SelectionDecision(scenario=MAC_KAT, selected=False, reasons=reasons)
+    if _has_usable_mac_vector(entry):
+        return decision
+    config = entry.config
+    reasons = (
+        *decision.reasons,
+        SelectionReason(
+            code="no_usable_mac_vector",
+            field="vector_file",
+            expected="positive row with key_hex and mac_hex",
+            actual=config.vector_file if config is not None else None,
+        ),
+    )
+    return SelectionDecision(scenario=MAC_KAT, selected=False, reasons=reasons)
+
+
 def multipart_sign_verify_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that can sign/verify in multi-part mode."""
 
@@ -249,4 +319,6 @@ def select_for_scenario(
         return multipart_encrypt_roundtrip(entry)
     if scenario == MULTIPART_SIGN_VERIFY_ROUNDTRIP:
         return multipart_sign_verify_roundtrip(entry)
+    if scenario == MAC_KAT:
+        return mac_kat(entry)
     raise ValueError(f"unknown scenario: {scenario}")

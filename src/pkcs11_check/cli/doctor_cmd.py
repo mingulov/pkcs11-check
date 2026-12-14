@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 
@@ -32,6 +33,59 @@ def _line(mark: str, label: str, detail: str = "") -> None:
     # Details carry child bytes (probe stderr, manifest errors) and user
     # paths: escape unconditionally (no caller passes intentional markup).
     console.print(f"  {mark} {label}" + (f"  [dim]{escape(detail)}[/dim]" if detail else ""))
+
+
+def _corpus_state(path: Path) -> str:
+    """Cheap per-source corpus observation: missing / empty / found / unknown.
+
+    Bounded shallow scan (no full collection or digest pass): a local file
+    at depth <= 2 proves presence only, never row counts or selection.
+    Guarded stats distinguish missing from unreadable, and any scan gap
+    the scan cannot close reads unknown -- never empty (tier-2 R1 F9).
+    """
+    try:
+        root_stat = path.stat()
+    except FileNotFoundError:
+        return "missing"
+    except NotADirectoryError:
+        return "missing"
+    except OSError:
+        return "unknown"
+    if not stat.S_ISDIR(root_stat.st_mode):
+        return "unknown"
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return "unknown"
+    unreadable = False
+    for entry in entries:
+        try:
+            entry_stat = entry.stat()
+        except FileNotFoundError:
+            continue  # proven absent (e.g. a dangling link), not unreadable
+        except OSError:
+            unreadable = True
+            continue
+        if stat.S_ISDIR(entry_stat.st_mode):
+            try:
+                grandchildren = list(entry.iterdir())
+            except OSError:
+                unreadable = True
+                continue
+            for child in grandchildren:
+                try:
+                    child_stat = child.stat()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    unreadable = True
+                    continue
+                if stat.S_ISREG(child_stat.st_mode):
+                    return "local files found"
+            continue
+        if stat.S_ISREG(entry_stat.st_mode):
+            return "local files found"
+    return "unknown" if unreadable else "empty"
 
 
 def _strip_exception_class(message: str) -> str:
@@ -115,18 +169,39 @@ def doctor_command(
     _line(_OK, "slot index", f"{slot} valid ({manifest.slot_count} token-present slot(s))")
     _line(_OK, "mechanisms advertised", f"{len(manifest.mechanisms)}")
 
-    # 3. Vector data fetched (informational).
-    from pkcs11_check.testcases.data import ACVP_DIR, WYCHEPROOF_DIR
+    # 3. Vector data, per source (informational). Bundled KATs need no
+    # fetch; each optional corpus is observed on its own -- one missing
+    # source never claims another suite's state.
+    from pkcs11_check.testcases.data import ACVP_DIR, KAT_DIR, WYCHEPROOF_DIR
 
-    if WYCHEPROOF_DIR.exists() and ACVP_DIR.exists():
-        _line(_OK, "vector data", "fetched (Wycheproof + ACVP present)")
-    else:
-        _line(
-            _SKIP,
-            "vector data",
-            "not fetched — KAT/Wycheproof/ACVP suites will be skipped. "
-            "Run `pkcs11-check fetch-data all` for full coverage (optional).",
-        )
+    _line(
+        _OK,
+        "vector data (bundled KAT)",
+        "present" if KAT_DIR.is_dir() else "bundled KAT directory missing",
+    )
+    for label, corpus_dir, fetch_name in (
+        ("wycheproof corpus", WYCHEPROOF_DIR, "wycheproof"),
+        ("acvp corpus", ACVP_DIR, "acvp"),
+    ):
+        state = _corpus_state(corpus_dir)
+        if state == "local files found":
+            _line(_OK, label, "local files found")
+        elif state == "empty":
+            _line(
+                _SKIP,
+                label,
+                f"empty directory — its suite will be skipped. "
+                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
+            )
+        elif state == "missing":
+            _line(
+                _SKIP,
+                label,
+                f"not fetched — its suite will be skipped. "
+                f"Run `pkcs11-check fetch-data {fetch_name}` (optional).",
+            )
+        else:
+            _line(_SKIP, label, f"state unknown ({corpus_dir})")
 
     # 4. Token / PIN (only when a PIN is available; single, lockout-aware attempt).
     pin_value = pin if pin is not None else os.environ.get("P11TEST_PIN")

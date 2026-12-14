@@ -275,6 +275,7 @@ def run_metadata_child(
     process = subprocess.Popen(cmd, env=preflight_child_env(counters))
     raw_pid = getattr(process, "pid", None)
     child_pid = raw_pid if isinstance(raw_pid, int) else None
+    observed_exit = False
 
     def _retain(
         status: str, reason: str | None, *, returncode: int | None, timed_out: bool
@@ -292,13 +293,16 @@ def run_metadata_child(
                 manifest_reason=reason,
             ),
             lambda records: append_preflight_evidence(counters.evidence_path, records),
+            exit_observed=observed_exit,
         )
 
     try:
         try:
             returncode = process.wait(timeout=timeout)
+            observed_exit = True
         except subprocess.TimeoutExpired:
             killed_rc, abandoned = _kill_and_reap(process, post_kill_wait)
+            observed_exit = not abandoned
             observation = build_process_observation(
                 str(module), METADATA_PHASE, 0, killed_rc, timed_out=True
             )
@@ -310,7 +314,8 @@ def run_metadata_child(
             )
     except BaseException:
         try:
-            _kill_and_reap(process, post_kill_wait)
+            _, reap_abandoned = _kill_and_reap(process, post_kill_wait)
+            observed_exit = not reap_abandoned
         except BaseException:
             pass
         _retain("aborted", None, returncode=None, timed_out=False)

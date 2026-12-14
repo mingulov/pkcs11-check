@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 from pkcs11_check.classification import HARNESS_REASONS
@@ -114,12 +115,36 @@ def _kind_subheader(kind: str | None, reason: str) -> str:
 
 
 def _reproducer_handle(g: dict[str, Any], max_ids: int = 3) -> str:
-    """Format the reproducer handle (vector file + a few case ids) for a finding.
+    """Format the reproducer handle (vector file + case ids) for a finding.
 
-    ``sources``/``vector_ids`` are computed and capped by the extractor; surfacing
-    them gives the reader a directly-runnable handle instead of leaving it in the
-    .jsonl. Returns ``""`` when neither is present.
+    Co-recorded ``reproducer_samples`` pairs render as observed
+    (``repro A [tc80]; B [tc90]``). The independent ``sources`` /
+    ``vector_ids`` samples are NOT a join -- displaying them side by
+    side as one handle would invent pairings no occurrence proved --
+    so legacy groups without samples are labeled unpaired hints.
+    Returns ``""`` when no labels are present.
     """
+    samples = g.get("reproducer_samples")
+    if isinstance(samples, list) and samples:
+        by_source: dict[str, list[str]] = {}
+        order: list[str] = []
+        for sample in samples:
+            if not isinstance(sample, Mapping):
+                continue
+            source = sample.get("source")
+            vector_id = sample.get("vector_id")
+            if not isinstance(source, str) or not source:
+                continue
+            if not isinstance(vector_id, str) or not vector_id:
+                continue
+            if source not in by_source:
+                by_source[source] = []
+                order.append(source)
+            if vector_id not in by_source[source]:
+                by_source[source].append(vector_id)
+        if order:
+            segments = "; ".join(f"{s} [{' '.join(by_source[s][:max_ids])}]" for s in order)
+            return f"repro {segments}"
     sources = [str(s) for s in (g.get("sources") or [])][:2]
     vector_ids = [str(v) for v in (g.get("vector_ids") or [])][:max_ids]
     if not sources and not vector_ids:
@@ -128,7 +153,7 @@ def _reproducer_handle(g: dict[str, Any], max_ids: int = 3) -> str:
     if vector_ids:
         ids = " ".join(vector_ids)
         parts = f"{parts} [{ids}]" if parts else ids
-    return f"repro {parts}"
+    return f"unpaired hints: {parts}"
 
 
 def _finding_lines(g: dict[str, Any]) -> list[str]:

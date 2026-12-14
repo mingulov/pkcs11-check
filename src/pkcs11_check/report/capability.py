@@ -84,24 +84,44 @@ def advertised_not_operational(mechanism_coverage: dict[str, Any] | None) -> dic
     """Partition advertised mechanisms that do not cleanly work, via set algebra.
 
     Returns sorted name lists for: ``rejected_cleanly`` (advertised yet a canonical
-    op was cleanly refused), ``crashed``, ``timeout``, and ``limbo`` (advertised but
-    never cleanly accepted nor rejected and did not crash/timeout).
+    op was cleanly refused), ``crashed``, ``timeout``, ``limbo`` (advertised but
+    never cleanly accepted nor rejected and did not crash/timeout), and
+    ``limbo_explicit_never`` (the limbo members explicitly never invoked --
+    the full legacy limbo, empty for the modern set-algebra shape).
     """
     mc = mechanism_coverage or {}
-    advertised = set(mc.get("advertised_names", []))
     accepted = set(mc.get("accepted_names", []))
     rejected = set(mc.get("rejected_cleanly_names", []))
     crashed = set(mc.get("crashed_names", []))
     timeout = set(mc.get("timeout_names", []))
+    if "advertised_names" not in mc and "available_names" in mc:
+        # Legacy shape: no verdict buckets were ever measured, so the
+        # set-algebra limbo would invent gaps. Prefer the known
+        # not-invoked list intersected with what was available. Every
+        # member is explicitly never-invoked, so the renderer must never
+        # label one "invoked" (tier-2 R1 F7).
+        advertised = set(mc.get("available_names") or [])
+        not_invoked = set(mc.get("not_invoked_names") or [])
+        limbo = sorted(advertised & not_invoked)
+        return {
+            "rejected_cleanly": sorted(advertised & rejected - accepted),
+            "crashed": sorted(advertised & crashed),
+            "timeout": sorted(advertised & timeout),
+            "limbo": limbo,
+            "limbo_explicit_never": limbo,
+        }
+    advertised = set(mc.get("advertised_names", []))
     return {
-        # rejected AND never accepted: a real "advertised but no canonical op worked"
-        # gap. A mechanism that also appears in accepted_names worked in some scenario
+        # rejected AND never accepted: a real "advertised with non-OK return(s),
+        # no CKR_OK recorded" gap. A mechanism that also appears in accepted_names
+        # worked in some scenario
         # and was merely refused in another - not a gap, and listing it (e.g.
         # CKM_RSA_PKCS) reads alarmingly as "the mechanism is broken".
         "rejected_cleanly": sorted(advertised & rejected - accepted),
         "crashed": sorted(advertised & crashed),
         "timeout": sorted(advertised & timeout),
         "limbo": sorted(advertised - accepted - rejected - crashed - timeout),
+        "limbo_explicit_never": [],
     }
 
 
@@ -110,7 +130,14 @@ def never_invoked_advertised(mechanism_findings: list[dict[str, Any]] | None) ->
     module defect. From quality.json ``mechanism_findings`` (names already CKM_ form)."""
     out = set()
     for mf in mechanism_findings or []:
-        if isinstance(mf, dict) and mf.get("advertised") and not mf.get("invoked"):
+        if not isinstance(mf, dict):
+            continue
+        # Modern spelling: advertised + not invoked. Legacy spelling:
+        # available:true corroborated by an explicit invoked:false
+        # (a missing invoked field proves nothing either way).
+        modern = bool(mf.get("advertised")) and not mf.get("invoked")
+        legacy = bool(mf.get("available")) and mf.get("invoked") is False
+        if modern or legacy:
             name = mf.get("mechanism")
             if name:
                 out.add(str(name))
@@ -162,20 +189,48 @@ def render_capability_gaps(
     gaps = advertised_not_operational(mechanism_coverage)
     lines = ["## capability gaps", ""]
     rows = [
-        ("advertised but rejected a canonical op", gaps["rejected_cleanly"]),
+        (
+            "advertised with non-OK return(s), no CKR_OK recorded",
+            gaps["rejected_cleanly"],
+        ),
         ("advertised but CRASHED on probe", gaps["crashed"]),
         ("advertised but TIMED OUT on probe", gaps["timeout"]),
     ]
     never = set(never_invoked_advertised(mechanism_findings))
-    if never:
-        limbo_never = [m for m in gaps["limbo"] if m in never]
-        limbo_other = [m for m in gaps["limbo"] if m not in never]
+    explicit_never = set(gaps["limbo_explicit_never"])
+    invoked_claimed = {
+        str(mf.get("mechanism"))
+        for mf in (mechanism_findings or [])
+        if isinstance(mf, dict) and mf.get("invoked") and mf.get("mechanism")
+    }
+    # Positive invocation evidence also lives in the coverage record
+    # itself (a legacy record can list a name as both invoked and
+    # not-invoked); that disagreement is uncertain too, with no quality
+    # sidecar required (tier-2 R2).
+    invoked_claimed |= {
+        str(name)
+        for name in ((mechanism_coverage or {}).get("invoked_names") or [])
+        if isinstance(name, str) and name
+    }
+    # Explicit non-invocation is preserved, never relabeled "invoked"; where
+    # the findings claim invocation anyway the evidence disagrees and the
+    # row reads uncertain instead (tier-2 R1 F7).
+    conflict = sorted(explicit_never & invoked_claimed)
+    never |= explicit_never - invoked_claimed
+    if never or conflict:
+        # A conflicted name reads uncertain exactly once: the coverage
+        # record's own disagreement beats a never-claim from any source,
+        # including the quality sidecar (tier-2 R3).
+        limbo_never = [m for m in gaps["limbo"] if m in never and m not in conflict]
+        limbo_conflict = [m for m in gaps["limbo"] if m in conflict]
+        limbo_other = [m for m in gaps["limbo"] if m not in never and m not in conflict]
         rows.append(
             (
                 "advertised but never invoked this run (coverage gap, not a module defect)",
                 limbo_never,
             )
         )
+        rows.append(("advertised, conflicting invocation evidence (uncertain)", limbo_conflict))
         rows.append(("advertised, invoked but no canonical accept/reject", limbo_other))
     else:
         rows.append(("advertised, no canonical accept/reject observed", gaps["limbo"]))

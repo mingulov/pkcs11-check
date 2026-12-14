@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter, OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -213,7 +213,9 @@ def _new_group(rec: dict[str, Any], test_file: str) -> dict[str, Any]:
         # internal accumulators (dropped on finalize)
         "_vector_id_set": set(),
         "_source_set": set(),
+        "_reproducer_samples": [],
         "_param_counter": Counter(),
+        "_ckr_mode_counter": Counter(),
         "_dedup_keys": set(),
     }
 
@@ -228,6 +230,14 @@ def _accumulate(
     attempt: int | None = None,
 ) -> None:
     group["count"] += 1
+    # Recognized CKR judging modes tally per occurrence (the sampled
+    # first-member detail alone would flip with input order); anything
+    # else stays unattributed at finalize time.
+    detail = rec.get("detail")
+    if isinstance(detail, dict):
+        mode = detail.get("ckr_mode")
+        if mode in ("compat", "strict"):
+            group["_ckr_mode_counter"][mode] += 1
     # Tally the IN_RANGE-tagged subset before sample caps or first-member
     # projection, so the contradiction line counts tagged occurrences rather
     # than promoting the representative to the whole group.
@@ -248,6 +258,14 @@ def _accumulate(
     src = rec.get("source")
     if src is not None:
         group["_source_set"].add(str(src))
+    # Co-recorded (source, vector_id) pairs from this single occurrence,
+    # first-observed distinct, capped at three. The independent sorted
+    # sources/vector_ids lists above are samples, never a join.
+    if isinstance(src, str) and src and isinstance(vid, str) and vid:
+        pair = (src, vid)
+        samples = group["_reproducer_samples"]
+        if pair not in samples and len(samples) < 3:
+            samples.append(pair)
     params = rec.get("params")
     if isinstance(params, dict) and params:
         key = ",".join(f"{k}={normalize_param(k, str(params[k]))}" for k in sorted(params))
@@ -283,7 +301,19 @@ def _finalize(group: dict[str, Any]) -> dict[str, Any]:
     else:
         group["vector_ids"] = vids
     group["sources"] = sorted(group.pop("_source_set"))
+    samples = group.pop("_reproducer_samples")
+    if samples:
+        group["reproducer_samples"] = [
+            {"source": source, "vector_id": vector_id} for source, vector_id in samples
+        ]
     group["param_breakdown"] = dict(group.pop("_param_counter").most_common(_MAX_PARAMS))
+    mode_counter = group.pop("_ckr_mode_counter")
+    if mode_counter:
+        mode_counts = dict(mode_counter)
+        unattributed = group["count"] - sum(mode_counter.values())
+        if unattributed:
+            mode_counts["unattributed"] = unattributed
+        group["ckr_mode_counts"] = mode_counts
     group.pop("_dedup_keys")
     return group
 
@@ -326,7 +356,19 @@ def extract_groups(
             groups[key] = group
         _accumulate(group, rec, nodeid, phase=phase, target=target, attempt=attempt)
 
-    for occurrence in _iter_classification_occurrences(_iter_report_records(path)):
+    # Single pass over the log: teardown-finalize classifications are
+    # deferred (encounter order) and ingested after every ordinary
+    # occurrence, exactly as the previous second pass ordered them.
+    deferred_finalizes: list[dict[str, Any]] = []
+
+    def _records() -> Iterator[dict[str, Any]]:
+        for record in _iter_report_records(path):
+            finalize = _classification_from_teardown_finalize(record)
+            if finalize is not None:
+                deferred_finalizes.append(finalize)
+            yield record
+
+    for occurrence in _iter_classification_occurrences(_records()):
         ingest(
             dict(occurrence.classification),
             occurrence.nodeid,
@@ -335,10 +377,8 @@ def extract_groups(
             attempt=occurrence.attempt,
         )
 
-    for report in _iter_report_records(path):
-        finalize = _classification_from_teardown_finalize(report)
-        if finalize is not None:
-            ingest(finalize, "C_Finalize::teardown")
+    for finalize in deferred_finalizes:
+        ingest(finalize, "C_Finalize::teardown")
 
     for crash in crashes:
         ingest(crash, _crash_nodeid(crash))

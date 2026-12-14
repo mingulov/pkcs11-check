@@ -111,15 +111,16 @@ docker build -f Dockerfile.compare --build-arg BASE=fedora:44 -t pk-sh-2.7 .   #
 docker run --rm -v "$PWD/cmp/v2.6:/out" pk-sh-2.6
 docker run --rm -v "$PWD/cmp/v2.7:/out" pk-sh-2.7
 
-# Compare 2.6.1 (baseline) against 2.7.0 (candidate); exits non-zero if it regressed.
+# Compare 2.6.1 (baseline) against 2.7.0 (candidate); see exit policies below.
 pkcs11-check compare-results  cmp/v2.6/results.json  cmp/v2.7/results.json
 pkcs11-check compare-coverage cmp/v2.6/coverage.json cmp/v2.7/coverage.json
 ```
 
 `compare-results` reports new failures, lost target coverage, and failure/crash-count
 changes (`-v` for per-target detail; `--no-fail` to report without a non-zero exit).
-`compare-coverage` reports mechanism-coverage states gained or lost (`--fail-on-loss`
-to exit non-zero on any loss). `pkcs11-check` runs on the host here (installed per
+`compare-coverage` reports mechanism-coverage states lost from the baseline; as shown
+here it reports without failing. Add `--fail-on-loss` to gate on loss (exit 1).
+`pkcs11-check` runs on the host here (installed per
 [getting-started-softhsm2.md](getting-started-softhsm2.md) step 1).
 
 If you only used Docker and don't have `pkcs11-check` on the host, run the comparison

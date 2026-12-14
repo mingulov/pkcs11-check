@@ -7783,7 +7783,7 @@ CKR_WRAP_AUTH: dict[str, CkrExpectation] = {
         function="C_UnwrapKeyAuthenticated",
         condition="template_specifies_read_only_attribute",
         spec_ckr=CKR_ATTRIBUTE_READ_ONLY,
-        compat_tuple=TEMPLATE_ERRORS,
+        compat_tuple=TEMPLATE_ERRORS + (CKR_ATTRIBUTE_READ_ONLY,),
         spec_ref="PKCS#11 v3.2",
         testable=True,  # Testable on v3.2+ modules via funclist32_ptr
     ),

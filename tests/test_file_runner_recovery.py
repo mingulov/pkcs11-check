@@ -31,7 +31,12 @@ from pkcs11_check.core.file_runner import (
     _record_recovery_findings,
     _requeue_units_after_recovery,
 )
-from pkcs11_check.core.recovery import RecoveryConfig, RecoveryController
+from pkcs11_check.core.recovery import (
+    Liveness,
+    RecoveryConfig,
+    RecoveryController,
+    RecoveryOutcome,
+)
 
 
 def _cfg(**kw) -> RecoveryConfig:
@@ -97,6 +102,23 @@ def test_apply_recovery_aborts_when_unrecoverable() -> None:
     out = console.file.getvalue()
     assert action.abort is True
     assert "unrecoverable" in out.lower()
+    assert "exhausted" in out.lower()  # genuine exhaustion keeps its message (tier-2 R3)
+
+
+def test_unconfirmed_abort_console_message_is_attempt_honest() -> None:
+    """Tier-2 R3: the first-attempt unconfirmed abort never claims exhaustion."""
+    console = _console()
+    ctrl = RecoveryController(
+        _cfg(max_attempts=3),
+        probe=lambda: False,
+        recover=lambda: True,
+        confirm=lambda: Liveness.UNKNOWN,
+    )
+    action = _apply_recovery_between_units(ctrl, [_result("t", "crashed")], console=console)
+    out = console.file.getvalue()
+    assert action.abort is True
+    assert "unconfirmed" in out.lower()
+    assert "exhausted" not in out.lower()
 
 
 def test_apply_recovery_silent_on_healthy_run() -> None:
@@ -127,6 +149,77 @@ def test_probe_dead_when_both_probes_fail(monkeypatch) -> None:
     ctrl = _build_recovery_controller(_cfg(mode="wait"), ["--p11-module", "m.so"])
     assert ctrl is not None
     assert ctrl._probe() is False
+
+
+def test_unreaped_post_restart_probe_aborts_without_requeue(monkeypatch, tmp_path: Path) -> None:
+    """Tier-2 R2: dead, dead, then unreaped -> one restart, ABORT, honest record.
+
+    Tier-2 R3: the unconfirmed diagnostic nests under the single crash
+    finding, and publication emits exactly one synthetic crash.
+    """
+    import pkcs11_check.core.recovery as rec
+
+    class _Dead:
+        status = "timeout"
+        reason = None
+
+    class _Unreaped:
+        status = "timeout"
+        reason = "preflight_unreaped"
+
+    manifests = iter([_Dead(), _Dead(), _Unreaped()])
+    monkeypatch.setattr(rec, "run_preflight_subprocess", lambda *a, **k: next(manifests))
+    restarts: list[int] = []
+    monkeypatch.setattr(
+        "pkcs11_check.core.file_runner.time.sleep", lambda seconds: restarts.append(1)
+    )
+    ctrl = _build_recovery_controller(_cfg(mode="wait"), ["--p11-module", "m.so"])
+    assert ctrl is not None
+    assessment = ctrl.assess("t.py", "crashed", frozenset())
+    assert assessment.outcome is RecoveryOutcome.ABORT
+    assert assessment.requeue_units == []
+    assert len(restarts) == 1
+    assert [r["reason"] for r in assessment.records] == ["crash"]
+    assert assessment.records[0]["recovery"]["reason"] == "recovery_unconfirmed"
+    # Through publication: one death is exactly one synthetic crash (tier-2 R3).
+    state = FileRunState(
+        units=["t.py"],
+        fingerprint="fp",
+        results=[FileRunResult("t.py", "crashed", 1, 0.1)],
+    )
+    _record_recovery_findings(state, assessment.records)
+    payload = _build_isolated_json_payload(
+        state,
+        per_unit_details={"t.py": {"counts": {"crashed": 1}, "tests": []}},
+    )
+    recovery_units = [u for u in payload["units"] if "daemon-recovery" in u["target"]]
+    assert len(recovery_units) == 1
+    assert recovery_units[0]["counts"]["crashed"] == 1
+    assert recovery_units[0]["recovery_event"]["recovery"]["reason"] == "recovery_unconfirmed"
+    junit_path = tmp_path / "results.xml"
+    write_isolated_junit_report(junit_path, state)
+    assert junit_path.read_text(encoding="utf-8").count('type="daemon-recovery"') == 1
+
+
+def test_probe_unreaped_authorizes_no_second_attempt(monkeypatch) -> None:
+    """An unconfirmed exit ends the assessment: alive once, never re-probed."""
+    import pkcs11_check.core.recovery as rec
+
+    calls = {"n": 0}
+
+    class _Unreaped:
+        status = "timeout"
+        reason = "preflight_unreaped"
+
+    def _once(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        return _Unreaped()
+
+    monkeypatch.setattr(rec, "run_preflight_subprocess", _once)
+    ctrl = _build_recovery_controller(_cfg(mode="wait"), ["--p11-module", "m.so"])
+    assert ctrl is not None
+    assert ctrl._probe() is True
+    assert calls["n"] == 1
 
 
 # --------------------------------------------------------------------------------------

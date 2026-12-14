@@ -27,7 +27,11 @@ report.jsonl + results.json
   findings, and groups them on a *readable* tuple key (no hashes):
   `(test_file, reason, kind, mechanism, operation, expected_ckr, actual_ckr)`. Each group keeps a
   `count`, sample `nodeids`, sorted unique `vector_ids` (capped with a `+N` overflow marker),
-  `sources`, and first-member metadata.
+  `sources`, and first-member metadata. Group counts are classification
+  occurrences, not unique cases: case status comes from the logical
+  reducer over raw phase records, so the two totals legitimately differ
+  (a marker xfail has no classification; a teardown deviation classifies
+  after a passing call).
 - **render** (`render.py`) - emits the compact provider markdown: a counts line, crash and fail
   sections ordered by severity (`🔴 CRITICAL` → `🟠 HIGH` → `🟡 MEDIUM` → `⚪ LOW`) grouped within
   each by finding `kind` keyword (crypto/policy/lifecycle/metadata), a single collapsed `🟡 deviations · xfail`

@@ -144,8 +144,18 @@ def _spell_names(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
 
 def _spell_refs(node: ast.AST, s32: set[str], splat: set[str]) -> tuple[bool, bool]:
     """Whether ``node`` references the 32-bit / platform spellings."""
-    ints, refs = _value_ints(node), _value_names(node)
-    return (_S32 in ints or bool(refs & s32)), (_SPLAT in ints or bool(refs & splat))
+    found32 = found_plat = False
+    for child in ast.walk(node):
+        if isinstance(child, ast.Constant) and isinstance(child.value, int):
+            found32 |= child.value == _S32
+            found_plat |= child.value == _SPLAT
+        elif isinstance(child, (ast.Name, ast.Attribute)):
+            name = child.id if isinstance(child, ast.Name) else child.attr
+            found32 |= name in s32
+            found_plat |= name in splat
+        if found32 and found_plat:
+            break
+    return found32, found_plat
 
 
 def _tag_spells(tree: ast.Module, s32: set[str], splat: set[str]) -> dict[str, str]:
@@ -294,8 +304,13 @@ def _width_branched(body: ast.AST) -> bool:
 
 def s1_offenders_in_source(source: str, label: str) -> list[str]:
     """Ungated sentinel-distinctness premises in one source text."""
-    lines = source.splitlines()
     tree = ast.parse(source, filename=label)
+    # Aliases and behavior tags still need both spelling seeds underneath.
+    # Match parsed integers/names -- never raw text, which normalization and
+    # alternate literal bases would slip past -- and skip files without both.
+    if not all(_spell_refs(tree, {_S32_NAME}, {_PLAT_NAME})):
+        return []
+    lines = source.splitlines()
     mod32, modplat = _spell_names(tree.body)
     tags = _tag_spells(tree, mod32, modplat)
     gates = _gate_names(tree)
@@ -383,6 +398,11 @@ def _is_recompute(node: ast.AST) -> bool:
 def s2_sites_in_source(source: str, label: str) -> list[tuple[str, str, int]]:
     """``(label, bound name, lineno)`` for every local sentinel recompute."""
     tree = ast.parse(source, filename=label)
+    # Assignment ancestry only serves to name a detected recompute: find the
+    # candidates first and skip the index entirely for files without any.
+    candidates = [node for node in ast.walk(tree) if _is_recompute(node)]
+    if not candidates:
+        return []
     parents: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -411,11 +431,7 @@ def s2_sites_in_source(source: str, label: str) -> list[tuple[str, str, int]]:
             cur = parents.get(id(cur))
         return "<expr>"
 
-    sites: list[tuple[str, str, int]] = []
-    for node in ast.walk(tree):
-        if _is_recompute(node):
-            sites.append((label, bound_name(node), getattr(node, "lineno", 0)))
-    return sorted(set(sites))
+    return sorted({(label, bound_name(node), getattr(node, "lineno", 0)) for node in candidates})
 
 
 def _fold_int(node: ast.AST, known: dict[str, int]) -> int | None:
@@ -643,6 +659,18 @@ def test_s1_detector_fires_and_spares() -> None:
         "    assert _is_unavailable_length(_sentinel(64))\n"
     )
     assert s1_offenders_in_source(bare_predicate, "x.py") == []
+
+    # Tier-1 M4: the seed shortcut must not skip alias-spelled premises.
+    # Canonical names appear only in the module-level bindings; the body
+    # uses aliases, which the full path resolves through _spell_names.
+    aliased_premise = (
+        "_U32 = CK_UNAVAILABLE_INFORMATION_32\n"
+        "_U64 = CK_UNAVAILABLE_INFORMATION\n"
+        "def test_pin(x):\n"
+        "    assert x == _U64\n"
+        "    assert x != _U32\n"
+    )
+    assert s1_offenders_in_source(aliased_premise, "x.py") == ["x.py::test_pin"]
 
 
 def test_s2_detector_fires_and_spares() -> None:

@@ -268,8 +268,10 @@ def test_hang_is_bounded_and_recorded_timeout(monkeypatch: pytest.MonkeyPatch) -
     raw = _SpyRaw(block=block)
     report_log = _FakeReportLogPlugin()
     config = _make_config(raw, report_log)
-    # Tiny budget so the watchdog fires quickly.
-    monkeypatch.setattr(plugin_mod, "_TEARDOWN_FINALIZE_TIMEOUT_S", 1)
+    # Tiny budget so the watchdog fires quickly. The helper reads its own
+    # module global in _plugin_finalize; rebinding the plugin facade's
+    # imported copy would leave the real 5s budget in effect.
+    monkeypatch.setattr("pkcs11_check._plugin_finalize._TEARDOWN_FINALIZE_TIMEOUT_S", 1)
 
     try:
         session = _run(config)  # must not hang past the budget, must not raise

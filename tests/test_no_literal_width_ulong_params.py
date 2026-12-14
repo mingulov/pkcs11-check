@@ -24,6 +24,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable
 from pathlib import Path
+from unicodedata import is_normalized
 
 _ROOT = Path(__file__).resolve().parents[1]
 _TREES = (_ROOT / "src" / "pkcs11_check", _ROOT / "tests")
@@ -90,7 +91,13 @@ def _scopes(tree: ast.Module) -> list[ast.AST]:
 
 def _violations_in_source(source: str, label: str) -> list[str]:
     source_lines = source.splitlines()
-    tree = ast.parse("\n".join(source_lines), filename=label)
+    parsed = "\n".join(source_lines)
+    tree = ast.parse(parsed, filename=label)
+    # Every sink needs the to_bytes attribute; a normalized text without it
+    # needs no walk. Non-normalized text still walks: parsing folds
+    # identifiers, so only already-NFKC input can skip on a missing spelling.
+    if "to_bytes" not in parsed and is_normalized("NFKC", parsed):
+        return []
 
     def audited(lineno: int) -> bool:
         idx = lineno - 1
@@ -223,3 +230,9 @@ def test_no_literal_width_ulong_mech_params() -> None:
         "ctypes array, or width-named target); use raw.pack.mech_ulong / "
         "ck_ulong_bytes instead:\n  " + "\n  ".join(sorted(offenders))
     )
+
+
+def test_normalized_converter_still_walks() -> None:
+    """U+017F folds to 's' in the attribute but not in raw source text."""
+    source = 'params.data = v.to_byte\u017f(8, "little")'
+    assert _violations_in_source(source, "sample.py") == ["sample.py:1"]

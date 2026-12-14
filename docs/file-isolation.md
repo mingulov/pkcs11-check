@@ -141,6 +141,28 @@ uv run pkcs11-check test \
   --stop-on-failure
 ```
 
+The stop boundary is an **isolation unit**, which need not be one test.
+In file mode the tests after the failure in the same file still run; in
+test mode the next item need not run. A unit holding only passes and
+XFAILs reports status `passed`, so keep those XFAILs in review.
+
+For the complete finding list, leave early stopping off. After a fresh
+run with a fixed plan stopped, read the matching local state before
+starting another run:
+
+```bash
+pkcs11-check state .pkcs11-check-isolation-state.json
+```
+
+Compare **Units** (the plan) against **Results** (recorded targets):
+scheduling counts, not test-body counts. Recheck target identities when
+the plan was adjusted. `summary.incomplete: false` in the JSON report
+does not prove every selected case ran. Keep the original selection and
+use the matching `report.jsonl` for phase-level evidence. Report a
+planned case with no attempt as its own thing, apart from SKIP, PASS,
+XFAIL, and FAIL. State files may hold local paths and captured output;
+inspect them locally instead of publishing them verbatim.
+
 Start a fresh run without `--resume` after fixing a problem when the affected targets need
 revalidation.
 

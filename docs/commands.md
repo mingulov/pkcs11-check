@@ -38,11 +38,18 @@ P11TEST_SO_PIN=... uv run pkcs11-check test --module /path/to/module.so --pin 12
 ```bash
 uv run pkcs11-check test --module <so> --marker smoke                            # smoke subset
 uv run pkcs11-check test --module <so> --marker "not (wycheproof or acvp or cctv or stress or fuzz or slow)"  # main suite
-uv run pkcs11-check test --module <so> --marker "wycheproof or acvp or cctv"     # vector suites only
+uv run pkcs11-check test --module <so> --marker "wycheproof or acvp or cctv"     # vector-related suites
 uv run pkcs11-check test --module <so>                                           # full collection
 ```
 
 Collection size depends on fetched data and the selected release corpus.
+A marker selects items, never a vector source. The `acvp` marker, for
+instance, covers generated-key ECDH exercises, while its ECDH
+known-answer cases come from Wycheproof (`pkcs11-check fetch-data
+wycheproof`), not from the NIST ACVP files. With those vectors missing,
+pytest may collect an empty-parameter skip placeholder instead. Count
+neither generated exercises, placeholders, nor a dry listing as executed
+known-answer comparisons; check the vector IDs and the outcomes.
 
 ### Fast vs full: long-running test cases (`slow`)
 
@@ -137,8 +144,15 @@ uv run pkcs11-check list-tests --marker "not slow" --module ./module.so > disabl
 `list-tests` prints one node-id per line to stdout (forward slashes on every platform), so
 the redirect yields a ready-to-use disabled-tests file; the match count goes to stderr. It
 accepts the same `--match`/`--marker`/`--category`/`--skip-slow`/`--only-slow` selection as
-`test`, so "what `list-tests` prints" is "what `test` would run" for the same filters. An
-optional positional path scopes collection to a subset (e.g. one test file or directory).
+`test`. An optional positional path scopes collection to a subset (e.g. one test file or
+directory). Read the list as selected IDs: it proves no test ran and no capability is
+supported, and the collection itself shifts with corpus, module, and configuration.
+
+`--match` and `--category` are pytest keyword expressions, not structured capability
+selectors. A nonempty `--match` wins over `--category`, while `--marker` filters
+separately. A bare keyword such as `256` can catch a vector number from another curve,
+and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
+scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
 ## Recovering a crashing daemon
 
@@ -160,11 +174,12 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 ## Artifact comparison
 
 ```bash
-uv run pkcs11-check compare-coverage new/module-pooled old/module-pooled --fail-on-loss
+uv run pkcs11-check compare-coverage old/module-pooled new/module-pooled --fail-on-loss
 uv run pkcs11-check compare-coverage old/coverage.json new/coverage.json --output json
 ```
 
-`compare-coverage` compares provider-local mechanism coverage state buckets
+Pass the baseline first and the candidate second. `compare-coverage` compares
+provider-local mechanism coverage state buckets
 (`accepted`, `attempted`, `rejected_cleanly`, crash/timeout, and compatibility
 `invoked`) and exits 1 with `--fail-on-loss` if the candidate lost a baseline
 state. Use it before trusting a speed change that rearranges sharding, skips, or

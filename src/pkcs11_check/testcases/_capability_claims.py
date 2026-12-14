@@ -15,6 +15,11 @@ roundtrip is classified here:
 - non-CKR exception            wrong-output assert or harness bug -> re-raise.
 
 Design: advertised-capability-honesty model (see docs/architecture.md).
+
+Coverage note: the report's rejected bucket aggregates mechanisms with
+non-OK returns and no recorded CKR_OK. That aggregate alone does not
+prove this claim layer ran a canonical operation for the mechanism, so
+the report labels the bucket by its evidence, not by this layer.
 """
 
 from __future__ import annotations
@@ -132,16 +137,31 @@ def _validation_objects_present(rs: Any) -> str:
     return presence
 
 
-def claim_refusal_passes(exc: AssertionError, rs: Any, *, probe_key: str) -> Literal[True]:
+def claim_refusal_passes(
+    exc: AssertionError,
+    rs: Any,
+    *,
+    probe_key: str,
+    operation: str | None = None,
+    source: str | None = None,
+    vector_id: str | None = None,
+) -> Literal[True]:
     """Classify a clean refusal of an advertised (mechanism, operation) roundtrip.
 
     Returns True for the spec-sanctioned validation-policy refusal
     (CKR_OPERATION_NOT_VALIDATED): the caller must end the test immediately
     (``return``) so it records as PASS; the compliance note carries the
     evidence. Otherwise xfails (any clean CKR) or re-raises (non-CKR).
+
+    The record carries the typed refusal stage (explicit ``operation``, else
+    the exception's own) plus the caller's reproducer identity (``source`` /
+    ``vector_id``) when the refusal stopped a known vector row, so grouped
+    runs stay attributable without reruns.
     """
     if not isinstance(exc, CkrAssertionError):
         raise exc
+    if operation is None:
+        operation = exc.operation
     if exc.rv == int(CKR_OPERATION_NOT_VALIDATED):
         # Attribute the note to the enclosing test, not an intermediate helper.
         caller_qualname = _enclosing_test_qualname()
@@ -157,6 +177,9 @@ def claim_refusal_passes(exc: AssertionError, rs: Any, *, probe_key: str) -> Lit
             "sanctioned_refusal",
             label=probe_key,
             actual=exc.rv,
+            operation=operation,
+            source=source,
+            vector_id=vector_id,
             summary=(
                 f"{probe_key}: refused via sanctioned CKR_OPERATION_NOT_VALIDATED "
                 f"(validation-policy refusal; CKO_VALIDATION objects present: {presence})"
@@ -167,5 +190,8 @@ def claim_refusal_passes(exc: AssertionError, rs: Any, *, probe_key: str) -> Lit
         "not_operational",
         label=probe_key,
         actual=exc.rv,
+        operation=operation,
+        source=source,
+        vector_id=vector_id,
         summary=not_operational_reason(probe_key, ckr_name(exc.rv)),
     )

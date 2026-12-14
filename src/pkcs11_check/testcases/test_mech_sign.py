@@ -23,7 +23,6 @@ import pytest
 
 from pkcs11_check.classification import classify
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw import types_std as _types_std
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
@@ -98,26 +97,6 @@ _KAT_IMPORT_CAPABILITY_REJECT_RVS = (
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign]
 
 _MAC_GENERAL_STYLES = frozenset({"mac_general", "rc2_mac_general", "rc5_mac_general"})
-
-
-def _vector_mechanism_id(vec_mech: object) -> int | None:
-    """Resolve a vector ``mechanism_name`` to its typed numeric mechanism id.
-
-    Matching is by numeric identity through the typed constants, so true
-    aliases sharing an id (CAST128/CAST5) match while distinct mechanisms
-    with similar names (ECDSA vs ECDSA_SHA256) do not. Unknown names resolve
-    to None (no match).
-    """
-    if not isinstance(vec_mech, str) or not vec_mech:
-        return None
-    name = vec_mech if vec_mech.startswith("CKM_") else f"CKM_{vec_mech}"
-    value = getattr(_types_std, name, None)
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _expected_mac_general_len(config: object) -> int | None:
@@ -513,7 +492,10 @@ class TestMechSignKAT:
         if config is None or not config.vector_file:
             pytest.skip("No KAT vectors for this mechanism")
 
-        from pkcs11_check.testcases.mechanism_vectors import load_positive_vectors
+        from pkcs11_check.testcases.mechanism_vectors import (
+            load_positive_vectors,
+            vector_row_matches_mechanism,
+        )
 
         vectors = load_positive_vectors(config.vector_file)
         if not vectors:
@@ -523,10 +505,9 @@ class TestMechSignKAT:
         oracle_rows = 0
         smoke_rows = 0
         for vec in vectors:
-            # HMAC vector files may contain multiple mechanisms; filter to this
-            # one by numeric mechanism identity (alias-aware, not by name).
-            vec_mech = vec.get("mechanism_name")
-            if vec_mech and _vector_mechanism_id(vec_mech) != int(entry.mech_id):
+            # Shared collection/execution row filter: numeric identity,
+            # alias-aware (HMAC files may mix mechanisms).
+            if not vector_row_matches_mechanism(vec, int(entry.mech_id)):
                 continue
 
             if vec.get("key_type") == "asymmetric" and (

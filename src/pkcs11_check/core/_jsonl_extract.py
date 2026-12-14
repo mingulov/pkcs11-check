@@ -38,6 +38,9 @@ from pkcs11_check.core._report_records import (
     _canonical_executions as _canonical_executions,
 )
 from pkcs11_check.core._report_records import (
+    _CarrierIndex as _CarrierIndex,
+)
+from pkcs11_check.core._report_records import (
     _compliance_notes_from_user_properties as _compliance_notes_from_user_properties,
 )
 from pkcs11_check.core._report_records import (
@@ -2199,6 +2202,12 @@ def _assemble_none_units(
     # cannot explain.
     _logical = detail.get(_LOGICAL_TEST_OUTCOMES)
     tested_all = set(_logical) if isinstance(_logical, Mapping) else set()
+    # One shared lazy carrier index for the per-unit helper calls. Sole
+    # ownership passes to the index (tier-2 R1 F10): the builder's own
+    # reference is dropped and marker suppression below reads index.raw
+    # (exact-spelling membership, deliberately not canonical).
+    carrier_index = _CarrierIndex(tested_all)
+    del tested_all
 
     for target in sorted(
         set(
@@ -2244,7 +2253,7 @@ def _assemble_none_units(
             unit["executions"] = executions
         if unit_has_unexplained_execution(
             executions,
-            tested_all,
+            carrier_index,
             owner_has_result=lambda owner: (
                 bool(by_file.get(owner)) or any(file_counts.get(owner, {}).values())
             ),
@@ -2258,12 +2267,10 @@ def _assemble_none_units(
     # evidence: an emitted unit, or -- for test-level targets -- a
     # genuine report with that node ID. Same-file evidence for a
     # sibling test never merges the marker away.
-    _ordinary = detail.get(_LOGICAL_TEST_OUTCOMES)
-    ordinary_test_ids = set(_ordinary) if isinstance(_ordinary, Mapping) else set()
     for target in sorted(markers_by_target):
         if target in emitted_targets:
             continue  # exact unit exists from ordinary evidence
-        if "::" in target and target in ordinary_test_ids:
+        if "::" in target and target in carrier_index.raw:
             continue  # the test ran; its marker is stale
         marker_detail = _build_detail_from_report_records(markers_by_target[target])
         if marker_detail is None:

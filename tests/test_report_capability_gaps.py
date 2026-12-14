@@ -74,11 +74,14 @@ def test_rejected_cleanly_excludes_also_accepted() -> None:
 
 
 def test_advertised_not_operational_empty() -> None:
+    # The explicit-never key (tier-2 R1 F7) rides along: empty here since
+    # the modern set-algebra shape never proves non-invocation by itself.
     assert advertised_not_operational(None) == {
         "rejected_cleanly": [],
         "crashed": [],
         "timeout": [],
         "limbo": [],
+        "limbo_explicit_never": [],
     }
 
 
@@ -115,7 +118,7 @@ def test_render_capability_gaps_content() -> None:
         [{"reason": "AES_CCM not supported", "category": "missing_capability", "count": 8398}],
     )
     assert "## capability gaps" in out
-    assert "advertised but rejected a canonical op (1): CKM_RSA_PKCS" in out
+    assert "advertised with non-OK return(s), no CKR_OK recorded (1): CKM_RSA_PKCS" in out
     assert "advertised but CRASHED on probe (1): CKM_DSA" in out
     assert "no canonical accept/reject observed (1): CKM_AES_CMAC" in out
     assert "AES_CCM not supported (x8398)" in out
