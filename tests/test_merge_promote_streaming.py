@@ -116,3 +116,50 @@ def test_rewrite_keeps_lf_exact_bytes(tmp_path: Path) -> None:
     )
     _promote_rv_traces_to_outcome_reports(p)
     assert b"\r" not in p.read_bytes()
+
+
+def _teardown(nodeid: str, trace_value: object) -> dict:
+    return {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "teardown",
+        "outcome": "passed",
+        "user_properties": [["pkcs11_rv_trace", trace_value]],
+    }
+
+
+def _failed(nodeid: str) -> dict:
+    return {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "call",
+        "outcome": "failed",
+        "user_properties": [],
+    }
+
+
+def test_promotion_survives_non_list_trace_values(tmp_path: Path) -> None:
+    """F3: int/str/dict trace values count as zero — never raise, never win
+    by character or key count over a real one-entry trace."""
+    p = _write(
+        tmp_path,
+        [
+            _failed("t::a"),
+            _teardown("t::a", 5),
+            _teardown("t::a", "abcd"),
+            _teardown("t::a", {"k": 1}),
+            _teardown("t::a", _TRACE),
+        ],
+    )
+    _promote_rv_traces_to_outcome_reports(p)
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    failed = next(r for r in recs if r["when"] == "call")
+    assert ["pkcs11_rv_trace", _TRACE] in failed["user_properties"]
+
+
+def test_promotion_non_list_only_leaves_failed_report_untouched(tmp_path: Path) -> None:
+    p = _write(tmp_path, [_failed("t::a"), _teardown("t::a", 5)])
+    _promote_rv_traces_to_outcome_reports(p)
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    failed = next(r for r in recs if r["when"] == "call")
+    assert failed["user_properties"] == []

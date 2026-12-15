@@ -168,37 +168,70 @@ def normalize_policy_file_key(path_str: str) -> str:
     return str(Path(path_str).resolve())
 
 
+def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
+    """Flatten a longrepr value, reporting malformed fragments.
+
+    Returns ``(text, damaged)``. Malformed fragments (non-string crash
+    message, non-list entries/lines, non-string line items) are skipped
+    individually — valid siblings survive in order, duplicates included —
+    and flagged via ``damaged`` so callers can degrade the surrounding
+    evidence to incomplete instead of aborting report writing. Never
+    raises, whatever the input shape.
+    """
+    if longrepr is None:
+        return "", False
+    if isinstance(longrepr, str):
+        return longrepr, False
+    # Skip-style: [path, lineno, "Skipped: reason"] or (path, lineno, reason)
+    if isinstance(longrepr, (list, tuple)) and len(longrepr) >= 3:
+        return str(longrepr[2]), False
+    if isinstance(longrepr, dict):
+        damaged = False
+        parts: list[str] = []
+        reprcrash = longrepr.get("reprcrash")
+        if isinstance(reprcrash, dict):
+            msg = reprcrash.get("message", "")
+            if isinstance(msg, str):
+                if msg:
+                    parts.append(msg)
+            elif msg:
+                damaged = True
+        reprtraceback = longrepr.get("reprtraceback")
+        if isinstance(reprtraceback, dict):
+            entries = reprtraceback.get("reprentries", [])
+            if isinstance(entries, (list, tuple)):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        damaged = True
+                        continue
+                    lines = entry.get("lines", [])
+                    if isinstance(lines, str):
+                        if lines:
+                            parts.append(lines)
+                    elif isinstance(lines, (list, tuple)):
+                        text_lines = [line for line in lines if isinstance(line, str)]
+                        if len(text_lines) != len(lines):
+                            damaged = True
+                        if text_lines:
+                            parts.append("\n".join(text_lines))
+                    elif lines:
+                        damaged = True
+            elif entries:
+                damaged = True
+        return ("\n".join(parts) if parts else ""), damaged
+    return str(longrepr), False
+
+
 def _flatten_longrepr(longrepr: Any) -> str:
     """Flatten a JSONL longrepr value to a plain string.
 
     longrepr can be a dict (with reprcrash/reprtraceback), a string,
     a list/tuple ``[path, lineno, reason]`` (for skips), or None.
+    Malformed fragments are skipped, never raised on; see
+    :func:`_flatten_longrepr_detail` for the damage-reporting variant.
     """
-    if longrepr is None:
-        return ""
-    if isinstance(longrepr, str):
-        return longrepr
-    # Skip-style: [path, lineno, "Skipped: reason"] or (path, lineno, reason)
-    if isinstance(longrepr, (list, tuple)) and len(longrepr) >= 3:
-        return str(longrepr[2])
-    if isinstance(longrepr, dict):
-        parts: list[str] = []
-        # Extract crash summary
-        reprcrash = longrepr.get("reprcrash")
-        if isinstance(reprcrash, dict):
-            msg = reprcrash.get("message", "")
-            if msg:
-                parts.append(msg)
-        # Concatenate traceback entries
-        reprtraceback = longrepr.get("reprtraceback")
-        if isinstance(reprtraceback, dict):
-            for entry in reprtraceback.get("reprentries", []):
-                if isinstance(entry, dict):
-                    lines = entry.get("lines", [])
-                    if lines:
-                        parts.append("\n".join(lines))
-        return "\n".join(parts) if parts else ""
-    return str(longrepr)
+    text, _damaged = _flatten_longrepr_detail(longrepr)
+    return text
 
 
 def _unit_file_key(unit: str) -> str:
