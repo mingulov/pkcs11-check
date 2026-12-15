@@ -139,6 +139,7 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_BUFFER_TOO_SMALL,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
     CKR_OK,
     CKR_OPERATION_NOT_INITIALIZED,
     CKR_STATE_UNSAVEABLE,
@@ -302,7 +303,11 @@ def _digest_buffer_too_small(ctx: ProbeContext) -> None:
     sh = ctx.sh
     mech = mech_simple(CKM_SHA256)
     rv = raw.C_DigestInit(sh, mech.byref())
-    if rv != CKR_OK:
+    if rv == CKR_MECHANISM_INVALID:
+        # S108: unadvertised SHA-256 is capability absence -> skip (parent
+        # helper), not a setup refusal.
+        print("SKIP:no_sha256", flush=True)
+    elif rv != CKR_OK:
         print(f"SETUP_REFUSED:C_DigestInit:0x{rv:08x}")
     else:
         guard = 0xAA
@@ -1596,7 +1601,10 @@ def _get_operation_state_buffer_too_small(ctx: ProbeContext) -> None:
     sh = ctx.sh
     mech = mech_simple(CKM_SHA256)
     rv = raw.C_DigestInit(sh, mech.byref())
-    if rv != CKR_OK:
+    if rv == CKR_MECHANISM_INVALID:
+        # S108: unadvertised SHA-256 is capability absence -> skip, not refusal.
+        print("SKIP:no_sha256", flush=True)
+    elif rv != CKR_OK:
         print(f"SETUP_REFUSED:C_DigestInit:0x{rv:08x}")
     else:
         data = (ctypes.c_ubyte * 16)(*([0x42] * 16))

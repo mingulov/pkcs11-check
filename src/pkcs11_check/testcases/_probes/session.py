@@ -54,6 +54,8 @@ from pkcs11_check.raw.bootstrap import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_MECHANISM_TYPE,
+    CK_ULONG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
@@ -89,6 +91,33 @@ class ProbeContext:
     cleanup: Callable[[], None]
     module_path: str
     interface: str = "auto"
+
+
+def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
+    """Whether the module's mechanism list provably includes ``mechanism``.
+
+    Absence must be proven, never inferred: any query failure (no slot, a
+    refused list call, a broken reply, an absurd count) returns True so the
+    caller proceeds unguarded exactly as it did before the guard existed.
+    The count is capped before allocation -- the list comes from an
+    untrusted provider.
+    """
+    try:
+        slot_id = ctx.slot_id
+        if slot_id is None:
+            return True
+        needed = CK_ULONG(0)
+        if ctx.raw.C_GetMechanismList(slot_id, None, ctypes.byref(needed)) != CKR_OK:
+            return True
+        count = needed.value
+        if count > 100_000:
+            return True
+        mechs = (CK_MECHANISM_TYPE * count)()
+        if ctx.raw.C_GetMechanismList(slot_id, mechs, ctypes.byref(needed)) != CKR_OK:
+            return True
+    except Exception:
+        return True
+    return any(int(mech) == mechanism for mech in mechs[: needed.value])
 
 
 # ---------------------------------------------------------------------------

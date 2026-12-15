@@ -2245,7 +2245,12 @@ def _assemble_none_units(
             "duration_s": 0.0,
             "counts": counts,
         }
-        if detail.get("incomplete") is True and (not files_known or target in attributed_files):
+        if detail.get("incomplete") is True and (
+            detail.get("harness_error") is True or not files_known or target in attributed_files
+        ):
+            # A harness error is run-global: damage/incomplete file
+            # attribution must not narrow incompleteness to the attributed
+            # files while the remaining units look clean.
             unit["incomplete"] = True
         if not completion.complete:
             unit["completion_verified"] = False

@@ -47,6 +47,11 @@ _SKIP_TOKENS_BY_FUNCTION: dict[str, frozenset[str]] = {
         "C_WrapKeyAuthenticated",
     )
 }
+# S108: the wrap-auth wrong-mechanism child skips when CKM_SHA256 is
+# unadvertised (capability absence, not a rejection observation).
+_SKIP_TOKENS_BY_FUNCTION["C_WrapKeyAuthenticated"] = frozenset(
+    {"no_v32", "no_v32_funcs", "no_sha256"}
+)
 
 
 def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:

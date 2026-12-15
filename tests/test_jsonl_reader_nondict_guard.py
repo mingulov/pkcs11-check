@@ -357,6 +357,22 @@ def test_detail_empty_skip_longrepr_keeps_skipped_bucket() -> None:
     assert detail.get("incomplete") is None
 
 
+def test_detail_plain_skipped_prefix_longrepr_keeps_skipped_bucket() -> None:
+    """Tier-2 Claude R2 Nit-5: a plain-string ``"Skipped: "`` longrepr
+    (no reason after the prefix) buckets as ``skipped``, not ``""``."""
+    skipped = {
+        "$report_type": "TestReport",
+        "nodeid": "test_x.py::test_a",
+        "when": "call",
+        "outcome": "skipped",
+        "longrepr": "Skipped: ",
+    }
+    detail = _detail([skipped])
+    assert detail["counts"]["skipped"] == 1
+    assert detail.get("skip_reasons") == {"skipped": 1}
+    assert detail.get("incomplete") is None
+
+
 def test_copy_and_supplemental_merge_preserve_diagnostic_damage() -> None:
     """R2-F1: the marker survives _copy_detail and the supplemental
     merge -- the production path to the JUnit writer (file_runner
@@ -448,6 +464,61 @@ def test_none_mode_damage_attributed_to_damaged_file_only() -> None:
     by_target = {u["target"]: u for u in units}
     assert by_target["a.py"].get("incomplete") is True
     assert by_target["b.py"].get("incomplete") is None
+
+
+def test_none_mode_harness_error_not_narrowed_by_damage_files() -> None:
+    """Tier-2 Claude R2 Minor-3: with ``harness_error`` set, damage-file
+    attribution must not narrow incompleteness -- a harness error is
+    run-global, so every file unit is incomplete (contrast the sibling
+    damage-only test above, where b.py stays clean)."""
+    from pkcs11_check.core._jsonl_extract import _assemble_none_units
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+
+    records = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "a.py::test_x",
+            "when": "call",
+            "outcome": "failed",
+            "longrepr": {"reprcrash": {"message": 0}},
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "b.py::test_y",
+            "when": "call",
+            "outcome": "passed",
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 1},
+    ]
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    detail["harness_error"] = True
+    tracker = SessionCompletionTracker()
+    for rec in records:
+        tracker.observe(rec)
+    assert tracker.complete
+    counts = {
+        "passed": 1,
+        "failed": 1,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0,
+        "error": 0,
+        "crashed": 0,
+        "timeout": 0,
+    }
+    units, _summary = _assemble_none_units(
+        detail,
+        file_counts={"a.py": dict(counts), "b.py": dict(counts)},
+        markers_by_target={},
+        completion=tracker,
+    )
+    by_target = {u["target"]: u for u in units}
+    assert by_target["a.py"].get("incomplete") is True
+    assert by_target["b.py"].get("incomplete") is True
 
 
 def test_losing_skipped_retry_damage_is_retained() -> None:
@@ -652,6 +723,12 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
         for data in ({}, {"lines": None}):
             shape = {"reprtraceback": {"reprentries": [{"type": entry_type, "data": data}]}}
             assert _flatten_longrepr_detail(shape) == ("", True), (entry_type, data)
+    # A lone "" line is pytest's value-repr shape ([""]), not damage;
+    # multi-line all-empty entries still are (tier-2 Claude R2 Nit-4).
+    lone_empty = {"reprtraceback": {"reprentries": [{"lines": [""]}]}}
+    assert _flatten_longrepr_detail(lone_empty) == ("", False)
+    multi_empty = {"reprtraceback": {"reprentries": [{"lines": ["", ""]}]}}
+    assert _flatten_longrepr_detail(multi_empty) == ("\n", True)
     # Serialized entry with declared type but no data container at
     # all is still serialized -- missing lines is damage.
     for entry_type in ("ReprEntry", "ReprEntryNative"):

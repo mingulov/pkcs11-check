@@ -250,7 +250,9 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                         text_lines = [line for line in lines if isinstance(line, str)]
                         if len(text_lines) != len(lines):
                             damaged = True
-                        if text_lines and all(line == "" for line in text_lines):
+                        # A lone "" line is pytest's value-repr shape ([""]),
+                        # not damage; only multi-line all-empty entries are.
+                        if len(text_lines) > 1 and all(line == "" for line in text_lines):
                             damaged = True
                         if text_lines:
                             # ReprEntryNative lines already carry their

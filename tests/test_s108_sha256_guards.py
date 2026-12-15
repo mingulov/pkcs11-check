@@ -5,7 +5,10 @@ guard (``has_mechanism`` / ``skip_unless_mechanism`` /
 ``_require_mechanism`` / ``_require_sha256``) must appear earlier in the
 same function body, so an unadvertised SHA-256 skips instead of
 surfacing as an unclassified failure. Compound tests guard only the
-digest leg after their primary obligation.
+digest leg after their primary obligation. Probe-child SHA-256 legs
+(ckr_raw_buffer / ckr_raw_multipart digest setup; ckr_v30_raw /
+ckr_v32_raw wrong-mechanism) guard child-locally via the
+``SKIP:no_sha256`` marker and are not pin-scanned here.
 """
 
 from __future__ import annotations
