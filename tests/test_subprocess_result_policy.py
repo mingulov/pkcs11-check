@@ -51,6 +51,7 @@ def test_process_observations_attach_to_call_report_once_and_in_order() -> None:
     seqs = [observation.pop("obs_seq") for observation in attached]
     for observation in attached:
         observation.pop("active_item", None)
+        observation.pop("pid", None)
         assert "orphaned" not in observation
         assert "orphaned_from" not in observation
     assert seqs[1] > seqs[0]

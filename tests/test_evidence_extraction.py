@@ -592,4 +592,5 @@ def test_classification_occurrence_is_a_dataclass_with_documented_fields() -> No
         "occurrence_index",
         "reason",
         "classification",
+        "record_index",
     }

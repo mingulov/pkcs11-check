@@ -130,6 +130,8 @@ def test_direct_ctypes_access_violation_yields_synthetic_crash() -> None:
     assert records[0]["detail"] == {
         "windows_status": 0xC0000005,
         "signal": "EXCEPTION_ACCESS_VIOLATION",
+        "recovery_obs_seq": None,
+        "recovery_pid": None,
     }
 
 

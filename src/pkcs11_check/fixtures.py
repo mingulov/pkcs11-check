@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 import time
@@ -202,7 +203,21 @@ def _open_raw_session(
         try:
             login_user(raw, sh, CKU_USER, pin.encode("utf-8"))
             logged_in = True
-        except Exception:
+        except Exception as login_exc:
+            # IN12: retain the login failure itself BEFORE cleanup -- a
+            # crashing close would otherwise replace it as the propagated
+            # exception and erase the original evidence.
+            _login_extra: dict[str, Any] = {}
+            _attempt_now = _CURRENT_RECOVERY_ATTEMPT.get()
+            if _attempt_now is not None:
+                _login_extra["recovery_attempt"] = _attempt_now
+            _record_recovery(
+                "attempt_failed" if _attempt_now is not None else "initial_failure",
+                login_exc,
+                operation="login",
+                fixture_name="open_or_reinit",
+                **_login_extra,
+            )
             _teardown_session(raw, sh, False, fixture_name="open_or_reinit")
             raise
 
@@ -263,6 +278,59 @@ def _restart_signature_rvs(
     return frozenset(int(rv) for rv in values)
 
 
+# IN12: current recovery-loop attempt for numbering login rows recorded
+# deep inside _open_raw_session. A contextvar (not a parameter) keeps
+# the private helper's signature stable for existing doubles/callers.
+_CURRENT_RECOVERY_ATTEMPT: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "p11c_current_recovery_attempt", default=None
+)
+
+
+def _record_recovery(phase: str, exc: BaseException | None = None, **extra: Any) -> None:
+    """IN12: retain every recovery phase as a structured observation.
+
+    Informational only: recovery rows mint no outcome-counted diagnostics
+    (existing crash/error policy decides those downstream); obs_seq +
+    attempt_id stamps give producer/sequence identity for dedup there.
+    Later success never erases an earlier independently classified
+    failure, and recovered transport alone is not proof of clean reset.
+    """
+    from pkcs11_check.core.process_observation import record_process_observation
+
+    record: dict[str, Any] = {"kind": "recovery", "recovery_phase": phase}
+    if exc is not None:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+        from pkcs11_check.core.crash_codes import (
+            crash_detail_name,
+            ctypes_access_violation_code,
+        )
+
+        av_code = ctypes_access_violation_code(exc)
+        if av_code is not None:
+            # IN12: retain the independently classified crash even when a
+            # later attempt succeeds (windows_status + crash_detail are the
+            # classifier inputs; a bare error string is not evidence).
+            record["outcome"] = "crashed"
+            record["windows_status"] = av_code
+            record["crash_detail"] = crash_detail_name(av_code)
+        rv = getattr(exc, "rv", None)
+        if isinstance(rv, int) and not isinstance(rv, bool):
+            record["rv"] = rv
+    record.update(extra)
+    stamped = record_process_observation(record)
+    if exc is not None:
+        # IN12: one physical exception mints one crash row per episode.
+        # Downstream re-recording of the SAME object (login failure
+        # re-raised into _open_or_reinit) checks the episode mark.
+        from pkcs11_check.core.process_observation import (
+            mark_recovery_recorded,
+            set_recovery_obs_id,
+        )
+
+        mark_recovery_recorded(exc)
+        set_recovery_obs_id(exc, stamped.get("obs_seq"), stamped.get("pid"))
+
+
 @counted_bucket("session_provisioning")
 def _open_or_reinit(
     p11_module: P11Module,
@@ -293,6 +361,14 @@ def _open_or_reinit(
     restart_rvs = _restart_signature_rvs(
         include_ambiguous_general_error=recover_ambiguous_bootstrap_general_error
     )
+    from pkcs11_check.core.process_observation import (
+        begin_recovery_episode,
+    )
+    from pkcs11_check.core.process_observation import (
+        recovery_already_recorded as _recovery_already_recorded,
+    )
+
+    begin_recovery_episode()
 
     def _is_restart(exc: BaseException) -> bool:
         # A transport failure (OSError) or a bootstrap-layer "connection gone"
@@ -308,21 +384,53 @@ def _open_or_reinit(
         if not _is_restart(exc):
             raise
         last_exc: BaseException = exc
+        if not _recovery_already_recorded(exc):
+            _record_recovery("initial_failure", exc, operation="open_session")
 
     deadline = time.monotonic() + _RECONNECT_TIMEOUT_S
+    stage = "reinitialize"
     for attempt in range(1, _RECONNECT_MAX_ATTEMPTS + 1):
         try:
-            p11_module.reinitialize()  # reconnect the client to the restarted proxy
-            result = _open_raw_session(p11_module, p11_config)  # re-open + re-login
+            stage = "reinitialize"
+            p11_module.reinitialize(recovery_attempt=attempt)  # reconnect after restart
+            stage = "open_session"
+            _attempt_token = _CURRENT_RECOVERY_ATTEMPT.set(attempt)
+            try:
+                result = _open_raw_session(p11_module, p11_config)  # re-open + re-login
+            finally:
+                _CURRENT_RECOVERY_ATTEMPT.reset(_attempt_token)
         except CkrAssertionError as exc:
             if not _is_restart(exc):
+                # IN12: terminal rejection row before the finding propagates.
+                _record_recovery(
+                    "attempt_rejected", exc, operation="open_session", recovery_attempt=attempt
+                )
                 raise  # a genuine non-restart CKR is a finding -- do not retry/mask
             last_exc = exc
+            if not _recovery_already_recorded(exc):
+                _record_recovery(
+                    "attempt_failed", exc, operation="open_session", recovery_attempt=attempt
+                )
         except (OSError, RuntimeError) as exc:
             # OSError = transport still down; RuntimeError = C_Initialize still
             # failing. Both are restart-window symptoms -> retry within budget.
             last_exc = exc
+            if not _recovery_already_recorded(exc):
+                _record_recovery("attempt_failed", exc, operation=stage, recovery_attempt=attempt)
+        except (ValueError, IndexError, AttributeError) as exc:
+            # IN12: terminal row (e.g. zero token-present slots after a
+            # successful reinit) -- the episode must not end silently at
+            # a successful C_Initialize.
+            _record_recovery("attempt_rejected", exc, operation=stage, recovery_attempt=attempt)
+            raise
         else:
+            _record_recovery(
+                "recovered",
+                None,
+                operation="open_session",
+                recovery_attempt=attempt,
+                reinit_count=int(getattr(p11_module, "reinit_count", 0) or 0),
+            )
             warnings.warn(
                 "PKCS#11 library reconnected after a likely provider/proxy restart "
                 f"(reinit #{p11_module.reinit_count}, recovered on attempt {attempt})",
@@ -333,6 +441,15 @@ def _open_or_reinit(
             break
         delay = min(_RECONNECT_INITIAL_DELAY_S * 2 ** (attempt - 1), _RECONNECT_MAX_DELAY_S)
         time.sleep(delay)
+    # Terminal row only: no exc re-classification (the attempt rows above
+    # already carry the crash evidence; re-recording would re-mint it).
+    _record_recovery(
+        "exhausted",
+        None,
+        operation=stage,
+        recovery_attempts=attempt,
+        error=f"{type(last_exc).__name__}: {last_exc}",
+    )
     raise last_exc
 
 

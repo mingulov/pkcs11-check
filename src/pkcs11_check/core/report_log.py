@@ -370,6 +370,9 @@ class ClassificationOccurrence:
       reason: the occurrence's ``classification["reason"]`` (already validated to be a
         non-empty string; entries missing a usable ``reason`` are not yielded as
         occurrences -- see ``on_malformed_entry`` on the iterator).
+      record_index: 0-based index of the source record within this call's record
+        stream (file order). Suppression/dedup logic that must bind evidence to
+        one execution uses it; it is scoped to this call, like ``source_index``.
       classification: the occurrence's own serialized classification dict, copied
         verbatim. This is bounded by construction: only the ``pkcs11_classification``
         property's own list entries are ever inspected, so no RV-trace user property
@@ -388,6 +391,7 @@ class ClassificationOccurrence:
     occurrence_index: int
     reason: str
     classification: Mapping[str, Any]
+    record_index: int = 0
 
 
 def iter_classification_occurrences(
@@ -434,7 +438,7 @@ def iter_classification_occurrences(
     """
     current_target: str | None = None
     current_attempt: int | None = None
-    for record in records:
+    for record_index, record in enumerate(records):
         report_type = record.get(REPORT_TYPE_KEY, TEST_REPORT_TYPE)
         if report_type == "SessionStart":
             current_target = None
@@ -494,6 +498,7 @@ def iter_classification_occurrences(
                     occurrence_index=occurrence_index,
                     reason=reason,
                     classification=dict(entry),
+                    record_index=record_index,
                 )
 
 
