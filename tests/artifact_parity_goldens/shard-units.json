@@ -1,0 +1,11 @@
+{
+ "shards": [
+  [
+   "<TMP>/stubs/test_alpha.py",
+   "<TMP>/stubs/test_gamma.py"
+  ],
+  [
+   "<TMP>/stubs/test_beta.py"
+  ]
+ ]
+}

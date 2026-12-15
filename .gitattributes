@@ -9,3 +9,7 @@ third_party/pkcs11-headers/3.2/pkcs11.h text eol=lf
 # asserts exact bytes): force LF in every checkout so the pins hold on
 # Windows (core.autocrlf=true) as well as POSIX.
 tests/_node_id_roster.*.json text eol=lf
+
+# Pinned artifact-parity goldens are byte-canonical LF (regeneration
+# writes exact bytes; comparison is parse-based but churn is noise).
+tests/artifact_parity_goldens/*.json text eol=lf
