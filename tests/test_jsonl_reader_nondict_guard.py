@@ -345,6 +345,10 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     assert _flatten_longrepr_detail({"reprcrash": "boom"})[1] is True
     assert _flatten_longrepr_detail({"reprtraceback": ["x"]})[1] is True
     assert _flatten_longrepr_detail(["only-path"])[1] is True
+    assert _flatten_longrepr_detail({"reprtraceback": {"reprentries": [{"lines": "ab"}]}}) == (
+        "ab",
+        True,
+    )
     assert _flatten_longrepr_detail([])[1] is True
     # Well-formed shapes stay undamaged.
     assert _flatten_longrepr_detail({"reprcrash": {"message": "m"}}) == ("m", False)

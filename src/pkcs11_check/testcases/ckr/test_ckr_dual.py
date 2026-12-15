@@ -119,8 +119,10 @@ class TestOperationStateSubprocess:
         )
         _assert_operation_subprocess_ok(result, context="C_Encrypt without C_EncryptInit")
 
-    def test_double_digest_init_via_subprocess(self, p11_config: Any) -> None:
+    def test_double_digest_init_via_subprocess(self, p11_config: Any, p11_raw_session: Any) -> None:
         """Two DigestInit calls without Digest -> second should get OPERATION_ACTIVE."""
+        if not p11_raw_session.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         result = run_probe(
             "ckr_dual",
             {"module_path": str(p11_config.module), "probe": "double_digest_init"},

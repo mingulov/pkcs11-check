@@ -20,7 +20,13 @@ pytestmark = pytest.mark.timeout(60)
 _ROOT = Path(__file__).resolve().parents[1]
 _TESTCASES = _ROOT / "src" / "pkcs11_check" / "testcases"
 
-_GUARDS = {"has_mechanism", "skip_unless_mechanism", "_require_mechanism", "_require_sha256"}
+_GUARDS = {
+    "has_mechanism",
+    "skip_unless_mechanism",
+    "_require_mechanism",
+    "_require_sha256",
+    "_require_digest_mechanism",
+}
 
 #: (relative path, function name) pairs carrying a hardcoded SHA256 digest.
 _PINNED = [
@@ -93,7 +99,11 @@ def _is_sha256_guard(node: ast.AST) -> bool:
         return False
     if _call_name(node) == "_require_sha256":
         return True
-    return any(isinstance(arg, ast.Constant) and arg.value == "SHA256" for arg in node.args)
+    return any(
+        (isinstance(arg, ast.Constant) and arg.value == "SHA256")
+        or (isinstance(arg, ast.Name) and arg.id == "CKM_SHA256")
+        for arg in node.args
+    )
 
 
 def _own_guard_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[int]:
@@ -158,12 +168,89 @@ def test_classwide_sha256_digest_sites_guarded() -> None:
 
 
 def test_finalize_worker_digest_stimulus_is_parent_gated() -> None:
-    """The allowlisted site: parent gates the stimulus, worker converts
-    a capability refusal to an explicit STIMULUS_SKIPPED marker."""
+    """The allowlisted site: the parent gates the stimulus on
+    advertised SHA-256, and the worker must NOT swallow a refusal --
+    advertised-then-refused is a provider finding (WORKER_FAILED),
+    exactly like the RSA stimulus precedent (which excludes
+    CKR_MECHANISM_INVALID from capability refusals)."""
     text = (_TESTCASES / "_probes" / "finalize_live_threads.py").read_text(encoding="utf-8")
     assert '"digest": _mech_supported(raw, slot_id, int(CKM_SHA256))' in text
-    assert "_DIGEST_CAPABILITY_RVS" in text
-    assert "STIMULUS_SKIPPED:digest" in text
+    assert "_DIGEST_CAPABILITY_RVS" not in text
+    assert "STIMULUS_SKIPPED:digest" not in text
+    assert "digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)" in text
+
+
+#: Hardcoded-SHA256 C_DigestInit tests whose digest runs in a probe
+#: subprocess (or race threads): the guard must precede the probe run
+#: in the parent test. (relpath, function, first probe-call name).
+_DIGEST_INIT_PINNED = [
+    ("ckr/test_ckr_dual.py", "test_double_digest_init_via_subprocess", "run_probe"),
+    ("ckr/test_ckr_raw_state.py", "test_double_digest_init", "_run_probe"),
+    ("test_session_op_race.py", "test_digest_init_race", "_race_inits"),
+]
+
+
+@pytest.mark.parametrize(("relpath", "funcname", "callname"), _DIGEST_INIT_PINNED)
+def test_digest_init_site_is_guarded(relpath: str, funcname: str, callname: str) -> None:
+    fn = _function(_TESTCASES / relpath, funcname)
+    call_line = None
+    for node in ast.walk(fn):
+        if _call_name(node) == callname:
+            call_line = node.lineno  # type: ignore[attr-defined]
+            break
+    assert call_line is not None, f"{funcname} in {relpath} has no {callname} call"
+    guard_lines = [
+        node.lineno  # type: ignore[attr-defined]
+        for node in ast.walk(fn)
+        if _is_sha256_guard(node)
+    ]
+    assert guard_lines, f"{funcname} in {relpath} has no SHA256 guard"
+    assert min(guard_lines) < call_line, (
+        f"{funcname} in {relpath}: guard at line {min(guard_lines)} "
+        f"does not precede {callname} at line {call_line}"
+    )
+
+
+#: mech_simple(CKM_SHA256) sites that are meaningful without the
+#: SHA-256 advertisement, each justified:
+#: - priority test: handle-error priority over mechanism validity
+#:   holds whether or not SHA-256 is advertised (and MECHANISM_INVALID
+#:   is an explicitly tolerated outcome there);
+#: - KDF digest helper: refusals become attributed typed stage
+#:   errors judged by the caller, never a bare verdict.
+_MECH_SIMPLE_ALLOWLIST = {
+    ("ckr/test_ckr_priority.py", "test_destroyed_handle_with_wrong_mechanism"),
+    ("test_misc_kdf.py", "_digest_child_staged"),
+}
+
+
+def test_mech_simple_sha256_sites_guarded_outside_probes() -> None:
+    """``mech_simple(CKM_SHA256)`` feeding C_DigestInit outside probe
+    subprocesses must sit under an ancestor SHA-256 guard. Probe-side
+    sites are covered by the enumerated parent pins above."""
+    violations: list[str] = []
+    for path in sorted(_TESTCASES.rglob("*.py")):
+        rel = path.relative_to(_TESTCASES).as_posix()
+        if rel.startswith("_probes/"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        guards_by_fn = _guard_lines_with_ancestors(tree)
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            guards = guards_by_fn.get(id(fn), [])
+            for node in ast.walk(fn):
+                if not isinstance(node, ast.Call) or _call_name(node) != "mech_simple":
+                    continue
+                if not any(
+                    isinstance(arg, ast.Name) and arg.id == "CKM_SHA256" for arg in node.args
+                ):
+                    continue
+                if (rel, fn.name) in _MECH_SIMPLE_ALLOWLIST:
+                    continue
+                if not guards or min(guards) >= node.lineno:
+                    violations.append(f"{rel}:{fn.name}:{node.lineno}")
+    assert violations == [], f"unguarded mech_simple(CKM_SHA256) sites: {violations}"
 
 
 def test_threading_child_script_guards_digest() -> None:

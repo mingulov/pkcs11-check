@@ -1258,6 +1258,8 @@ class TestSessionEdgeRegressions:
         """C_WrapKey with unsupported mechanism must return
         CKR_MECHANISM_INVALID, not CKR_GENERAL_ERROR or crash."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         key = gen_aes_key_or_xfail(
             rs,
             256,

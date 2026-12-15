@@ -139,8 +139,10 @@ class TestOperationActive:
         _assert_probe_completed(rc, out, err)
         _record_cross_operation_ckr(out)
 
-    def test_double_digest_init(self, p11_config: Any) -> None:
+    def test_double_digest_init(self, p11_config: Any, p11_raw_session: Any) -> None:
         """Double C_DigestInit -> CKR_OPERATION_ACTIVE."""
+        if not p11_raw_session.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         rc, out, err = _run_probe(p11_config, "double_digest_init")
         _assert_probe_completed(rc, out, err)
         _classify_state_ckr(out, label="double C_DigestInit (operation-active state)")

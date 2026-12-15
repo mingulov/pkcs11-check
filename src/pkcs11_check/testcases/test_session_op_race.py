@@ -133,6 +133,8 @@ class TestSameSessionInitRace:
         real bug — the loser silently overwrites the winner's state.
         """
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
 
         def init_digest(rs_inner: RawSession) -> int:
             mech = mech_simple(CKM_SHA256)

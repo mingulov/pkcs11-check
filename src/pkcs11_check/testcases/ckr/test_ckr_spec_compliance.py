@@ -217,6 +217,8 @@ class TestCKRMechanismCompliance:
     def test_sha256_as_encrypt_returns_mechanism_invalid(self, p11_raw_session: Any) -> None:
         """SHA-256 for encrypt -> CKR_MECHANISM_INVALID (spec)."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             mech = mech_simple(CKM_SHA256)
