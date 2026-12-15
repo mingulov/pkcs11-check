@@ -61,7 +61,7 @@ $ pkcs11-check list-tests --match "rsa_signature" > disabled-tests.txt
 
 Matching is exact-first with two fallbacks: a `testcases/`-rooted tail comparison lets one baseline file work in both source and installed layouts, and a physical-identity comparison matches any head spelling that resolves to the same file. An entry that exactly names one collected test never falls back onto a namesake elsewhere. `list-tests` applies the same decision as the isolated `test` planners, so its output is what `test` would run.
 
-One limit remains: `--isolation none` matches literal and physical-identity spellings only. A source-layout baseline entry does not exclude its installed-layout twin in a non-isolated run (the banner truthfully reports zero removals); use an isolated mode, or an entry in the run's own layout, for that pairing.
+The same decision applies in every mode, including `--isolation none`: a source-layout baseline entry also excludes its installed-layout twin in a non-isolated run (the banner reports the actual removals, never the input size).
 
 A configured path that does not exist is an error (exit 2), never a silent full run.
 

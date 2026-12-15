@@ -123,21 +123,15 @@ def test_none_executes_only_the_requested_items(
     assert summary["total"] == summary["passed"] == 1 + int(both)
 
 
-@pytest.mark.xfail(
-    reason="none mode has no cross-layout fallback (documented limit, S44)",
-    strict=True,
-)
 def test_none_cross_layout_executes_only_the_requested_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cross-layout exclusion in non-isolated runs is a proposed enhancement.
+    """Cross-layout exclusion in non-isolated runs (#128, S44 shared freeze).
 
-    The isolated planners resolve a source-layout baseline against an
-    installed tree, but the embedded plugin only matches literal and
-    physical-identity spellings. Until that fallback is adopted at
-    whole-collection scope (see docs/configuration.md), the cross-layout
-    item still enters in --isolation none while the banner truthfully
-    reports zero removals.
+    The embedded plugin freezes the same exact-first + tail + alias
+    decision as the isolated planners over the whole collection, so a
+    source-layout baseline entry excludes its installed-layout twin in
+    --isolation none too.
     """
     _run_none(tmp_path, monkeypatch, "cross")
     assert (tmp_path / "keep.entered").is_file()
@@ -146,7 +140,7 @@ def test_none_cross_layout_executes_only_the_requested_items(
 
 @pytest.mark.parametrize(
     ("profile", "removed"),
-    [("cross", 0), ("same", 1), ("absolute", 1), ("stale", 0)],
+    [("cross", 1), ("same", 1), ("absolute", 1), ("stale", 0)],
 )
 def test_none_banner_reports_actual_removals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str, removed: int

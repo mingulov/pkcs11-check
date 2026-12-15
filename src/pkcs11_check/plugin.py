@@ -217,16 +217,16 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
 )
+from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.test_selection import (
-    _disabled_set_matches_file,
-    _entries_without_exact_owner,
     _resolve_candidate_file,
     compute_collection_sha256,
     get_testcases_root,
     load_case_selection,
     parse_disabled_nodeids,
     portable_nodeid,
+    prepare_selection_matcher,
 )
 
 # Re-export fixtures so pytest discovers them
@@ -701,23 +701,6 @@ def baseline_deselected_count() -> int | None:
     return _BASELINE_DESELECTED_COUNT
 
 
-def _deselect_matches_identity(deselect_nodeids: set[str], item: pytest.Item) -> bool:
-    """Whether a baseline entry names the item's proven (file, tail) identity.
-
-    Fallback behind the literal comparison: a file collected as sole
-    target under a degraded root spells its raw id differently than
-    the planner did (empty head, bare head), so the literal miss would
-    silently run a disabled test.
-    """
-    item_path = getattr(item, "path", None)
-    if item_path is None:
-        return False
-    tail = normalize_nodeid(item.nodeid).partition("::")[2]
-    if not tail:
-        return False
-    return _disabled_set_matches_file(deselect_nodeids, str(item_path), tail)
-
-
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Apply collection-safe static skips and file-based deselection."""
     selection_manifest = os.environ.get("PKCS11_CHECK_SELECTION_MANIFEST")
@@ -821,21 +804,27 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         # a baseline removal. Recorded only on a completed observation.
         _record_baseline_deselected(len(disabled_items))
     elif deselect_nodeids:
-        # Bind each entry to its exact owner across the whole collection
-        # before alias-matching: an entry that exactly names one file must
-        # not also remove a same-named file its head spelling resolves to.
-        # In isolated children the deselect file is already the planner's
-        # per-unit projection, so unowned entries keep alias-matching there.
-        item_forms = [
-            [normalize_nodeid(item.nodeid), normalize_nodeid(item_nodeid(item))] for item in items
-        ]
-        alias_nodeids = _entries_without_exact_owner(deselect_nodeids, item_forms)
+        # One shared freeze (S44/#128): exact-first + testcases/-tail +
+        # physical-alias over the whole collection, identical to the
+        # isolated planners, so a source-layout baseline also excludes
+        # its installed-layout twin in non-isolated runs. The banner
+        # reports actual removals, never input size.
+        pairs: list[tuple[str, str]] = []
+        keys: list[tuple[pytest.Item, tuple[str, str], str, str]] = []
+        for item in items:
+            item_path = getattr(item, "path", None)
+            file_key = str(Path(item_path).resolve()) if item_path is not None else ""
+            raw = normalize_nodeid(item.nodeid)
+            canonical = (
+                normalize_nodeid(_absolute_nodeid(file_key, item.nodeid)) if file_key else raw
+            )
+            pairs.append((raw, canonical))
+            keys.append((item, (raw, canonical), file_key, raw.partition("::")[2]))
+        matcher = prepare_selection_matcher(set(deselect_nodeids), pairs)
         remaining: list[pytest.Item] = []
         deselected: list[pytest.Item] = []
-        for item, forms in zip(items, item_forms):
-            if any(form in deselect_nodeids for form in forms) or _deselect_matches_identity(
-                alias_nodeids, item
-            ):
+        for item, forms, file_key, tail in keys:
+            if tail and matcher.matches(forms, file_key=file_key, tail=tail):
                 deselected.append(item)
             else:
                 remaining.append(item)
