@@ -200,11 +200,15 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
         if reprcrash is not None and not isinstance(reprcrash, dict):
             damaged = True
         if isinstance(reprcrash, dict):
-            msg = reprcrash.get("message", "")
+            # ReprFileLocation requires a string message: missing,
+            # null, or non-string is damage (traceback siblings still
+            # render). A null/missing reprcrash OBJECT stays clean --
+            # pytest emits that for non-exception outcomes.
+            msg = reprcrash.get("message")
             if isinstance(msg, str):
                 if msg:
                     parts.append(msg)
-            elif msg is not None:
+            else:
                 damaged = True
         reprtraceback = longrepr.get("reprtraceback")
         if reprtraceback is not None and not isinstance(reprtraceback, dict):
