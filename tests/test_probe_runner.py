@@ -246,7 +246,10 @@ def test_run_probe_records_passing_process_observation() -> None:
     result = run_probe("_echo", {"module_path": "/nonexistent.so"}, timeout=30)
 
     _assert_probe_observation(result, returncode=0, kind="exit")
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="SIGKILL is POSIX-only")
@@ -262,7 +265,10 @@ def test_run_probe_records_sigkill_process_observation(
     result = run_probe("_echo", {"module_path": "/x.so"})
 
     _assert_probe_observation(result, returncode=-9, kind="signal")
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
 
 
 def test_run_probe_records_timeout_process_observation(
@@ -288,7 +294,10 @@ def test_run_probe_records_timeout_process_observation(
 
     assert result.returncode == 124
     _assert_probe_observation(result, returncode=124, kind="timeout")
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
     assert calls == ["communicate"] * (2 if sys.platform == "win32" else 1)
 
 
@@ -305,7 +314,10 @@ def test_run_probe_records_windows_access_violation_process_observation(
     result = run_probe("_echo", {"module_path": "/x.so"})
 
     _assert_probe_observation(result, returncode=-1073741819, kind="exception")
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
 
 
 def test_run_probe_records_ctypes_windows_access_violation_from_stderr(
@@ -332,7 +344,10 @@ def test_run_probe_records_ctypes_windows_access_violation_from_stderr(
         "signal_name": None,
         "windows_status": 0xC0000005,
     }
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
 
 
 # ---------------------------------------------------------------------------
@@ -466,7 +481,10 @@ def test_run_probe_marks_zero_exit_without_finalizer_as_abrupt(
     assert result.returncode == 0
     assert process_observation.SUBPROCESS_ABRUPT_EXIT_MARKER in result.stderr
     _assert_probe_observation(result, returncode=0, kind="abrupt_exit")
-    assert drain_process_observations() == [result.observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [result.observation]
 
 
 def test_run_probe_zero_exit_with_traceback_is_not_abrupt(

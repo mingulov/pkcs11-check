@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+import os
 import signal
 import sys
 from contextvars import ContextVar
@@ -15,6 +17,20 @@ from pkcs11_check.core.crash_codes import (
 _OBSERVATIONS: ContextVar[list[dict[str, object]] | None] = ContextVar(
     "pkcs11_process_observations", default=None
 )
+
+# IN7: item currently executing in this context (set by the pytest plugin
+# at runtest setup, cleared at sessionfinish). Records stamped with it let
+# the plugin drain detect orphans (recorded outside the draining item).
+_ACTIVE_ITEM: ContextVar[str | None] = ContextVar("pkcs11_active_item", default=None)
+
+
+def set_active_item(nodeid: str | None) -> None:
+    _ACTIVE_ITEM.set(nodeid)
+
+
+# IN7: record-time monotonic sequence (process-wide, chronological across
+# phases/items). The plugin drain stamps phase + per-item sequence on top.
+_OBS_SEQ = itertools.count(1)
 
 
 # Appended to a probe child's stderr by the launcher when the child exited non-zero
@@ -130,7 +146,20 @@ def record_process_observation(observation: dict[str, object]) -> None:
         observations = []
     else:
         observations = list(observations)
-    observations.append(dict(observation))
+    copied = dict(observation)
+    copied.setdefault("obs_seq", next(_OBS_SEQ))
+    # IN7 attempt identity: stamped from the environment when the bounded
+    # execution driver arms it (PKCS11_CHECK_ATTEMPT_ID; CI4 --shard-attempt-id
+    # lands with the planned driver and MUST set it -- planned acceptance is
+    # blocked until that wiring exists; obs_seq restarts per process and the
+    # legacy attempt counter is renumbered downstream, so neither serves).
+    attempt_id = os.environ.get("PKCS11_CHECK_ATTEMPT_ID", "").strip()
+    if attempt_id:
+        copied.setdefault("attempt_id", attempt_id)
+    active = _ACTIVE_ITEM.get()
+    if active is not None:
+        copied.setdefault("active_item", active)
+    observations.append(copied)
     _OBSERVATIONS.set(observations)
 
 

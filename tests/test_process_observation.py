@@ -145,7 +145,10 @@ def test_record_and_drain_process_observations_is_context_local() -> None:
         target="probe", role="probe", attempt=0, returncode=0, platform="linux"
     )
     record_process_observation(observation)
-    assert drain_process_observations() == [observation]
+    _drained = drain_process_observations()
+    assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
+    _drained[0].pop("active_item", None)
+    assert _drained == [observation]
     assert drain_process_observations() == []
 
 
@@ -157,4 +160,7 @@ def test_record_in_child_context_does_not_mutate_parent_observations() -> None:
     child_context = copy_context()
     child_context.run(record_process_observation, observation)
     assert drain_process_observations() == []
-    assert child_context.run(drain_process_observations) == [observation]
+    _child_drained = child_context.run(drain_process_observations)
+    assert len(_child_drained) == 1 and isinstance(_child_drained[0].pop("obs_seq", None), int)
+    _child_drained[0].pop("active_item", None)
+    assert _child_drained == [observation]

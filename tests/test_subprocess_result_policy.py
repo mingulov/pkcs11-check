@@ -22,8 +22,14 @@ def test_process_observations_attach_to_call_report_once_and_in_order() -> None:
     drain_process_observations()
     first = build_process_observation("_echo", "probe", 0, -9, platform="linux")
     second = build_process_observation("_echo", "probe", 0, 0, platform="linux")
-    record_process_observation(first)
-    record_process_observation(second)
+    from pkcs11_check.core.process_observation import set_active_item
+
+    set_active_item("src/pkcs11_check/testcases/test_nested.py::test_nested")
+    try:
+        record_process_observation(first)
+        record_process_observation(second)
+    finally:
+        set_active_item(None)
     item = SimpleNamespace(
         path=Path("/repo/src/pkcs11_check/testcases/test_nested.py"),
         nodeid="wrong-item-nodeid",
@@ -41,7 +47,16 @@ def test_process_observations_attach_to_call_report_once_and_in_order() -> None:
     expected = [dict(first), dict(second)]
     for observation in expected:
         observation["parent_nodeid"] = report.nodeid
-    assert dict(report.user_properties)["pkcs11_process_observations"] == expected
+    attached = dict(report.user_properties)["pkcs11_process_observations"]
+    seqs = [observation.pop("obs_seq") for observation in attached]
+    for observation in attached:
+        observation.pop("active_item", None)
+        assert "orphaned" not in observation
+        assert "orphaned_from" not in observation
+    assert seqs[1] > seqs[0]
+    for observation in attached:
+        assert observation.pop("phase") == "call"
+    assert attached == expected
     assert first["parent_nodeid"] is None
     assert second["parent_nodeid"] is None
     assert drain_process_observations() == []
