@@ -136,7 +136,7 @@ def test_classwide_sha256_digest_sites_guarded() -> None:
     """
     violations: list[str] = []
     for path in sorted(_TESTCASES.rglob("*.py")):
-        rel = str(path.relative_to(_TESTCASES))
+        rel = path.relative_to(_TESTCASES).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         guards_by_fn = _guard_lines_with_ancestors(tree)
         for fn in ast.walk(tree):

@@ -330,6 +330,7 @@ def _group_results_by_file(
         additive_counts = _empty_counts()
         has_logical_metadata = False
         merged_incomplete = False
+        merged_diagnostic_damage = False
         merged_harness_error = False
         merged_incomplete_files: set[str] = set()
         file_skip = False
@@ -401,6 +402,8 @@ def _group_results_by_file(
                 file_skip = True
             if detail.get("incomplete") is True:
                 merged_incomplete = True
+            if detail.get("diagnostic_damage") is True:
+                merged_diagnostic_damage = True
             if detail.get("harness_error") is True:
                 merged_harness_error = True
             incomplete_files = detail.get("incomplete_files")
@@ -428,6 +431,8 @@ def _group_results_by_file(
             merged_detail["file_skip"] = True
         if merged_incomplete:
             merged_detail["incomplete"] = True
+        if merged_diagnostic_damage:
+            merged_detail["diagnostic_damage"] = True
         if merged_harness_error:
             merged_detail["harness_error"] = True
         if merged_incomplete_files:

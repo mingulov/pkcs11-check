@@ -216,23 +216,29 @@ class _PromotionSegments:
         self.segment = 0
         self._attempt_scope: tuple[str, int | None] | None = None
 
+    def _open_segment(self) -> None:
+        # Every boundary forgets the retained attempt identity: a
+        # marker repeated verbatim after a shard/damaged boundary must
+        # open a fresh scope, exactly as it would standalone.
+        self.segment += 1
+        self._attempt_scope = None
+
     def at_yielded(self, yielded_index: int) -> None:
         if yielded_index in self._boundaries:
-            self.segment += 1
+            self._open_segment()
 
     def on_invalid(self) -> None:
-        self.segment += 1
+        self._open_segment()
 
     def observe(self, record: Mapping[str, Any]) -> int | None:
         """Feed one yielded record. Returns its segment for ordinary
         records, or None for framing records (which open a segment)."""
         report_type = record.get("$report_type", "TestReport")
         if report_type in ("SessionStart", "SessionFinish"):
-            self.segment += 1
-            self._attempt_scope = None
+            self._open_segment()
             return None
         if "$report_type" in record and not isinstance(report_type, str):
-            self.segment += 1
+            self._open_segment()
             return None
         if report_type == _ISOLATED_UNIT_REPORT_TYPE:
             scope = _promotion_attempt_scope(record)

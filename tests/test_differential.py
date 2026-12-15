@@ -1396,6 +1396,45 @@ def test_retained_attempts_fold_by_outcome_priority() -> None:
     assert got == {"t::a": "passed"}
 
 
+def _setup(nodeid: str, outcome: str) -> dict[str, object]:
+    return {
+        "$report_type": "TestReport",
+        "when": "setup",
+        "outcome": outcome,
+        "nodeid": nodeid,
+    }
+
+
+def test_retained_setup_failure_folds_and_marks_mixed_both_orders() -> None:
+    """S9/F3: a retained pass beside a setup failure is mixed evidence
+    in either order -- never a clean pass."""
+    for records in (
+        [_call("t::a", "passed"), _setup("t::a", "failed")],
+        [_setup("t::a", "failed"), _call("t::a", "passed")],
+    ):
+        assert load_provider_outcomes(records) == {"t::a": "failed"}
+        assert load_provider_mixed_attempts(records) == {"t::a": frozenset({"pass", "failure"})}
+    # A setup skip beside a pass stays clean (skips are not attempts).
+    records = [_call("t::a", "passed"), _setup("t::a", "skipped")]
+    assert load_provider_outcomes(records) == {"t::a": "passed"}
+    assert load_provider_mixed_attempts(records) == {}
+
+
+def test_retained_real_xfail_form_marks_mixed() -> None:
+    """The strict CLI reader's xfail shape is ``skipped`` + ``wasxfail``
+    (never a literal ``xfailed`` outcome); a pass beside it is mixed."""
+    xfail_rec = {
+        "$report_type": "TestReport",
+        "when": "call",
+        "outcome": "skipped",
+        "wasxfail": "provider deviation",
+        "nodeid": "t::a",
+    }
+    records = [_call("t::a", "passed"), xfail_rec]
+    assert load_provider_outcomes(records) == {"t::a": "xfailed"}
+    assert load_provider_mixed_attempts(records) == {"t::a": frozenset({"pass", "xfail"})}
+
+
 def test_mixed_attempts_are_preserved_as_evidence() -> None:
     mixed = load_provider_mixed_attempts(
         [

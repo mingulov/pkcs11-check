@@ -61,6 +61,7 @@ class _EntryLike(Protocol):
     mech_name: str
     flags: int
     config: MechConfig | None
+    info_error: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,24 @@ def _select_required_flags(
     entry: _EntryLike, scenario: str, required_mask: int
 ) -> SelectionDecision:
     reasons: list[SelectionReason] = []
+    if entry.info_error is not None:
+        # Refused C_GetMechanismInfo: flags are an unmeasured
+        # placeholder (0), not a measured zero. The refusal is the
+        # sole selection reason; flag inspection must not serialize
+        # it as missing capabilities.
+        reasons.append(
+            SelectionReason(
+                code="info_refused",
+                field="info",
+                expected="mechanism info available",
+                actual=entry.info_error,
+            )
+        )
+        return SelectionDecision(
+            scenario=scenario,
+            selected=False,
+            reasons=tuple(reasons),
+        )
     config = entry.config
     if config is None:
         reasons.append(

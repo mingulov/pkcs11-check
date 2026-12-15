@@ -231,3 +231,23 @@ def test_promotion_respects_shard_boundaries(tmp_path: Path) -> None:
     _promote_rv_traces_to_outcome_reports(p, shard_boundaries=frozenset({2}))
     recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert _promoted_trace(recs) == _SHORT
+
+
+def test_repeated_marker_after_shard_boundary_opens_fresh_scope(tmp_path: Path) -> None:
+    """Shard A ends under marker attempt 0; shard B repeats attempt 0
+    after an unframed failure. The repeated marker must split (the
+    boundary forgot the retained identity), so B's teardown trace is
+    not credited to B's pre-marker failure -- exactly as shard B
+    processed standalone would behave."""
+    p = _write(
+        tmp_path,
+        [
+            _attempt_marker(0),  # shard A (yielded 0)
+            _failed("t::a"),  # shard B, unframed (yielded 1)
+            _attempt_marker(0),  # repeated marker (yielded 2)
+            _teardown("t::a", _LONG),  # yielded 3
+        ],
+    )
+    _promote_rv_traces_to_outcome_reports(p, shard_boundaries=frozenset({1}))
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert _promoted_trace(recs) is None

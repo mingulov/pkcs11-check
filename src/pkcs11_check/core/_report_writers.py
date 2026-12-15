@@ -955,6 +955,8 @@ def write_isolated_junit_report(
             else set()
         )
         if not files:
+            if detail.get("diagnostic_damage") is True:
+                return []
             return [record for record in tests if record.get("outcome") == "error"]
         entries: list[Mapping[str, Any]] = []
         for record in tests:

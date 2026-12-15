@@ -2144,7 +2144,7 @@ def _build_detail_from_report_records(
                     reason, damaged_lr = _flatten_longrepr_detail(raw_longrepr)
                     if damaged_lr:
                         damaged_diagnostics = True
-                    if not reason and raw_longrepr is None:
+                    if not reason:
                         reason = "skipped"
                     if "Skipped:" in reason:
                         reason = reason.split("Skipped:", 1)[1].strip().rstrip("')")
@@ -2153,6 +2153,25 @@ def _build_detail_from_report_records(
                 logical_skip_reasons.pop(logical_nodeid, None)
 
         if effective_outcome in {"passed", "skipped"}:
+            # Damage validation is outcome-independent: malformed
+            # diagnostics on a passing record still make the detail
+            # incomplete (skipped longreprs are validated above).
+            _flat, _damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
+            if _damaged_lr:
+                damaged_diagnostics = True
+            sections_value = rec.get("sections", [])
+            if isinstance(sections_value, list):
+                for section in sections_value:
+                    if not (
+                        isinstance(section, list)
+                        and len(section) >= 2
+                        and isinstance(section[0], str)
+                        and isinstance(section[1], str)
+                    ):
+                        damaged_diagnostics = True
+                        break
+            elif sections_value is not None:
+                damaged_diagnostics = True
             continue
 
         entry: dict[str, Any] = {
@@ -2179,6 +2198,9 @@ def _build_detail_from_report_records(
                 if isinstance(section, list) and len(section) >= 2:
                     name, content = section[0], section[1]
                     if isinstance(name, str):
+                        if not isinstance(content, str):
+                            damaged_diagnostics = True
+                            content = str(content)
                         if "stdout" in name.lower():
                             entry["stdout"] = content
                         elif "stderr" in name.lower():
@@ -2187,7 +2209,7 @@ def _build_detail_from_report_records(
                         damaged_diagnostics = True
                 else:
                     damaged_diagnostics = True
-        elif sections:
+        elif sections is not None:
             damaged_diagnostics = True
         non_passing.append(entry)
 
@@ -2330,6 +2352,11 @@ def _build_detail_from_report_records(
             result["incomplete_files"] = sorted(collect_error_files)
     if damaged_diagnostics:
         result["incomplete"] = True
+        # Diagnostic damage is not collection damage: without this
+        # marker the JUnit writer's legacy fallback reclassifies every
+        # error entry (incl. provider setup failures) as collection
+        # evidence solely because diagnostics were damaged.
+        result["diagnostic_damage"] = True
     if harness_errors:
         result["incomplete"] = True
         result["harness_error"] = True
