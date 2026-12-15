@@ -203,9 +203,7 @@ def _open_raw_session(
             login_user(raw, sh, CKU_USER, pin.encode("utf-8"))
             logged_in = True
         except Exception:
-            from pkcs11_check.raw.bootstrap import close_session_quietly
-
-            close_session_quietly(raw, sh)
+            _teardown_session(raw, sh, False, fixture_name="open_or_reinit")
             raise
 
     return raw, sh, slot_id, logged_in
@@ -345,7 +343,6 @@ def p11_session(p11_module: P11Module, p11_config: P11TestConfig) -> Generator[A
     After the test, we attempt to logout so the next test can login fresh.
     This avoids UserAlreadyLoggedIn / UserTypeInvalid cascading failures.
     """
-    from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
     from pkcs11_check.raw.recipes import consume_session_reopen_request
 
     raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)
@@ -356,9 +353,7 @@ def p11_session(p11_module: P11Module, p11_config: P11TestConfig) -> Generator[A
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
-        if logged_in:
-            logout_quietly(raw, sh)
-        close_session_quietly(raw, sh)
+        _teardown_session(raw, sh, logged_in, fixture_name="p11_session")
         # This is a fresh function-scoped session: a reopen request raised by a
         # recipe here refers to THIS (now-closed) session, not the shared one, so
         # discard it to keep it from leaking to a later module-scoped handout.
@@ -722,6 +717,91 @@ class RawSession:
         return _seed_random(self.raw, self.sh, seed, extra_ok=extra_ok)
 
 
+def _record_fixture_cleanup(
+    operation: str,
+    rv: int | None,
+    *,
+    fixture_name: str,
+    outcome: str | None = None,
+    error: str | None = None,
+) -> None:
+    """IN6a: structured fixture-cleanup observation via the IN7 channel.
+
+    Recorded in memory only (IN6b durable journal deferred): process
+    death any time before the drain/report write loses ALL undrained
+    rows (a segfault in close also loses the successful logout row),
+    so no crash-cleanup qualification claim may be made from IN6a alone.
+    The plugin drain stamps phase/item_seq/owner on top.
+    """
+    from pkcs11_check.core.process_observation import record_process_observation
+
+    record: dict[str, Any] = {
+        "kind": "fixture_cleanup",
+        "operation": operation,
+        "fixture": fixture_name,
+        "outcome": outcome if outcome is not None else ("ok" if rv == 0 else "error"),
+    }
+    if rv is not None:
+        record["rv"] = rv
+    if error is not None:
+        record["error"] = error
+    elif rv is None and record["outcome"] == "error":
+        record["error"] = "no RV returned (swallowed raise)"
+    record_process_observation(record)
+
+
+def _teardown_session(raw: RawPKCS11, sh: int, logged_in: bool, *, fixture_name: str) -> None:
+    """Logout (when logged in) + close, recording each exact outcome (IN6a)."""
+    from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+    from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
+
+    if logged_in:
+        try:
+            logout_rv = logout_quietly(raw, sh)
+        except OSError as exc:
+            if ctypes_access_violation_code(exc) is not None:
+                _record_fixture_cleanup(
+                    "logout",
+                    None,
+                    fixture_name=fixture_name,
+                    outcome="crashed",
+                    error=f"OSError: {exc}",
+                )
+            raise
+        except Exception as exc:  # noqa: BLE001 - record exact, then propagate
+            _record_fixture_cleanup(
+                "logout",
+                None,
+                fixture_name=fixture_name,
+                outcome="error",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            raise
+        _record_fixture_cleanup("logout", logout_rv, fixture_name=fixture_name)
+    try:
+        close_rv = close_session_quietly(raw, sh)
+    except OSError as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            _record_fixture_cleanup(
+                "close_session",
+                None,
+                fixture_name=fixture_name,
+                outcome="crashed",
+                error=f"OSError: {exc}",
+            )
+        raise
+    except Exception as exc:  # noqa: BLE001 - record exact, then propagate
+        _record_fixture_cleanup(
+            "close_session",
+            None,
+            fixture_name=fixture_name,
+            outcome="error",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise
+    _record_fixture_cleanup("close_session", close_rv, fixture_name=fixture_name)
+
+
 @pytest.fixture
 def p11_raw_session(
     p11_module: P11Module,
@@ -736,7 +816,6 @@ def p11_raw_session(
     because PKCS#11 login is per-token, and login_user() accepts
     CKR_USER_ALREADY_LOGGED_IN.
     """
-    from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
     from pkcs11_check.raw.recipes import consume_session_reopen_request
 
     raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)
@@ -747,9 +826,7 @@ def p11_raw_session(
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
-        if logged_in:
-            logout_quietly(raw, sh)
-        close_session_quietly(raw, sh)
+        _teardown_session(raw, sh, logged_in, fixture_name="p11_raw_session")
         # Fresh function-scoped session: discard any reopen request a recipe
         # raised here so it cannot leak to a later shared-session handout.
         consume_session_reopen_request()
@@ -879,11 +956,7 @@ class _ModuleSessionHolder:
     def _close(self) -> None:
         if self._sh is None:
             return
-        from pkcs11_check.raw.bootstrap import close_session_quietly, logout_quietly
-
-        if self._logged_in:
-            logout_quietly(self.raw, self._sh)
-        close_session_quietly(self.raw, self._sh)
+        _teardown_session(self.raw, self._sh, self._logged_in, fixture_name="module_session_holder")
         self._sh = None
         self._logged_in = False
 

@@ -134,16 +134,24 @@ def logout(raw: RawPKCS11, session: int) -> None:
     expect_rv(raw.C_Logout(session), CKR_OK, CKR_USER_NOT_LOGGED_IN)
 
 
-def logout_quietly(raw: RawPKCS11, session: int) -> None:
-    """C_Logout -- log out, ignoring errors (for use in finally blocks)."""
+def logout_quietly(raw: RawPKCS11, session: int) -> int | None:
+    """C_Logout -- log out, ignoring errors (for use in finally blocks).
+
+    Returns the exact RV (None on a swallowed raise), mirroring
+    ``close_session_quietly`` (IN6a structured cleanup observations).
+    """
     try:
-        raw.C_Logout(session)
+        rv = raw.C_Logout(session)
     except OSError as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        return
+        return None
     except (AttributeError, ctypes.ArgumentError):
-        return
+        return None
+    try:
+        return int(rv) if rv is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def login_user_with_name(

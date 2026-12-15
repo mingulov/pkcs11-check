@@ -309,6 +309,12 @@ def _canonical_executions(
             if not isinstance(raw, Mapping):
                 continue
             execution = dict(raw)
+            if execution.get("kind") == "fixture_cleanup":
+                # IN6a rows are not process executions: never renumbered,
+                # never counted as retry attempts downstream.
+                execution["attempt"] = 0
+                executions.append(execution)
+                continue
             key = (
                 str(execution.get("parent_nodeid") or ""),
                 str(execution.get("role") or ""),
@@ -381,10 +387,17 @@ def _association_rows(
 
     Only call-phase rows (or legacy rows without a phase stamp) may
     associate; setup/teardown rows stay visible in executions but must
-    not sway the counted-occurrence tie-break. Orphaned rows never
+    not sway the counted-occurrence tie-break. Orphaned rows and
+    fixture_cleanup rows (IN6a; not process executions) never
     associate to any parent.
     """
-    return [row for row in rows if row.get("phase") in (None, "call") and not row.get("orphaned")]
+    return [
+        row
+        for row in rows
+        if row.get("phase") in (None, "call")
+        and not row.get("orphaned")
+        and row.get("kind") != "fixture_cleanup"
+    ]
 
 
 def counted_execution_for_parent(

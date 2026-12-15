@@ -203,9 +203,10 @@ def _attach_process_observations_to_report(item: pytest.Item, report: Any) -> No
     item (active-item mismatch, or no active item at all) is an orphan:
     it keeps its recorded owner, consumes no item_seq, and is marked
     ``orphaned``/``orphaned_from`` instead of being silently reattributed.
-    Fixture scope is NOT recorded: a session-scoped fixture's observations
-    are stamped with the first requesting item (deferred distinction,
-    owned by IN6); they are indistinguishable from that item's own.
+    Fixture scope is NOT recorded (IN6a records the fixture NAME on
+    cleanup rows, but a session-scoped fixture's observations are still
+    stamped with the first requesting item; the scope/item distinction
+    remains deferred and owned by IN6b/planned execution).
     """
     when = getattr(report, "when", None)
     if when not in {"setup", "call", "teardown"}:
