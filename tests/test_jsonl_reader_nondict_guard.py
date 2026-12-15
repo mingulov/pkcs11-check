@@ -506,6 +506,93 @@ def test_none_mode_unattributable_damage_keeps_summary_incomplete() -> None:
     assert summary.get("incomplete") is True
 
 
+def test_damaged_only_detail_is_not_none() -> None:
+    """R4-F2: a stream whose only record is a successful setup with
+    malformed diagnostics yields a zero-count DAMAGED detail, not
+    None (which the scanner would replace with a clean zero)."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_x",
+                "when": "setup",
+                "outcome": "passed",
+                "sections": 0,
+            }
+        ]
+    )
+    assert detail is not None
+    assert detail["counts"] == {
+        "passed": 0,
+        "failed": 0,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0,
+        "error": 0,
+        "crashed": 0,
+        "timeout": 0,
+    }
+    assert detail.get("incomplete") is True
+    assert detail.get("diagnostic_damage") is True
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    # Control: the same record undamaged still reduces to None.
+    clean = _build_detail_from_report_records(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "a.py::test_x",
+                "when": "setup",
+                "outcome": "passed",
+            }
+        ]
+    )
+    assert clean is None
+
+
+def test_none_mode_marker_unit_inherits_damage_attribution() -> None:
+    """R4-F3: a reconstructed marker unit for a damaged target is
+    marked incomplete -- reconstruction must not conceal damage."""
+    from pkcs11_check.core._jsonl_extract import _assemble_none_units
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+
+    records = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "a.py::test_x",
+            "when": "setup",
+            "outcome": "passed",
+            "sections": 0,
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    tracker = SessionCompletionTracker()
+    for rec in records:
+        tracker.observe(rec)
+    marker = {
+        "$report_type": "IsolatedUnitReport",
+        "target": "a.py",
+        "attempt": 0,
+        "reason": "no-capability",
+        "skipped": 3,
+    }
+    units, summary = _assemble_none_units(
+        detail,
+        file_counts={},
+        markers_by_target={"a.py": [marker]},
+        completion=tracker,
+    )
+    by_target = {u["target"]: u for u in units}
+    assert by_target["a.py"].get("incomplete") is True
+    assert summary.get("incomplete") is True
+
+
 def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     # Tier-1 minor: non-dict repr fragments and short list longreprs
     # must report damage (incomplete), not silently flatten clean.
