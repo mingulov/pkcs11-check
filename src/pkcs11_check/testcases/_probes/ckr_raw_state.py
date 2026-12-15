@@ -44,6 +44,7 @@ from ctypes import byref, cast
 from typing import Any
 
 from pkcs11_check.raw.pack import attr_bool, attr_ulong, mech_simple, template
+from pkcs11_check.raw.recipes import get_mechanism_list
 from pkcs11_check.raw.types_std import (
     CK_ATTRIBUTE_PTR,
     CK_OBJECT_HANDLE,
@@ -116,6 +117,10 @@ def _encrypt_then_sign_init(ctx: ProbeContext, key_handle: int) -> None:
 
 
 def _double_digest_init(ctx: ProbeContext, _key_handle: int) -> None:
+    # Child-local capability check on the resolved slot (see ckr_dual).
+    if ctx.slot_id is None or int(CKM_SHA256) not in get_mechanism_list(ctx.raw, ctx.slot_id):
+        print("SKIP_NO_SHA256")
+        return
     mech = mech_simple(CKM_SHA256)
     rv1 = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
     assert rv1 == CKR_OK

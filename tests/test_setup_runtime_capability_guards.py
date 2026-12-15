@@ -881,7 +881,7 @@ def test_access_levels_public_session_capacity_reject_is_skip(
         )
 
     monkeypatch.setattr(test_access_levels, "raw_open_session", _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+    rs = SimpleNamespace(raw=object(), slot_id=1, has_mechanism=lambda *_a: True)
 
     assert_skips(
         test_access_levels.TestPublicSessionVisibility().test_public_session_can_digest,
@@ -1390,7 +1390,7 @@ def test_ro_session_extra_session_capacity_reject_is_skip(
         else "raw_open_session"
     )
     monkeypatch.setattr(test_ro_session_restrictions, open_attr, _open_session_limit)
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+    rs = SimpleNamespace(raw=object(), slot_id=1, has_mechanism=lambda *_a: True)
 
     assert_skips(
         test_ro_session_restrictions.TestROCryptoOperations().test_digest_in_ro_session,
@@ -2626,7 +2626,8 @@ def test_concurrent_sessions_skip_when_aes_keygen_not_advertised(
 
 def test_ckr_codes_skip_when_aes_keygen_not_advertised() -> None:
     """AES_KEY_GEN absent → skip (was xfail/raise before canonical-helper consolidation)."""
-    rs = _session_with_mechanisms()
+    # SHA256 advertised so the AES-keygen obligation stays the skip reason.
+    rs = _session_with_mechanisms("SHA256")
     assert_skips(
         test_ckr_codes.TestCKRMechanismErrors().test_ckr_mechanism_invalid,
         rs,
@@ -2646,7 +2647,8 @@ def test_ckr_object_skip_when_aes_keygen_not_advertised() -> None:
 
 def test_ckr_spec_compliance_skip_when_aes_keygen_not_advertised() -> None:
     """AES_KEY_GEN absent → skip (was xfail/raise before canonical-helper consolidation)."""
-    rs = _session_with_mechanisms()
+    # SHA256 advertised so the AES-keygen obligation stays the skip reason.
+    rs = _session_with_mechanisms("SHA256")
     assert_skips(
         test_ckr_spec_compliance.TestCKRMechanismCompliance().test_sha256_as_encrypt_returns_mechanism_invalid,
         rs,
@@ -2686,6 +2688,7 @@ def test_aead_skip_when_aes_keygen_not_advertised() -> None:
 def test_mech_flags_missing_expected_flags_are_xfail() -> None:
     entry = SimpleNamespace(
         mech_name="PARTIAL_RSA_PKCS",
+        info_error=None,
         flags=int(CKF_ENCRYPT),
         config=SimpleNamespace(expected_flags=int(CKF_ENCRYPT) | int(CKF_DECRYPT)),
     )

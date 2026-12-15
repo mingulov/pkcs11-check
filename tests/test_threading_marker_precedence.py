@@ -47,9 +47,17 @@ def _run(
     )
     monkeypatch.setattr(threading_mod, "classify", _fake_classify)
     monkeypatch.setattr(threading_mod, "fail_as", _fake_fail_as)
-    threading_mod.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
-        object(), "digest", tmp_path
-    )
+    try:
+        threading_mod.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
+            object(), "digest", tmp_path
+        )
+    except BaseException as exc:
+        # On crash/hang paths an escaping skip must fail loudly,
+        # never record the regression test itself as skipped. On the
+        # clean-exit path the skip is the expected outcome.
+        if rc != 0 and type(exc).__name__ == "Skipped":
+            raise AssertionError(f"capability marker escaped as skip: {exc}") from exc
+        raise
 
 
 def test_marker_then_crash_is_crash_not_skip(

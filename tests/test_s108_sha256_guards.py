@@ -180,14 +180,30 @@ def test_finalize_worker_digest_stimulus_is_parent_gated() -> None:
     assert "digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)" in text
 
 
-#: Hardcoded-SHA256 C_DigestInit tests whose digest runs in a probe
-#: subprocess (or race threads): the guard must precede the probe run
-#: in the parent test. (relpath, function, first probe-call name).
+#: Hardcoded-SHA256 C_DigestInit race test: the guard must precede
+#: the race run in the same session. (relpath, function, call name).
 _DIGEST_INIT_PINNED = [
-    ("ckr/test_ckr_dual.py", "test_double_digest_init_via_subprocess", "run_probe"),
-    ("ckr/test_ckr_raw_state.py", "test_double_digest_init", "_run_probe"),
     ("test_session_op_race.py", "test_digest_init_race", "_race_inits"),
 ]
+
+#: Probe-subprocess DigestInit sites: the capability check lives in
+#: the child probe (same resolved slot the digest runs on) and the
+#: parent test converts the child's SKIP_NO_SHA256 marker to a skip.
+#: (probe relpath, parent relpath).
+_DIGEST_INIT_PROBE_PINNED = [
+    ("_probes/ckr_dual.py", "ckr/test_ckr_dual.py"),
+    ("_probes/ckr_raw_state.py", "ckr/test_ckr_raw_state.py"),
+]
+
+
+@pytest.mark.parametrize(("probe_rel", "parent_rel"), _DIGEST_INIT_PROBE_PINNED)
+def test_digest_init_probe_child_local_guard(probe_rel: str, parent_rel: str) -> None:
+    probe_text = (_TESTCASES / probe_rel).read_text(encoding="utf-8")
+    parent_text = (_TESTCASES / parent_rel).read_text(encoding="utf-8")
+    assert "SKIP_NO_SHA256" in probe_text
+    assert "get_mechanism_list(ctx.raw, ctx.slot_id)" in probe_text
+    assert "SKIP_NO_SHA256" in parent_text
+    assert 'pytest.skip("CKM_SHA256 not supported")' in parent_text
 
 
 @pytest.mark.parametrize(("relpath", "funcname", "callname"), _DIGEST_INIT_PINNED)
