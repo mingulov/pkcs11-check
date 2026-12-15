@@ -289,6 +289,9 @@ def test_detail_flags_falsy_malformed_diagnostics() -> None:
     are always retained."""
     for bad in (
         {"reprcrash": {"message": 0}},
+        {"reprcrash": {}},
+        {"reprcrash": {"message": None}},
+        {"reprcrash": {"path": "t.py"}},
         {"reprtraceback": {"reprentries": False}},
         7,
     ):
@@ -669,7 +672,14 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     }
     assert _flatten_longrepr_detail(native) == ("first\nsecond\n", False)
     assert _flatten_longrepr_detail([])[1] is True
-    # Well-formed shapes stay undamaged.
+    # Valid traceback siblings still render beside a damaged crash.
+    sibling = {
+        "reprcrash": {"message": None},
+        "reprtraceback": {"reprentries": [{"lines": ["tb line"]}]},
+    }
+    assert _flatten_longrepr_detail(sibling) == ("tb line", True)
+    # Well-formed shapes stay undamaged (incl. null reprcrash object).
     assert _flatten_longrepr_detail({"reprcrash": {"message": "m"}}) == ("m", False)
+    assert _flatten_longrepr_detail({"reprcrash": None}) == ("", False)
     assert _flatten_longrepr_detail(["p", 1, "Skipped: r"]) == ("Skipped: r", False)
     assert _flatten_longrepr_detail("plain") == ("plain", False)
