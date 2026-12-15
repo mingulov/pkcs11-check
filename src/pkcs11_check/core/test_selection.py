@@ -189,10 +189,9 @@ class DisabledMatcher:
     Exact-first with the ``testcases/``-rooted tail fallback (GH #128) plus
     the physical-alias fallback, frozen over the full collected form sets:
     an entry that exactly owns any collected identity never tail- or
-    alias-matches elsewhere. The isolated planners and ``list-tests``
-    share this decision so the listing matches what ``test`` runs; the
-    embedded (non-isolated) plugin keeps its own literal-plus-alias
-    matching, which has no cross-layout fallback by documented policy.
+    alias-matches elsewhere. The isolated planners, ``list-tests``, and
+    the embedded (non-isolated) plugin share this decision so every mode
+    excludes identically.
     """
 
     disabled: frozenset[str]
