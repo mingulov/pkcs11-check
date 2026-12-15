@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import map_report_record_outcome
 
@@ -180,6 +181,10 @@ class ProviderDisagreement:
     outcomes: dict[str, str]  # provider -> outcome class (only providers that attempted)
     majority: str  # the majority class, or "tie" when there is no single majority
     minority_providers: list[str]  # the odd ones out (all attempters when "tie")
+    # Providers whose retained attempts disagreed with each other on this
+    # node-id, even when the folded outcomes agree: intermittence is
+    # evidence, never manufactured agreement.
+    mixed_providers: tuple[str, ...] = ()
 
 
 def _outcome_class(status: str) -> str:
@@ -201,7 +206,9 @@ def load_provider_outcomes(records: Iterable[Mapping[str, Any]]) -> dict[str, st
     """Extract a node-id -> unified-outcome map from one provider's report.jsonl records.
 
     Uses the ``call`` phase outcome (with wasxfail mapping); a test that only reached a
-    ``setup`` skip is recorded as skipped. Later phases win over an earlier setup skip.
+    ``setup`` skip is recorded as skipped. Retained attempts of one node-id fold by
+    the shared outcome priority (a failure is never overwritten by a later pass);
+    use :func:`load_provider_mixed_attempts` for the per-attempt evidence.
     """
     outcomes: dict[str, str] = {}
     for rec in records:
@@ -216,10 +223,43 @@ def load_provider_outcomes(records: Iterable[Mapping[str, Any]]) -> dict[str, st
             continue
         when = rec.get("when")
         if when == "call":
-            outcomes[nodeid] = map_report_record_outcome(rec)
+            candidate = map_report_record_outcome(rec)
+            if _outcome_is_higher(candidate, outcomes.get(nodeid)):
+                outcomes[nodeid] = candidate
         elif when == "setup" and raw_outcome in {"failed", "skipped"}:
             outcomes.setdefault(nodeid, map_report_record_outcome(rec))
     return outcomes
+
+
+def load_provider_mixed_attempts(
+    records: Iterable[Mapping[str, Any]],
+) -> dict[str, frozenset[str]]:
+    """Node-ids whose retained call-phase attempts reached different classes.
+
+    Only attempted classes (pass/failure/xfail) count: a pass beside a
+    skip is not intermittence. The folded outcome lives in
+    :func:`load_provider_outcomes`; this map preserves what the fold
+    would otherwise erase.
+    """
+    classes_by_nodeid: dict[str, set[str]] = {}
+    for rec in records:
+        if rec.get("$report_type") != "TestReport" or rec.get("when") != "call":
+            continue
+        raw_nodeid = rec.get("nodeid")
+        raw_outcome = rec.get("outcome")
+        if not isinstance(raw_nodeid, str) or not isinstance(raw_outcome, str):
+            continue
+        nodeid = normalize_nodeid(raw_nodeid).strip()
+        if not nodeid:
+            continue
+        cls = _outcome_class(map_report_record_outcome(rec))
+        if cls in _ATTEMPTED_CLASSES:
+            classes_by_nodeid.setdefault(nodeid, set()).add(cls)
+    return {
+        nodeid: frozenset(classes)
+        for nodeid, classes in classes_by_nodeid.items()
+        if len(classes) > 1
+    }
 
 
 def is_kat_nodeid(nodeid: str) -> bool:
@@ -287,6 +327,7 @@ def find_disagreements(
     *,
     min_providers: int = 2,
     nodeid_filter: frozenset[str] | None = None,
+    per_provider_mixed: Mapping[str, Mapping[str, frozenset[str]]] | None = None,
 ) -> list[ProviderDisagreement]:
     """Flag node-ids where providers that ran them disagree on the verdict.
 
@@ -308,8 +349,29 @@ def find_disagreements(
         )
     ):
         attempted = _attempted_outcomes(per_provider_outcomes, nodeid)
+        mixed = tuple(
+            sorted(
+                provider
+                for provider in attempted
+                if per_provider_mixed is not None and nodeid in per_provider_mixed.get(provider, {})
+            )
+        )
         if len(set(attempted.values())) <= 1:
-            continue  # unanimous verdict
+            if not mixed:
+                continue  # unanimous verdict, clean attempts
+            # Folded outcomes agree, but a provider's retained attempts
+            # disagreed with each other: intermittence is disagreement
+            # evidence, never manufactured agreement.
+            disagreements.append(
+                ProviderDisagreement(
+                    nodeid=nodeid,
+                    outcomes=dict(attempted),
+                    majority=next(iter(set(attempted.values()))),
+                    minority_providers=sorted(mixed),
+                    mixed_providers=mixed,
+                )
+            )
+            continue
 
         counts = Counter(attempted.values())
         top_count = counts.most_common(1)[0][1]
@@ -326,6 +388,7 @@ def find_disagreements(
                 outcomes=dict(attempted),
                 majority=majority,
                 minority_providers=minority,
+                mixed_providers=mixed,
             )
         )
     return disagreements

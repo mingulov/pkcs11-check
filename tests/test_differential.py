@@ -13,6 +13,7 @@ from pkcs11_check.core.differential import (
     ProvenanceFingerprint,
     find_disagreements,
     is_kat_nodeid,
+    load_provider_mixed_attempts,
     load_provider_outcomes,
     provenance_fingerprint,
     provenance_fingerprints_agree,
@@ -1374,6 +1375,56 @@ def test_cross_platform_nodeids_compare_as_one_test() -> None:
     assert disagreements[0].nodeid == (
         "src/pkcs11_check/testcases/wycheproof/test_rsa.py::test_kat[v1]"
     )
+
+
+def _call(nodeid: str, outcome: str) -> dict[str, object]:
+    return {
+        "$report_type": "TestReport",
+        "when": "call",
+        "outcome": outcome,
+        "nodeid": nodeid,
+    }
+
+
+def test_retained_attempts_fold_by_outcome_priority() -> None:
+    """S9: fail-then-pass must not collapse to a clean pass (exit-0 lie)."""
+    got = load_provider_outcomes([_call("t::a", "failed"), _call("t::a", "passed")])
+    assert got == {"t::a": "failed"}
+    got = load_provider_outcomes([_call("t::a", "passed"), _call("t::a", "failed")])
+    assert got == {"t::a": "failed"}
+    got = load_provider_outcomes([_call("t::a", "passed"), _call("t::a", "passed")])
+    assert got == {"t::a": "passed"}
+
+
+def test_mixed_attempts_are_preserved_as_evidence() -> None:
+    mixed = load_provider_mixed_attempts(
+        [
+            _call("t::a", "failed"),
+            _call("t::a", "passed"),
+            _call("t::b", "passed"),
+            _call("t::b", "skipped"),
+            _call("t::c", "xfailed"),
+        ]
+    )
+    assert mixed == {"t::a": frozenset({"pass", "failure"})}
+
+
+def test_mixed_provider_disagrees_even_when_folded_outcomes_agree() -> None:
+    """A intermittently passes (pass->xfailed folds to xfailed) while B is
+    cleanly xfailed: folded classes agree, but A's mixture is evidence of
+    disagreement and must surface."""
+    per_provider = {
+        "prov_a": load_provider_outcomes([_call("t::a", "passed"), _call("t::a", "xfailed")]),
+        "prov_b": load_provider_outcomes([_call("t::a", "xfailed")]),
+    }
+    per_provider_mixed = {
+        "prov_a": load_provider_mixed_attempts([_call("t::a", "passed"), _call("t::a", "xfailed")]),
+        "prov_b": {},
+    }
+    disagreements = find_disagreements(per_provider, per_provider_mixed=per_provider_mixed)
+    assert len(disagreements) == 1
+    assert disagreements[0].mixed_providers == ("prov_a",)
+    assert disagreements[0].minority_providers == ["prov_a"]
 
 
 def test_odd_one_out_on_deterministic_vector() -> None:
