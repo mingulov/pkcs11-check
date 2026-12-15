@@ -11,8 +11,10 @@ retry evidence.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import sys
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -285,6 +287,16 @@ def test_missing_terminal_incomplete_controls_provider_deviation() -> None:
 # ---------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def _skip_is_failure() -> Iterator[None]:
+    """A capability skip escaping a negative pin is a regression, not a
+    silently-green skipped test (tier-2 Codex R12)."""
+    try:
+        yield
+    except pytest.skip.Exception:
+        pytest.fail("regression: SKIP:no_sha256 preempted provider evidence")
+
+
 def test_no_sha256_marker_skips_for_eligible_digest_probe() -> None:
     """Marker-only transcript from an eligible probe skips, records nothing."""
     with pytest.raises(pytest.skip.Exception, match="not advertised"):
@@ -300,7 +312,7 @@ def test_no_sha256_marker_skips_for_eligible_digest_probe() -> None:
 
 def test_no_sha256_marker_does_not_skip_unrelated_probe() -> None:
     """The marker is probe-scoped: an unrelated buffer probe never skips."""
-    with pytest.raises(pytest.fail.Exception, match="complete OK measurement"):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception, match="complete OK measurement"):
         raw_buffer._check_buffer_probe(
             0,
             "SKIP:no_sha256\n",
@@ -313,7 +325,7 @@ def test_no_sha256_marker_does_not_skip_unrelated_probe() -> None:
 
 def test_no_sha256_marker_with_break_fails_not_skips() -> None:
     """A BREAK beside the marker is provider evidence and wins over the skip."""
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         raw_buffer._check_buffer_probe(
             0,
             "SKIP:no_sha256\nBREAK:guard overwritten\n",
@@ -326,7 +338,7 @@ def test_no_sha256_marker_with_break_fails_not_skips() -> None:
 
 def test_no_sha256_marker_with_measurements_fails_not_skips() -> None:
     """Measurements beside the marker are incomplete protocol, not a skip."""
-    with pytest.raises(pytest.fail.Exception, match="complete OK measurement"):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception, match="complete OK measurement"):
         raw_buffer._check_buffer_probe(
             0,
             "SKIP:no_sha256\nCKR:0x00000150\nRETURNED_COUNT:1\nGUARD_OVERWRITTEN:0\n",
@@ -342,7 +354,7 @@ def test_no_sha256_marker_with_measurements_fails_not_skips() -> None:
 def test_no_sha256_marker_with_abrupt_exit_fails_not_skips() -> None:
     """exit(0) from inside the module (abrupt-exit sentinel, rc 0) is a
     crash finding -- the marker flushed before teardown must not hide it."""
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         raw_buffer._check_buffer_probe(
             0,
             "SKIP:no_sha256\n",
@@ -355,7 +367,7 @@ def test_no_sha256_marker_with_abrupt_exit_fails_not_skips() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal semantics")
 def test_no_sha256_marker_with_signal_fails_not_skips() -> None:
-    with pytest.raises(pytest.fail.Exception, match="signal 11"):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception, match="signal 11"):
         raw_buffer._check_buffer_probe(
             -11,
             "SKIP:no_sha256\n",
@@ -367,11 +379,24 @@ def test_no_sha256_marker_with_signal_fails_not_skips() -> None:
 
 
 def test_no_sha256_marker_with_timeout_fails_not_skips() -> None:
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         raw_buffer._check_buffer_probe(
             0,
             "SKIP:no_sha256\n",
             f"{SUBPROCESS_TIMEOUT_MARKER}\n",
+            context="C_Digest undersized buffer",
+            probe="digest_buffer_too_small",
+        )
+
+
+def test_no_sha256_marker_with_complete_measurement_passes_not_skips() -> None:
+    """A complete conformant measurement beside the marker adjudicates
+    normally -- never a skip (tier-2 Codex R12 F4)."""
+    with _skip_is_failure():
+        raw_buffer._check_buffer_probe(
+            0,
+            "CKR:0x00000150\nRETURNED_COUNT:32\nGUARD_OVERWRITTEN:0\nOK\nSKIP:no_sha256\n",
+            "",
             context="C_Digest undersized buffer",
             probe="digest_buffer_too_small",
         )

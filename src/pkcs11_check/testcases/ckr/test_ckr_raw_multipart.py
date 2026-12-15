@@ -157,7 +157,9 @@ class TestUpdateAfterFinal:
         self-contradiction: accepted_invalid).
         """
         rc, out, err = _run_probe(p11_config, "digest_update_after_final")
-        assert_ckr_subprocess_ok(rc, out, err, context="C_DigestUpdate after C_DigestFinal")
+        assert_ckr_subprocess_ok(
+            rc, out, err, context="C_DigestUpdate after C_DigestFinal", allow_no_sha256_skip=True
+        )
         _classify_multipart_ckr(out, label="C_DigestUpdate after C_DigestFinal")
 
     def test_encrypt_update_after_final(self, p11_config: Any) -> None:

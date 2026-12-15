@@ -112,12 +112,16 @@ def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
         count = needed.value
         if count > 100_000:
             return True
-        mechs = (CK_MECHANISM_TYPE * count)()
+        # Prefill with the queried mechanism: entries the provider never
+        # writes still read as "present", so a short fill can never
+        # manufacture proof of absence. (Zero is a real mechanism --
+        # CKM_RSA_PKCS_KEY_PAIR_GEN -- so it cannot sentinel here.)
+        mechs = (CK_MECHANISM_TYPE * count)(*([mechanism] * count))
         if ctx.raw.C_GetMechanismList(slot_id, mechs, ctypes.byref(needed)) != CKR_OK:
             return True
         if needed.value != count:
-            # The provider changed its story between calls (or filled
-            # short): absence is unproven.
+            # The provider changed its story between calls: absence is
+            # unproven.
             return True
     except OSError as exc:
         if ctypes_access_violation_code(exc) is not None:
@@ -125,11 +129,7 @@ def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
         return True
     except Exception:
         return True
-    filled = mechs[:count]
-    if any(int(mech) == 0 for mech in filled):
-        # A zero entry is padding, not a mechanism type: incomplete fill.
-        return True
-    return any(int(mech) == mechanism for mech in filled)
+    return any(int(mech) == mechanism for mech in mechs)
 
 
 # ---------------------------------------------------------------------------

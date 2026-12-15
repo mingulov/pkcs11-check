@@ -7,7 +7,9 @@ into a generic target not_operational record.
 
 from __future__ import annotations
 
+import contextlib
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -994,48 +996,77 @@ def test_grouped_buffer_refusal_contradiction_accounts_harness_error(
 
 
 # ---------------------------------------------------------------------------
-# S108 SKIP:no_sha256 shape-gate pins (tier-2 Codex R11 / Claude R3): the
-# shared helper skips only a marker-only transcript -- never beside a
-# measurement, a BREAK, or a dead child.
+# S108 SKIP:no_sha256 shape-gate + opt-in pins (tier-2 Codex R11/R12,
+# Claude R3): the shared helper skips only a marker-only transcript from
+# a caller that explicitly opted in -- never beside a measurement, a
+# BREAK, or a dead child, and never for unrelated probes.
 # ---------------------------------------------------------------------------
 
 
-def test_no_sha256_marker_only_skips() -> None:
+@contextlib.contextmanager
+def _skip_is_failure() -> Iterator[None]:
+    """A capability skip escaping a negative pin is a regression, not a
+    silently-green skipped test (tier-2 Codex R12)."""
+    try:
+        yield
+    except pytest.skip.Exception:
+        pytest.fail("regression: SKIP:no_sha256 preempted provider evidence")
+
+
+def test_no_sha256_marker_only_skips_when_opted_in() -> None:
     with pytest.raises(pytest.skip.Exception, match="not advertised"):
         assert_ckr_subprocess_ok(
-            0, "SKIP:no_sha256\n", "", context="C_DigestUpdate after C_DigestFinal"
+            0,
+            "SKIP:no_sha256\n",
+            "",
+            context="C_DigestUpdate after C_DigestFinal",
+            allow_no_sha256_skip=True,
+        )
+
+
+def test_no_sha256_marker_without_opt_in_fails() -> None:
+    """Unrelated probes sharing this helper never skip on the marker:
+    a marker-only transcript without opt-in is incomplete protocol."""
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception, match="OK marker"):
+        assert_ckr_subprocess_ok(
+            0, "SKIP:no_sha256\n", "", context="C_EncryptUpdate after C_EncryptFinal"
         )
 
 
 def test_no_sha256_marker_with_measurement_does_not_skip() -> None:
     """A completed measurement beside the marker returns normally so the
     caller's classifier still adjudicates the measurement."""
-    assert (
-        assert_ckr_subprocess_ok(
-            0,
-            "CKR:0x00000000\nOK\nSKIP:no_sha256\n",
-            "",
-            context="C_DigestUpdate after C_DigestFinal",
+    with _skip_is_failure():
+        assert (
+            assert_ckr_subprocess_ok(
+                0,
+                "CKR:0x00000000\nOK\nSKIP:no_sha256\n",
+                "",
+                context="C_DigestUpdate after C_DigestFinal",
+                allow_no_sha256_skip=True,
+            )
+            is None
         )
-        is None
-    )
 
 
 def test_no_sha256_marker_with_break_fails() -> None:
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         assert_ckr_subprocess_ok(
             0,
             "SKIP:no_sha256\nBREAK:lifecycle violation\n",
             "",
             context="C_DigestUpdate after C_DigestFinal",
+            allow_no_sha256_skip=True,
         )
 
 
 def test_no_sha256_marker_with_abrupt_exit_fails() -> None:
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         assert_ckr_subprocess_ok(
             0,
             "SKIP:no_sha256\n",
             "_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n",
             context="C_DigestUpdate after C_DigestFinal",
+            allow_no_sha256_skip=True,
         )
+    assert any(record.reason == "crash" for record in get_records())
