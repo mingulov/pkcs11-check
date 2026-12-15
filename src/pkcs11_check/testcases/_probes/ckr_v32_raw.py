@@ -48,7 +48,12 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_SHA256,
 )
-from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probes.session import (
+    Level,
+    ProbeContext,
+    mechanism_advertised,
+    probe_main,
+)
 
 
 def _emit_result(phase: str, rv: int) -> None:
@@ -160,6 +165,11 @@ def _async_get_id_empty_selector(ctx: ProbeContext) -> None:
 
 def _wrap_auth_wrong_mechanism(ctx: ProbeContext) -> None:
     """C_WrapKeyAuthenticated with a digest mechanism -> must reject (not CKR_OK)."""
+    if not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # Capability absence, not a rejection observation: without the digest
+        # mechanism the expectation is vacuous, so skip instead of passing.
+        print("SKIP:no_sha256", flush=True)
+        return
     mech = mech_simple(CKM_SHA256)  # SHA256 - not a wrap mechanism
     ct = (ctypes.c_ubyte * 256)()
     ct_len = ctypes.c_ulong(256)

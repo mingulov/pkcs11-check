@@ -36,9 +36,9 @@ from pkcs11_check.testcases.ckr._check_protocol import check_protocol
 pytestmark = [pytest.mark.access, pytest.mark.subprocess]
 
 _SKIP_TOKENS_BY_FUNCTION: dict[str, frozenset[str]] = {
-    "C_MessageEncryptInit": frozenset({"v2.40_only", "no_v3_funcs"}),
+    "C_MessageEncryptInit": frozenset({"v2.40_only", "no_v3_funcs", "no_sha256"}),
     "C_EncryptMessage": frozenset({"v2.40_only", "no_v3_funcs", "no_EncryptMessage"}),
-    "C_MessageDecryptInit": frozenset({"v2.40_only", "no_v3_funcs"}),
+    "C_MessageDecryptInit": frozenset({"v2.40_only", "no_v3_funcs", "no_sha256"}),
     "C_MessageSignInit": frozenset({"v2.40_only", "no_v3_funcs"}),
     "C_MessageVerifyInit": frozenset({"v2.40_only", "no_v3_funcs"}),
     "C_SessionCancel": frozenset({"v2.40_only", "no_v3_funcs", "no_SessionCancel"}),

@@ -1109,6 +1109,11 @@ def _check_buffer_probe(
             for line in (*output.splitlines(), *stderr.splitlines())
         )
     )
+    if process_complete and "SKIP:no_sha256" in output.splitlines():
+        # S108 guard (child-local): CKM_SHA256 unadvertised -> capability
+        # absence. Process precedence above already ran (rc/timeout/
+        # harness), so this skip never masks a dead child.
+        pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
     (
         semantic,
         protocol,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from pkcs11_check.classification import (
     Classification,
     derive_verdict,
@@ -265,6 +267,13 @@ def assert_ckr_subprocess_ok(
                 semantic[0],
             )
         raise_for_record(strongest)
+
+    if "SKIP:no_sha256" in lines:
+        # S108 guard (child-local): CKM_SHA256 unadvertised -> capability
+        # absence. Process disposition already ran above
+        # (assert_subprocess_completed raises on crash/timeout), so a skip
+        # here never masks a dead child.
+        pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
 
     if not complete:
         # A CKR child with neither a semantic terminal marker nor an exact completion

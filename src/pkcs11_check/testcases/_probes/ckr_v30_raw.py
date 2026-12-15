@@ -50,7 +50,12 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_SHA256,
 )
-from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probes.session import (
+    Level,
+    ProbeContext,
+    mechanism_advertised,
+    probe_main,
+)
 
 
 def _emit_result(phase: str, rv: int) -> None:
@@ -64,6 +69,12 @@ def _emit_complete(probe: str) -> None:
 
 def _message_encrypt_mech_invalid(ctx: ProbeContext) -> None:
     """C_MessageEncryptInit with a digest mechanism -> must reject (not CKR_OK)."""
+    if not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # Capability absence, not a rejection observation: without the digest
+        # mechanism the expectation is vacuous (any module rejects
+        # unadvertised mechanisms), so skip instead of passing.
+        print("SKIP:no_sha256", flush=True)
+        return
     mech = mech_simple(CKM_SHA256)  # CKM_SHA256 - not an encrypt mechanism
     rv = ctx.raw.C_MessageEncryptInit(ctx.sh, mech.byref(), 0)
     _emit_result("C_MessageEncryptInit", rv)
@@ -87,6 +98,11 @@ def _encrypt_message_no_init(ctx: ProbeContext) -> None:
 
 def _message_decrypt_mech_invalid(ctx: ProbeContext) -> None:
     """C_MessageDecryptInit with a digest mechanism -> must reject (not CKR_OK)."""
+    if not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # See _message_encrypt_mech_invalid: unadvertised digest mechanism
+        # makes the rejection expectation vacuous -> skip.
+        print("SKIP:no_sha256", flush=True)
+        return
     mech = mech_simple(CKM_SHA256)  # SHA256
     rv = ctx.raw.C_MessageDecryptInit(ctx.sh, mech.byref(), 0)
     _emit_result("C_MessageDecryptInit", rv)

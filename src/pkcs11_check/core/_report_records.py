@@ -2179,7 +2179,7 @@ def _build_detail_from_report_records(
                     if not reason:
                         reason = "skipped"
                     if "Skipped:" in reason:
-                        reason = reason.split("Skipped:", 1)[1].strip().rstrip("')")
+                        reason = reason.split("Skipped:", 1)[1].strip().rstrip("')") or "skipped"
                 logical_skip_reasons[logical_nodeid] = reason
             else:
                 logical_skip_reasons.pop(logical_nodeid, None)
