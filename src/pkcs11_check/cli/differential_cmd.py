@@ -23,6 +23,7 @@ from pkcs11_check.core.differential import (
     comparison_components,
     find_disagreements,
     is_kat_nodeid,
+    load_provider_mixed_attempts,
     load_provider_outcomes,
     provenance_fingerprint,
     provenance_fingerprints_agree,
@@ -241,9 +242,12 @@ def differential_command(
         raise typer.Exit(code=2)
 
     per_provider: dict[str, dict[str, str]] = {}
+    per_provider_mixed: dict[str, dict[str, frozenset[str]]] = {}
     for name, path in parsed_inputs:
         try:
-            outcomes = load_provider_outcomes(_iter_report_records_strict(path))
+            records = list(_iter_report_records_strict(path))
+            outcomes = load_provider_outcomes(records)
+            mixed = load_provider_mixed_attempts(records)
             if not outcomes:
                 raise ValueError(f"report log contains no test outcomes: {path}")
             results_path = path.with_name("results.json")
@@ -258,6 +262,7 @@ def differential_command(
             _err.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(code=2) from exc
         per_provider[name] = outcomes
+        per_provider_mixed[name] = mixed
 
     if allow_unverified_provenance:
         _err.print("[yellow]WARNING: provenance verification disabled[/yellow]")
@@ -292,7 +297,10 @@ def differential_command(
         raise typer.Exit(code=2)
 
     disagreements = find_disagreements(
-        per_provider, min_providers=min_providers, nodeid_filter=nodeid_filter
+        per_provider,
+        min_providers=min_providers,
+        nodeid_filter=nodeid_filter,
+        per_provider_mixed=per_provider_mixed,
     )
 
     for d in disagreements:
@@ -303,6 +311,12 @@ def differential_command(
             f"odd-one-out={escape(', '.join(d.minority_providers))}\n"
             f"  verdicts: {escape(verdicts)}"
         )
+        if d.mixed_providers:
+            mixed_desc = ", ".join(
+                f"{p}={'/'.join(sorted(per_provider_mixed[p][d.nodeid]))}"
+                for p in d.mixed_providers
+            )
+            console.print(f"  mixed attempts: {escape(mixed_desc)}")
     _err.print(
         f"[dim]{len(disagreements)} disagreement(s) across {len(per_provider)} providers; "
         f"{len(comparable)} comparable {scope}[/dim]"
