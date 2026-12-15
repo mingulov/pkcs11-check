@@ -274,13 +274,24 @@ def _marker_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
 
 
 def _isolated_unit_report(
-    unit: str, attempt: int, *, reason: str | None = None, skipped: int | None = None
+    unit: str,
+    attempt: int,
+    *,
+    reason: str | None = None,
+    skipped: int | None = None,
+    supplement: bool = False,
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
         "$report_type": _ISOLATED_UNIT_REPORT_TYPE,
         "target": unit,
         "attempt": attempt,
     }
+    # Recovery-supplement framing (tier-2 R13 F1): the marker scopes
+    # archived counter records prepended for a requeued unit, NOT a
+    # launch -- it must never consume a launch ordinal in segment
+    # pairing. Plain attempt markers carry no such field.
+    if supplement:
+        record["supplement"] = True
     # Static-skip provenance only: a unit skipped before pytest execution
     # records why and how many collected tests were skipped, so resume and
     # merge paths can rebuild the same file-skip detail the fresh run held in
@@ -578,6 +589,50 @@ def _marker_is_wellformed(rec: Mapping[str, Any]) -> bool:
     )
 
 
+def _split_report_segments(
+    records: Sequence[Mapping[str, Any]],
+) -> list[list[Mapping[str, Any]]]:
+    """Split one unit's record stream into launch segments.
+
+    Breaks before every ``SessionStart`` and before a second
+    isolated-unit marker inside one segment: marker-only empty launches
+    otherwise merge into the previous segment's tail and shift ordinal
+    pairing (tier-2 R12/R13). Shared by the shard materializer so the
+    split rule has exactly one owner.
+    """
+    segments: list[list[Mapping[str, Any]]] = []
+    current: list[Mapping[str, Any]] = []
+    segment_has_marker = False
+    for record in records:
+        report_type = record.get("$report_type")
+        is_marker = report_type == _ISOLATED_UNIT_REPORT_TYPE
+        if current and (report_type == "SessionStart" or (is_marker and segment_has_marker)):
+            segments.append(current)
+            current = []
+            segment_has_marker = False
+        current.append(record)
+        if is_marker:
+            segment_has_marker = True
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _segment_is_supplement(segment: Sequence[Mapping[str, Any]]) -> bool:
+    """True iff the segment is recovery-supplement framing, not a launch.
+
+    Supplement segments carry archived counter records for a requeued
+    unit (tier-2 R13 F1): they neither die as launches nor consume a
+    process-observation ordinal. Genuine empty launches (untagged
+    marker-only segments) DO consume their ordinal.
+    """
+    return any(
+        record.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE
+        and record.get("supplement") is True
+        for record in segment
+    )
+
+
 def _write_static_skip_report_record_cache(
     state_file: Path, unit: str, *, reason: str, skipped: int
 ) -> None:
@@ -606,21 +661,105 @@ def _write_unit_report_record_cache_from_jsonl_paths(
     tmp_path = cache_path.with_suffix(".jsonl.tmp")
     wrote = False
     next_attempt = 0
+    # Recovery-supplement sources are framed with tagged non-launch
+    # markers (tier-2 R13 F1): a local-scope import avoids a module
+    # cycle with the durability IO owner of the supplements path.
+    from pkcs11_check.core._durability_io import supplements_path
+
+    _supplements_resolved = supplements_path(state_file, unit).resolve()
+
+    # attempt -> supplement-tagged flag of its first emitter in this
+    # write. Renumbering fires only ACROSS the tagged/untagged class
+    # boundary: same-class duplicate markers are the designed republish
+    # shape (framed pairs stay byte-identical), while a supplement
+    # marker sharing a genuine launch's pair would collide scopes.
+    _emitted_attempts: dict[int, bool] = {}
+    # Attempts this write ASSIGNED by renumbering: a later copied marker
+    # whose raw attempt lands on one must renumber too, or the writer
+    # itself creates a same-class collision between two launches
+    # (tier-2 R16). Same-class duplicates not involving a renumbered
+    # attempt stay verbatim (the designed republish shape).
+    _renumbered_attempts: set[int] = set()
+
+    def _fresh_marker_line(*, supplement_source: bool) -> tuple[str, int]:
+        # Every framed marker consumes its attempt slot, supplement
+        # markers included (tier-1 delta): sharing a (target, attempt)
+        # pair with a genuine launch would collide in consumers that
+        # scope framing by that pair. Ordinal pairing is positional
+        # and never reads the value. Registration into
+        # _emitted_attempts happens at WRITE time by the caller: a
+        # pending marker discarded for a copied one never emitted.
+        nonlocal next_attempt
+        attempt = next_attempt
+        record = _isolated_unit_report(unit, attempt, supplement=supplement_source)
+        next_attempt += 1
+        return json.dumps(record) + "\n", attempt
+
     try:
         with tmp_path.open("w", encoding="utf-8") as out_fh:
             for jsonl_path in jsonl_paths:
+                _is_supplement_source = jsonl_path.resolve() == _supplements_resolved
                 source_started = False
+                _source_records = 0
+                _pending_marker: str | None = None
+                _pending_attempt: int | None = None
+                _pending_supplement = False
+
                 for record in _iter_report_log_records(jsonl_path):
+                    _source_records += 1
                     report_type = record.get("$report_type")
                     if report_type == _ISOLATED_UNIT_REPORT_TYPE:
+                        # A copied marker satisfies a pending SessionStart
+                        # marker (prior-cache sources already carry one):
+                        # emitting ours too would split one launch into
+                        # two segments and shift ordinal pairing (R13 F1).
+                        # Reclaim the discarded pending slot (tier-2
+                        # R17 minor): keeping it burned would leave
+                        # renumbered attempts out of ingestion order.
+                        if _pending_attempt is not None:
+                            next_attempt = _pending_attempt
+                        _pending_marker = None
+                        _pending_attempt = None
                         source_started = True
                         raw_attempt = record.get("attempt")
                         if isinstance(raw_attempt, int) and not isinstance(raw_attempt, bool):
-                            next_attempt = max(next_attempt, raw_attempt + 1)
+                            _record_supplement = record.get("supplement") is True
+                            _prior_class = _emitted_attempts.get(raw_attempt)
+                            if _prior_class is not None and (
+                                _prior_class != _record_supplement
+                                or raw_attempt in _renumbered_attempts
+                            ):
+                                # Mixed-source write (supplements first,
+                                # then a prior-cache snapshot): a copied
+                                # marker repeats an attempt this write
+                                # emitted under the OTHER class. Renumber
+                                # only across that boundary so same-class
+                                # republish streams stay byte-identical
+                                # (tier-1 delta 2; framed-pair design).
+                                record = {**record, "attempt": next_attempt}
+                                _emitted_attempts[next_attempt] = _record_supplement
+                                _renumbered_attempts.add(next_attempt)
+                                next_attempt += 1
+                            else:
+                                _emitted_attempts.setdefault(raw_attempt, _record_supplement)
+                                next_attempt = max(next_attempt, raw_attempt + 1)
                         out_fh.write(json.dumps(record) + "\n")
                         wrote = True
                         continue
-                    if not source_started and report_type == "SessionStart":
+                    if _pending_marker is not None:
+                        out_fh.write(_pending_marker)
+                        if _pending_attempt is not None:
+                            _emitted_attempts[_pending_attempt] = _pending_supplement
+                        _pending_marker = None
+                        _pending_attempt = None
+                    if report_type == "SessionStart" and (
+                        not source_started or _is_supplement_source
+                    ):
+                        # Supplement sources append one SessionStart
+                        # bookend per recovery batch (tier-1 delta):
+                        # EVERY batch frames with a tagged marker, or
+                        # later batches segment as untagged launches
+                        # and consume ordinals again.
                         # iter_classification_occurrences() resets attribution
                         # provenance on SessionStart (a real, necessary guard against an
                         # unmarked shard inheriting a previous shard's marker). A pytest
@@ -628,18 +767,42 @@ def _write_unit_report_record_cache_from_jsonl_paths(
                         # before it here would be wiped by that same reset the instant
                         # it is read back. Emit the session bookend first, THEN the
                         # marker, so the reset fires before attribution is established
-                        # rather than after it.
+                        # rather than after it. The marker is held pending so a
+                        # source already carrying its own marker (prior cache)
+                        # never gains a duplicate (R13 F1).
                         out_fh.write(json.dumps(record) + "\n")
-                        out_fh.write(json.dumps(_isolated_unit_report(unit, next_attempt)) + "\n")
-                        next_attempt += 1
+                        _pending_marker, _pending_attempt = _fresh_marker_line(
+                            supplement_source=_is_supplement_source
+                        )
+                        _pending_supplement = _is_supplement_source
                         source_started = True
                         wrote = True
                         continue
                     if not source_started:
-                        out_fh.write(json.dumps(_isolated_unit_report(unit, next_attempt)) + "\n")
-                        next_attempt += 1
+                        _line, _att = _fresh_marker_line(supplement_source=_is_supplement_source)
+                        _emitted_attempts[_att] = _is_supplement_source
+                        out_fh.write(_line)
                         source_started = True
                     out_fh.write(json.dumps(record) + "\n")
+                    wrote = True
+                if _pending_marker is not None:
+                    out_fh.write(_pending_marker)
+                    if _pending_attempt is not None:
+                        _emitted_attempts[_pending_attempt] = _pending_supplement
+                    _pending_marker = None
+                    _pending_attempt = None
+                    wrote = True
+                if _source_records == 0 and not _is_supplement_source:
+                    # Empty launches still own an attempt slot
+                    # (tier-2 R12): emit the marker so ordinal
+                    # observation pairing stays exact and the
+                    # launch's disposition remains attributable as
+                    # an unknown-node death instead of shifting
+                    # every later pairing. Empty supplement sources
+                    # frame nothing (R13 F1).
+                    _line, _att = _fresh_marker_line(supplement_source=_is_supplement_source)
+                    _emitted_attempts[_att] = _is_supplement_source
+                    out_fh.write(_line)
                     wrote = True
         if wrote:
             tmp_path.replace(cache_path)

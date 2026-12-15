@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import hashlib
 import json
 import os
 import re
@@ -17,7 +19,7 @@ import warnings
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from functools import cache
+from functools import cache, wraps
 from pathlib import Path
 from typing import IO, Any
 
@@ -1913,6 +1915,41 @@ def _observation_claims_timeout(observation: Mapping[str, object]) -> bool:
     return isinstance(termination, Mapping) and termination.get("kind") == "timeout"
 
 
+#: CI4 planned-shard binding for the in-flight ``run_isolated_pytest_units``
+#: call (set by the public wrapper, reset on exit). ``_run_outer_tee`` is
+#: the single spawn choke point, so the per-child allowlist scope is
+#: resolved there from this binding + the launch target.
+_SHARD_BINDING_CTX: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "pkcs11_check_shard_binding", default=None
+)
+
+
+def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -> None:
+    """Point ``env`` at the allowlist scope file for one planned child.
+
+    Scope resolution: exact unit-target key, else the target's file
+    part. An unresolved target gets an empty scope file, which the
+    collection hook fails closed on (plans never launch such units).
+    A binding without an attempt directory (seam-only doubles) leaves
+    the environment untouched.
+    """
+    from pkcs11_check.core.shard_execution import ALLOWED_NODEIDS_ENV
+
+    attempt_dir = getattr(binding, "attempt_dir", None)
+    if attempt_dir is None:
+        env.pop(ALLOWED_NODEIDS_ENV, None)
+        return
+    raw_map = dict(getattr(binding, "raw_nodeids_by_file", ()) or ())
+    scope = raw_map.get(target)
+    if scope is None:
+        scope = raw_map.get(target.partition("::")[0], ())
+    digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
+    scope_path = Path(attempt_dir) / "shard-allowed" / f"shard-allowed-nodeids-{digest}.txt"
+    scope_path.parent.mkdir(parents=True, exist_ok=True)
+    scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
+    env[ALLOWED_NODEIDS_ENV] = str(scope_path)
+
+
 def _run_outer_tee(
     cmd: list[str],
     *,
@@ -1937,7 +1974,17 @@ def _run_outer_tee(
     point), so children self-register under the attempt this launch will
     observe. Inert when disengaged.
     """
+    # Per-launch copy (tier-2 R11 Important): counters/allowlist/
+    # cleanup injections below must never leak into the caller's
+    # shared environment -- a leaked allowlist path poisons the
+    # fingerprint _escalation rebuilds after confirmation, making
+    # the attempt unresumable, and can reach later discovery.
+    env = dict(env)
     env.update(_counters_child_env(state, env, target, role))
+    # CI4: planned-shard per-child allowlist scope (see ContextVar below).
+    _shard_binding_ctx = _SHARD_BINDING_CTX.get()
+    if _shard_binding_ctx is not None:
+        _apply_shard_allowlist_env(env, _shard_binding_ctx, target)
     # FW2: per-attempt cleanup-evidence sidecar next to the report log.
     if "--report-log" in cmd:
         _rl_index = cmd.index("--report-log") + 1
@@ -3135,7 +3182,7 @@ def _is_foreign_state(prior_state: FileRunState | None, module: Path | str | Non
     return True
 
 
-def run_isolated_pytest_units(
+def _run_isolated_pytest_units_impl(
     units: list[str],
     pytest_args: list[str],
     *,
@@ -4828,6 +4875,22 @@ def run_isolated_pytest_units(
     if exit_code == 0 and reports_incomplete and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     return _final_state_exit_code(state, exit_code, merged_details, reports_incomplete)
+
+
+@wraps(_run_isolated_pytest_units_impl)
+def run_isolated_pytest_units(*args: Any, **kwargs: Any) -> int:
+    """CI4 wrapper: publish the shard binding to ``_run_outer_tee``.
+
+    The implementation keeps its fixed signature (many test doubles
+    patch callees, never this entry); the wrapper sets/resets the
+    ContextVar so per-child allowlist scopes resolve at spawn time.
+    ``wraps`` keeps the impl signature introspectable on this entry.
+    """
+    token = _SHARD_BINDING_CTX.set(kwargs.get("shard_binding"))
+    try:
+        return _run_isolated_pytest_units_impl(*args, **kwargs)
+    finally:
+        _SHARD_BINDING_CTX.reset(token)
 
 
 def state_results_by_status(path: Path) -> dict[str, int]:

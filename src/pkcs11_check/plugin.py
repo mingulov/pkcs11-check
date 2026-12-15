@@ -864,8 +864,43 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             )
 
 
+def _enforce_shard_allowlist(items: Any) -> None:
+    """CI4: refuse collection outside the planned shard scope.
+
+    Active only when ``PKCS11_CHECK_SHARD_ALLOWED_NODEIDS`` names a
+    scope file (planned-mode children). Fail-closed: an unreadable or
+    empty scope refuses every item. Runs before any config access so a
+    scope violation is reported even in minimal sessions.
+    """
+    scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS")
+    if not scope_path:
+        return
+    from pkcs11_check.core.nodeids import normalize_nodeid
+
+    try:
+        lines = Path(scope_path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise pytest.UsageError(
+            f"planned shard allowlist unreadable ({scope_path}): {exc}"
+        ) from exc
+    allowed = sorted({normalize_nodeid(line.strip()) for line in lines if line.strip()})
+    allowed_set = set(allowed)
+    offenders = [
+        str(getattr(item, "nodeid", ""))
+        for item in items
+        if normalize_nodeid(str(getattr(item, "nodeid", ""))) not in allowed_set
+    ]
+    if offenders:
+        raise pytest.UsageError(
+            "planned shard allowlist violated by collected item(s): "
+            + ", ".join(offenders[:5])
+            + (f" (+{len(offenders) - 5} more)" if len(offenders) > 5 else "")
+        )
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Prepare a capability manifest after collection, never during module import."""
+    _enforce_shard_allowlist(getattr(session, "items", ()))
     config = session.config
     if config.getoption("collectonly", default=False):
         return

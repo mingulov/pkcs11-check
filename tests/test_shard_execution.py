@@ -553,9 +553,9 @@ def test_cli_shard_pairing_refused_exit2(tmp_path, monkeypatch) -> None:
     assert "--shard-index" in result.output
 
 
-def test_cli_shard_admitted_refused_until_core(tmp_path, monkeypatch) -> None:
-    """Admission passes against a real testcases root; the seam boundary
-    then refuses planned dispatch (CI4 core owns lifecycle+exit3)."""
+def test_cli_shard_admitted_missing_module_exit3(tmp_path, monkeypatch) -> None:
+    """CI4 core: admission passes, started receipt publishes, then the
+    missing module terminalizes incomplete with module_unloadable."""
     from pkcs11_check.cli.app import app
     from tests._plain_cli_runner import PlainCliRunner
 
@@ -583,11 +583,14 @@ def test_cli_shard_admitted_refused_until_core(tmp_path, monkeypatch) -> None:
             "--output",
             "json",
             "--output-file",
-            str(tmp_path / "results.json"),
+            str(tmp_path / "attempt" / "results.json"),
         ],
     )
-    assert result.exit_code == 2
-    assert "not yet wired" in result.output
+    assert result.exit_code == 3, result.output
+    receipt = se.load_shard_receipt(tmp_path / "attempt" / "shard-receipt.json")
+    assert receipt.state == "incomplete"
+    assert receipt.terminal_reason == "module_missing"
+    assert receipt.public_exit_class == "module_unloadable"
 
 
 def _incomplete(binding, **over):
@@ -763,6 +766,73 @@ def test_attempt_dir_counters_and_residue(tmp_path) -> None:
     (target / "foreign.txt").write_text("x", encoding="utf-8")
     with pytest.raises(se.ShardAdmissionError):
         se.admit_attempt_dir(target, binding=binding, resume=True, state_file_name="state.json")
+
+
+def test_attempt_dir_results_tmp_residue_admitted(tmp_path) -> None:
+    """Tier-2 R13 F2: a kill mid results-publish strands the exact
+    ``<results>.tmp-<pid>-<nonce>`` sibling; resume admits it, but a
+    near-miss shape stays foreign."""
+    binding = _binding(tmp_path)
+    target = tmp_path / "attempt"
+    target.mkdir()
+    se.write_shard_receipt(target / se.RECEIPT_FILENAME, _started(binding))
+    (target / "results.json.tmp-1234-abcd1234").write_text("x", encoding="utf-8")
+    assert (
+        se.admit_attempt_dir(
+            target,
+            binding=binding,
+            resume=True,
+            state_file_name="state.json",
+            results_file_name="results.json",
+        )
+        == "resume"
+    )
+    (target / "results.json.tmp-1234-abcd1234").unlink()
+    (target / "results.json.tmp-12x4-abcd1234").write_text("x", encoding="utf-8")
+    with pytest.raises(se.ShardAdmissionError):
+        se.admit_attempt_dir(
+            target,
+            binding=binding,
+            resume=True,
+            state_file_name="state.json",
+            results_file_name="results.json",
+        )
+    # Fresh-directory branch (tier-2 R14 M4): the same residue beside
+    # no receipt at all admits as "new", and a non-ASCII digit pid is
+    # not the minted shape.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    (fresh / "results.json.tmp-1234-abcd1234").write_text("x", encoding="utf-8")
+    assert (
+        se.admit_attempt_dir(
+            fresh,
+            binding=binding,
+            resume=False,
+            state_file_name="state.json",
+            results_file_name="results.json",
+        )
+        == "new"
+    )
+    (fresh / "results.json.tmp-1234-abcd1234").unlink()
+    # Non-ASCII digit pid: unrepresentable under an ASCII filesystem
+    # encoding (the LC_ALL=C CI leg), where the leg cannot even be
+    # staged -- skip only the staging, the predicate is ASCII-safe.
+    import sys
+
+    try:
+        "²".encode(sys.getfilesystemencoding())
+    except (UnicodeEncodeError, LookupError):
+        pass
+    else:
+        (fresh / "results.json.tmp-²34-abcd1234").write_text("x", encoding="utf-8")
+        with pytest.raises(se.ShardAdmissionError):
+            se.admit_attempt_dir(
+                fresh,
+                binding=binding,
+                resume=False,
+                state_file_name="state.json",
+                results_file_name="results.json",
+            )
 
 
 def test_attempt_dir_options_digest_mismatch_refused(tmp_path) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -59,7 +60,11 @@ from pkcs11_check.core._report_rollback import (
 from pkcs11_check.core._report_rollback import (
     _strict_created_target as _strict_created_target,
 )
-from pkcs11_check.core._run_guard import RunArtifactsLockedError, run_artifact_guard
+from pkcs11_check.core._run_guard import (
+    RunArtifactsLockedError,
+    guard_path_for,
+    run_artifact_guard,
+)
 from pkcs11_check.core._run_state import state_derived_sibling_paths
 from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
@@ -2506,6 +2511,2010 @@ def _validated_recorded_counters_dir(state_file: Path, recorded: str) -> Path:
     return resolved
 
 
+def _run_planned_shard(
+    *,
+    binding: Any,
+    module: Path,
+    pin: str | None,
+    so_pin: str | None,
+    output_file: str,
+    resume: bool,
+    ignore_disabled_tests: bool,
+    started_at: str,
+    mono_start: float,
+    console: Console,
+) -> int:
+    """CI4 core lifecycle: guard -> admission -> started -> drift gates
+    -> dispatch -> outcomes/diagnostics -> terminal receipt (last,
+    under the same guard). Returns the worker exit code.
+
+    Static refusals happen before the started row exists (exit 2, no
+    receipt); a refused resume likewise preserves the started receipt
+    untouched and retryable -- that covers the foreign-state refusal
+    (StateFingerprintMismatchError), an unvalidated recorded counters
+    dir, and a failed resume barrier. Every other post-started failure
+    terminalizes incomplete in the funnel below (salvaging on-disk
+    outcomes when they exist); kill-9 leaves the started row. The
+    narrow window before arming (started-row publication or the
+    pinned-ini write itself failing) exits 2 leaving prior attempt
+    state for a retry.
+    """
+    from pkcs11_check.core._report_records import _report_record_cache_dir
+    from pkcs11_check.core._run_state import StateFingerprintMismatchError
+    from pkcs11_check.core.collection_identity import (
+        admission_exclusions,
+        append_closed_policy_args,
+        collect_portable_shard_items,
+        collection_identity_v2,
+        isolation_policy_sha256,
+    )
+    from pkcs11_check.core.shard_execution import (
+        RECEIPT_FILENAME,
+        admit_attempt_dir,
+        build_started_receipt,
+        build_terminal_receipt,
+        write_shard_receipt,
+    )
+    from pkcs11_check.core.shard_plan import ShardPlanError, _node_digest
+
+    plan = binding.plan
+    selection = plan.selection
+    assignment = binding.assignment
+    assigned: tuple[str, ...] = tuple(assignment.nodeids)
+    attempt_dir = Path(output_file).resolve().parent
+    try:
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        results_path = Path(output_file).resolve()
+        state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
+        receipt_path = attempt_dir / RECEIPT_FILENAME
+        outcomes_path = attempt_dir / "outcomes.jsonl"
+        diagnostics_path = attempt_dir / "diagnostics.jsonl"
+        manifest_path = attempt_dir / "preflight-manifest.json"
+        pinned_ini = attempt_dir / "pinned-pytest.ini"
+        report_config = _isolated_report_config("json", str(results_path))
+        _preflight_evidence_path: Path | None = None
+        guard_paths = _run_artifact_guard_paths(state_file, report_config) + [
+            receipt_path,
+            outcomes_path,
+            diagnostics_path,
+            manifest_path,
+            pinned_ini,
+        ]
+        guard_names = {
+            guard_path_for(path).name
+            for path in guard_paths
+            if path.resolve().parent == attempt_dir
+        }
+        artifact_names = (
+            {
+                results_path.name,
+                "report.jsonl",
+                "quality.json",
+                "coverage.json",
+                "provisioning.json",
+                outcomes_path.name,
+                diagnostics_path.name,
+                manifest_path.name,
+                pinned_ini.name,
+                "shard-allowed",
+            }
+            | {p.name for p, _label in state_derived_sibling_paths(state_file)}
+            | {_report_record_cache_dir(state_file).name}
+        )
+    except Exception as exc:  # noqa: BLE001 - pre-guard setup refusal is static exit 2
+        console.print(f"[red]Error:[/red] {exc}")
+        return 2
+    observed_module_sha256: str | None = None
+    armed = False
+    terminalize_failed = False
+    terminal_written = False
+
+    def _sha256_file(path: Path) -> str | None:
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def _terminal(
+        *,
+        reason: str | None,
+        code: int,
+        exit_class: str,
+        state: str,
+        accounted: Any,
+        unaccounted: tuple[str, ...],
+        artifacts: Mapping[str, str | None],
+        evidence: str,
+        cleanup: str,
+        observed_count: int | None,
+        observed_digest: str | None,
+    ) -> int:
+        nonlocal terminalize_failed, terminal_written
+        try:
+            receipt = build_terminal_receipt(
+                binding,
+                state=state,
+                observed_module_sha256=observed_module_sha256,
+                observed_count=observed_count,
+                observed_digest=observed_digest,
+                accounted_nodeids=accounted,
+                unaccounted_nodeids=unaccounted,
+                artifact_sha256=artifacts,
+                completion_evidence=evidence,
+                cleanup_evidence=cleanup,
+                terminal_reason=reason,
+                public_exit_class=exit_class,
+                worker_exit_code=code,
+            )
+            write_shard_receipt(receipt_path, receipt)
+            terminal_written = True
+        except Exception as exc:  # noqa: BLE001 - publication failure is loud, never a pass
+            terminalize_failed = True
+            console.print(
+                f"[red]Error:[/red] shard receipt publication failed ({exc.__class__.__name__})"
+            )
+            # Publication failure is a harness failure and overrides
+            # any verdict code (the receipt on disk stays started).
+            return 2
+        return code
+
+    def _funnel_terminal() -> int:
+        """Post-started fault terminal that salvages on-disk evidence.
+
+        Outcomes already materialized stay accounted (prefix evidence,
+        hashed artifacts); with no outcomes file this is exactly the
+        pre-dispatch shape. Cleanup stays unknown: aggregation state
+        cannot be trusted after a fault.
+        """
+        salvaged: dict[str, str] = {}
+        # Salvage hygiene (tier-2 R6 C2): only ledger-vocabulary
+        # outcomes may become prefix evidence, and the first row per
+        # node wins -- a torn or foreign outcomes file must not mint
+        # arbitrary outcome strings or silently rewrite verdicts.
+        _salvage_outcomes = {
+            "passed",
+            "failed",
+            "skipped",
+            "xfailed",
+            "xpassed",
+            "error",
+            "crashed",
+            "timeout",
+            "crash_limited",
+        }
+        _assigned_set = set(assigned)
+        _salvage_dropped = False
+        try:
+            for line in outcomes_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    _salvage_dropped = True
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    _salvage_dropped = True
+                    continue
+                if (
+                    isinstance(row, dict)
+                    and isinstance(row.get("nodeid"), str)
+                    and isinstance(row.get("outcome"), str)
+                    and row["outcome"] in _salvage_outcomes
+                    and row["nodeid"] in _assigned_set
+                    and row["nodeid"] not in salvaged
+                ):
+                    salvaged[row["nodeid"]] = row["outcome"]
+                else:
+                    _salvage_dropped = True
+        except (OSError, UnicodeDecodeError):
+            salvaged = {}
+            _salvage_dropped = True
+        return _terminal(
+            reason="harness_error",
+            code=2,
+            exit_class="harness_or_config",
+            state="incomplete",
+            accounted=salvaged,
+            unaccounted=tuple(sorted(set(assigned) - set(salvaged))),
+            artifacts={
+                "report": _sha256_file(attempt_dir / "report.jsonl"),
+                "results": _sha256_file(results_path),
+                "outcomes": _sha256_file(outcomes_path),
+                "diagnostics": _sha256_file(diagnostics_path),
+            },
+            # Trust decision (tier-2 R7 Imp3): the hashed outcomes
+            # file may still contain dropped malformed/foreign/
+            # duplicate rows, so a salvaged prefix is only advertised
+            # when nothing was dropped; otherwise the receipt binds
+            # the file hash for provenance but claims no evidence.
+            evidence="prefix" if salvaged and not _salvage_dropped else "none",
+            cleanup="unknown",
+            observed_count=None,
+            observed_digest=None,
+        )
+
+    def _pre_dispatch_terminal(reason: str, code: int, exit_class: str) -> int:
+        # Publish counted-preflight evidence best-effort before the
+        # receipt (tier-2 R7 Imp2): splicing the census into the
+        # report stream and refreshing results counters mirrors
+        # legacy early-failure writers, so a refused-after-census
+        # shard still publishes its census instead of stranding it
+        # in the evidence file. Never fails the terminal itself.
+        _pre_fold_size: int | None = None
+        if _preflight_evidence_path is not None:
+            try:
+                if report_config is not None and report_config.jsonl_path is not None:
+                    report_config.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
+                    report_config.jsonl_path.touch(exist_ok=True)
+                    try:
+                        _pre_fold_size = report_config.jsonl_path.stat().st_size
+                    except OSError:
+                        _pre_fold_size = None
+                _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            except Exception:  # noqa: BLE001 - publishing never blocks the terminal
+                _pre_fold_size = None
+        # Bind the report artifact when the fold actually published
+        # census evidence into it (tier-2 R8 Important); absent or
+        # empty report stays unbound. No minimal results file is
+        # minted: receipt-only pre-dispatch shape is the planned-mode
+        # failure surface (a missing results stream reads partial).
+        # Bind only when THIS fold grew the report (tier-1 delta
+        # F6): pre-existing resume bytes or a collision-skipped fold
+        # must not be bound under the report key.
+        _bound_report_sha: str | None = None
+        if (
+            _pre_fold_size is not None
+            and report_config is not None
+            and report_config.jsonl_path is not None
+        ):
+            try:
+                if report_config.jsonl_path.stat().st_size > _pre_fold_size:
+                    _bound_report_sha = _sha256_file(report_config.jsonl_path)
+            except OSError:
+                _bound_report_sha = None
+        return _terminal(
+            reason=reason,
+            code=code,
+            exit_class=exit_class,
+            state="incomplete",
+            accounted=(),
+            unaccounted=tuple(sorted(assigned)),
+            artifacts={
+                "report": _bound_report_sha,
+                "results": None,
+                "outcomes": None,
+                "diagnostics": None,
+            },
+            evidence="none",
+            cleanup="unknown",
+            observed_count=None,
+            observed_digest=None,
+        )
+
+    saved_env: dict[str, str | None] = {}
+    for _key in (
+        "PKCS11_CHECK_ATTEMPT_ID",
+        COUNTERS_DIR_ENV,
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+        "PKCS11_CHECK_DATA_DIR",
+        "P11TEST_PIN",
+        "P11TEST_SO_PIN",
+        RUN_ID_ENV,
+        ISOLATION_ENV,
+        PREFLIGHT_EVIDENCE_ENV,
+    ):
+        saved_env[_key] = os.environ.get(_key)
+    try:
+        try:
+            guard_cm = run_artifact_guard(*guard_paths)
+            guard_cm.__enter__()
+        except RunArtifactsLockedError as exc:
+            console.print(f"[red]Error:[/red] {exc}")
+            return 2
+        try:
+            try:
+                admit_mode = admit_attempt_dir(
+                    attempt_dir,
+                    binding=binding,
+                    resume=resume,
+                    guard_file_names=guard_names,
+                    state_file_name=state_file.name,
+                    artifact_file_names=artifact_names,
+                    results_file_name=results_path.name,
+                )
+            except Exception as exc:  # noqa: BLE001 - pre-started admission refusal
+                console.print(f"[red]Error:[/red] {exc}")
+                return 2
+            # Symlink alias defense (tier-2 R5 B5): the resolved results
+            # path must not land on any RESERVED worker artifact path.
+            # The reserved set is built independently of the requested
+            # results name (never from artifact_names, which contains
+            # the resolved results basename): an external symlink to an
+            # ordinary results path inside the attempt dir stays legal,
+            # while a link resolving onto a reserved artifact refuses.
+            _reserved_basenames = (
+                {
+                    "outcomes.jsonl",
+                    "diagnostics.jsonl",
+                    RECEIPT_FILENAME,
+                    "preflight-manifest.json",
+                    "pinned-pytest.ini",
+                    "report.jsonl",
+                    # Writer temp residue names (tier-2 R13 F5): the
+                    # merged-report and state writers stage through
+                    # these siblings; --output-file landing on either
+                    # would be replaced/unlinked by those writers.
+                    "report.jsonl.tmp",
+                    state_file.name + ".tmp",
+                    "quality.json",
+                    "coverage.json",
+                    "provisioning.json",
+                    "shard-allowed",
+                    state_file.name,
+                }
+                | {_sibling.name for _sibling, _lbl in state_derived_sibling_paths(state_file)}
+                | {_report_record_cache_dir(state_file).name}
+            )
+            _owned_paths = {(attempt_dir / _name).resolve() for _name in _reserved_basenames}
+            _owned_paths.add(state_file.resolve())
+            # Guard files (tier-2 R6 I3): each owned artifact's
+            # inter-process guard (`<name>.lock`, guard_path_for) is
+            # itself owned -- an external symlink onto a guard file
+            # must refuse like a link onto the artifact itself, since
+            # publication replacing the guarded inode would break the
+            # lock the run holds on the old inode.
+            _owned_paths |= {guard_path_for(_owned) for _owned in list(_owned_paths)}
+            if results_path.resolve() in _owned_paths:
+                console.print(
+                    "[red]Error:[/red] --output-file resolves to a shard attempt artifact"
+                )
+                return 2
+            # Branch on admission mode, not the flag: --resume against a
+            # fresh directory is a new attempt and needs its started row.
+            if admit_mode == "new":
+                write_shard_receipt(receipt_path, build_started_receipt(binding))
+            # Pinned ini lands AFTER the started row: a kill between the
+            # two leaves a resumable started attempt, never an orphaned
+            # pre-started residue file that bricks the directory.
+            pinned_ini.write_text("[pytest]\n", encoding="utf-8")
+            armed = True
+            os.environ["PKCS11_CHECK_ATTEMPT_ID"] = binding.attempt_id
+            os.environ.pop(RUN_ID_ENV, None)
+            os.environ[RUN_ID_ENV] = _new_run_id()
+            # --- module measure (after started) ---
+            module_path = Path(module)
+            if not module_path.is_file():
+                return _pre_dispatch_terminal("module_missing", 3, "module_unloadable")
+            module_resolved = module_path.resolve()
+            observed_module_sha256 = hashlib.sha256(module_resolved.read_bytes()).hexdigest()
+            if observed_module_sha256 != plan.module_sha256:
+                return _pre_dispatch_terminal("module_mismatch", 2, "harness_or_config")
+            if resume:
+                # M3: proven cross-provider saved state refuses here,
+                # before preflight can terminalize and close the attempt.
+                from pkcs11_check.core.file_runner import _is_foreign_state
+
+                prior_for_ownership = load_run_state(state_file)
+                if _is_foreign_state(prior_for_ownership, str(module_resolved)):
+                    console.print(
+                        "[red]Error:[/red] state file belongs to a different module run; "
+                        "refusing resume"
+                    )
+                    return 2
+            # --- counters allocation (legacy mirror) + resume barrier ---
+            # Moved before preflight (tier-2 R6 I2): the census child
+            # must be counter-engaged exactly as in legacy CLI mode,
+            # or planned-mode counters undercount by the whole
+            # preflight census and p11scope parity breaks.
+            from pkcs11_check.testcases.data import resolve_data_dir as _resolve_data_dir_alloc
+
+            data_dir = _resolve_data_dir_alloc()
+            counters_root: Path | None = None
+            if resume:
+                prior_state = load_run_state(state_file)
+                if prior_state is not None:
+                    stored = getattr(prior_state, "counters_dir", None)
+                    if isinstance(stored, str) and stored:
+                        try:
+                            counters_root = _validated_recorded_counters_dir(state_file, stored)
+                        except ValueError as exc:
+                            console.print(f"[red]Error:[/red] refusing to resume: {exc}")
+                            return 2
+            if counters_root is None:
+                counters_root = counters_run_dir_for_state(state_file, mint_filename_nonce())
+            ensure_layout(counters_root)
+            os.environ[COUNTERS_DIR_ENV] = str(counters_root)
+            os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+            os.environ["PKCS11_CHECK_DATA_DIR"] = str(data_dir)
+            os.environ[ISOLATION_ENV] = selection.isolation
+            if pin is not None:
+                os.environ["P11TEST_PIN"] = pin
+            if so_pin is not None:
+                os.environ["P11TEST_SO_PIN"] = so_pin
+            barrier_plan: Any = None
+            if resume:
+                barrier_plan = prepare_resume(
+                    counters_root,
+                    prior_merged_jsonl=report_config.jsonl_path if report_config else None,
+                )
+                if not barrier_plan.get("barrier_ok", False):
+                    console.print(
+                        "[red]Error:[/red] counter resume barrier failed; refusing resume"
+                    )
+                    return 2
+            # --- preflight capability (consumed by collection children) ---
+            from pkcs11_check.core.preflight import (
+                PreflightCounters,
+                capability_identity_v1,
+                preflight_evidence_path_for_state,
+                run_preflight_subprocess,
+            )
+
+            # Counted preflight, mirroring legacy CLI (tier-2 R6 I2):
+            # census calls land in the same counters dir under the
+            # preflight unit and fold into the final artifacts.
+            _preflight_evidence_path = preflight_evidence_path_for_state(state_file)
+            os.environ[PREFLIGHT_EVIDENCE_ENV] = str(_preflight_evidence_path)
+            census_counters = PreflightCounters(
+                counters_dir=counters_root,
+                run_id=os.environ[RUN_ID_ENV],
+                unit=PREFLIGHT_UNIT,
+                attempt=0,
+                evidence_path=_preflight_evidence_path,
+            )
+            try:
+                # Never load a previous attempt's manifest: remove any
+                # stale file so a probe exiting 0 without writing cannot
+                # dispatch on stale capability evidence (tier-2 B4).
+                manifest_path.unlink(missing_ok=True)
+                manifest = run_preflight_subprocess(
+                    module_resolved,
+                    interface=plan.requested_interface,
+                    slot=plan.slot_selector_value,
+                    timeout=120,
+                    output_path=manifest_path,
+                    counters=census_counters,
+                )
+                preflight_ok = (
+                    manifest.status == "ok"
+                    and not manifest.error
+                    and not any("error" in info for info in manifest.mechanism_info.values())
+                )
+            except Exception:  # noqa: BLE001 - any probe fault is a refusal
+                preflight_ok = False
+                manifest = None
+            if not preflight_ok:
+                return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
+            assert manifest is not None
+            if capability_identity_v1(manifest) != plan.capability_identity:
+                return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
+            # --- tree / policy / corpus drift gates ---
+            from pkcs11_check.provenance import corpus_receipt_v1
+
+            root = get_testcases_root().resolve()
+            package_dir = Path(__file__).resolve().parent.parent
+            identity = collection_identity_v2(package_dir, root)
+            corpus = corpus_receipt_v1(data_dir)
+            if (
+                identity.payload_sha256() != plan.product_tree_sha256
+                or isolation_policy_sha256(selection.isolation) != selection.isolation_policy_sha256
+                or corpus.state != "present"
+                or corpus.sha256 != plan.corpus_receipt_sha256
+            ):
+                return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+            # --- recollection (closed policy; roster must equal plan) ---
+            from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
+
+            _cfg = P11TestConfig(module=module_resolved)
+            disabled_set, baseline_fingerprint = resolve_disabled_nodeids(
+                disabled_tests_file=_cfg.disabled_tests_file,
+                ignore=ignore_disabled_tests,
+            )
+            base_args = _build_list_selection_args(
+                match=selection.match,
+                marker=selection.marker,
+                category=selection.category,
+                skip_slow=selection.skip_slow,
+                only_slow=selection.only_slow,
+                module=module_resolved,
+                interface=plan.requested_interface,
+                slot=plan.slot_selector_value,
+            )
+            if selection.destructive:
+                base_args.append("--p11-destructive")
+            recollection_args = append_closed_policy_args(
+                base_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
+            )
+            collect_env = {
+                **os.environ,
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                "PKCS11_CHECK_DATA_DIR": str(data_dir),
+            }
+            collect_env.pop("PKCS11_CHECK_ATTEMPT_ID", None)
+            collect_env.pop("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", None)
+            # Counters identity scrub (tier-1 delta minor): since the
+            # counters allocation moved before preflight, collection
+            # children would otherwise inherit the run's counters dir /
+            # run id / preflight evidence identity. Collection must not
+            # write counter evidence under this run.
+            collect_env.pop(COUNTERS_DIR_ENV, None)
+            collect_env.pop(RUN_ID_ENV, None)
+            collect_env.pop(PREFLIGHT_EVIDENCE_ENV, None)
+            targets = [str(root / name) for name in assignment.files]
+            try:
+                forms = collect_portable_shard_items(
+                    targets, recollection_args, root=root, env=collect_env
+                )
+            except ShardPlanError:
+                return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+            exclusions = admission_exclusions(
+                forms,
+                disabled=set(disabled_set),
+                destructive_enabled=selection.destructive,
+                root=root,
+            )
+            roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
+            if roster != sorted(assigned):
+                return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+            observed_count = len(roster)
+            observed_digest = _node_digest(tuple(roster))
+            deselect_by_file: dict[str, set[str]] = {}
+            for portable, display, _canonical, _markers in forms:
+                if portable in exclusions:
+                    file_key = str(root / portable.partition("::")[0])
+                    deselect_by_file.setdefault(file_key, set()).add(display)
+            # --- units + dispatch binding ---
+            assigned_set = set(assigned)
+            forms_by_portable = {p: (d, c) for p, d, c, _m in forms}
+            raw_pairs: tuple[tuple[str, tuple[str, ...]], ...]
+            if selection.isolation == "test":
+                units = sorted(forms_by_portable[p][1] for p in assigned_set)
+                granularity = "test"
+                raw_pairs = tuple(
+                    sorted(
+                        (forms_by_portable[p][1], (forms_by_portable[p][0],)) for p in assigned_set
+                    )
+                )
+            elif selection.isolation == "auto":
+                # Recorded narrowing (tier-1 delta review): the agreed
+                # design expands thread_safe-marked files to per-node
+                # units, but planner admission safety-excludes
+                # thread_safe nodes, so no valid plan admits one (the
+                # roster gate above enforces that). Auto therefore
+                # dispatches whole files for the admitted roster, with
+                # safety-excluded nodes deselected per file.
+                units = sorted({str(root / name) for name in assignment.files})
+                granularity = "mixed"
+                auto_raw_map: dict[str, list[str]] = {}
+                for portable in assigned_set:
+                    display, _canonical = forms_by_portable[portable]
+                    file_key = str(root / portable.partition("::")[0])
+                    auto_raw_map.setdefault(file_key, []).append(display)
+                raw_pairs = tuple(sorted((k, tuple(sorted(v))) for k, v in auto_raw_map.items()))
+            else:
+                # file: whole assigned files as units.
+                units = sorted({str(root / name) for name in assignment.files})
+                granularity = "file"
+                raw_map: dict[str, list[str]] = {}
+                for portable in assigned_set:
+                    display, _canonical = forms_by_portable[portable]
+                    file_key = str(root / portable.partition("::")[0])
+                    raw_map.setdefault(file_key, []).append(display)
+                raw_pairs = tuple(sorted((k, tuple(sorted(v))) for k, v in raw_map.items()))
+            if resume:
+                # Escalation may have expanded the saved unit list; resume
+                # must reuse it verbatim or the saved fingerprint can
+                # never match (tier-2 I2-Important). Units outside the
+                # assigned universe fall through to the computed list and
+                # the runner's fingerprint refusal preserves started.
+                _prior_units_state = load_run_state(state_file)
+                if _prior_units_state is not None and _prior_units_state.units:
+                    _assigned_units: dict[str, set[str]] = {}
+                    for _p in assigned_set:
+                        _assigned_units.setdefault(str(root / _p.partition("::")[0]), set()).add(_p)
+                        _assigned_units.setdefault(forms_by_portable[_p][1], set()).add(_p)
+                    _candidate = [u for u in _prior_units_state.units if u in _assigned_units]
+                    if _candidate and len(_candidate) == len(_prior_units_state.units):
+                        units = _candidate
+                        raw_pairs = tuple(
+                            sorted(
+                                (
+                                    u,
+                                    tuple(
+                                        sorted(forms_by_portable[p][0] for p in _assigned_units[u])
+                                    ),
+                                )
+                                for u in units
+                            )
+                        )
+            binding2 = _dataclass_replace(
+                binding, attempt_dir=attempt_dir, raw_nodeids_by_file=raw_pairs
+            )
+            pytest_args = _build_pytest_args(
+                module=module_resolved,
+                interface=plan.requested_interface,
+                timeout=180,
+                category=selection.category,
+                match=selection.match,
+                marker=_combine_marker(
+                    selection.marker,
+                    skip_slow=selection.skip_slow,
+                    only_slow=selection.only_slow,
+                ),
+                include_pin_arg=False,
+                pin=pin,
+                so_pin=so_pin,
+                slot=plan.slot_selector_value,
+                destructive=selection.destructive,
+                ckr_strict=selection.ckr_strict,
+                rv_trace=False,
+                rv_trace_compact=None,
+                output="json",
+                output_file=str(results_path),
+                include_machine_report_args=False,
+                verbose=False,
+                key_inject="off",
+                wrap_key_source="bootstrap",
+                wrap_key_label=None,
+                wrap_key_handle=None,
+                wrap_mech=None,
+                wrap_rsa_bits=2048,
+                wrap_oaep_hash="auto",
+                allow_external_provision=False,
+                external_provision_cmd=None,
+                vendor_mechanism=None,
+            )
+            pytest_args = append_closed_policy_args(
+                pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
+            )
+            runner_rc = run_isolated_pytest_units(
+                units,
+                pytest_args,
+                deselect_by_file=deselect_by_file,
+                baseline_fingerprint=baseline_fingerprint,
+                timeout=180,
+                state_file=state_file,
+                policy_file=None,
+                report_config=report_config,
+                resume=resume,
+                stop_on_failure=False,
+                console=console,
+                granularity=cast("Any", granularity),
+                max_crashes_per_file=10,
+                counters_barrier_plan=barrier_plan,
+                shard_binding=binding2,
+            )
+            # Fold counted-preflight evidence into the merged report and
+            # refresh call_counters, exactly as legacy CLI does (tier-2
+            # R6 I2): without this the census records sit only in the
+            # evidence file and planned-mode counters undercount.
+            _fold_preflight_evidence(report_config, _preflight_evidence_path, "json", console)
+            _stamp_completed_run(
+                results_path=results_path,
+                state_file=state_file,
+                clock=provenance_mod.RunClock(
+                    started_at=started_at,
+                    mono_start=mono_start,
+                    mode="resume" if resume else "fresh",
+                    isolation=granularity,
+                    selection=_effective_run_selection(
+                        marker=selection.marker,
+                        skip_slow=selection.skip_slow,
+                        only_slow=selection.only_slow,
+                        match=selection.match,
+                        category=selection.category,
+                        targets=None,
+                        slot=plan.slot_selector_value,
+                    ),
+                ),
+                finished_at=provenance_mod.utc_now_z(),
+                mono_end=time.monotonic(),
+            )
+            # --- outcomes / diagnostics materialization ---
+            from pkcs11_check.core._report_records import (
+                _DIAGNOSTIC_COUNTS,
+                _ISOLATED_UNIT_REPORT_TYPE,
+                _LOGICAL_TEST_OUTCOMES,
+                _build_detail_from_report_records,
+                _marker_is_wellformed,
+                _report_record_cache_path,
+                _segment_is_supplement,
+                _split_report_segments,
+            )
+            from pkcs11_check.core._unit_details import (
+                _effective_unit_status,
+                _special_test_entry_from_result,
+            )
+
+            jsonl_path = report_config.jsonl_path if report_config else None
+            detail: Any = None
+            if jsonl_path is not None and jsonl_path.is_file():
+                detail = _build_detail_from_report_records(iter_report_log_records(jsonl_path))
+            if detail is None and results_path.is_file():
+                # All-static-skip shards leave no report records at all;
+                # the runner summary is the remaining durable evidence.
+                try:
+                    _summary = dict(
+                        json.loads(results_path.read_text(encoding="utf-8")).get("summary") or {}
+                    )
+                    detail = {
+                        "counts": {
+                            k: int(_summary.get(k, 0))
+                            for k in (
+                                "passed",
+                                "failed",
+                                "skipped",
+                                "xfailed",
+                                "xpassed",
+                                "error",
+                                "crashed",
+                                "timeout",
+                            )
+                        },
+                        "tests": [],
+                        _LOGICAL_TEST_OUTCOMES: {},
+                        _DIAGNOSTIC_COUNTS: {},
+                        "incomplete": bool(_summary.get("incomplete")),
+                    }
+                except (OSError, ValueError, TypeError):
+                    detail = None
+            try:
+                final_state = load_run_state(state_file)
+            except Exception:  # noqa: BLE001 - unreadable state: unknown cleanup, no overlays
+                final_state = None
+            accounted: dict[str, str] = {}
+            invalid_evidence = detail is None
+            diag_counts: dict[str, int] = {}
+            detail_incomplete = True
+            diag_rows: list[dict[str, Any]] = []
+            counts_adj_extra: dict[str, int] = {}
+            published_projection: dict[str, int] = {}
+            multi_segment_evidence = False
+            skip_overlay_total = 0
+            if detail is not None:
+                detail_incomplete = bool(detail.get("incomplete"))
+                diag_counts = {
+                    str(k): int(v) for k, v in dict(detail.get(_DIAGNOSTIC_COUNTS) or {}).items()
+                }
+                logical = dict(detail.get(_LOGICAL_TEST_OUTCOMES) or {})
+                display_to_portable = {d: p for p, d, _c, _m in forms}
+                canonical_to_portable = {c: p for p, _d, c, _m in forms}
+                # Runner state statuses by unit (structured evidence for
+                # synthetic detection and the crash overlay below).
+                state_status_by_unit: dict[str, str] = {}
+                _result_by_target: dict[str, Any] = {}
+                if final_state is not None:
+                    for _res in final_state.results or []:
+                        _rt = getattr(_res, "target", None)
+                        _rs = getattr(_res, "status", None)
+                        if isinstance(_rt, str) and isinstance(_rs, str):
+                            state_status_by_unit[_rt] = _rs
+                            _result_by_target[_rt] = _res
+                # Effective diagnostic counts (tier-2 R8 C2): the
+                # summary builder sums per-unit _DIAGNOSTIC_COUNTS
+                # additively, while the merged reducer keeps only
+                # the strongest lifecycle event. Aggregate the
+                # diagnostic component separately from logical node
+                # outcomes: per-unit sums over worker-unit and
+                # final-state result caches (max with merged for
+                # merged-only supplemental records). diag_counts is
+                # rebound so diag rows + the strict equation share
+                # the builder-additive totals; the merged values are
+                # kept in diag_counts_merged for the delta applied
+                # to the equation/projection baselines.
+                diag_counts_merged = dict(diag_counts)
+                _diag_targets = set(units) | set(_result_by_target)
+                _per_unit_diag_totals: dict[str, int] = {}
+                _diag_cache_details: dict[str, list[tuple[Mapping[str, Any], int | None]]] = {}
+                _cache_synthetic_nodeids: set[str] = set()
+                for _dtarget in sorted(_diag_targets):
+                    _dcache = _report_record_cache_path(state_file, _dtarget)
+                    if not _dcache.is_file():
+                        continue
+                    _drecords = list(iter_report_log_records(_dcache))
+                    for _drec in _drecords:
+                        if _drec.get("$report_type") != "TestReport":
+                            continue
+                        _dnid = _drec.get("nodeid")
+                        _dprops = _drec.get("user_properties")
+                        if not isinstance(_dnid, str) or not isinstance(_dprops, list):
+                            continue
+                        for _dpair in _dprops:
+                            if (
+                                isinstance(_dpair, (list, tuple))
+                                and len(_dpair) == 2
+                                and _dpair[0] == "pkcs11_classification"
+                                and isinstance(_dpair[1], list)
+                                and any(
+                                    isinstance(_dcls, dict)
+                                    and isinstance(_dcls.get("detail"), dict)
+                                    and _dcls["detail"].get("mode") == "abrupt-exit"
+                                    for _dcls in _dpair[1]
+                                )
+                            ):
+                                _cache_synthetic_nodeids.add(_dnid)
+                    # Per-SEGMENT details (tier-1 delta F4): a
+                    # multi-segment cache rebuilds lifecycle events
+                    # strongest-per-cache in one builder call; the
+                    # builder merges attempts additively, so sum
+                    # _DIAGNOSTIC_COUNTS per SessionStart segment.
+                    _dsegments: list[list[Mapping[str, Any]]] = []
+                    _dcur: list[Mapping[str, Any]] = []
+                    for _drec in _drecords:
+                        if _drec.get("$report_type") == "SessionStart" and _dcur:
+                            _dsegments.append(_dcur)
+                            _dcur = []
+                        _dcur.append(_drec)
+                    if _dcur:
+                        _dsegments.append(_dcur)
+                    _seg_details: list[tuple[Mapping[str, Any], int | None]] = []
+                    for _dseg in _dsegments:
+                        _dseg_detail: Mapping[str, Any] | None = _build_detail_from_report_records(
+                            _dseg
+                        )
+                        if not isinstance(_dseg_detail, Mapping):
+                            continue
+                        _datt: int | None = None
+                        for _dseg_rec in _dseg:
+                            if _dseg_rec.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE:
+                                _aval = _dseg_rec.get("attempt")
+                                if type(_aval) is int:
+                                    _datt = _aval
+                                    break
+                        _seg_details.append((_dseg_detail, _datt))
+                        for _dk, _dv in dict(_dseg_detail.get(_DIAGNOSTIC_COUNTS) or {}).items():
+                            if type(_dv) is int and _dv:
+                                _per_unit_diag_totals[str(_dk)] = (
+                                    _per_unit_diag_totals.get(str(_dk), 0) + _dv
+                                )
+                    if _seg_details:
+                        _diag_cache_details[_dtarget] = _seg_details
+                for _dk, _dv in _per_unit_diag_totals.items():
+                    if _dv > diag_counts.get(_dk, 0):
+                        diag_counts[_dk] = _dv
+                # Synthetic abrupt-exit records are identified by
+                # STRUCTURED runner evidence in the raw report log: the
+                # appended TestReport carries a pkcs11_classification
+                # user property with detail.mode == "abrupt-exit"
+                # (tier-2 R4 B2: free-text stamps in longrepr are
+                # forgeable by ordinary assertion text, and builder
+                # entries drop the structured property, so scan the raw
+                # records directly).
+                synthetic_by_nodeid: dict[str, str] = {}
+                if jsonl_path is not None and jsonl_path.is_file():
+                    for _rec in iter_report_log_records(jsonl_path):
+                        if _rec.get("$report_type") != "TestReport":
+                            continue
+                        _rnid = _rec.get("nodeid")
+                        _rout = _rec.get("outcome")
+                        if not isinstance(_rnid, str) or not isinstance(_rout, str):
+                            continue
+                        _props = _rec.get("user_properties")
+                        if not isinstance(_props, list):
+                            continue
+                        for _pair in _props:
+                            if not (isinstance(_pair, (list, tuple)) and len(_pair) == 2):
+                                continue
+                            if _pair[0] != "pkcs11_classification" or not isinstance(
+                                _pair[1], list
+                            ):
+                                continue
+                            for _cls in _pair[1]:
+                                if (
+                                    isinstance(_cls, dict)
+                                    and isinstance(_cls.get("detail"), dict)
+                                    and _cls["detail"].get("mode") == "abrupt-exit"
+                                ):
+                                    synthetic_by_nodeid[_rnid] = _rout
+                synthetic_counts: dict[str, int] = {}
+                synthetic_portables: set[str] = set()
+                for key, outcome in logical.items():
+                    portable_id: str | None = display_to_portable.get(
+                        key
+                    ) or canonical_to_portable.get(key)
+                    if portable_id is None:
+                        if "::" in str(key):
+                            invalid_evidence = True
+                        continue
+                    if portable_id not in assigned_set:
+                        invalid_evidence = True
+                        continue
+                    if key in synthetic_by_nodeid:
+                        # Abrupt-exit synthetic verdict for this node: the
+                        # ledger outcome is crashed; counts normalize the
+                        # synthetic failed row out below. The synthetic
+                        # verdict supersedes the real call verdict for the
+                        # same node (both logical keys may be present):
+                        # decrement the replaced outcome (order-free).
+                        _prev_outcome = accounted.get(portable_id)
+                        if _prev_outcome is not None and _prev_outcome != "crashed":
+                            counts_adj_extra[_prev_outcome] = (
+                                counts_adj_extra.get(_prev_outcome, 0) - 1
+                            )
+                        accounted[portable_id] = "crashed"
+                        synthetic_portables.add(portable_id)
+                        counts_adj_extra["crashed"] = counts_adj_extra.get("crashed", 0) + 1
+                        _syn_outcome = synthetic_by_nodeid[key]
+                        synthetic_counts[_syn_outcome] = synthetic_counts.get(_syn_outcome, 0) + 1
+                    elif portable_id in synthetic_portables:
+                        # Real-verdict key arriving after the synthetic
+                        # crash verdict for the same node: crash stands,
+                        # and its counts row normalizes out.
+                        counts_adj_extra[str(outcome)] = counts_adj_extra.get(str(outcome), 0) - 1
+                    else:
+                        accounted[portable_id] = str(outcome)
+                # Unit membership for overlays (file unit and node unit keys).
+                assigned_by_unit: dict[str, set[str]] = {}
+                for _portable in assigned_set:
+                    _display, _canonical = forms_by_portable[_portable]
+                    assigned_by_unit.setdefault(
+                        str(root / _portable.partition("::")[0]), set()
+                    ).add(_portable)
+                    assigned_by_unit.setdefault(_canonical, set()).add(_portable)
+                units_set = set(units)
+                # File-keyed synthetics are unrepresented in accounted:
+                # normalize their counts out here; the state overlay
+                # re-accounts the unit's remaining nodes as crashed.
+                # (Canonical synthetics were normalized in the logical
+                # loop above.)
+                synthetic_units: set[str] = set()
+                for _nid, _eout in synthetic_by_nodeid.items():
+                    if _nid in units_set:
+                        synthetic_units.add(_nid)
+                        if _nid not in canonical_to_portable and _nid not in display_to_portable:
+                            synthetic_counts[_eout] = synthetic_counts.get(_eout, 0) + 1
+                # Typed diagnostics: entries not represented in accounted,
+                # plus per-outcome remainders vs diagnostic_counts.
+                accounted_rows: dict[str, int] = {}
+                # Diagnostic entry source (tier-2 R9 C2): per-unit
+                # cache details preserve EVERY lifecycle diagnostic
+                # (both C_Finalize errors); the merged reducer keeps
+                # only the strongest. Caches partition the merged
+                # log, so node entries appear exactly once. Fall back
+                # to merged tests when no cache detail exists.
+                _diag_entries: list[tuple[Any, str | None, int | None]] = []
+                for _dtarget in sorted(_diag_cache_details):
+                    for _seg_detail, _seg_attempt in _diag_cache_details[_dtarget]:
+                        for _entry in _seg_detail.get("tests") or []:
+                            _diag_entries.append((_entry, _dtarget, _seg_attempt))
+                # Framing occurrences (tier-2 R11 Important):
+                # merged-only entries inherit owner/attempt from
+                # the IsolatedUnitReport framing (incl.
+                # supplemental <collection> framing) preceding
+                # their raw record in the merged stream.
+                _occurrences: dict[tuple[Any, Any], list[tuple[str | None, int | None]]] = {}
+                if jsonl_path is not None and jsonl_path.is_file():
+                    _cur_target: str | None = None
+                    _cur_attempt: int | None = None
+                    for _orec in iter_report_log_records(jsonl_path):
+                        _ort = _orec.get("$report_type")
+                        if _ort == _ISOLATED_UNIT_REPORT_TYPE:
+                            _ot = _orec.get("target")
+                            _cur_target = _ot if isinstance(_ot, str) else None
+                            _oa = _orec.get("attempt")
+                            _cur_attempt = _oa if type(_oa) is int else None
+                        elif _ort == "TestReport":
+                            _ok = (_orec.get("nodeid"), _orec.get("outcome"))
+                            _occurrences.setdefault(_ok, []).append((_cur_target, _cur_attempt))
+                        elif _ort == "CollectReport" and _orec.get("outcome") == "failed":
+                            _cnid = str(_orec.get("nodeid") or "")
+                            _cfile = _cnid.split("::", 1)[0] or "<collection>"
+                            _ok = (_cnid or _cfile, "error")
+                            _occurrences.setdefault(_ok, []).append((_cur_target, _cur_attempt))
+                        elif _ort == "TeardownFinalize":
+                            _ok = ("C_Finalize::teardown", _orec.get("outcome"))
+                            _occurrences.setdefault(_ok, []).append((_cur_target, _cur_attempt))
+
+                def _entry_key(_e: Any) -> tuple[Any, Any]:
+                    if isinstance(_e, Mapping):
+                        return (_e.get("nodeid"), _e.get("outcome"))
+                    return (None, None)
+
+                if _diag_entries:
+                    # Merged-only diagnostics preserved (tier-2 R10
+                    # C2): entries present in the merged detail but
+                    # in no unit cache (supplemental streams) join by
+                    # multiplicity excess per (nodeid, outcome).
+
+                    _per_unit_keys: dict[tuple[Any, Any], int] = {}
+                    for _entry, _t, _a in _diag_entries:
+                        _k = _entry_key(_entry)
+                        _per_unit_keys[_k] = _per_unit_keys.get(_k, 0) + 1
+                    for _entry in detail.get("tests") or []:
+                        _k = _entry_key(_entry)
+                        _have = _per_unit_keys.get(_k, 0)
+                        if _have > 0:
+                            _per_unit_keys[_k] = _have - 1
+                            _occ = _occurrences.get(_k)
+                            if _occ:
+                                _occ.pop(0)
+                        else:
+                            _occ = _occurrences.get(_k)
+                            _unit_hit, _att_hit = _occ.pop(0) if _occ else (None, None)
+                            _diag_entries.append((_entry, _unit_hit, _att_hit))
+                else:
+                    _diag_entries = []
+                    for _e in detail.get("tests") or []:
+                        _occ = _occurrences.get(_entry_key(_e))
+                        _u_hit, _a_hit = _occ.pop(0) if _occ else (None, None)
+                        _diag_entries.append((_e, _u_hit, _a_hit))
+                _union_diag_counts: dict[str, int] = {}
+                for entry, _diag_unit, _diag_attempt in _diag_entries:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    nid = entry.get("nodeid")
+                    outcome = entry.get("outcome")
+                    if not isinstance(outcome, str):
+                        continue
+                    if isinstance(nid, str) and (
+                        nid in synthetic_by_nodeid or nid in _cache_synthetic_nodeids
+                    ):
+                        continue  # synthetic abrupt-exit record, handled above
+                    portable_id = (
+                        display_to_portable.get(nid) or canonical_to_portable.get(nid)
+                        if isinstance(nid, str)
+                        else None
+                    )
+                    if portable_id is not None and portable_id in assigned_set:
+                        # Phase record of an assigned logical test: the
+                        # winner is already represented in outcomes; loser
+                        # phases are never diagnostic_counts material.
+                        continue
+                    # Union floor counts diagnostic material only
+                    # (post-assigned-skip): logical node entries are
+                    # already in counts as outcomes, never diag increments.
+                    _union_diag_counts[outcome] = _union_diag_counts.get(outcome, 0) + 1
+                    if entry.get("evidence_type") == "collection":
+                        kind = "collection"
+                    elif isinstance(nid, str) and ("teardown" in nid or "finalize" in nid.lower()):
+                        kind = "lifecycle"
+                    else:
+                        kind = "harness"
+                    diag_rows.append(
+                        {
+                            "kind": kind,
+                            "outcome": outcome,
+                            "count": 1,
+                            "nodeid": nid if isinstance(nid, str) else None,
+                            "detail": {
+                                "unit": _diag_unit,
+                                "attempt": _diag_attempt,
+                            },
+                        }
+                    )
+                    accounted_rows[outcome] = accounted_rows.get(outcome, 0) + 1
+                # Effective totals cover the union (tier-1 delta):
+                # per-unit sums plus merged-only excess can exceed
+                # max(merged, per-unit) when a strongest-collapse
+                # coexists with a supplemental merged entry -- the
+                # union count is the floor that keeps remainders
+                # non-negative while preserving every emitted row.
+                for _uk, _uv in _union_diag_counts.items():
+                    if _uv > diag_counts.get(_uk, 0):
+                        diag_counts[_uk] = _uv
+                for outcome_name, total in sorted(diag_counts.items()):
+                    remainder = total - accounted_rows.get(outcome_name, 0)
+                    if remainder < 0:
+                        invalid_evidence = True
+                    elif remainder > 0:
+                        diag_rows.append(
+                            {
+                                "kind": "harness",
+                                "outcome": outcome_name,
+                                "count": remainder,
+                                "nodeid": None,
+                                "detail": {"aggregated": True},
+                            }
+                        )
+                # Static-skip overlay: cache markers expand to skipped
+                # outcomes for the unit's remaining assigned nodes.
+                # Reconciliation: the detail builder's static-marker
+                # branch (all counts zero) already counts skipped for
+                # all-skip shards, so only the uncounted remainder is
+                # added below (tracked in skip_overlay_total).
+                skip_overlay_total = 0
+                for unit in units:
+                    cache_path = _report_record_cache_path(state_file, unit)
+                    if not cache_path.is_file():
+                        continue
+                    marker: Any = None
+                    for rec in iter_report_log_records(cache_path):
+                        if rec.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE and (
+                            _marker_is_wellformed(rec)
+                        ):
+                            marker = rec
+                    if marker is None:
+                        continue
+                    if str(marker["reason"]).startswith("unprovable-"):
+                        continue
+                    skipped_count = int(marker["skipped"])
+                    remaining = sorted(
+                        p for p in assigned_by_unit.get(unit, set()) if p not in accounted
+                    )
+                    if len(remaining) == skipped_count:
+                        for portable_id in remaining:
+                            accounted[portable_id] = "skipped"
+                        skip_overlay_total += skipped_count
+                    elif skipped_count or remaining:
+                        invalid_evidence = True
+                if skip_overlay_total:
+                    _detail_counts = dict(detail.get("counts") or {})
+                    _already_counted_skipped = 0
+                    if not logical and not any(diag_counts.values()):
+                        _already_counted_skipped = int(_detail_counts.get("skipped", 0) or 0)
+                    _skip_extra = skip_overlay_total - _already_counted_skipped
+                    if _skip_extra < 0:
+                        invalid_evidence = True
+                    elif _skip_extra:
+                        counts_adj_extra["skipped"] = (
+                            counts_adj_extra.get("skipped", 0) + _skip_extra
+                        )
+                # Crash attribution (tier-2 R4 B1, spec contract):
+                # runner-control evidence supplies per-node outcomes only
+                # where the runner identifies the node. The runner phase
+                # tracker names the unfinished culprit (setup seen, no
+                # teardown): that node's call verdict is superseded by
+                # the death outcome. Other started-but-unreported nodes
+                # (at most one mid-flight per sequential death) take the
+                # death outcome. The never-started remainder stays
+                # unaccounted behind ONE unit-death diagnostic (spec:
+                # diagnostics never fill a missing node; the runner
+                # summary likewise counts the death once). A death with
+                # no identified node (e.g. destructor crash after
+                # SessionFinish) still emits that diagnostic.
+                # crash_limited abandons whole units: every abandoned
+                # node carries the crash_limited outcome (spec), taken
+                # directly from runner results (mixed mode records them
+                # without adding targets to the unit list).
+                from pkcs11_check.core._crash_classify import (
+                    _identify_crash_culprit_from_records,
+                )
+
+                started_portables: set[str] = set()
+                if jsonl_path is not None and jsonl_path.is_file():
+                    for _rec in iter_report_log_records(jsonl_path):
+                        if _rec.get("$report_type") != "TestReport":
+                            continue
+                        _enid = _rec.get("nodeid")
+                        if isinstance(_enid, str):
+                            _mapped = display_to_portable.get(_enid) or canonical_to_portable.get(
+                                _enid
+                            )
+                            if _mapped is not None:
+                                started_portables.add(_mapped)
+                unit_death_counts: dict[str, int] = {}
+
+                def _unit_segment_deaths(
+                    unit: str, default_kind: str
+                ) -> tuple[dict[str, str], dict[str, int]]:
+                    # Per-segment death attribution (tier-2 R6 I1 +
+                    # R7 C1 + R9 C1): every SessionStart segment in
+                    # the unit cache (fallback: merged log) is a
+                    # death candidate with its OWN kind -- the final
+                    # file status must not relabel a confirmation
+                    # crash as timeout (or vice versa). Kind evidence:
+                    # TimeoutExpired record -> timeout; CallCountersLost
+                    # end_state timeout -> timeout, crashed/killed ->
+                    # crashed (unknown falls through: clean exits
+                    # included); no SessionFinish -> unit default kind
+                    # (signal/exit abrupt end). A node's final outcome
+                    # is its LAST death kind; deaths it supersedes
+                    # (earlier kind, dropped timeout-confirmation
+                    # passes, culprit-less segments) return as
+                    # unrepresented diagnostics -- mirroring the
+                    # runner (crash-confirmation retains
+                    # outcome=crashed even when confirmation passes;
+                    # timeout-confirmation passes in isolation and
+                    # leaves an unattributed file timeout).
+                    _unit_nodes = assigned_by_unit.get(unit, set())
+
+                    def _segment_kind(
+                        seg: list[Mapping[str, Any]], obs_kind: str | None
+                    ) -> str | None:
+                        _has_finish = False
+                        for _r in seg:
+                            _rt = _r.get("$report_type")
+                            if _rt == "TimeoutExpired":
+                                return "timeout"
+                            if _rt == "SessionFinish":
+                                _has_finish = True
+                        # Outer process disposition (tier-2 R10 C1):
+                        # a signal/exception/abrupt-exit observation
+                        # is a death even when the segment finished
+                        # cleanly (destructor SIGSEGV after
+                        # SessionFinish, counters already committed).
+                        if obs_kind == "timeout":
+                            return "timeout"
+                        if obs_kind in {"signal", "exception", "abrupt_exit"}:
+                            return "crashed"
+                        for _r in seg:
+                            if _r.get("$report_type") == "CallCountersLost":
+                                _es = _r.get("end_state")
+                                if _es == "timeout":
+                                    return "timeout"
+                                if _es in {"crashed", "killed"}:
+                                    return "crashed"
+                        return None if _has_finish else default_kind
+
+                    def _deaths_from(
+                        records: list[Mapping[str, Any]], *, require_touch: bool
+                    ) -> tuple[dict[str, str], dict[str, int]]:
+                        # Shared split rule (tier-2 R13 F1): break
+                        # before SessionStart and before a second
+                        # marker; supplement-tagged segments are
+                        # skipped below without consuming an ordinal.
+                        _segments = _split_report_segments(records)
+                        _per_segment = [
+                            _identify_crash_culprit_from_records(_seg) for _seg in _segments
+                        ]
+
+                        def _segment_touches(seg: list[Mapping[str, Any]]) -> bool:
+                            # Merged-log fallback segments belonging to
+                            # OTHER units must not become this unit's
+                            # unrepresented deaths (tier-1 delta F3).
+                            for _r in seg:
+                                if (
+                                    _r.get("$report_type") == _ISOLATED_UNIT_REPORT_TYPE
+                                    and str(_r.get("target", "")) == unit
+                                ):
+                                    return True
+                                _nid = _r.get("nodeid")
+                                if isinstance(_nid, str) and (
+                                    display_to_portable.get(_nid) in _unit_nodes
+                                    or canonical_to_portable.get(_nid) in _unit_nodes
+                                ):
+                                    return True
+                            return False
+
+                        _node_outcomes: dict[str, str] = {}
+                        _deaths: list[tuple[str | None, str]] = []
+                        # Nodes with an attributed earlier death (tier-2
+                        # R13 F3): a later culprit-less dying segment
+                        # (confirmation completing its tests, then
+                        # hanging/crashing at exit) attributes its kind
+                        # to the exactly-one candidate that completed
+                        # there -- for timeout culprits AND crash
+                        # culprits alike (last death kind wins).
+                        _dropped_timeout: set[str] = set()
+                        _unit_seg_idx = 0
+                        _seen_session = False
+                        for _idx, _seg in enumerate(_segments):
+                            # Recovery-supplement framing is not a
+                            # launch (tier-2 R13 F1): neither dies nor
+                            # consumes a process-observation ordinal.
+                            # Untagged marker-only segments (genuine
+                            # empty launches) still consume theirs.
+                            if _segment_is_supplement(_seg):
+                                continue
+                            _seg_types = {_r.get("$report_type") for _r in _seg}
+                            _has_start = "SessionStart" in _seg_types
+                            _has_test = "TestReport" in _seg_types
+                            # Framing prefix (tier-2 R11/R12): on the
+                            # merged path, segments before the first
+                            # SessionStart without tests are stream
+                            # bookkeeping, not launches -- neither die
+                            # nor consume an observation. On the cache
+                            # path (require_touch=False) a marker-only
+                            # head segment IS an empty first launch and
+                            # consumes its ordinal. Mid-stream
+                            # marker-only segments are launches (empty
+                            # child streams): kind from the observation
+                            # alone, death unattributed by node.
+                            if (
+                                require_touch
+                                and not _seen_session
+                                and not _has_start
+                                and not _has_test
+                            ):
+                                continue
+                            if _has_start:
+                                _seen_session = True
+                            _is_empty_segment = not _has_start and not _has_test
+                            if require_touch and not _segment_touches(_seg):
+                                continue
+                            _obs_kind = (
+                                _obs_kinds[_unit_seg_idx]
+                                if _unit_seg_idx < len(_obs_kinds)
+                                else None
+                            )
+                            _obs_role = (
+                                _obs_roles[_unit_seg_idx]
+                                if _unit_seg_idx < len(_obs_roles)
+                                else None
+                            )
+                            _unit_seg_idx += 1
+                            if _is_empty_segment:
+                                _kind = (
+                                    "timeout"
+                                    if _obs_kind == "timeout"
+                                    else "crashed"
+                                    if _obs_kind in {"signal", "exception", "abrupt_exit"}
+                                    else None
+                                )
+                            else:
+                                _kind = _segment_kind(_seg, _obs_kind)
+                            if _kind is None:
+                                continue
+                            _culprit, _completed = _per_segment[_idx]
+                            _mapped = (
+                                (
+                                    display_to_portable.get(_culprit)
+                                    or canonical_to_portable.get(_culprit)
+                                )
+                                if isinstance(_culprit, str)
+                                else None
+                            )
+                            if _mapped is None or _mapped not in _unit_nodes:
+                                # Confirmation-target attribution
+                                # (tier-2 R11 C1): a crashed segment
+                                # whose tests all COMPLETED (destructor
+                                # death after SessionFinish) has no
+                                # phase culprit, but the runner records
+                                # the confirmation target -- the
+                                # dropped timeout culprit completing
+                                # here -- as crashed. Attribute when
+                                # exactly one dropped candidate
+                                # completed in this segment.
+                                # Confirmation-role gate (tier-2 R14
+                                # M2): only a confirmation launch may
+                                # absorb its exactly-one candidate; a
+                                # full relaunch dying at exit stays an
+                                # unattributed unit death. Unknown
+                                # (legacy) roles keep the attribution.
+                                if (
+                                    _kind in {"crashed", "timeout"}
+                                    and _dropped_timeout
+                                    and _obs_role in (None, "confirmation")
+                                ):
+                                    _completed_mapped: set[str] = set()
+                                    for _done in _completed:
+                                        _dm = display_to_portable.get(_done) or (
+                                            canonical_to_portable.get(_done)
+                                        )
+                                        if _dm is not None:
+                                            _completed_mapped.add(_dm)
+                                    _candidates = _dropped_timeout & _completed_mapped
+                                    if len(_candidates) == 1:
+                                        _cand = next(iter(_candidates))
+                                        _deaths.append((_cand, _kind))
+                                        _node_outcomes[_cand] = _kind
+                                        _dropped_timeout.add(_cand)
+                                        continue
+                                _deaths.append((None, _kind))
+                                continue
+                            if _kind == "timeout":
+                                _completed_later: set[str] = set()
+                                for _lc, _lcomp in _per_segment[_idx + 1 :]:
+                                    for _done in _lcomp:
+                                        _dm = display_to_portable.get(_done) or (
+                                            canonical_to_portable.get(_done)
+                                        )
+                                        if _dm is not None:
+                                            _completed_later.add(_dm)
+                                if _mapped in _completed_later:
+                                    _deaths.append((_mapped, _kind))
+                                    _dropped_timeout.add(_mapped)
+                                    continue
+                            _deaths.append((_mapped, _kind))
+                            _node_outcomes[_mapped] = _kind
+                            # Crash culprits join the candidate set too
+                            # (R13 F3): their confirmation may die
+                            # culprit-less at exit with either kind.
+                            _dropped_timeout.add(_mapped)
+                        _unrepresented: dict[str, int] = {}
+                        for _node, _kind in _deaths:
+                            if _node is None or _node_outcomes.get(_node) != _kind:
+                                _unrepresented[_kind] = _unrepresented.get(_kind, 0) + 1
+                        # Leftover observations (tier-2 R11
+                        # Important): launches whose child stream was
+                        # empty produced an observation but no cache
+                        # segment. Retain signal/timeout deaths as
+                        # unknown-node unrepresented diagnostics;
+                        # external-kill/exit leftovers stay with the
+                        # unit-status fallback diagnostic.
+                        if _unit_seg_idx < len(_obs_kinds):
+                            for _left_kind in _obs_kinds[_unit_seg_idx:]:
+                                if _left_kind in {"signal", "exception", "abrupt_exit"}:
+                                    _unrepresented["crashed"] = _unrepresented.get("crashed", 0) + 1
+                                elif _left_kind == "timeout":
+                                    _unrepresented["timeout"] = _unrepresented.get("timeout", 0) + 1
+                        return _node_outcomes, _unrepresented
+
+                    def _obs_field(_obs: Any, _name: str) -> Any:
+                        if isinstance(_obs, Mapping):
+                            return _obs.get(_name)
+                        return getattr(_obs, _name, None)
+
+                    # Ordinal binding (tier-1 delta): observation
+                    # attempts count per (target, role) while cache
+                    # markers count globally per cache -- values are
+                    # NOT comparable. Bind by ordinal: nth
+                    # target-matching observation in append order
+                    # pairs with the nth segment for this unit.
+                    _obs_kinds: list[str | None] = []
+                    _obs_roles: list[str | None] = []
+                    if final_state is not None:
+                        for _obs in final_state.process_observations or []:
+                            if _obs_field(_obs, "target") != unit:
+                                continue
+                            _term = _obs_field(_obs, "termination")
+                            _tkind = (
+                                _term.get("kind")
+                                if isinstance(_term, Mapping)
+                                else getattr(_term, "kind", None)
+                            )
+                            _obs_kinds.append(_tkind if isinstance(_tkind, str) else None)
+                            _orole = _obs_field(_obs, "role")
+                            _obs_roles.append(_orole if isinstance(_orole, str) else None)
+                    _cache = _report_record_cache_path(state_file, unit)
+                    if _cache.is_file():
+                        _outcomes, _unrep = _deaths_from(
+                            list(iter_report_log_records(_cache)), require_touch=False
+                        )
+                        if _outcomes or _unrep:
+                            return _outcomes, _unrep
+                    if jsonl_path is not None and jsonl_path.is_file():
+                        return _deaths_from(
+                            list(iter_report_log_records(jsonl_path)), require_touch=True
+                        )
+                    return {}, {}
+
+                for _cl_target, _cl_status in sorted(state_status_by_unit.items()):
+                    if _cl_status != "crash_limited":
+                        continue
+                    for _pid in sorted(assigned_by_unit.get(_cl_target, set())):
+                        if _pid not in accounted:
+                            accounted[_pid] = "crash_limited"
+                            counts_adj_extra["crash_limited"] = (
+                                counts_adj_extra.get("crash_limited", 0) + 1
+                            )
+                # Overlay units: worker units PLUS runner-inserted
+                # per-test results (escalation children were never
+                # worker units, but their deaths account their nodes
+                # exactly like worker-unit deaths -- tier-1 delta).
+                _overlay_units = list(units) + [
+                    _t for _t in sorted(_result_by_target) if "::" in _t and _t not in set(units)
+                ]
+                for unit in _overlay_units:
+                    ustatus = state_status_by_unit.get(unit)
+                    if ustatus == "crash_limited":
+                        continue  # accounted directly from runner results above
+                    if ustatus not in {"crashed", "timeout", "escalated"} and (
+                        unit not in synthetic_units
+                    ):
+                        continue
+                    # Escalated units keep their trigger disposition
+                    # (tier-2 R6 I1 + tier-1 delta): BOTH timeout and
+                    # crash escalations record status "escalated";
+                    # _effective_unit_status resolves by returncode
+                    # (124 -> timeout, crash rc -> crashed), exactly
+                    # as the summary builder does. Never relabel an
+                    # escalated crash as timeout or vice versa.
+                    if ustatus == "escalated":
+                        _esc_result = _result_by_target.get(unit)
+                        _eff = (
+                            _effective_unit_status([_esc_result])
+                            if _esc_result is not None
+                            else "crashed"
+                        )
+                        overlay_outcome = _eff if _eff in {"crashed", "timeout"} else "crashed"
+                    elif ustatus == "timeout":
+                        overlay_outcome = "timeout"
+                    else:
+                        overlay_outcome = "crashed"
+                    _superseded = False
+                    _node_outcomes, _unrepresented = _unit_segment_deaths(unit, overlay_outcome)
+                    for _culprit_portable, _culprit_outcome in _node_outcomes.items():
+                        if _culprit_portable not in assigned_by_unit.get(unit, set()):
+                            continue
+                        _prev = accounted.get(_culprit_portable)
+                        if _prev is not None and _prev == _culprit_outcome:
+                            _superseded = True
+                        elif _prev is not None and _prev != _culprit_outcome:
+                            counts_adj_extra[_prev] = counts_adj_extra.get(_prev, 0) - 1
+                            accounted[_culprit_portable] = _culprit_outcome
+                            counts_adj_extra[_culprit_outcome] = (
+                                counts_adj_extra.get(_culprit_outcome, 0) + 1
+                            )
+                            _superseded = True
+                        elif _prev is None and _culprit_portable in started_portables:
+                            accounted[_culprit_portable] = _culprit_outcome
+                            counts_adj_extra[_culprit_outcome] = (
+                                counts_adj_extra.get(_culprit_outcome, 0) + 1
+                            )
+                            _superseded = True
+                    remaining_all = sorted(
+                        pid for pid in assigned_by_unit.get(unit, set()) if pid not in accounted
+                    )
+                    started_remaining = [pid for pid in remaining_all if pid in started_portables]
+                    for _pid in started_remaining:
+                        accounted[_pid] = overlay_outcome
+                    if started_remaining:
+                        counts_adj_extra[overlay_outcome] = counts_adj_extra.get(
+                            overlay_outcome, 0
+                        ) + len(started_remaining)
+                    _unstarted = [pid for pid in remaining_all if pid not in started_portables]
+                    _emitted_diag = False
+                    for _dkind, _dcount in sorted(_unrepresented.items()):
+                        unit_death_counts[_dkind] = unit_death_counts.get(_dkind, 0) + _dcount
+                        counts_adj_extra[_dkind] = counts_adj_extra.get(_dkind, 0) + _dcount
+                        diag_rows.append(
+                            {
+                                "kind": "harness",
+                                "outcome": _dkind,
+                                "count": _dcount,
+                                "nodeid": unit,
+                                "detail": {"unit_death": True},
+                            }
+                        )
+                        _emitted_diag = True
+                    if not _emitted_diag and not (_superseded or started_remaining):
+                        unit_death_counts[overlay_outcome] = (
+                            unit_death_counts.get(overlay_outcome, 0) + 1
+                        )
+                        counts_adj_extra[overlay_outcome] = (
+                            counts_adj_extra.get(overlay_outcome, 0) + 1
+                        )
+                        diag_rows.append(
+                            {
+                                "kind": "harness",
+                                "outcome": overlay_outcome,
+                                "count": 1,
+                                "nodeid": unit,
+                                "detail": {"unit_death": True},
+                            }
+                        )
+                # Strict equation: counts (synthetics normalized out,
+                # overlays added) == accounted + diagnostics.
+                counts = dict(detail.get("counts") or {})
+                # Record projection for published-summary reconcile
+                # (tier-2 R6 C1): the legacy summary counts builder
+                # RECORDS (a superseded real record and its synthetic
+                # abrupt-exit record both count), so it must be checked
+                # against these pre-normalization counts, not the node
+                # ledger.
+                published_projection = {
+                    str(_pk): _pv for _pk, _pv in counts.items() if type(_pv) is int
+                }
+                # Multi-segment evidence (auto-retry): a unit cache
+                # with >1 SessionStart segment means the runner
+                # retried/deselected within the unit. The summary
+                # builder counts per-attempt injections across
+                # segments, which the single-segment projection below
+                # cannot reproduce; mismatch then downgrades to
+                # incomplete (never invalid, never completed -- the
+                # counts gate still blocks completion).
+                # Scan scope note (tier-1 nit): worker-unit caches
+                # only. Escalation child caches are single-segment by
+                # construction (retry accumulation happens on file
+                # units); if that ever changes the failure direction
+                # is false-invalid, never false-completed.
+                for _unit in units:
+                    _cache = _report_record_cache_path(state_file, _unit)
+                    if not _cache.is_file():
+                        continue
+                    _starts = sum(
+                        1
+                        for _r in iter_report_log_records(_cache)
+                        if _r.get("$report_type") == "SessionStart"
+                    )
+                    if _starts > 1:
+                        multi_segment_evidence = True
+                        break
+                # Static-skip overlay: the summary builder counts
+                # cache-marker skipped nodes even when the merged
+                # detail omits them (mixed shards); the all-skip
+                # merged branch already counts them. Mirror the
+                # equation's remainder formula.
+                _already_counted_skipped = (
+                    int(counts.get("skipped", 0) or 0)
+                    if not logical and not any(diag_counts.values())
+                    else 0
+                )
+                _skip_proj = skip_overlay_total - _already_counted_skipped
+                if _skip_proj > 0:
+                    published_projection["skipped"] = (
+                        published_projection.get("skipped", 0) + _skip_proj
+                    )
+                # Cache-only synthetics (tier-2 R6 C1 cont.): a signal
+                # death's abrupt-exit record lands in the per-unit
+                # report-record cache, not the merged log, yet the
+                # legacy summary counts it. Add cache synthetics the
+                # merged-log scan did not see (deduped by nodeid).
+                for _unit in units:
+                    _cache = _report_record_cache_path(state_file, _unit)
+                    if not _cache.is_file():
+                        continue
+                    for _rec in iter_report_log_records(_cache):
+                        if _rec.get("$report_type") != "TestReport":
+                            continue
+                        _rnid = _rec.get("nodeid")
+                        _rout = _rec.get("outcome")
+                        if not isinstance(_rnid, str) or not isinstance(_rout, str):
+                            continue
+                        if _rnid in synthetic_by_nodeid:
+                            continue
+                        _props = _rec.get("user_properties")
+                        if not isinstance(_props, list):
+                            continue
+                        for _pair in _props:
+                            if not (
+                                isinstance(_pair, (list, tuple))
+                                and len(_pair) == 2
+                                and _pair[0] == "pkcs11_classification"
+                                and isinstance(_pair[1], list)
+                            ):
+                                continue
+                            if any(
+                                isinstance(_cls, dict)
+                                and isinstance(_cls.get("detail"), dict)
+                                and _cls["detail"].get("mode") == "abrupt-exit"
+                                for _cls in _pair[1]
+                            ):
+                                published_projection[_rout] = published_projection.get(_rout, 0) + 1
+                                synthetic_by_nodeid[_rnid] = _rout
+                # Per-unit status injection (tier-2 R6 C1 cont.): the
+                # summary builder adds one matching-outcome count for a
+                # crashed/timeout/failed unit whose own detail counts
+                # carry no such evidence (_report_writers injection,
+                # gated on every result completion_verified). A signal
+                # death in teardown has no synthetic record at all --
+                # this injection is where published crashed=1 comes
+                # from -- so the projection must mirror it per unit.
+                # Grouped over FINAL-STATE results (not worker units):
+                # escalations insert per-test results that were never
+                # worker units, and the builder groups by file.
+                _grouped_results: dict[str, list[Any]] = {}
+                if final_state is not None:
+                    for _res in final_state.results or []:
+                        _rt = getattr(_res, "target", None)
+                        if isinstance(_rt, str):
+                            _grouped_results.setdefault(_rt.partition("::")[0], []).append(_res)
+                _merged_tests = [
+                    _r for _r in (detail.get("tests") or []) if isinstance(_r, Mapping)
+                ]
+                for _file_key, _results in sorted(_grouped_results.items()):
+                    _specials_added: dict[str, int] = {}
+                    for _res in _results:
+                        _entry = _special_test_entry_from_result(_res)
+                        if _entry is None:
+                            continue
+                        _enid = str(_entry.get("nodeid", ""))
+                        _eout = str(_entry.get("outcome", ""))
+                        if any(
+                            str(_r.get("nodeid", "")) == _enid
+                            and str(_r.get("outcome", "")) == _eout
+                            for _r in _merged_tests
+                        ):
+                            continue
+                        if _eout in {"crashed", "timeout", "crash_limited", "failed", "error"}:
+                            published_projection[_eout] = published_projection.get(_eout, 0) + 1
+                            _specials_added[_eout] = _specials_added.get(_eout, 0) + 1
+                    _group_counts: dict[str, int] = {}
+                    for _res in _results:
+                        _cache = _report_record_cache_path(state_file, str(_res.target))
+                        if not _cache.is_file():
+                            continue
+                        _unit_detail = _build_detail_from_report_records(
+                            iter_report_log_records(_cache)
+                        )
+                        if isinstance(_unit_detail, Mapping):
+                            for _ck, _cv in dict(_unit_detail.get("counts") or {}).items():
+                                if type(_cv) is int:
+                                    _group_counts[str(_ck)] = _group_counts.get(str(_ck), 0) + _cv
+                    _eff = _effective_unit_status(_results, _group_counts)
+                    if _eff not in {"failed", "crashed", "timeout"}:
+                        continue
+                    if not all(bool(getattr(_r, "completion_verified", False)) for _r in _results):
+                        continue
+                    _has_evidence = (
+                        _group_counts.get(_eff, 0) > 0
+                        or _specials_added.get(_eff, 0) > 0
+                        or (
+                            _eff == "failed"
+                            and (
+                                _group_counts.get("error", 0) > 0
+                                or _specials_added.get("error", 0) > 0
+                            )
+                        )
+                    )
+                    if not _has_evidence:
+                        published_projection[_eff] = published_projection.get(_eff, 0) + 1
+                # Diagnostic delta (tier-2 R7 C2 + R8 C2): diag_counts
+                # now carries builder-additive per-unit sums (see
+                # effective-diag computation). Apply the delta over
+                # the merged reduction to BOTH baselines (projection
+                # and equation counts) so logical outcomes and the
+                # diagnostic component stay separately aggregated:
+                # e.g. 1 node error + 2 lifecycle errors publishes 3,
+                # where merged counts carry 2 and per-unit diag 2.
+                for _dk in set(diag_counts) | set(diag_counts_merged):
+                    _ddelta = diag_counts.get(_dk, 0) - diag_counts_merged.get(_dk, 0)
+                    if _ddelta > 0:
+                        published_projection[_dk] = published_projection.get(_dk, 0) + _ddelta
+                        counts[_dk] = int(counts.get(_dk, 0)) + _ddelta
+                for outcome_name, scount in synthetic_counts.items():
+                    counts[outcome_name] = int(counts.get(outcome_name, 0)) - scount
+                for outcome_name, ecount in counts_adj_extra.items():
+                    counts[outcome_name] = int(counts.get(outcome_name, 0)) + ecount
+                accounted_counts: dict[str, int] = {}
+                for outcome in accounted.values():
+                    accounted_counts[outcome] = accounted_counts.get(outcome, 0) + 1
+                for outcome_name in (
+                    set(counts) | set(diag_counts) | set(accounted_counts) | set(unit_death_counts)
+                ):
+                    if int(counts.get(outcome_name, 0)) != (
+                        accounted_counts.get(outcome_name, 0)
+                        + diag_counts.get(outcome_name, 0)
+                        + unit_death_counts.get(outcome_name, 0)
+                    ):
+                        invalid_evidence = True
+            unaccounted = tuple(sorted(assigned_set - set(accounted)))
+            outcomes_path.write_text(
+                "".join(
+                    json.dumps(
+                        {"nodeid": nodeid, "outcome": accounted[nodeid]},
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    + "\n"
+                    for nodeid in sorted(accounted)
+                ),
+                encoding="utf-8",
+            )
+            diagnostics_path.write_text(
+                "".join(
+                    json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+                    for row in diag_rows
+                ),
+                encoding="utf-8",
+            )
+            # --- cleanup evidence aggregation (FW2 state labels) ---
+            # Latest observation per target decides: a bad label fails; a
+            # "complete" label verifies; no label verifies only on a
+            # clean child exit (provider never loaded, so no finalize
+            # evidence can exist -- the FW2 runner gate's own rule). A
+            # death-terminated unlabeled attempt (timeout/signal) leaves
+            # cleanup unknown, never verified.
+            cleanup_evidence = "unknown"
+            if final_state is not None:
+                latest_by_target: dict[str, Mapping[str, Any]] = {}
+                for obs in final_state.process_observations or []:
+                    if isinstance(obs, Mapping) and isinstance(obs.get("target"), str):
+                        latest_by_target[str(obs["target"])] = obs
+                if latest_by_target:
+                    # Severity precedence: failed dominates unknown regardless
+                    # of target iteration order.
+                    cleanup_evidence = "verified"
+                    for latest_obs in latest_by_target.values():
+                        label = latest_obs.get("cleanup_state")
+                        if label in {"dangling", "failed", "contradictory"}:
+                            cleanup_evidence = "failed"
+                            break
+                        termination = latest_obs.get("termination")
+                        raw_code = (
+                            termination.get("raw_code")
+                            if isinstance(termination, Mapping)
+                            else None
+                        )
+                        clean_exit = (
+                            isinstance(termination, Mapping)
+                            and termination.get("kind") == "exit"
+                            and type(raw_code) is int
+                            and raw_code in (0, 1)
+                        )
+                        if not clean_exit:
+                            # Death after finalize (destructor crash) or a
+                            # killed attempt: cleanup cannot verify.
+                            cleanup_evidence = "unknown"
+                            continue
+                        if label is None or label == "complete":
+                            continue
+                        # Unknown label string: closed vocabulary,
+                        # fail closed on corrupt state.
+                        cleanup_evidence = "unknown"
+                elif skip_overlay_total and skip_overlay_total == len(assigned):
+                    # Every unit static-skipped: no child ever ran, so no
+                    # cleanup evidence can exist -- vacuously verified.
+                    cleanup_evidence = "verified"
+            artifacts = {
+                "report": _sha256_file(jsonl_path) if jsonl_path is not None else None,
+                "results": _sha256_file(results_path),
+                "outcomes": _sha256_file(outcomes_path),
+                "diagnostics": _sha256_file(diagnostics_path),
+            }
+            # Published-summary validation (tier-2 R5 B3): whenever a
+            # parseable summary exists, its numeric fields must be true
+            # ints; malformed numerics are invalid evidence. Per-outcome
+            # counts are RECORD counts in the legacy summary (a
+            # superseded real record and its synthetic abrupt-exit
+            # record are both counted), while the ledger above is
+            # NODE counts -- so the summary is reconciled against its
+            # own record projection (pre-normalization builder counts,
+            # captured above) plus its internal total, NOT the node
+            # ledger (tier-2 R6 C1: a segv-in-teardown shape legitimately
+            # publishes passed=2 crashed=1 incomplete=False against a
+            # passed=1 crashed=1 node ledger). A mismatch is invalid
+            # evidence only for a summary claiming completeness
+            # (incomplete is False); an already-incomplete summary
+            # stays incomplete (exit 1). The node ledger itself is
+            # bound to the same builder counts by the strict equation
+            # above, so no complete receipt can bypass it. Completion
+            # additionally requires incomplete to be explicitly False.
+            _published_summary_incomplete = True
+            try:
+                _published = json.loads(results_path.read_text(encoding="utf-8"))
+                _pub_summary = _published.get("summary") if isinstance(_published, dict) else None
+            except (OSError, ValueError):
+                _published = None
+                _pub_summary = None
+            if isinstance(_pub_summary, dict):
+                _pub_numerics_ok = True
+                for _okey, _oval in _pub_summary.items():
+                    # child_* are subset metrics excluded from count
+                    # equality below, but honest producers always write
+                    # true ints there too -- malformed child_* numerics
+                    # are invalid evidence like any other field.
+                    if _okey == "incomplete":
+                        continue
+                    if type(_oval) is not int or _oval < 0:
+                        _pub_numerics_ok = False
+                        break
+                _adj_summary: dict[str, int] = {}
+                for _okey, _oval in _pub_summary.items():
+                    if _okey in {"incomplete", "total", "child_crash", "child_timeout"}:
+                        continue
+                    if type(_oval) is int:
+                        _adj_summary[_okey] = _oval
+                _pub_projection_ok = _pub_numerics_ok and all(
+                    _adj_summary.get(_okey, 0) == published_projection.get(_okey, 0)
+                    for _okey in set(_adj_summary) | set(published_projection)
+                )
+                # Internal arithmetic (tier-2 R7 Important): total
+                # presence + total == sum(outcome counts) is a schema
+                # property of the summary itself, checked
+                # unconditionally -- the multi-segment downgrade
+                # below covers ONLY the projection difference, never
+                # internal contradictions.
+                _pub_internal_ok = _pub_numerics_ok and (
+                    "total" in _pub_summary
+                    and int(_pub_summary.get("total", -1)) == sum(_adj_summary.values())
+                )
+                _pub_counts_ok = _pub_projection_ok and _pub_internal_ok
+                if _pub_numerics_ok and "total" in _pub_summary:
+                    _pub_counts_ok = _pub_counts_ok and int(_pub_summary.get("total", -1)) == sum(
+                        published_projection.values()
+                    )
+                if not _pub_numerics_ok:
+                    invalid_evidence = True
+                elif not _pub_internal_ok:
+                    # Internal contradictions are schema-invalid
+                    # regardless of the incomplete flag (tier-2 R8
+                    # Important): the multi-segment downgrade covers
+                    # only projection divergence of a well-formed
+                    # summary, never total arithmetic.
+                    invalid_evidence = True
+                elif (
+                    _pub_summary.get("incomplete") is False
+                    and not _pub_counts_ok
+                    and not multi_segment_evidence
+                ):
+                    # Complete claim contradicted by its own projection.
+                    invalid_evidence = True
+                _published_summary_incomplete = not (
+                    _pub_summary.get("incomplete") is False and _pub_counts_ok
+                )
+            # --- verdict ---
+            if invalid_evidence:
+                return _terminal(
+                    reason="invalid_evidence",
+                    code=2,
+                    exit_class="harness_or_config",
+                    state="incomplete",
+                    accounted=accounted,
+                    unaccounted=unaccounted,
+                    artifacts=artifacts,
+                    evidence="prefix" if accounted else "none",
+                    cleanup=cleanup_evidence,
+                    observed_count=observed_count,
+                    observed_digest=observed_digest,
+                )
+            if runner_rc not in (0, 1):
+                return _terminal(
+                    reason="harness_error",
+                    code=2,
+                    exit_class="harness_or_config",
+                    state="incomplete",
+                    accounted=accounted,
+                    unaccounted=unaccounted,
+                    artifacts=artifacts,
+                    evidence="prefix" if accounted else "none",
+                    cleanup=cleanup_evidence,
+                    observed_count=observed_count,
+                    observed_digest=observed_digest,
+                )
+            findings = any(
+                outcome not in {"passed", "skipped", "xfailed", "xpassed"}
+                for outcome in accounted.values()
+            )
+            if (
+                not unaccounted
+                and not detail_incomplete
+                and cleanup_evidence == "verified"
+                and all(v is not None for v in artifacts.values())
+                and not (runner_rc == 1 and not findings)
+                and not _published_summary_incomplete
+            ):
+                code = 1 if findings else 0
+                return _terminal(
+                    reason=None,
+                    code=code,
+                    exit_class="finding_or_incomplete" if code == 1 else "clean",
+                    state="completed",
+                    accounted=accounted,
+                    unaccounted=(),
+                    artifacts=artifacts,
+                    evidence="complete",
+                    cleanup=cleanup_evidence,
+                    observed_count=observed_count,
+                    observed_digest=observed_digest,
+                )
+            reason = (
+                "cleanup_failed"
+                if cleanup_evidence == "failed" and not unaccounted and not detail_incomplete
+                else "incomplete_evidence"
+            )
+            # "complete" evidence is reserved for the completed state:
+            # an incomplete row claiming every completed-shape field
+            # would contradict itself at the receipt constructor
+            # (tier-2 B3). Prefix truthfully bounds salvageable evidence.
+            evidence_name = "prefix" if accounted else "none"
+            code = 1
+            return _terminal(
+                reason=reason,
+                code=code,
+                exit_class="finding_or_incomplete",
+                state="incomplete",
+                accounted=accounted,
+                unaccounted=unaccounted,
+                artifacts=artifacts,
+                evidence=evidence_name,
+                cleanup=cleanup_evidence,
+                observed_count=observed_count,
+                observed_digest=observed_digest,
+            )
+        except StateFingerprintMismatchError as exc:
+            # Refused resume: preserve the started receipt + evidence.
+            console.print(f"[red]Error:[/red] {exc}")
+            return 2
+        except BaseException as exc:
+            if isinstance(exc, typer.Exit) and not armed:
+                raise
+            code = 2
+            if armed and not terminalize_failed and not terminal_written:
+                if not isinstance(exc, typer.Exit):
+                    console.print(f"[red]Error:[/red] {exc.__class__.__name__}: {exc}")
+                _funnel_terminal()
+            elif not isinstance(exc, typer.Exit):
+                console.print(f"[red]Error:[/red] {exc.__class__.__name__}: {exc}")
+            if isinstance(exc, typer.Exit):
+                # Receipt truth wins: a post-started Exit(0/1) whose
+                # terminal could not carry its class surfaces as the
+                # harness exit the receipt records.
+                raise typer.Exit(code=code) from exc
+            if isinstance(exc, KeyboardInterrupt):
+                console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
+            raise typer.Exit(code=code) from exc
+        finally:
+            guard_cm.__exit__(None, None, None)
+    finally:
+        for _key, _value in saved_env.items():
+            if _value is None:
+                os.environ.pop(_key, None)
+            else:
+                os.environ[_key] = _value
+    return 2  # unreachable; chunk2 returns from inside the guard
+
+
 def test_command(
     module: Path = typer.Option(..., "--module", "-m", help="Path to PKCS#11 module"),
     interface: InterfaceChoice = typer.Option(
@@ -2909,9 +4918,60 @@ def test_command(
             )
         except (ShardAdmissionError, ShardPlanError, ValueError, OSError) as _shard_exc:
             _shard_refuse(str(_shard_exc))
-        # QE1-seam boundary: planned dispatch lands with CI4 core; until
-        # then an admitted binding must never silently run the full suite.
-        _shard_refuse("planned shard execution is not yet wired (CI4 core pending)")
+        # CI4 core: state/policy paths are derived inside the attempt
+        # directory in planned mode; non-default explicit paths refuse
+        # statically (before any receipt exists).
+        if Path(state_file) != Path(".pkcs11-check-isolation-state.json"):
+            _shard_refuse("--state-file is derived inside the attempt directory in planned mode")
+        if Path(policy_file) != Path(".pkcs11-check-isolation-policy.json"):
+            _shard_refuse("--policy-file is not used in planned mode (derived state only)")
+        # The results path must not alias a worker-owned attempt artifact
+        # (attempt dir is the results parent): refuse before any receipt.
+        # Derived from the same sources as the lifecycle artifact_names
+        # (never a hand-copied subset): ledger/manifest/report names,
+        # the state file, its derived siblings, report-record cache dir,
+        # the allowlist dir, plus their guard-lock variants.
+        from pkcs11_check.core._report_records import _report_record_cache_dir
+        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME
+
+        _alias_basenames = (
+            {
+                "outcomes.jsonl",
+                "diagnostics.jsonl",
+                RECEIPT_FILENAME,
+                "preflight-manifest.json",
+                "pinned-pytest.ini",
+                "report.jsonl",
+                "quality.json",
+                "coverage.json",
+                "provisioning.json",
+                "shard-allowed",
+                ".pkcs11-check-isolation-state.json",
+            }
+            | {
+                _sibling.name
+                for _sibling, _label in state_derived_sibling_paths(
+                    Path(".pkcs11-check-isolation-state.json")
+                )
+            }
+            | {_report_record_cache_dir(Path(".pkcs11-check-isolation-state.json")).name}
+        )
+        _alias_basenames |= {f"{_name}.lock" for _name in list(_alias_basenames)}
+        if Path(output_file or "").name in _alias_basenames:
+            _shard_refuse("--output-file must not name a shard attempt artifact")
+        _planned_code = _run_planned_shard(
+            binding=shard_binding,
+            module=module,
+            pin=pin,
+            so_pin=so_pin,
+            output_file=str(output_file),
+            resume=resume,
+            ignore_disabled_tests=ignore_disabled_tests,
+            started_at=run_wall_start,
+            mono_start=run_mono_start,
+            console=console,
+        )
+        raise typer.Exit(code=_planned_code)
     if isolation == "none" and resume:
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "

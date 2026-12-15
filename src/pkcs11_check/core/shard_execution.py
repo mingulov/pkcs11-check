@@ -77,6 +77,12 @@ class ShardBinding:
     attempt_id: str
     resource_id: str
     options_digest: str | None = None
+    #: CI4-core dispatch fields (never part of identity/fingerprint):
+    #: the attempt directory this binding owns, and per-unit raw-nodeid
+    #: scopes for the per-child allowlist hook, keyed by unit target
+    #: (absolute file path or absolute canonical nodeid).
+    attempt_dir: Path | None = None
+    raw_nodeids_by_file: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -88,6 +94,20 @@ class ShardBinding:
         validate_bounded_id(self.resource_id, "resource_id")
         if self.options_digest is not None:
             _require_sha256(self.options_digest, "binding options digest")
+        if self.attempt_dir is not None and not isinstance(self.attempt_dir, Path):
+            raise ShardAdmissionError("binding attempt_dir must be a Path or None")
+        if type(self.raw_nodeids_by_file) is not tuple or not all(
+            type(pair) is tuple
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and pair[0]
+            and type(pair[1]) is tuple
+            and all(isinstance(n, str) and n for n in pair[1])
+            for pair in self.raw_nodeids_by_file
+        ):
+            raise ShardAdmissionError("binding raw_nodeids_by_file must be (target, nodeids) pairs")
+        if len({pair[0] for pair in self.raw_nodeids_by_file}) != len(self.raw_nodeids_by_file):
+            raise ShardAdmissionError("binding raw_nodeids_by_file targets must be unique")
 
     @property
     def assignment(self) -> Any:
@@ -654,6 +674,31 @@ def _is_owned_counters_name(state_file_name: str | None, candidate_name: str) ->
     return False
 
 
+def _is_results_tmp_name(results_file_name: str | None, candidate_name: str) -> bool:
+    """Exact ``<results>.tmp-<pid>-<8hex nonce>`` residue shape.
+
+    Tier-2 R13 F2: the completed-run stamp stages the results
+    file through this sibling before rename; a kill mid-publish strands
+    it beside a started receipt and --resume must not refuse the
+    attempt as foreign. Near misses (non-digit pid, wrong nonce
+    shape) stay foreign.
+    """
+    if results_file_name is None:
+        return False
+    prefix = f"{results_file_name}.tmp-"
+    if not candidate_name.startswith(prefix):
+        return False
+    tail = candidate_name[len(prefix) :]
+    pid, sep, nonce = tail.partition("-")
+    return (
+        bool(sep)
+        and pid.isascii()
+        and pid.isdigit()
+        and len(nonce) == 8
+        and all(char in "0123456789abcdef" for char in nonce)
+    )
+
+
 def admit_attempt_dir(
     path: Path,
     *,
@@ -662,6 +707,7 @@ def admit_attempt_dir(
     guard_file_names: Collection[str] = frozenset(),
     state_file_name: str | None = None,
     artifact_file_names: Collection[str] = frozenset(),
+    results_file_name: str | None = None,
 ) -> str:
     """Attempt-directory admission. Returns "new" or "resume".
 
@@ -690,11 +736,18 @@ def admit_attempt_dir(
         _allowed = set(guard_file_names) | {RECEIPT_FILENAME} | set(artifact_file_names)
         if state_file_name is not None:
             _allowed.add(state_file_name)
+            # Writer temp residue (tier-2 R12): a kill mid-publish
+            # strands the exact tmp sibling of the state writer and
+            # the merged report writer; both are overwritten via
+            # tmp+replace on resume and never read as evidence.
+            _allowed.add(state_file_name + ".tmp")
+        _allowed.add("report.jsonl.tmp")
         _residue = {
             _entry.name
             for _entry in path.iterdir()
             if _entry.name not in _allowed
             and not (_entry.name.startswith(".shard-receipt-") and _entry.name.endswith(".tmp"))
+            and not _is_results_tmp_name(results_file_name, _entry.name)
             and not _is_owned_counters_name(state_file_name, _entry.name)
         }
         if _residue:
@@ -708,10 +761,15 @@ def admit_attempt_dir(
         return "resume"
     # Kill-9 writer residue: orphaned temp files from atomic publishes
     # are not foreign entries.
+    _fresh_tmp_names = {"report.jsonl.tmp"}
+    if state_file_name is not None:
+        _fresh_tmp_names.add(state_file_name + ".tmp")
     residue_visible = {
         name
         for name in entries
         if not (name.startswith(".shard-receipt-") and name.endswith(".tmp"))
+        and not _is_results_tmp_name(results_file_name, name)
+        and name not in _fresh_tmp_names
     }
     residue = residue_visible - set(guard_file_names)
     if residue:
@@ -859,4 +917,92 @@ def admit_shard_binding(
         attempt_id=attempt_id,
         resource_id=resource_id,
         options_digest=options_digest_of(effective),
+    )
+
+
+def build_started_receipt(binding: ShardBinding) -> ShardReceiptV2:
+    """The started row: identity only, every observed field null."""
+    plan = binding.plan
+    return ShardReceiptV2(
+        schema=2,
+        plan_id=plan.plan_id,
+        transport_id=plan.transport_id,
+        shard_id=binding.shard_id,
+        attempt_id=binding.attempt_id,
+        resource_id=binding.resource_id,
+        runtime_equivalence_sha256=plan.runtime_equivalence_sha256,
+        expected_module_sha256=plan.module_sha256,
+        observed_module_sha256=None,
+        state="started",
+        expected_count=binding.expected_count,
+        expected_digest=binding.expected_digest,
+        observed_count=None,
+        observed_digest=None,
+        outcome_count=0,
+        accounted_digest=None,
+        unaccounted_count=binding.expected_count,
+        unaccounted_digest=None,
+        unaccounted_nodeids=(),
+        artifact_sha256={key: None for key in _ARTIFACT_KEYS},
+        completion_evidence="none",
+        cleanup_evidence="unknown",
+        terminal_reason=None,
+        public_exit_class=None,
+        worker_exit_code=None,
+        options_digest=binding.options_digest,
+    )
+
+
+def build_terminal_receipt(
+    binding: ShardBinding,
+    *,
+    state: str,
+    observed_module_sha256: str | None,
+    observed_count: int | None,
+    observed_digest: str | None,
+    accounted_nodeids: Collection[str],
+    unaccounted_nodeids: tuple[str, ...],
+    artifact_sha256: Mapping[str, str | None],
+    completion_evidence: str,
+    cleanup_evidence: str,
+    terminal_reason: str | None,
+    public_exit_class: str,
+    worker_exit_code: int,
+) -> ShardReceiptV2:
+    """Terminal row binding the observed roster, outcomes, and artifacts.
+
+    Digests are derived here (accounted/unaccounted) so callers cannot
+    publish a digest that disagrees with the named rosters; the
+    dataclass invariants re-check every partition rule.
+    """
+    plan = binding.plan
+    accounted = tuple(sorted(set(accounted_nodeids)))
+    unaccounted = tuple(sorted(set(unaccounted_nodeids)))
+    return ShardReceiptV2(
+        schema=2,
+        plan_id=plan.plan_id,
+        transport_id=plan.transport_id,
+        shard_id=binding.shard_id,
+        attempt_id=binding.attempt_id,
+        resource_id=binding.resource_id,
+        runtime_equivalence_sha256=plan.runtime_equivalence_sha256,
+        expected_module_sha256=plan.module_sha256,
+        observed_module_sha256=observed_module_sha256,
+        state=state,
+        expected_count=binding.expected_count,
+        expected_digest=binding.expected_digest,
+        observed_count=observed_count,
+        observed_digest=observed_digest,
+        outcome_count=len(accounted),
+        accounted_digest=_node_digest(accounted) if accounted else None,
+        unaccounted_count=len(unaccounted),
+        unaccounted_digest=_node_digest(unaccounted) if unaccounted else None,
+        unaccounted_nodeids=unaccounted,
+        artifact_sha256={key: artifact_sha256.get(key) for key in _ARTIFACT_KEYS},
+        completion_evidence=completion_evidence,
+        cleanup_evidence=cleanup_evidence,
+        terminal_reason=terminal_reason,
+        public_exit_class=public_exit_class,
+        worker_exit_code=worker_exit_code,
+        options_digest=binding.options_digest,
     )
