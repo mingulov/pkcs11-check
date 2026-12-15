@@ -317,6 +317,7 @@ def _run_pss_verify_leg(
     mechanism: int,
     verify_input: bytes,
     sig: bytes,
+    pss_param: Any,
     msg: bytes,
     modulus: bytes,
     exponent: bytes,
@@ -333,10 +334,7 @@ def _run_pss_verify_leg(
     the imported session object.
     """
     result = vec["result"]
-    hash_mech = vec["_hash_mech"]
-    mgf = vec["_mgf"]
     s_len = vec["_sLen"]
-    pss_param = mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
 
     verified: bool | None = None
     try:
@@ -486,9 +484,10 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
             ),
         )
 
-    # Decode before importing the key: a malformed signature must
-    # never leak the imported session object.
+    # Decode + pack before importing the key: preparation failures
+    # must never leak the imported session object.
     sig = bytes.fromhex(vec["sig"])
+    pss_param = mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
     try:
         pub_key = import_rsa_public_key_negotiated(
             rs,
@@ -518,6 +517,7 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         mechanism=mechanism,
         verify_input=msg,
         sig=sig,
+        pss_param=pss_param,
         msg=msg,
         modulus=modulus,
         exponent=exponent,
@@ -582,9 +582,10 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
             ),
         )
 
-    # Decode + digest before importing the key (cleanup ordering).
+    # Decode + digest + pack before importing the key (cleanup ordering).
     sig = bytes.fromhex(vec["sig"])
     digest = raw_pss_digest(str(vec["_sha"]), msg)
+    pss_param = mech_pss(int(CKM_RSA_PKCS_PSS), hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
     try:
         pub_key = import_rsa_public_key_negotiated(
             rs,
@@ -613,6 +614,7 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
         mechanism=int(CKM_RSA_PKCS_PSS),
         verify_input=digest,
         sig=sig,
+        pss_param=pss_param,
         msg=msg,
         modulus=modulus,
         exponent=exponent,
