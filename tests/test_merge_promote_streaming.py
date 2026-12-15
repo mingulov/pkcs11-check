@@ -163,3 +163,71 @@ def test_promotion_non_list_only_leaves_failed_report_untouched(tmp_path: Path) 
     recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     failed = next(r for r in recs if r["when"] == "call")
     assert failed["user_properties"] == []
+
+
+_SHORT = [{"fn": "C_Digest", "rv": 0}]
+_LONG = [{"fn": "C_Encrypt", "rv": 6}, {"fn": "C_Decrypt", "rv": 6}]
+
+
+def _attempt_marker(attempt: int) -> dict:
+    return {
+        "$report_type": "IsolatedUnitReport",
+        "target": "t.py",
+        "attempt": attempt,
+    }
+
+
+def _promoted_trace(records: list[dict]) -> object:
+    recs = [r for r in records if r.get("when") == "call"]
+    failed = recs[0]
+    for name, value in failed["user_properties"]:
+        if name == "pkcs11_rv_trace":
+            return value
+    return None
+
+
+def test_promotion_does_not_cross_attempt_boundary(tmp_path: Path) -> None:
+    """Attempt 1's longer trace must not be credited to attempt 0's failure."""
+    p = _write(
+        tmp_path,
+        [
+            _attempt_marker(0),
+            _failed("t::a"),
+            _teardown("t::a", _SHORT),
+            _attempt_marker(1),
+            _teardown("t::a", _LONG),
+        ],
+    )
+    _promote_rv_traces_to_outcome_reports(p)
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert _promoted_trace(recs) == _SHORT
+
+
+def test_promotion_does_not_cross_session_boundary(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path,
+        [
+            {"$report_type": "SessionStart"},
+            _failed("t::a"),
+            _teardown("t::a", _SHORT),
+            {"$report_type": "SessionStart"},
+            _teardown("t::a", _LONG),
+        ],
+    )
+    _promote_rv_traces_to_outcome_reports(p)
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert _promoted_trace(recs) == _SHORT
+
+
+def test_promotion_respects_shard_boundaries(tmp_path: Path) -> None:
+    p = _write(
+        tmp_path,
+        [
+            _failed("t::a"),
+            _teardown("t::a", _SHORT),
+            _teardown("t::a", _LONG),
+        ],
+    )
+    _promote_rv_traces_to_outcome_reports(p, shard_boundaries=frozenset({2}))
+    recs = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert _promoted_trace(recs) == _SHORT

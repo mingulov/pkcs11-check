@@ -58,6 +58,9 @@ from pkcs11_check.core.file_runner import (
 )
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.report_log import (
+    _ISOLATED_UNIT_REPORT_TYPE as _ISOLATED_UNIT_REPORT_TYPE,
+)
+from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
@@ -183,8 +186,67 @@ def _stream_records(jsonl_path: Path) -> Iterator[dict[str, Any]]:
     yield from _iter_report_log_records(jsonl_path)
 
 
+def _promotion_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
+    """Framing scope of an ``IsolatedUnitReport`` marker for segmentation.
+
+    Mirrors ``_report_records._marker_attempt_scope`` (kept local: the
+    merge must not import the report builder). Malformed fields degrade
+    to the shared degenerate scope, which splits from any proven scope.
+    """
+    target = record.get("target")
+    attempt = record.get("attempt")
+    return (
+        target if isinstance(target, str) else "",
+        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
+    )
+
+
+class _PromotionSegments:
+    """Segment counter for trace promotion, mirroring the coverage
+    extractor's boundary vocabulary: shard-file boundaries, SessionStart,
+    SessionFinish, proven attempt changes, and damaged framing each open
+    a fresh segment. Traces are elected and applied per segment, so a
+    teardown trace can never be credited to a failure in another
+    session, attempt, or shard. Legacy unmarked streams stay in
+    segment 0 and promote exactly as before.
+    """
+
+    def __init__(self, shard_boundaries: frozenset[int]) -> None:
+        self._boundaries = shard_boundaries
+        self.segment = 0
+        self._attempt_scope: tuple[str, int | None] | None = None
+
+    def at_yielded(self, yielded_index: int) -> None:
+        if yielded_index in self._boundaries:
+            self.segment += 1
+
+    def on_invalid(self) -> None:
+        self.segment += 1
+
+    def observe(self, record: Mapping[str, Any]) -> int | None:
+        """Feed one yielded record. Returns its segment for ordinary
+        records, or None for framing records (which open a segment)."""
+        report_type = record.get("$report_type", "TestReport")
+        if report_type in ("SessionStart", "SessionFinish"):
+            self.segment += 1
+            self._attempt_scope = None
+            return None
+        if "$report_type" in record and not isinstance(report_type, str):
+            self.segment += 1
+            return None
+        if report_type == _ISOLATED_UNIT_REPORT_TYPE:
+            scope = _promotion_attempt_scope(record)
+            if scope != self._attempt_scope:
+                self.segment += 1
+                self._attempt_scope = scope
+            return None
+        return self.segment
+
+
 def _apply_trace_promotion(
-    record: dict[str, Any], trace_by_node: dict[str, list[list[Any]]]
+    record: dict[str, Any],
+    trace_by_node: dict[tuple[int, str], list[list[Any]]],
+    segment: int,
 ) -> bool:
     """Promote the node's best trace onto a failed/xfail report. Returns True if
     the record was modified."""
@@ -192,7 +254,7 @@ def _apply_trace_promotion(
         return False
     if not _record_needs_rv_trace(record):
         return False
-    trace_props = trace_by_node.get(str(record.get("nodeid", "")))
+    trace_props = trace_by_node.get((segment, str(record.get("nodeid", ""))))
     if not trace_props:
         return False
     user_properties = record.setdefault("user_properties", [])
@@ -218,11 +280,14 @@ def _apply_trace_promotion(
     return changed
 
 
-def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
+def _promote_rv_traces_to_outcome_reports(
+    jsonl_path: Path, *, shard_boundaries: frozenset[int] = frozenset()
+) -> frozenset[int]:
     """Copy teardown-only RV traces onto failed/xfail reports for old shard artifacts.
 
     Streamed in at most two passes so the full record set is never held in
-    memory: pass 1 builds the per-node best trace; pass 2 streams once more,
+    memory: pass 1 builds the per-segment best trace (segments follow the
+    coverage extractor's boundaries); pass 2 streams once more,
     applying the promotion while writing a temp file and tracking whether
     anything actually changed. The temp is renamed over the original only if a
     promotion was applied, otherwise it is discarded (original left untouched).
@@ -245,15 +310,23 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
     rewrite replaces the file, the damaged lines survive in place and the
     extractor's own hook splits, so the returned set is empty.
     """
-    trace_by_node: dict[str, list[list[Any]]] = {}
-    for record in _stream_records(jsonl_path):
+    segments = _PromotionSegments(shard_boundaries)
+    trace_by_node: dict[tuple[int, str], list[list[Any]]] = {}
+    for yielded, record in enumerate(
+        _iter_report_log_records(jsonl_path, on_invalid=segments.on_invalid)
+    ):
+        segments.at_yielded(yielded)
+        segment = segments.observe(record)
+        if segment is None:
+            continue
         if record.get("$report_type", "TestReport") != "TestReport":
             continue
         nodeid = str(record.get("nodeid", ""))
         props = _rv_trace_props(record)
         if not nodeid or not props:
             continue
-        current = trace_by_node.get(nodeid, [])
+        key = (segment, nodeid)
+        current = trace_by_node.get(key, [])
         # Same list-only discipline as _rv_trace_props: a non-list trace
         # value (int, str, dict) counts as length zero, never raises and
         # never wins by character/key count.
@@ -262,7 +335,7 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
         new_value = dict(props).get("pkcs11_rv_trace")
         new_trace_len = len(new_value) if isinstance(new_value, list) else 0
         if not current or new_trace_len > current_trace_len:
-            trace_by_node[nodeid] = props
+            trace_by_node[key] = props
 
     if not trace_by_node:
         return frozenset()
@@ -271,6 +344,7 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
     changed = False
     breaks: set[int] = set()
     yielded = 0
+    rewrite_segments = _PromotionSegments(shard_boundaries)
     # Raw binary pass: the classification blank/damaged/valid must mirror
     # the shared iterator line for line. Binary mode keeps LF-exact bytes
     # on every platform and never decodes a damaged line as a whole.
@@ -281,8 +355,13 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
             parsed_record = _parse_report_log_line(raw_line)
             if parsed_record is None:
                 breaks.add(yielded)
+                rewrite_segments.on_invalid()
                 continue
-            if _apply_trace_promotion(parsed_record, trace_by_node):
+            rewrite_segments.at_yielded(yielded)
+            segment = rewrite_segments.observe(parsed_record)
+            if segment is not None and _apply_trace_promotion(
+                parsed_record, trace_by_node, segment
+            ):
                 changed = True
             out_fh.write((json.dumps(parsed_record) + "\n").encode("utf-8"))
             yielded += 1
@@ -1399,7 +1478,9 @@ def merge_shard_dirs(
     # boundary-significant line (R5 finding 1); those indexes count the
     # same yielded sequence the concatenation counted, so both offset sets
     # feed the extractor in one out-of-band channel.
-    promotion_breaks = _promote_rv_traces_to_outcome_reports(merged_report)
+    promotion_breaks = _promote_rv_traces_to_outcome_reports(
+        merged_report, shard_boundaries=shard_boundaries
+    )
 
     # The concatenated stream carries explicit file boundaries into the coverage
     # extractor (R4 finding 4): without them an interrupted shard's leading
