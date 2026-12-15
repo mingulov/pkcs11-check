@@ -150,7 +150,12 @@ from pkcs11_check.testcases._ec_export import (
     _alternate_curve_for_point,
     decode_provider_ec_point,
 )
-from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probes.session import (
+    Level,
+    ProbeContext,
+    mechanism_advertised,
+    probe_main,
+)
 
 
 def _template_ptr(attrs: TemplateArg) -> Any:
@@ -303,9 +308,10 @@ def _digest_buffer_too_small(ctx: ProbeContext) -> None:
     sh = ctx.sh
     mech = mech_simple(CKM_SHA256)
     rv = raw.C_DigestInit(sh, mech.byref())
-    if rv == CKR_MECHANISM_INVALID:
-        # S108: unadvertised SHA-256 is capability absence -> skip (parent
-        # helper), not a setup refusal.
+    if rv == CKR_MECHANISM_INVALID and not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # S108: provably unadvertised SHA-256 is capability absence -> skip
+        # (parent helper), not a setup refusal. Advertised-but-refused
+        # stays a visible SETUP_REFUSED finding below.
         print("SKIP:no_sha256", flush=True)
     elif rv != CKR_OK:
         print(f"SETUP_REFUSED:C_DigestInit:0x{rv:08x}")
@@ -1601,8 +1607,9 @@ def _get_operation_state_buffer_too_small(ctx: ProbeContext) -> None:
     sh = ctx.sh
     mech = mech_simple(CKM_SHA256)
     rv = raw.C_DigestInit(sh, mech.byref())
-    if rv == CKR_MECHANISM_INVALID:
-        # S108: unadvertised SHA-256 is capability absence -> skip, not refusal.
+    if rv == CKR_MECHANISM_INVALID and not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # S108: provably unadvertised SHA-256 is capability absence -> skip,
+        # not refusal. Advertised-but-refused stays SETUP_REFUSED below.
         print("SKIP:no_sha256", flush=True)
     elif rv != CKR_OK:
         print(f"SETUP_REFUSED:C_DigestInit:0x{rv:08x}")

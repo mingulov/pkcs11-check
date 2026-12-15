@@ -1109,11 +1109,6 @@ def _check_buffer_probe(
             for line in (*output.splitlines(), *stderr.splitlines())
         )
     )
-    if process_complete and "SKIP:no_sha256" in output.splitlines():
-        # S108 guard (child-local): CKM_SHA256 unadvertised -> capability
-        # absence. Process precedence above already ran (rc/timeout/
-        # harness), so this skip never masks a dead child.
-        pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
     (
         semantic,
         protocol,
@@ -1362,6 +1357,18 @@ def _check_buffer_probe(
     strongest = _raise_strongest([*semantic, *failures, *explicit_harness_records])
     if strongest is not None:
         raise_for_record(strongest)
+    if (
+        probe in {"digest_buffer_too_small", "get_operation_state_buffer_too_small"}
+        and not semantic
+        and not failures
+        and "SKIP:no_sha256" in output.splitlines()
+    ):
+        # S108 capability absence, adjudicated LAST: process disposition
+        # (signal/timeout/abrupt-exit via assert_subprocess_completed
+        # above), every semantic finding, and measurement failures all
+        # outrank this skip. Probe-scoped: only the two digest-setup
+        # children emit this marker.
+        pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
     if not any(line == "OK" or line.startswith("OK:") for line in output.splitlines()):
         fail_as(
             "probe_incomplete",
@@ -1390,6 +1397,7 @@ class TestBufferTooSmall:
             out,
             err,
             context="C_Digest undersized buffer",
+            probe="digest_buffer_too_small",
             expected_count=32,
             count_mode="exact",
             require_retry=True,
@@ -1649,6 +1657,7 @@ class TestByteOutputBufferTooSmallGuards:
             out,
             err,
             context="C_GetOperationState undersized output buffer guard",
+            probe="get_operation_state_buffer_too_small",
             require_initial_count=True,
             count_mode="exact",
             require_retry=True,

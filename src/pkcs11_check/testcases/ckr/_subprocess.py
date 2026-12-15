@@ -268,11 +268,18 @@ def assert_ckr_subprocess_ok(
             )
         raise_for_record(strongest)
 
-    if "SKIP:no_sha256" in lines:
+    if (
+        "SKIP:no_sha256" in lines
+        and not semantic
+        and not complete
+        and not any(line.startswith("CKR:") for line in lines)
+    ):
         # S108 guard (child-local): CKM_SHA256 unadvertised -> capability
         # absence. Process disposition already ran above
-        # (assert_subprocess_completed raises on crash/timeout), so a skip
-        # here never masks a dead child.
+        # (assert_subprocess_completed raises on crash/timeout/abrupt
+        # exit), semantic findings raised, and the marker-only shape gate
+        # (no measurements, no completion marker) keeps the skip from
+        # superseding any provider evidence a caller still has to read.
         pytest.skip(f"{context}: CKM_SHA256 not advertised by module")
 
     if not complete:

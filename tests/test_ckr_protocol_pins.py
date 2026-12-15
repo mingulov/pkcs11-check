@@ -228,3 +228,30 @@ def test_engine_unimplemented_skips(module: str) -> None:
     """FUNCTION_NOT_SUPPORTED observations skip with the function named."""
     with pytest.raises(pytest.skip.Exception, match="not implemented"):
         _call(module, _result("F", _FNS) + "OK:F\n")
+
+
+# S108: the no_sha256 token is allowed only under the wrong-mechanism
+# function identities whose children emit it (tier-2 Codex R11 / Claude R3).
+_NO_SHA256_FN: dict[str, str] = {
+    "v30": "C_MessageEncryptInit",
+    "v32": "C_WrapKeyAuthenticated",
+}
+
+
+@pytest.mark.parametrize("module", ["v30", "v32"])
+def test_engine_no_sha256_skip_skips(module: str) -> None:
+    """A clean SKIP:no_sha256 under its owning function skips."""
+    with pytest.raises(pytest.skip.Exception, match="no_sha256"):
+        _call(module, "SKIP:no_sha256\n", func=_NO_SHA256_FN[module])
+
+
+@pytest.mark.parametrize("module", ["v30", "v32"])
+def test_engine_no_sha256_skip_with_abrupt_exit_fails(module: str) -> None:
+    """exit(0) with the abrupt-exit sentinel is a crash, never this skip."""
+    with pytest.raises(pytest.fail.Exception):
+        _call(
+            module,
+            "SKIP:no_sha256\n",
+            func=_NO_SHA256_FN[module],
+            err="_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n",
+        )

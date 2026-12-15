@@ -15,8 +15,14 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+
+from pkcs11_check.raw.types_std import CKM_AES_ECB, CKM_SHA256, CKR_MECHANISM_INVALID
+from pkcs11_check.testcases._probes.ckr_raw_buffer import _digest_buffer_too_small
+from pkcs11_check.testcases._probes.session import mechanism_advertised
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -279,3 +285,119 @@ def test_threading_child_script_guards_digest() -> None:
     guard_at = text.index('if WORKLOAD == "digest" and int(CKM_SHA256) not in get_mechanism_list')
     digest_at = text.index('digest_single(raw, sh, CKM_SHA256, b"concurrent-digest-payload")')
     assert guard_at < digest_at
+
+
+# ---------------------------------------------------------------------------
+# Runtime pins for the child-local guards (tier-2 Codex R11 / Claude R3):
+# mechanism_advertised must prove absence before any caller skips, fail
+# open (proceed unguarded) on every unprovable shape, and never swallow a
+# Windows access violation.
+# ---------------------------------------------------------------------------
+
+_SHA256 = int(CKM_SHA256)
+_OTHER = int(CKM_AES_ECB)
+
+
+class _FakeListRaw:
+    """C_GetMechanismList / C_DigestInit stand-in with C-ABI count writes."""
+
+    def __init__(
+        self,
+        mechs: list[int],
+        *,
+        digest_rv: int = 0,
+        list_rv: int = 0,
+        second_count: int | None = None,
+        claimed_count: int | None = None,
+        exc: BaseException | None = None,
+    ) -> None:
+        self._mechs = mechs
+        self._digest_rv = digest_rv
+        self._list_rv = list_rv
+        self._second_count = second_count
+        self._claimed_count = claimed_count
+        self._exc = exc
+
+    def C_GetMechanismList(self, slot_id: Any, arr: Any, count_ref: Any) -> int:  # noqa: N802
+        if self._exc is not None:
+            raise self._exc
+        if arr is None:
+            count_ref._obj.value = (  # type: ignore[attr-defined]
+                len(self._mechs) if self._claimed_count is None else self._claimed_count
+            )
+            return self._list_rv
+        for i, mech in enumerate(self._mechs):
+            arr[i] = mech
+        count_ref._obj.value = (  # type: ignore[attr-defined]
+            len(self._mechs) if self._second_count is None else self._second_count
+        )
+        return self._list_rv
+
+    def C_DigestInit(self, sh: Any, mech: Any) -> int:  # noqa: N802
+        return self._digest_rv
+
+
+def _ctx(raw: Any, slot_id: Any = 7) -> Any:
+    return SimpleNamespace(raw=raw, sh=1, slot_id=slot_id)
+
+
+def test_mechanism_advertised_proven_present_and_absent() -> None:
+    assert mechanism_advertised(_ctx(_FakeListRaw([_OTHER, _SHA256])), _SHA256) is True
+    assert mechanism_advertised(_ctx(_FakeListRaw([_OTHER])), _SHA256) is False
+    assert mechanism_advertised(_ctx(_FakeListRaw([])), _SHA256) is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        _FakeListRaw([_OTHER, _SHA256], list_rv=5),
+        _FakeListRaw([_OTHER, _SHA256], exc=RuntimeError("boom")),
+        _FakeListRaw([_OTHER, _SHA256], exc=OSError("ordinary failure")),
+        _FakeListRaw([_OTHER], second_count=2),
+        _FakeListRaw([_OTHER, _SHA256], second_count=1),
+        _FakeListRaw([_OTHER], claimed_count=10**9),
+        _FakeListRaw([0, _SHA256]),
+    ],
+    ids=[
+        "list-refused",
+        "runtime-error",
+        "ordinary-oserror",
+        "second-count-grows",
+        "second-count-shrinks",
+        "absurd-claimed-count",
+        "zero-padded-fill",
+    ],
+)
+def test_mechanism_advertised_fails_open_when_unprovable(raw: _FakeListRaw) -> None:
+    """Every unprovable shape proceeds unguarded (True), never a false skip."""
+    assert mechanism_advertised(_ctx(raw), _SHA256) is True
+
+
+def test_mechanism_advertised_reraises_access_violation() -> None:
+    """A Windows AV surfaces as OSError: it must propagate, not be swallowed."""
+    raw = _FakeListRaw([_SHA256], exc=OSError("exception: access violation (0xC0000005)"))
+    with pytest.raises(OSError, match="access violation"):
+        mechanism_advertised(_ctx(raw), _SHA256)
+
+
+def test_mechanism_advertised_no_slot_fails_open() -> None:
+    assert mechanism_advertised(_ctx(_FakeListRaw([]), slot_id=None), _SHA256) is True
+    assert mechanism_advertised(SimpleNamespace(raw=_FakeListRaw([])), _SHA256) is True
+
+
+def test_digest_child_skips_only_when_provably_unadvertised(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Advertised-but-refused stays a visible SETUP_REFUSED; only proven
+    absence emits the SKIP:no_sha256 marker."""
+    refused = _FakeListRaw([_SHA256], digest_rv=int(CKR_MECHANISM_INVALID))
+    _digest_buffer_too_small(_ctx(refused))
+    out = capsys.readouterr().out
+    assert "SETUP_REFUSED:C_DigestInit:0x00000070" in out
+    assert "SKIP:no_sha256" not in out
+
+    absent = _FakeListRaw([_OTHER], digest_rv=int(CKR_MECHANISM_INVALID))
+    _digest_buffer_too_small(_ctx(absent))
+    out = capsys.readouterr().out
+    assert "SKIP:no_sha256" in out
+    assert "SETUP_REFUSED" not in out

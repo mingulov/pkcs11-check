@@ -2300,10 +2300,16 @@ def _assemble_none_units(
             "duration_s": 0.0,
             "counts": marker_counts,
         }
-        if marker_detail.get("incomplete") is True or target in attributed_files:
+        if (
+            marker_detail.get("incomplete") is True
+            or target in attributed_files
+            or detail.get("harness_error") is True
+        ):
             # Diagnostic damage owned by the marker's target (from the
             # main record stream) marks the reconstructed unit too --
-            # reconstruction must not conceal it.
+            # reconstruction must not conceal it. A run-global harness
+            # error likewise reaches reconstructed units, matching the
+            # ordinary-unit rule above.
             marker_unit["incomplete"] = True
         if marker_detail.get("harness_error") is True:
             marker_unit["harness_error"] = True

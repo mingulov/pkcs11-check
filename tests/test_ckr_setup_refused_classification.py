@@ -991,3 +991,51 @@ def test_grouped_buffer_refusal_contradiction_accounts_harness_error(
     assert counts["xfail"] == 1
     assert counts["fail"] == 0
     assert counts["crash"] == 0
+
+
+# ---------------------------------------------------------------------------
+# S108 SKIP:no_sha256 shape-gate pins (tier-2 Codex R11 / Claude R3): the
+# shared helper skips only a marker-only transcript -- never beside a
+# measurement, a BREAK, or a dead child.
+# ---------------------------------------------------------------------------
+
+
+def test_no_sha256_marker_only_skips() -> None:
+    with pytest.raises(pytest.skip.Exception, match="not advertised"):
+        assert_ckr_subprocess_ok(
+            0, "SKIP:no_sha256\n", "", context="C_DigestUpdate after C_DigestFinal"
+        )
+
+
+def test_no_sha256_marker_with_measurement_does_not_skip() -> None:
+    """A completed measurement beside the marker returns normally so the
+    caller's classifier still adjudicates the measurement."""
+    assert (
+        assert_ckr_subprocess_ok(
+            0,
+            "CKR:0x00000000\nOK\nSKIP:no_sha256\n",
+            "",
+            context="C_DigestUpdate after C_DigestFinal",
+        )
+        is None
+    )
+
+
+def test_no_sha256_marker_with_break_fails() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        assert_ckr_subprocess_ok(
+            0,
+            "SKIP:no_sha256\nBREAK:lifecycle violation\n",
+            "",
+            context="C_DigestUpdate after C_DigestFinal",
+        )
+
+
+def test_no_sha256_marker_with_abrupt_exit_fails() -> None:
+    with pytest.raises(pytest.fail.Exception):
+        assert_ckr_subprocess_ok(
+            0,
+            "SKIP:no_sha256\n",
+            "_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n",
+            context="C_DigestUpdate after C_DigestFinal",
+        )

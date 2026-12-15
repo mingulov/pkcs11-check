@@ -684,6 +684,50 @@ def test_none_mode_marker_unit_inherits_damage_attribution() -> None:
     assert summary.get("incomplete") is True
 
 
+def test_none_mode_marker_unit_inherits_global_harness_error() -> None:
+    """Tier-2 Codex R11 F7: a run-global harness error reaches
+    reconstructed marker units too, even when the marker target owns no
+    damaged/incomplete files."""
+    from pkcs11_check.core._jsonl_extract import _assemble_none_units
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+
+    records = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "a.py::test_x",
+            "when": "setup",
+            "outcome": "passed",
+            "sections": 0,
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    detail["harness_error"] = True
+    tracker = SessionCompletionTracker()
+    for rec in records:
+        tracker.observe(rec)
+    marker = {
+        "$report_type": "IsolatedUnitReport",
+        "target": "b.py",
+        "attempt": 0,
+        "reason": "no-capability",
+        "skipped": 3,
+    }
+    units, summary = _assemble_none_units(
+        detail,
+        file_counts={},
+        markers_by_target={"b.py": [marker]},
+        completion=tracker,
+    )
+    by_target = {u["target"]: u for u in units}
+    assert by_target["b.py"].get("incomplete") is True
+    assert summary.get("incomplete") is True
+
+
 def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     # Tier-1 minor: non-dict repr fragments and short list longreprs
     # must report damage (incomplete), not silently flatten clean.
