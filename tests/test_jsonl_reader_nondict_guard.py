@@ -632,9 +632,7 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
         ("ReprEntryNative", ["real line\n", "second\n"], "real line\nsecond\n"),
     ]:
         nested_ok = {
-            "reprtraceback": {
-                "reprentries": [{"type": entry_type, "data": {"lines": ok_lines}}]
-            }
+            "reprtraceback": {"reprentries": [{"type": entry_type, "data": {"lines": ok_lines}}]}
         }
         assert _flatten_longrepr_detail(nested_ok) == (ok_text, False)
         nested_bad = {
