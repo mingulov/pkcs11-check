@@ -73,6 +73,7 @@ exclude = [
     "/*.zip",
     "*.lock",
     ".worktrees/",
+    "tests/native/",
     ".claude/",
     ".serena/",
     ".github/",
