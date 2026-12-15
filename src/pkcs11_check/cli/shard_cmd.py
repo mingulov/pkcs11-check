@@ -27,17 +27,18 @@ from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
 from pkcs11_check.config import SelectionConfig
-from pkcs11_check.core._run_units import _absolute_nodeid
-from pkcs11_check.core._unit_discovery import _collection_args
-from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.collection_identity import (
-    CLOSED_COLLECTION_PLUGINS,
+    NORECURSEDIRS_RESET,
+    admission_exclusions,
+    append_closed_policy_args,
+    collect_portable_shard_items,
     collection_identity_v2,
     isolation_policy_sha256,
+    safety_reason,
 )
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.merge import merge_shard_dirs
-from pkcs11_check.core.nodeids import normalize_nodeid, repair_or_refuse_nodeids_with_files
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import (
     capability_identity_v1,
     run_preflight_subprocess,
@@ -54,8 +55,6 @@ from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     estimate_unit_weight,
     get_testcases_root,
-    portable_nodeid,
-    prepare_selection_matcher,
 )
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
 from pkcs11_check.testcases.data import SOURCES_TOML, include_selection_hash, resolve_data_dir
@@ -63,7 +62,7 @@ from pkcs11_check.testcases.data import SOURCES_TOML, include_selection_hash, re
 console = Console()
 
 #: pytest's registered norecursedirs default, space-joined (pinned by test).
-_NORECURSEDIRS_RESET = "*.egg .* _darcs build CVS dist node_modules venv {arch}"
+_NORECURSEDIRS_RESET = NORECURSEDIRS_RESET
 _err = Console(stderr=True)
 
 #: Merged-summary outcomes that fail the merge exit code. Passed, skipped,
@@ -291,13 +290,7 @@ def _history_workload_sha256(
     return hashlib.sha256(payload).hexdigest()
 
 
-def _safety_reason(markers: tuple[str, ...], *, destructive_enabled: bool) -> str | None:
-    """Typed safety-skip reason for one item's markers, or None (serial plans)."""
-    if "destructive" in markers and not destructive_enabled:
-        return "safety skip: destructive not enabled"
-    if "thread_safe" in markers:
-        return "safety skip: thread_safe not enabled in planned mode"
-    return None
+_safety_reason = safety_reason
 
 
 def _read_duration_history(
@@ -606,50 +599,10 @@ def _plan_shards_inner(
         def collect_portable(
             targets: list[str], args: list[str]
         ) -> list[tuple[str, str, str, tuple[str, ...]]]:
-            # Same shaping the listing/collect paths apply: drop flags
-            # the collector owns and reset ini addopts, so an ancestor
-            # config cannot inject -k/-p past the closed policy.
-            shaped_args = _collection_args(args, reset_addopts=True)
-            items, collection_skips, completion = collect_pytest_items_authoritative(
-                targets, shaped_args, env=child_env
-            )
-            if not completion.completed:
-                _planner_fail("planned collection did not provably complete")
-            if collection_skips:
-                # A skipped module/collection unit is silently absent
-                # from the roster (e.g. ACVP root missing -> module
-                # skip). Planned admission is exact or refused.
-                rendered = "; ".join(
-                    f"{skip.nodeid}: {skip.reason}" for skip in collection_skips[:5]
-                )
-                _planner_fail(f"collection skipped {len(collection_skips)} unit(s): {rendered}")
-            # Same repair the listing path applies (degraded win32 heads);
-            # order is preserved, markers ride along by proven file.
-            repaired = repair_or_refuse_nodeids_with_files(
-                [(item.nodeid, item.file_path) for item in items],
-                targets,
-                require_parseable=True,
-            )
-            if len(repaired) != len(items):
-                _planner_fail("collection repair changed the item count")
-            out: list[tuple[str, str, str, tuple[str, ...]]] = []
-            seen: set[str] = set()
-            for item, (display_id, proven_file) in zip(items, repaired, strict=True):
-                if proven_file != item.file_path:
-                    _planner_fail("collection repair changed proven files")
-                proven = Path(proven_file).resolve()
-                try:
-                    source = proven.relative_to(root).as_posix()
-                except ValueError:
-                    _planner_fail(f"collected file outside the testcases root: {proven_file}")
-                portable = portable_nodeid(source, display_id, testcases_root=root)
-                if portable in seen:
-                    _planner_fail(f"duplicate collected node: {portable}")
-                seen.add(portable)
-                display = normalize_nodeid(display_id)
-                canonical = normalize_nodeid(_absolute_nodeid(str(proven), display))
-                out.append((portable, display, canonical, tuple(item.markers)))
-            return out
+            try:
+                return collect_portable_shard_items(targets, args, root=root, env=child_env)
+            except ShardPlanError as exc:
+                _planner_fail(str(exc))
 
         def selection_args(**overrides: object) -> list[str]:
             base: dict[str, object] = {
@@ -666,41 +619,9 @@ def _plan_shards_inner(
             built = _build_list_selection_args(**base)  # type: ignore[arg-type]
             if destructive:
                 built.append("--p11-destructive")
-            # Fixed config surface: ancestor conftests never load
-            # (confcutdir) and ini pythonpath is reset; in-root conftests
-            # load but are tree-bound by IN4. _collection_args resets
-            # ini addopts on top.
-            built += ["-c", str(pinned_ini), f"--rootdir={root}"]
-            built.append(f"--confcutdir={root}")
-            built += ["-o", "pythonpath="]
-            # Roster-shaping ini keys reset to pytest defaults so an
-            # ancestor config cannot shrink the universe invisibly.
-            built += [
-                "-o",
-                "python_files=test_*.py *_test.py",
-                "-o",
-                "python_classes=Test",
-                "-o",
-                "python_functions=test",
-                "-o",
-                # pytest's registered default list (not empty: empty
-                # would recurse into build/dist/dot-dirs legacy skips).
-                f"norecursedirs={_NORECURSEDIRS_RESET}",
-                "-o",
-                "collect_imported_tests=true",
-            ]
-            # Collection children consume the planner's own preflight
-            # manifest (capabilities bound in the plan), never a fresh
-            # re-preflight that could diverge between collects.
-            built += ["--p11-manifest", str(manifest_path)]
-            # Closed plugin set (same composition as guard collection): with
-            # autoload disabled, load exactly the bound plugin list.
-            for plugin_name in CLOSED_COLLECTION_PLUGINS:
-                built += ["-p", plugin_name]
-            # cacheprovider is built-in (autoload-off keeps it): disable
-            # it so children never write .pytest_cache into hashed trees.
-            built += ["-p", "no:cacheprovider"]
-            return built
+            return append_closed_policy_args(
+                built, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
+            )
 
         # Plan-start identity snapshot: taken before ANY collection so
         # tree drift during the first passes is caught by the final
@@ -1132,32 +1053,12 @@ def _plan_shards_inner(
             )
             if disabled:
                 baseline_digest = _disabled_content_digest(disabled)
-        exclusions: dict[str, str] = {}
-        if disabled:
-            # Same roster the legacy listing freezes over: the SELECTED
-            # forms (selector-filtered), never the eligible universe.
-            matcher = prepare_selection_matcher(
-                disabled, [(d, c) for _p, d, c, _m in selected_forms]
-            )
-            # Legacy parity (list-tests): the matcher alone decides, over
-            # the selected forms; no portable-id shortcut exists there.
-            for portable, display, canonical, _markers in selected_forms:
-                if matcher.matches(
-                    (display, canonical),
-                    file_key=str((root / portable.partition("::")[0]).resolve()),
-                    tail=display.partition("::")[2],
-                ):
-                    exclusions[portable] = "disabled baseline"
-        # Safety skips the plugin would apply at runtime (destructive /
-        # thread_safe markers gated off) are execution-policy exclusions
-        # with typed reasons, never admitted work: planned shards run
-        # serially, so thread_safe items are always policy-skipped here.
-        for portable, _display, _canonical, markers in selected_forms:
-            if portable in exclusions:
-                continue
-            reason = _safety_reason(markers, destructive_enabled=destructive)
-            if reason is not None:
-                exclusions[portable] = reason
+        exclusions = admission_exclusions(
+            selected_forms,
+            disabled=disabled,
+            destructive_enabled=destructive,
+            root=root,
+        )
 
         admitted = tuple(n for n in selected if n not in exclusions)
 

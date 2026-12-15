@@ -210,3 +210,150 @@ def isolation_policy_sha256(isolation: str) -> str:
         ensure_ascii=False,
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Closed collection policy (shared by planner CI3 and worker CI4)
+# ---------------------------------------------------------------------------
+
+#: pytest's registered norecursedirs default, space-joined (pinned by test).
+NORECURSEDIRS_RESET = "*.egg .* _darcs build CVS dist node_modules venv {arch}"
+
+
+def append_closed_policy_args(
+    args: list[str], *, pinned_ini: Path, root: Path, manifest_path: Path
+) -> list[str]:
+    """Append the closed collection-policy surface to selection args.
+
+    Fixed config surface: ancestor conftests never load (confcutdir) and
+    ini pythonpath is reset; in-root conftests load but are tree-bound by
+    IN4 identity. Roster-shaping ini keys reset to pytest defaults so an
+    ancestor config cannot shrink the universe invisibly. Collection
+    children consume the bound preflight manifest, never a fresh
+    re-preflight that could diverge between collects. Closed plugin set
+    with autoload disabled; cacheprovider disabled so children never
+    write .pytest_cache into hashed trees.
+    """
+    built = list(args)
+    built += ["-c", str(pinned_ini), f"--rootdir={root}"]
+    built.append(f"--confcutdir={root}")
+    built += ["-o", "pythonpath="]
+    built += [
+        "-o",
+        "python_files=test_*.py *_test.py",
+        "-o",
+        "python_classes=Test",
+        "-o",
+        "python_functions=test",
+        "-o",
+        f"norecursedirs={NORECURSEDIRS_RESET}",
+        "-o",
+        "collect_imported_tests=true",
+    ]
+    built += ["--p11-manifest", str(manifest_path)]
+    for plugin_name in CLOSED_COLLECTION_PLUGINS:
+        built += ["-p", plugin_name]
+    built += ["-p", "no:cacheprovider"]
+    return built
+
+
+def collect_portable_shard_items(
+    targets: list[str],
+    args: list[str],
+    *,
+    root: Path,
+    env: dict[str, str],
+) -> list[tuple[str, str, str, tuple[str, ...]]]:
+    """Collect items and map them to (portable, display, canonical, markers).
+
+    Raises ShardPlanError on any non-provable collection (incomplete,
+    skips, repair drift, duplicates, files outside root). Callers map
+    the error to their own refusal surface (planner fail / worker drift).
+    """
+    from pkcs11_check.core.collection import collect_pytest_items_authoritative
+    from pkcs11_check.core.shard_plan import ShardPlanError
+
+    def _fail(message: str) -> ShardPlanError:
+        return ShardPlanError(message)
+
+    from pkcs11_check.core._run_units import _absolute_nodeid
+    from pkcs11_check.core._unit_discovery import _collection_args
+    from pkcs11_check.core.nodeids import normalize_nodeid, repair_or_refuse_nodeids_with_files
+    from pkcs11_check.core.test_selection import portable_nodeid
+
+    shaped_args = _collection_args(args, reset_addopts=True)
+    items, collection_skips, completion = collect_pytest_items_authoritative(
+        targets, shaped_args, env=env
+    )
+    if not completion.completed:
+        raise _fail("planned collection did not provably complete")
+    if collection_skips:
+        rendered = "; ".join(f"{skip.nodeid}: {skip.reason}" for skip in collection_skips[:5])
+        raise _fail(f"collection skipped {len(collection_skips)} unit(s): {rendered}")
+    repaired = repair_or_refuse_nodeids_with_files(
+        [(item.nodeid, item.file_path) for item in items],
+        targets,
+        require_parseable=True,
+    )
+    if len(repaired) != len(items):
+        raise _fail("collection repair changed the item count")
+    out: list[tuple[str, str, str, tuple[str, ...]]] = []
+    seen: set[str] = set()
+    for item, (display_id, proven_file) in zip(items, repaired, strict=True):
+        if proven_file != item.file_path:
+            raise _fail("collection repair changed proven files")
+        proven = Path(proven_file).resolve()
+        try:
+            source = proven.relative_to(root).as_posix()
+        except ValueError as exc:
+            raise _fail(f"collected file outside the testcases root: {proven_file}") from exc
+        portable = portable_nodeid(source, display_id, testcases_root=root)
+        if portable in seen:
+            raise _fail(f"duplicate collected node: {portable}")
+        seen.add(portable)
+        display = normalize_nodeid(display_id)
+        canonical = normalize_nodeid(_absolute_nodeid(str(proven), display))
+        out.append((portable, display, canonical, tuple(item.markers)))
+    return out
+
+
+def safety_reason(markers: tuple[str, ...], *, destructive_enabled: bool) -> str | None:
+    """Typed safety-skip reason for one item's markers, or None (serial plans)."""
+    if "destructive" in markers and not destructive_enabled:
+        return "safety skip: destructive not enabled"
+    if "thread_safe" in markers:
+        return "safety skip: thread_safe not enabled in planned mode"
+    return None
+
+
+def admission_exclusions(
+    forms: list[tuple[str, str, str, tuple[str, ...]]],
+    *,
+    disabled: set[str],
+    destructive_enabled: bool,
+    root: Path,
+) -> dict[str, str]:
+    """Planner admission exclusions over collected forms (shared worker logic).
+
+    Disabled-baseline matcher over selector-filtered forms (never the
+    eligible universe), then typed safety reasons.
+    """
+    from pkcs11_check.core.test_selection import prepare_selection_matcher
+
+    exclusions: dict[str, str] = {}
+    if disabled:
+        matcher = prepare_selection_matcher(disabled, [(d, c) for _p, d, c, _m in forms])
+        for portable, display, canonical, _markers in forms:
+            if matcher.matches(
+                (display, canonical),
+                file_key=str((root / portable.partition("::")[0]).resolve()),
+                tail=display.partition("::")[2],
+            ):
+                exclusions[portable] = "disabled baseline"
+    for portable, _display, _canonical, markers in forms:
+        if portable in exclusions:
+            continue
+        reason = safety_reason(markers, destructive_enabled=destructive_enabled)
+        if reason is not None:
+            exclusions[portable] = reason
+    return exclusions
