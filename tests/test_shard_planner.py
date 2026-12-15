@@ -182,7 +182,7 @@ def test_plan_shards_partitions_exactly(_planner_env: dict[str, Path]) -> None:
                 "test_beta.py::test_beta_two",
             },
         )
-    payload = json.loads((out / "plan.json").read_text("utf-8"))
+    payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["capabilities"]["schema"] == 1
     assert payload["runtime_equivalence_sha256"] == HEX_RUNTIME
     assert payload["selection"]["isolation_policy_sha256"] == (isolation_policy_sha256("file"))
@@ -350,7 +350,7 @@ def test_plan_shards_duration_history(_planner_env: dict[str, Path]) -> None:
     out = root / "p1"
     result = runner.invoke(app, _plan_args(_planner_env, out, "--duration-history", str(good)))
     assert result.exit_code == 0, result.output
-    payload = json.loads((out / "plan.json").read_text("utf-8"))
+    payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "accepted"
     assert payload["history"]["receipt_sha256"] == hashlib.sha256(good.read_bytes()).hexdigest()
 
@@ -359,7 +359,7 @@ def test_plan_shards_duration_history(_planner_env: dict[str, Path]) -> None:
     out2 = root / "p2"
     result = runner.invoke(app, _plan_args(_planner_env, out2, "--duration-history", str(bad)))
     assert result.exit_code == 0, result.output
-    payload = json.loads((out2 / "plan.json").read_text("utf-8"))
+    payload = json.loads((out2 / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
     assert payload["history"]["ignored_reason"]
 
@@ -558,7 +558,7 @@ def test_plan_shards_partial_history_ignored(
     out = root / "plan"
     result = runner.invoke(app, _plan_args(_planner_env, out, "--duration-history", str(partial)))
     assert result.exit_code == 0, result.output
-    payload = json.loads((out / "plan.json").read_text("utf-8"))
+    payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
 
 
@@ -619,7 +619,7 @@ def test_plan_shards_history_identity_mismatch_ignored(
     out = root / "plan"
     result = runner.invoke(app, _plan_args(_planner_env, out, "--duration-history", str(history)))
     assert result.exit_code == 0, result.output
-    payload = json.loads((out / "plan.json").read_text("utf-8"))
+    payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
     assert "identity" in payload["history"]["ignored_reason"]
 
@@ -715,7 +715,7 @@ def test_plan_shards_overflow_history_ignored(_planner_env: dict[str, Path]) -> 
     out = root / "plan"
     result = runner.invoke(app, _plan_args(_planner_env, out, "--duration-history", str(history)))
     assert result.exit_code == 0, result.output
-    payload = json.loads((out / "plan.json").read_text("utf-8"))
+    payload = json.loads((out / "plan.json").read_text(encoding="utf-8"))
     assert payload["history"]["status"] == "ignored"
     assert "overflow" in payload["history"]["ignored_reason"]
 

@@ -155,7 +155,7 @@ def test_plan_records_eligible_selected_admitted_and_reasons(
     assert plan.selected == tuple(sorted(ALL_NODES))
     assert plan.admitted == tuple(sorted(ADMITTED))
     assert plan.exclusions == ((N_EXCLUDED, "disabled baseline"),)
-    payload = json.loads((tmp_path / "plan" / "plan.json").read_text("utf-8"))
+    payload = json.loads((tmp_path / "plan" / "plan.json").read_text(encoding="utf-8"))
     assert payload["roster"]["eligible"] == {
         "path": "eligible.jsonl",
         "count": 5,
@@ -235,7 +235,7 @@ def test_plan_required_digests_validated(tmp_path: Path) -> None:
 
 def test_transport_covers_exact_bundle(tmp_path: Path) -> None:
     plan = _build(tmp_path / "plan")
-    transport = json.loads((tmp_path / "plan" / "transport.json").read_text("utf-8"))
+    transport = json.loads((tmp_path / "plan" / "transport.json").read_text(encoding="utf-8"))
     paths = [entry["path"] for entry in transport["files"]]
     assert paths == sorted(paths)
     assert "transport.json" not in paths
@@ -262,7 +262,7 @@ def test_preflight_change_moves_transport_only(tmp_path: Path) -> None:
 def _reseal_transport(bundle: Path, rel: str) -> None:
     """Recompute one transport entry (attacker who re-seals transport)."""
     transport_path = bundle / "transport.json"
-    transport = json.loads(transport_path.read_text("utf-8"))
+    transport = json.loads(transport_path.read_text(encoding="utf-8"))
     blob = (bundle / rel).read_bytes()
     for entry in transport["files"]:
         if entry["path"] == rel:
@@ -276,7 +276,7 @@ def _reseal_transport(bundle: Path, rel: str) -> None:
 
 
 def _rewrite_json(path: Path, mutate: object) -> None:
-    data = json.loads(path.read_text("utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
     result = mutate(data)  # type: ignore[operator]
     path.write_text(
         json.dumps(result if result is not None else data, indent=1, sort_keys=True) + "\n",
@@ -287,7 +287,7 @@ def _rewrite_json(path: Path, mutate: object) -> None:
 def test_reader_refuses_sidecar_tamper(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
     admitted = tmp_path / "plan" / "admitted.jsonl"
-    lines = admitted.read_text("utf-8").splitlines()
+    lines = admitted.read_text(encoding="utf-8").splitlines()
     lines[0] = json.dumps({"nodeid": "test_evil.py::test_evil"})
     admitted.write_text("\n".join(lines) + "\n", encoding="utf-8")
     with pytest.raises(sp.ShardPlanError, match="size|digest|sha256"):
@@ -303,7 +303,7 @@ def test_reader_refuses_plan_id_forgery(tmp_path: Path) -> None:
     # Both headers carry the same wrong id and transport is resealed, so
     # only the semantic recomputation can catch the forgery.
     transport_path = tmp_path / "plan" / "transport.json"
-    transport = json.loads(transport_path.read_text("utf-8"))
+    transport = json.loads(transport_path.read_text(encoding="utf-8"))
     transport["plan_id"] = "0" * 64
     transport_path.write_bytes(
         json.dumps(transport, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
@@ -318,7 +318,7 @@ def test_reader_refuses_plan_id_forgery(tmp_path: Path) -> None:
 def test_reader_refuses_foreign_node_in_shard(tmp_path: Path) -> None:
     plan = _build(tmp_path / "plan")
     shard = tmp_path / "plan" / "shards" / "0000.json"
-    data = json.loads(shard.read_text("utf-8"))
+    data = json.loads(shard.read_text(encoding="utf-8"))
     data["nodeids"] = sorted([*data["nodeids"], plan.shards[1].nodeids[0]])
     shard.write_text(
         json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
@@ -338,7 +338,7 @@ def test_reader_refuses_foreign_node_in_shard(tmp_path: Path) -> None:
 def test_reader_refuses_resealed_roster_tamper(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
     admitted = tmp_path / "plan" / "admitted.jsonl"
-    text = admitted.read_text("utf-8").replace("test_alpha", "test_evilx")
+    text = admitted.read_text(encoding="utf-8").replace("test_alpha", "test_evilx")
     admitted.write_text(text, encoding="utf-8")
     _reseal_transport(tmp_path / "plan", "admitted.jsonl")
     with pytest.raises(sp.ShardPlanError, match="roster"):
@@ -348,7 +348,7 @@ def test_reader_refuses_resealed_roster_tamper(tmp_path: Path) -> None:
 def test_reader_refuses_resealed_shard_tamper(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
     shard = tmp_path / "plan" / "shards" / "0000.json"
-    data = json.loads(shard.read_text("utf-8"))
+    data = json.loads(shard.read_text(encoding="utf-8"))
     data["nodeids"] = ["test_evil.py::test_evil"]
     shard.write_text(
         json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
@@ -362,7 +362,7 @@ def test_reader_refuses_resealed_shard_tamper(tmp_path: Path) -> None:
 def _reseal_plan_and_transport(bundle: Path, mutate: object) -> None:
     """Rewrite plan.json with a recomputed plan_id, then reseal transport."""
     plan_path = bundle / "plan.json"
-    data = json.loads(plan_path.read_text("utf-8"))
+    data = json.loads(plan_path.read_text(encoding="utf-8"))
     mutate(data)  # type: ignore[operator]
     data.pop("plan_id", None)
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
@@ -373,7 +373,7 @@ def _reseal_plan_and_transport(bundle: Path, mutate: object) -> None:
         json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     )
     transport_path = bundle / "transport.json"
-    transport = json.loads(transport_path.read_text("utf-8"))
+    transport = json.loads(transport_path.read_text(encoding="utf-8"))
     transport["plan_id"] = data["plan_id"]
     blob = plan_path.read_bytes()
     for entry in transport["files"]:
@@ -440,7 +440,7 @@ def test_reader_refuses_extra_transport_entry(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
     (tmp_path / "plan" / "junk.txt").write_text("junk\n", encoding="utf-8")
     transport_path = tmp_path / "plan" / "transport.json"
-    transport = json.loads(transport_path.read_text("utf-8"))
+    transport = json.loads(transport_path.read_text(encoding="utf-8"))
     blob = (tmp_path / "plan" / "junk.txt").read_bytes()
     transport["files"].append(
         {
@@ -468,7 +468,7 @@ def test_reader_refuses_unexpected_empty_dir(tmp_path: Path) -> None:
 
 def test_reader_refuses_duplicate_json_keys(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
-    raw = (tmp_path / "plan" / "plan.json").read_text("utf-8")
+    raw = (tmp_path / "plan" / "plan.json").read_text(encoding="utf-8")
     forged = raw.replace('"schema":1', '"schema":1,"schema":2', 1)
     assert forged != raw
     (tmp_path / "plan" / "plan.json").write_text(forged, encoding="utf-8")
@@ -496,7 +496,7 @@ def test_reader_refuses_unknown_and_missing_fields(tmp_path: Path) -> None:
 
 def test_reader_refuses_nonfinite_values(tmp_path: Path) -> None:
     _build(tmp_path / "plan")
-    raw = (tmp_path / "plan" / "plan.json").read_text("utf-8")
+    raw = (tmp_path / "plan" / "plan.json").read_text(encoding="utf-8")
     forged = raw.replace('"schema":1', '"schema":NaN', 1)
     assert forged != raw
     (tmp_path / "plan" / "plan.json").write_text(forged, encoding="utf-8")
@@ -519,7 +519,7 @@ def test_reader_refuses_extra_and_missing_files(tmp_path: Path) -> None:
 def _rewrite_transport_canonical(bundle: Path, mutate: object) -> None:
     """Rewrite transport.json canonically so only the named check can fire."""
     path = bundle / "transport.json"
-    data = json.loads(path.read_text("utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
     mutate(data)  # type: ignore[operator]
     path.write_bytes(
         json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
