@@ -54,8 +54,8 @@ def test_raw_session_logs_in_with_env_pin(monkeypatch: pytest.MonkeyPatch, tmp_p
     logins: list[bytes] = []
     monkeypatch.setattr(rf, "open_session", lambda raw, slot, flags: 99)
     monkeypatch.setattr(rf, "login_user", lambda raw, sh, user, pin: logins.append(pin))
-    monkeypatch.setattr(rf, "logout_quietly", lambda *a: None)
-    monkeypatch.setattr(rf, "close_session_quietly", lambda *a: None)
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.logout_quietly", lambda *a: None)
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.close_session_quietly", lambda *a: None)
 
     gen = rf.raw_session.__wrapped__(object(), 7, _parity_request({}))
     assert next(gen) == 99
@@ -72,8 +72,8 @@ def test_raw_session_explicit_empty_pin_does_not_log_in(
     logins: list[bytes] = []
     monkeypatch.setattr(rf, "open_session", lambda raw, slot, flags: 99)
     monkeypatch.setattr(rf, "login_user", lambda raw, sh, user, pin: logins.append(pin))
-    monkeypatch.setattr(rf, "logout_quietly", lambda *a: None)
-    monkeypatch.setattr(rf, "close_session_quietly", lambda *a: None)
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.logout_quietly", lambda *a: None)
+    monkeypatch.setattr("pkcs11_check.raw.bootstrap.close_session_quietly", lambda *a: None)
 
     gen = rf.raw_session.__wrapped__(object(), 7, _parity_request({"p11_pin": ""}))
     assert next(gen) == 99
@@ -164,8 +164,12 @@ def test_raw_session_closes_session_on_login_failure(
         raise RuntimeError("login failed")
 
     monkeypatch.setattr(rf, "login_user", _fail_login)
-    monkeypatch.setattr(rf, "logout_quietly", lambda raw, sh: logouts.append(sh))
-    monkeypatch.setattr(rf, "close_session_quietly", lambda raw, sh: closed.append(sh))
+    monkeypatch.setattr(
+        "pkcs11_check.raw.bootstrap.logout_quietly", lambda raw, sh: logouts.append(sh)
+    )
+    monkeypatch.setattr(
+        "pkcs11_check.raw.bootstrap.close_session_quietly", lambda raw, sh: closed.append(sh)
+    )
 
     gen = rf.raw_session.__wrapped__(object(), 7, _parity_request({"p11_pin": "badpin"}))
     with pytest.raises(RuntimeError, match="login failed"):

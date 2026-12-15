@@ -183,7 +183,13 @@ the evidence through resume and merge, which exit `1` the same way.
   report record when report logging is active. Ownerless orphans
   (`parent_nodeid` null) are outer rows: they remain visible in
   `report.jsonl` executions but are not routed into any unit in
-  `results.json`. Every
+  `results.json`. Fixture-cleanup rows (`kind: "fixture_cleanup"`,
+  IN6a: `operation` logout/close_session, `fixture`, exact `rv`,
+  `outcome`) ride the same array for visibility but are not process
+  executions: they are never attempt-renumbered and never associate
+  for crash/timeout metrics. They are in-memory only until drained
+  (IN6b durable journal deferred), so process death before the drain
+  loses undrained rows. Every
   nested row (non-null `parent_nodeid`) from a current writer also carries
   `occurrence_id`: `{parent_nodeid}#{n}`, the nth occurrence of that parent in
   report order, or the explicit string `"unknown"` when the row bypassed the

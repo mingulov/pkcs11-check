@@ -8,13 +8,11 @@ from ctypes import byref
 import pytest
 
 from pkcs11_check.config import P11TestConfig
-from pkcs11_check.fixtures import resolve_cli_settings
+from pkcs11_check.fixtures import _teardown_session, resolve_cli_settings
 from pkcs11_check.raw import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
-    close_session_quietly,
     get_slot_ids,
     login_user,
-    logout_quietly,
     open_session,
     resolve_slot_id,
 )
@@ -88,9 +86,7 @@ def raw_session(
             logged_in = True
         yield sh
     finally:
-        if logged_in:
-            logout_quietly(raw_pkcs11, sh)
-        close_session_quietly(raw_pkcs11, sh)
+        _teardown_session(raw_pkcs11, sh, logged_in, fixture_name="raw_session")
 
 
 # --- Mechanism availability helper ---
