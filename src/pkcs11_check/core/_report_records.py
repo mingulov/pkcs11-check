@@ -2351,6 +2351,23 @@ def _build_detail_from_report_records(
             if proved_zero is not None:
                 reason, _zero = proved_zero
                 return proved_zero_detail(reason)
+        if damaged_diagnostics:
+            # Damage with no countable records (e.g. only a successful
+            # setup with malformed diagnostics): preserve a zero-count
+            # damaged detail instead of returning None, which the
+            # scanner would substitute with a clean zero-count detail.
+            damaged_detail: dict[str, Any] = {
+                "counts": dict(counts),
+                "tests": [],
+                _LOGICAL_TEST_OUTCOMES: {},
+                _DIAGNOSTIC_COUNTS: _empty_counts(),
+                _LOGICAL_SKIP_REASONS: {},
+                "incomplete": True,
+                "diagnostic_damage": True,
+            }
+            if damaged_files:
+                damaged_detail["diagnostic_damage_files"] = sorted(damaged_files)
+            return damaged_detail
         return None
     result: dict[str, Any] = {
         "counts": counts,

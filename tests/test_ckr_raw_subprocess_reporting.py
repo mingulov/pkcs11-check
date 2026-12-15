@@ -1372,9 +1372,39 @@ def test_double_digest_init_marker_after_crash_is_not_skip(
             SimpleNamespace(module="/fake/p11.so", pin=None, slot=1)
         )
     except BaseException as exc:
-        assert type(exc).__name__ != "Skipped", "crash after marker must not skip"
+        # The expected outcome is the crash classification (Failed
+        # carrying "crashed") -- not a skip, and not an unrelated error.
+        assert type(exc).__name__ == "Failed", exc
+        assert "crashed" in str(exc)
     else:
         raise AssertionError("crash after marker must not pass silently")
+
+
+def test_double_digest_init_marker_after_abrupt_exit_is_not_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R4-F1: rc=0 with the abrupt-exit sentinel on stderr is a
+    termination finding, never a capability skip -- the marker
+    survives because the child is launched unbuffered."""
+
+    def fake_run_probe(probe: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            returncode=0,
+            stdout="SKIP_NO_SHA256\n",
+            stderr="_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n",
+        )
+
+    monkeypatch.setattr(test_ckr_dual, "run_probe", fake_run_probe)
+    test_case = test_ckr_dual.TestOperationStateSubprocess()
+    try:
+        test_case.test_double_digest_init_via_subprocess(
+            SimpleNamespace(module="/fake/p11.so", pin=None, slot=1)
+        )
+    except BaseException as exc:
+        assert type(exc).__name__ in {"Failed", "AssertionError"}, exc
+        assert type(exc).__name__ != "Skipped"
+    else:
+        raise AssertionError("abrupt exit after marker must not pass silently")
 
 
 # --- QF5 multipart-family rollout: after-final setup refusals (fw#28) ---
