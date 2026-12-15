@@ -122,8 +122,9 @@ _EXPECTED_TAILS = {
     ("test_wycheproof_rsa", "test_rsa_wycheproof"),
     # The RSA-PSS tail lives at the end of the shared verify leg, which
     # both test_rsa_pss and test_rsa_pss_raw invoke as their last act
-    # (0.3.16 raw-PSS leg; structural position/args still enforced
-    # per-function above).
+    # (0.3.16 raw-PSS leg). The scan in the test below enforces the
+    # tail's shape inside the leg and asserts both callers invoke it
+    # last (tier-2 R14/R6 nit).
     ("test_wycheproof_rsa_pss", "_run_pss_verify_leg"),
 }
 
@@ -175,6 +176,19 @@ def test_liveness_tails_pass_original_session_post_cleanup() -> None:
                 assert "destroy_quietly" in prior
                 tails.add((module_name, node.name))
     assert tails == _EXPECTED_TAILS
+    # The shared PSS leg's tail only counts as each test's last act if
+    # both callers invoke the leg as their final statement (tier-2
+    # R14/R6 nit); pin that placement directly.
+    pss_tree = ast.parse((root / "test_wycheproof_rsa_pss.py").read_text(encoding="utf-8"))
+    for fn_name in ("test_rsa_pss", "test_rsa_pss_raw"):
+        fn = next(
+            node
+            for node in ast.walk(pss_tree)
+            if isinstance(node, ast.FunctionDef) and node.name == fn_name
+        )
+        last = fn.body[-1]
+        assert isinstance(last, ast.Expr) and isinstance(last.value, ast.Call), fn_name
+        assert getattr(last.value.func, "id", "") == "_run_pss_verify_leg", fn_name
 
 
 def test_fake_refuses_rng_with_absence_rv() -> None:
