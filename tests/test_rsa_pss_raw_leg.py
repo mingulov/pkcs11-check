@@ -60,6 +60,56 @@ def test_raw_vectors_include_forced_tc3s() -> None:
     assert _FORCED_TC3 <= raw_ids
 
 
+def test_raw_leg_wiring_verifies_digest_with_raw_mechanism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wiring pin: the raw leg must verify the externally computed
+    digest (not the message) under CKM_RSA_PKCS_PSS. A wiring swap
+    (message instead of digest, combined mechanism) would pass the
+    digest-mapping pins above and only fail against a live provider.
+    """
+    from pkcs11_check.raw.types_std import CKM_RSA_PKCS_PSS
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
+
+    captured: dict[str, object] = {}
+
+    def _fake_verify_single(
+        raw: object, sh: object, key: object, mech: object, data: object, sig: object, **kw: object
+    ) -> bool:
+        captured.update(mech=mech, data=data, kw=kw)
+        return True
+
+    monkeypatch.setattr(pss_mod, "verify_single", _fake_verify_single)
+    monkeypatch.setattr(pss_mod, "import_rsa_public_key_negotiated", lambda *a, **k: 7)
+    monkeypatch.setattr(pss_mod, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(pss_mod, "set_params", lambda *a, **k: None)
+    monkeypatch.setattr(pss_mod, "get_session_info", lambda *a, **k: {})
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+        def has_mechanism(self, _name: str) -> bool:
+            return True
+
+    vec = {
+        "msg": _MSG.hex(),
+        "sig": "00" * 256,
+        "result": "valid",
+        "_sha": "SHA-256",
+        "_mgf": 0x00000041,  # CKG_MGF1_SHA256
+        "_hash_mech": 0x00000060,  # CKM_SHA256
+        "_sLen": 32,
+        "_mechanism": 0x43,  # combined; raw leg must NOT use this
+        "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
+    }
+    pss_mod.test_rsa_pss_raw(_FakeRs(), "pin:tc-valid", vec)
+
+    assert captured["mech"] == int(CKM_RSA_PKCS_PSS)
+    assert captured["data"] == raw_pss_digest("SHA-256", _MSG)
+    assert captured["data"] != _MSG
+
+
 def test_raw_loader_idempotent_and_shaped() -> None:
     again = _load_raw_pss_vectors()
     assert again == _RAW_PSS_VECTORS

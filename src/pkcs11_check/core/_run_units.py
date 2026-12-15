@@ -183,12 +183,16 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
     if isinstance(longrepr, str):
         return longrepr, False
     # Skip-style: [path, lineno, "Skipped: reason"] or (path, lineno, reason)
-    if isinstance(longrepr, (list, tuple)) and len(longrepr) >= 3:
-        return str(longrepr[2]), False
+    if isinstance(longrepr, (list, tuple)):
+        if len(longrepr) >= 3:
+            return str(longrepr[2]), False
+        return str(longrepr), True
     if isinstance(longrepr, dict):
         damaged = False
         parts: list[str] = []
         reprcrash = longrepr.get("reprcrash")
+        if reprcrash is not None and not isinstance(reprcrash, dict):
+            damaged = True
         if isinstance(reprcrash, dict):
             msg = reprcrash.get("message", "")
             if isinstance(msg, str):
@@ -197,6 +201,8 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
             elif msg:
                 damaged = True
         reprtraceback = longrepr.get("reprtraceback")
+        if reprtraceback is not None and not isinstance(reprtraceback, dict):
+            damaged = True
         if isinstance(reprtraceback, dict):
             entries = reprtraceback.get("reprentries", [])
             if isinstance(entries, (list, tuple)):

@@ -499,8 +499,6 @@ class TestDigestThenEncrypt:
             pytest.skip("CKM_SHA256 not supported")
         if not rs.has_mechanism("AES_ECB"):
             pytest.skip("CKM_AES_ECB not supported")
-        if not rs.has_mechanism("SHA256"):
-            pytest.skip("CKM_SHA256 not supported")
 
         from pkcs11_check.raw.types_std import CKM_SHA256
 
