@@ -8,20 +8,63 @@ directories back into one combined result set. See docs/server-pool-design-*.md.
 
 from __future__ import annotations
 
+import ast
+import hashlib
 import json
+import math
+import os
+import re
 import shlex
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 from rich.console import Console
 
+from pkcs11_check import __version__ as _package_version
+from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
+from pkcs11_check.config import SelectionConfig
+from pkcs11_check.core._run_units import _absolute_nodeid
+from pkcs11_check.core._unit_discovery import _collection_args
+from pkcs11_check.core.collection import collect_pytest_items_authoritative
+from pkcs11_check.core.collection_identity import (
+    CLOSED_COLLECTION_PLUGINS,
+    collection_identity_v2,
+    isolation_policy_sha256,
+)
+from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from pkcs11_check.core.merge import merge_shard_dirs
-from pkcs11_check.core.sharding import duration_by_unit_from_results, plan_shards
-from pkcs11_check.core.test_selection import get_testcases_root
+from pkcs11_check.core.nodeids import normalize_nodeid, repair_or_refuse_nodeids_with_files
+from pkcs11_check.core.preflight import (
+    capability_identity_v1,
+    run_preflight_subprocess,
+)
+from pkcs11_check.core.shard_plan import (
+    DurationHistory,
+    SelectionIdentity,
+    ShardPlanError,
+    _node_digest,
+    build_shard_plan,
+)
+from pkcs11_check.core.sharding import plan_shards
+from pkcs11_check.core.test_selection import (
+    duration_by_unit_from_results,
+    estimate_unit_weight,
+    get_testcases_root,
+    portable_nodeid,
+    prepare_selection_matcher,
+)
+from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
+from pkcs11_check.testcases.data import SOURCES_TOML, include_selection_hash, resolve_data_dir
 
 console = Console()
+
+#: pytest's registered norecursedirs default, space-joined (pinned by test).
+_NORECURSEDIRS_RESET = "*.egg .* _darcs build CVS dist node_modules venv {arch}"
+_err = Console(stderr=True)
 
 #: Merged-summary outcomes that fail the merge exit code. Passed, skipped,
 #: xfailed, and xpassed (non-strict default) are clean; timeout and
@@ -161,3 +204,1159 @@ def merge_shards_command(
     )
     if _merge_exit_code(summary):
         raise typer.Exit(code=1)
+
+
+# --- plan-shards: CI3 shard planner ------------------------------------------
+
+
+def _planner_fail(message: str) -> NoReturn:
+    _err.print(f"[red]plan-shards:[/red] {message}")
+    raise typer.Exit(code=2)
+
+
+def _strict_json_object(raw: bytes, label: str) -> dict[str, Any]:
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in out:
+                raise ValueError(f"{label}: duplicate JSON key {key!r}")
+            out[key] = item
+        return out
+
+    try:
+        parsed = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=no_duplicates,
+            parse_constant=lambda name: (_ for _ in ()).throw(
+                ValueError(f"{label}: non-finite value {name}")
+            ),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"{label}: invalid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise ValueError(f"{label}: JSON nested too deeply") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label}: must be a JSON object")
+    return parsed
+
+
+def _validate_runtime_sha256(value: str) -> str:
+    if len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError("--runtime-equivalence-sha256 must be a sha256 hex digest")
+    return value
+
+
+def _history_workload_sha256(
+    identity_payload_sha256: str,
+    selection: SelectionIdentity,
+    capability_digest: str,
+    *,
+    module_sha256: str,
+    corpus_sha256: str,
+    runtime_sha256: str,
+    roster_sha256: str,
+) -> str:
+    """Identity a duration-history file must carry to be accepted.
+
+    Binds the IN4 tree payload, the normalised selection, the capability
+    digest, the module/corpus/runtime digests, and the admitted roster:
+    the same filenames under a different provider, corpus, or selector
+    are a different workload and must not reuse costs.
+    """
+    payload = json.dumps(
+        {
+            "in4_payload_sha256": identity_payload_sha256,
+            "module_sha256": module_sha256,
+            "corpus_sha256": corpus_sha256,
+            "runtime_sha256": runtime_sha256,
+            "roster_sha256": roster_sha256,
+            "selection": {
+                "match": selection.match,
+                "marker": selection.marker,
+                "category": selection.category,
+                "skip_slow": selection.skip_slow,
+                "only_slow": selection.only_slow,
+                "disabled_baseline_sha256": selection.disabled_baseline_sha256,
+                "isolation": selection.isolation,
+                "isolation_policy_sha256": selection.isolation_policy_sha256,
+                "destructive": selection.destructive,
+                "ckr_strict": selection.ckr_strict,
+            },
+            "capability_digest": capability_digest,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _safety_reason(markers: tuple[str, ...], *, destructive_enabled: bool) -> str | None:
+    """Typed safety-skip reason for one item's markers, or None (serial plans)."""
+    if "destructive" in markers and not destructive_enabled:
+        return "safety skip: destructive not enabled"
+    if "thread_safe" in markers:
+        return "safety skip: thread_safe not enabled in planned mode"
+    return None
+
+
+def _read_duration_history(
+    path: Path | None,
+) -> tuple[DurationHistory, dict[str, float] | None, str | None]:
+    """Read {schema:1, files:{...}, selection_identity_sha256: workload sha}.
+
+    The identity is the _history_workload_sha256 digest; missing/invalid
+    identity, malformed entries, or aggregate overflow downgrade the
+    history to ignored rather than failing the plan.
+    """
+    if path is None:
+        return (
+            DurationHistory(status="absent", receipt_sha256=None, ignored_reason=None),
+            None,
+            None,
+        )
+    if not path.is_file():
+        raise ValueError(f"duration history file not found: {path}")
+    raw = path.read_bytes()
+    receipt_sha = hashlib.sha256(raw).hexdigest()
+    try:
+        obj = _strict_json_object(raw, "duration history file")
+        allowed = {"schema", "files", "selection_identity_sha256"}
+        if (
+            not {"schema", "files"} <= set(obj) <= allowed
+            or type(obj["schema"]) is not int
+            or obj["schema"] != 1
+        ):
+            raise ValueError("duration history file: expected {schema: 1, files: {...}}")
+        identity_sha = obj.get("selection_identity_sha256")
+        if identity_sha is None:
+            raise ValueError("duration history file: selection_identity_sha256 missing")
+        if (
+            type(identity_sha) is not str
+            or len(identity_sha) != 64
+            or any(c not in "0123456789abcdef" for c in identity_sha)
+        ):
+            raise ValueError("duration history file: invalid selection_identity_sha256")
+        files = obj["files"]
+        if not isinstance(files, dict):
+            raise ValueError("duration history file: 'files' must be an object")
+        costs: dict[str, float] = {}
+        for file_path, seconds in files.items():
+            if (
+                not isinstance(file_path, str)
+                or isinstance(seconds, bool)
+                or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds)
+                or seconds < 0
+            ):
+                raise ValueError(f"duration history file: invalid entry for {file_path!r}")
+            costs[file_path] = float(seconds)
+        # Individually finite weights can still overflow in aggregate
+        # (two 1e308 entries); such a history downgrades like any other
+        # unusable one instead of crashing placement.
+        math.fsum(costs.values())
+    except (ValueError, OverflowError) as exc:
+        return (
+            DurationHistory(
+                status="ignored",
+                receipt_sha256=receipt_sha,
+                ignored_reason=str(exc),
+            ),
+            None,
+            None,
+        )
+    return (
+        DurationHistory(status="accepted", receipt_sha256=receipt_sha, ignored_reason=None),
+        costs,
+        identity_sha,
+    )
+
+
+def _disabled_content_digest(disabled: set[str]) -> str:
+    """Root-independent baseline digest (sorted normalized ids, canonical rows)."""
+    hasher = hashlib.sha256()
+    for nodeid in sorted(disabled):
+        hasher.update(normalize_nodeid(nodeid).encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _pin_manifest() -> dict[str, dict[str, object]]:
+    """Bundled sources.toml pins (seam for tests)."""
+    import tomllib
+
+    with open(SOURCES_TOML, "rb") as handle:
+        loaded: dict[str, dict[str, object]] = tomllib.load(handle)
+    return loaded
+
+
+def _check_corpus_pins(data_dir: Path) -> None:
+    """Refuse stale/foreign corpus receipts (signed mismatch states).
+
+    Every package entry recorded in versions.json must match its
+    sources.toml pin on commit, archive hash, and extraction-selection
+    hash -- the same comparison fetch uses for freshness, enforced as
+    planner admission here (match admits; mismatch/unknown refuses).
+    A pinned package DIRECTORY present on disk without a complete
+    matching receipt is unknown identity and also refuses: presence
+    on disk is not proof of fetch provenance. Packages with neither
+    directory nor entry were never fetched; selected families needing
+    them are refused by the witness checks instead.
+    """
+    try:
+        with (data_dir / "versions.json").open("rb") as handle:
+            raw = handle.read(2 * 1024 * 1024 + 1)
+        parsed = json.loads(raw.decode("utf-8")) if len(raw) <= 2 * 1024 * 1024 else None
+    except (OSError, ValueError, RecursionError):
+        parsed = None
+    if not isinstance(parsed, dict):
+        # Unreachable in the current call order (the corpus-receipt gate
+        # already refused absent/error corpora); fail closed regardless.
+        _planner_fail("corpus versions.json unparseable (mismatch)")
+    pins = _pin_manifest()
+    for name, entry in sorted(parsed.items()):
+        if name in pins and _fetched_receipt(entry) is None:
+            _planner_fail(f"corpus package {name!r} receipt identity unknown (mismatch)")
+        if not isinstance(entry, dict) or not ("commit" in entry or "archive_sha256" in entry):
+            continue  # non-package top-level scalar
+        receipt = _fetched_receipt(entry)
+        if receipt is None:
+            _planner_fail(f"corpus package {name!r} receipt identity unknown (mismatch)")
+        pin = pins.get(name)
+        if pin is None:
+            _planner_fail(f"corpus package {name!r} has no sources.toml pin (mismatch)")
+        if (
+            receipt.get("commit") != str(pin.get("commit", ""))
+            or receipt.get("archive_sha256") != str(pin.get("archive_sha256", ""))
+            or receipt.get("include_sha256", "") != include_selection_hash(pin)
+        ):
+            _planner_fail(f"corpus package {name!r} receipt does not match its pin (mismatch)")
+    for name in sorted(pins):
+        if (data_dir / name).is_dir() and name not in parsed:
+            _planner_fail(f"corpus package {name!r} present on disk but unrecorded (mismatch)")
+
+
+def plan_shards_command(
+    shards: int = typer.Option(..., "--shards", min=1, help="Number of shards"),
+    testcases: Path | None = typer.Option(
+        None, "--testcases", help="Testcases root (default: bundled suite)"
+    ),
+    match: str | None = typer.Option(None, "--match", help="Node-id name pattern (pytest -k)"),
+    marker: str | None = typer.Option(None, "--marker", help="Marker expression (pytest -m)"),
+    category: str | None = typer.Option(None, "--category", "-c", help="Category (pytest -k)"),
+    skip_slow: bool = typer.Option(False, "--skip-slow", help="Exclude slow tests"),
+    only_slow: bool = typer.Option(False, "--only-slow", help="Only slow tests"),
+    ignore_disabled_tests: bool = typer.Option(
+        False, "--ignore-disabled-tests", help="Do not apply the disabled baseline"
+    ),
+    module: Path = typer.Option(..., "--module", help="PKCS#11 module under test"),
+    interface: InterfaceChoice = typer.Option(
+        "auto", "--interface", "-i", help="Interface version"
+    ),
+    slot: int = typer.Option(0, "--slot", help="Token-present slot index"),
+    isolation: str = typer.Option(
+        "file", "--isolation", help="Bound execution isolation: auto, file, or test"
+    ),
+    destructive: bool = typer.Option(False, "--destructive", help="Enable destructive tests"),
+    ckr_strict: bool = typer.Option(False, "--ckr-strict", help="Bind CKR-strict reference mode"),
+    runtime_equivalence_sha256: str = typer.Option(
+        ...,
+        "--runtime-equivalence-sha256",
+        help="SHA-256 of the runtime-equivalence evidence for this plan",
+    ),
+    duration_history: Path | None = typer.Option(
+        None, "--duration-history", help="Optional duration history JSON"
+    ),
+    out: Path = typer.Option(
+        ..., "--out", "--output", "-o", help="Plan bundle directory to create"
+    ),
+) -> None:
+    """Plan a sharded run: collect, admit, balance, and write the plan bundle.
+
+    Exit 0 writes the bundle and prints plan_id/transport_id. Any admission
+    or configuration refusal exits 2 and writes no plan.
+    """
+    try:
+        _plan_shards_inner(
+            shards=shards,
+            testcases=testcases,
+            match=match,
+            marker=marker,
+            category=category,
+            skip_slow=skip_slow,
+            only_slow=only_slow,
+            ignore_disabled_tests=ignore_disabled_tests,
+            module=module,
+            interface=interface,
+            slot=slot,
+            isolation=isolation,
+            destructive=destructive,
+            ckr_strict=ckr_strict,
+            runtime_equivalence_sha256=runtime_equivalence_sha256,
+            duration_history=duration_history,
+            out=out,
+        )
+    except ShardPlanError as exc:
+        _planner_fail(str(exc))
+    except (ValueError, OSError) as exc:
+        _planner_fail(str(exc))
+
+
+def _plan_shards_inner(
+    *,
+    shards: int,
+    testcases: Path | None,
+    match: str | None,
+    marker: str | None,
+    category: str | None,
+    skip_slow: bool,
+    only_slow: bool,
+    ignore_disabled_tests: bool,
+    module: Path,
+    interface: str,
+    slot: int,
+    isolation: str,
+    destructive: bool,
+    ckr_strict: bool,
+    runtime_equivalence_sha256: str,
+    duration_history: Path | None,
+    out: Path,
+) -> None:
+    if isolation not in ("auto", "file", "test"):
+        _planner_fail(f"planned mode isolation must be auto, file, or test (got {isolation!r})")
+    if match and category:
+        _planner_fail("--match and --category are mutually exclusive")
+    if slot < 0:
+        _planner_fail(f"slot must be >= 0 (got {slot})")
+    # Closed pytest policy: ambient addopts/plugin injection is refused,
+    # and collection children run with plugin autoload disabled (the
+    # product plugin is loaded explicitly via -p), so no ambient plugin
+    # can shape the bound roster invisibly (spec01 closed policy).
+    for env_var in (
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PKCS11_CHECK_DESELECT_FILE",
+        "PKCS11_CHECK_SELECTION_MANIFEST",
+    ):
+        if os.environ.get(env_var):
+            _planner_fail(
+                f"ambient {env_var} refused in planned mode; "
+                "unset it so collection policy is closed"
+            )
+    runtime_sha = _validate_runtime_sha256(runtime_equivalence_sha256)
+    history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
+
+    data_dir = resolve_data_dir()
+    corpus = corpus_receipt_v1(data_dir)
+    if corpus.state != "present" or corpus.sha256 is None:
+        _planner_fail(
+            f"corpus receipt not present (state={corpus.state}"
+            + (f", detail={corpus.detail}" if corpus.detail else "")
+            + "); planned admission requires a resolvable corpus"
+        )
+
+    _check_corpus_pins(data_dir)
+
+    if not module.is_file():
+        _planner_fail(f"module not found: {module}")
+    # Resolve once: a bare library name hashes against the cwd file but
+    # the dynamic loader searches its own paths, so hash and probe
+    # could otherwise bind different libraries.
+    module = module.resolve()
+    module_sha = hashlib.sha256(module.read_bytes()).hexdigest()
+
+    _plan_tmp = tempfile.TemporaryDirectory(prefix="pkcs11-check-plan-")
+    tmp = _plan_tmp.__enter__()
+    try:
+        manifest_path = Path(tmp) / "planner-manifest.json"
+        # Pinned empty config: collection policy cannot be shaped by a
+        # discovered ancestor ini. --rootdir (selection args) keeps the
+        # intended suite root so nodeids stay in their normal form.
+        pinned_ini = Path(tmp) / "pinned-pytest.ini"
+        pinned_ini.write_text("[pytest]\n", encoding="utf-8")
+        manifest = run_preflight_subprocess(
+            module,
+            interface=interface,
+            slot=slot,
+            timeout=120,
+            output_path=manifest_path,
+        )
+        if manifest.status != "ok":
+            _planner_fail(f"planner preflight refused admission (status={manifest.status})")
+        preflight_raw = manifest_path.read_bytes()
+        capability = capability_identity_v1(manifest)
+        if manifest.error or any("error" in info for info in manifest.mechanism_info.values()):
+            _planner_fail(
+                "planner preflight reported errors; refusing before collection: "
+                f"{manifest.error or 'mechanism sampler error'}"
+            )
+
+        try:
+            root = (testcases or get_testcases_root()).resolve()
+        except (ImportError, AttributeError) as exc:
+            _planner_fail(f"cannot resolve testcases root: {exc}")
+        child_env = {
+            **os.environ,
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+            # Children resolve the corpus the parent hashed, never an
+            # independently re-resolved root.
+            "PKCS11_CHECK_DATA_DIR": str(data_dir),
+        }
+
+        def collect_portable(
+            targets: list[str], args: list[str]
+        ) -> list[tuple[str, str, str, tuple[str, ...]]]:
+            # Same shaping the listing/collect paths apply: drop flags
+            # the collector owns and reset ini addopts, so an ancestor
+            # config cannot inject -k/-p past the closed policy.
+            shaped_args = _collection_args(args, reset_addopts=True)
+            items, collection_skips, completion = collect_pytest_items_authoritative(
+                targets, shaped_args, env=child_env
+            )
+            if not completion.completed:
+                _planner_fail("planned collection did not provably complete")
+            if collection_skips:
+                # A skipped module/collection unit is silently absent
+                # from the roster (e.g. ACVP root missing -> module
+                # skip). Planned admission is exact or refused.
+                rendered = "; ".join(
+                    f"{skip.nodeid}: {skip.reason}" for skip in collection_skips[:5]
+                )
+                _planner_fail(f"collection skipped {len(collection_skips)} unit(s): {rendered}")
+            # Same repair the listing path applies (degraded win32 heads);
+            # order is preserved, markers ride along by proven file.
+            repaired = repair_or_refuse_nodeids_with_files(
+                [(item.nodeid, item.file_path) for item in items],
+                targets,
+                require_parseable=True,
+            )
+            if len(repaired) != len(items):
+                _planner_fail("collection repair changed the item count")
+            out: list[tuple[str, str, str, tuple[str, ...]]] = []
+            seen: set[str] = set()
+            for item, (display_id, proven_file) in zip(items, repaired, strict=True):
+                if proven_file != item.file_path:
+                    _planner_fail("collection repair changed proven files")
+                proven = Path(proven_file).resolve()
+                try:
+                    source = proven.relative_to(root).as_posix()
+                except ValueError:
+                    _planner_fail(f"collected file outside the testcases root: {proven_file}")
+                portable = portable_nodeid(source, display_id, testcases_root=root)
+                if portable in seen:
+                    _planner_fail(f"duplicate collected node: {portable}")
+                seen.add(portable)
+                display = normalize_nodeid(display_id)
+                canonical = normalize_nodeid(_absolute_nodeid(str(proven), display))
+                out.append((portable, display, canonical, tuple(item.markers)))
+            return out
+
+        def selection_args(**overrides: object) -> list[str]:
+            base: dict[str, object] = {
+                "match": None,
+                "marker": None,
+                "category": None,
+                "skip_slow": False,
+                "only_slow": False,
+                "module": module,
+                "interface": interface,
+                "slot": slot,
+            }
+            base.update(overrides)
+            built = _build_list_selection_args(**base)  # type: ignore[arg-type]
+            if destructive:
+                built.append("--p11-destructive")
+            # Fixed config surface: ancestor conftests never load
+            # (confcutdir) and ini pythonpath is reset; in-root conftests
+            # load but are tree-bound by IN4. _collection_args resets
+            # ini addopts on top.
+            built += ["-c", str(pinned_ini), f"--rootdir={root}"]
+            built.append(f"--confcutdir={root}")
+            built += ["-o", "pythonpath="]
+            # Roster-shaping ini keys reset to pytest defaults so an
+            # ancestor config cannot shrink the universe invisibly.
+            built += [
+                "-o",
+                "python_files=test_*.py *_test.py",
+                "-o",
+                "python_classes=Test",
+                "-o",
+                "python_functions=test",
+                "-o",
+                # pytest's registered default list (not empty: empty
+                # would recurse into build/dist/dot-dirs legacy skips).
+                f"norecursedirs={_NORECURSEDIRS_RESET}",
+                "-o",
+                "collect_imported_tests=true",
+            ]
+            # Collection children consume the planner's own preflight
+            # manifest (capabilities bound in the plan), never a fresh
+            # re-preflight that could diverge between collects.
+            built += ["--p11-manifest", str(manifest_path)]
+            # Closed plugin set (same composition as guard collection): with
+            # autoload disabled, load exactly the bound plugin list.
+            for plugin_name in CLOSED_COLLECTION_PLUGINS:
+                built += ["-p", plugin_name]
+            # cacheprovider is built-in (autoload-off keeps it): disable
+            # it so children never write .pytest_cache into hashed trees.
+            built += ["-p", "no:cacheprovider"]
+            return built
+
+        # Plan-start identity snapshot: taken before ANY collection so
+        # tree drift during the first passes is caught by the final
+        # comparison instead of silently becoming the baseline.
+        identity_early = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
+
+        # Eligible: the collectable universe BEFORE selectors (spec step 3).
+        eligible_forms = collect_portable([str(root)], selection_args())
+        eligible = tuple(sorted(p for p, _d, _c, _m in eligible_forms))
+
+        # Selected: collectors with selectors applied (spec step 4). With no
+        # selectors the eligible collect already is the selected collect.
+        has_selectors = bool(match or marker or category or skip_slow or only_slow)
+        if has_selectors:
+            selected_forms = collect_portable(
+                [str(root)],
+                selection_args(
+                    match=match,
+                    marker=marker,
+                    category=category,
+                    skip_slow=skip_slow,
+                    only_slow=only_slow,
+                ),
+            )
+            selected = tuple(sorted(p for p, _d, _c, _m in selected_forms))
+            if not set(selected) <= set(eligible):
+                _planner_fail(
+                    "selected roster is not a subset of eligible roster (collection drift)"
+                )
+        else:
+            selected_forms = eligible_forms
+            selected = eligible
+
+        # Corpus-family witnesses keyed to the SELECTED files that
+        # actually consume corpus vectors whose loaders degrade to
+        # empty placeholders (or silent omission) when files are
+        # missing. Detection is by consumer signature in the selected
+        # file (loader call name, algorithm literal, or vendor-dir
+        # reference), never by directory prefix alone: a custom root
+        # must not strip or invent family membership. Every witness
+        # file also sits inside the hashed corpus tree, so post-check
+        # tampering fails the final digest comparison. Completeness
+        # against the fetched upstream archives is NOT planner-provable
+        # below directory level (a pre-plan partial deletion is
+        # indistinguishable from a smaller fetched corpus; neither the
+        # archive_sha256 pin nor the CI4 plan-digest comparison detects
+        # deletions). Whole named directories ARE witnessed below. The
+        # durable oracle is a fetch-time extracted-tree digest recorded
+        # by fetch-data (follow-up; spec04 calls for it).
+        _corpus_cache: dict[Path, object] = {}
+
+        def _corpus_json(path: Path) -> object:
+            # Memoized (limbo.json is tens of MB and read by several
+            # consumers) and bounded; oversize/unparseable = missing.
+            if path in _corpus_cache:
+                return _corpus_cache[path]
+            result: object = None
+            try:
+                with path.open("rb") as handle:
+                    raw = handle.read(128 * 1024 * 1024 + 1)
+                if len(raw) <= 128 * 1024 * 1024:
+                    result = json.loads(raw.decode("utf-8"))
+            except (OSError, ValueError, RecursionError, MemoryError):
+                result = None
+            _corpus_cache[path] = result
+            return result
+
+        def _projection_nonempty(path: Path, *, function: str | None = None) -> bool:
+            # Loaders iterate testGroups[].tests: metadata-only files
+            # ({"algorithm": ..., "testGroups": []}) yield zero vectors.
+            # ML-KEM encap/decap loaders additionally filter by function.
+            try:
+                return _projection_nonempty_inner(path, function=function)
+            except RecursionError:
+                return False
+
+        def _projection_nonempty_inner(path: Path, *, function: str | None = None) -> bool:
+            # Loaders consume a mapping (data.get("testGroups")); a
+            # top-level list shape is rejected by the loader itself.
+            parsed = _corpus_json(path)
+            if isinstance(parsed, dict):
+                groups = parsed.get("testGroups")
+                if isinstance(groups, list):
+                    return any(
+                        isinstance(group, dict)
+                        and (function is None or group.get("function") == function)
+                        and isinstance(group.get("tests"), list)
+                        and bool(group["tests"])
+                        for group in groups
+                    )
+            return False
+
+        def _dir_has_pairs(directory: Path) -> bool:
+            # load_acvp_vectors pairs prompt*.json with
+            # expectedResults*.json by suffix at the directory top;
+            # registration.json alone pairs nothing.
+            if not directory.is_dir():
+                return False
+            prompt_files = sorted(directory.glob("prompt*.json"))
+            prompts = {f.name.removeprefix("prompt") for f in prompt_files}
+            results = {
+                f.name.removeprefix("expectedResults")
+                for f in directory.glob("expectedResults*.json")
+            }
+            if not prompts or prompts != results:
+                return False
+            # Paired-but-empty prompt files still yield zero vectors:
+            # every prompt file must carry usable testGroups.
+            return all(_projection_nonempty(prompt_file) for prompt_file in prompt_files)
+
+        selected_files = {n.partition("::")[0] for n in selected}
+        acvp_root = data_dir / "acvp" / "gen-val" / "json-files"
+        # Named algorithm dirs that are absent BY DESIGN (listed in
+        # source maps, never fetched; loaders skip them by design).
+        _optional_algorithm_dirs = frozenset({"SHA-1-1.0"})
+        # Loader-name -> internalProjection.json relpath (exact consumer
+        # files of the return-[] ACVP loaders).
+        _internal_projection_witnesses = {
+            "load_mlkem_keygen_vectors": "ML-KEM-keyGen-FIPS203/internalProjection.json",
+            "load_mlkem_encap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
+            "load_mlkem_decap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
+            "load_mldsa_keygen_vectors": "ML-DSA-keyGen-FIPS204/internalProjection.json",
+            "load_eddsa_keygen_vectors": "EDDSA-KeyGen-1.0/internalProjection.json",
+            "load_eddsa_siggen_vectors": "EDDSA-SigGen-1.0/internalProjection.json",
+        }
+        _rsa_siggen_dirs = ("RSA-SigGen-FIPS186-4", "RSA-SigGen-FIPS186-5")
+        _rsa_sigver_dirs = (
+            "RSA-SigVer-FIPS186-2",
+            "RSA-SigVer-FIPS186-4",
+            "RSA-SigVer-FIPS186-5",
+        )
+        missing_witnesses: list[str] = []
+        for file_rel in sorted(selected_files):
+            try:
+                text = (root / file_rel).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            basename = file_rel.rsplit("/", 1)[-1]
+            if "load_limbo_testcases" in text or "all_limbo_cases" in text:
+                limbo = _corpus_json(data_dir / "x509-limbo" / "limbo.json")
+                cases = limbo.get("testcases") if isinstance(limbo, dict) else None
+                if not (isinstance(cases, list) and cases):
+                    missing_witnesses.append(
+                        f"x509-limbo/limbo.json with testcases ({file_rel} consumes limbo)"
+                    )
+            for loader_name, relpath in _internal_projection_witnesses.items():
+                if loader_name not in text:
+                    continue
+                expected_function = {
+                    "load_mlkem_encap_vectors": "encapsulation",
+                    "load_mlkem_decap_vectors": "decapsulation",
+                }.get(loader_name)
+                if not _projection_nonempty(acvp_root / relpath, function=expected_function):
+                    missing_witnesses.append(f"acvp {relpath} ({file_rel} via {loader_name})")
+            # Loaders whose algorithm literals live in helper files the
+            # planner does not scan: trigger on the loader name the
+            # selected test actually calls.
+            # CTS delegating loader: variants are call-site literals
+            # ("1"/"2"/"3") forwarded into an f-string algorithm name
+            # in a helper the planner does not scan.
+            if re.search(r"\bload_cbc_cs_vectors\b", text):
+                cs_matches = re.findall(r"\bload_cbc_cs_vectors\(\s*[\"']([^\"']+)[\"']", text)
+                cs_versions = set(cs_matches)
+                cs_call_count = len(re.findall(r"(?<!def )\bload_cbc_cs_vectors\s*\(", text))
+                if not cs_versions or len(cs_matches) < cs_call_count:
+                    missing_witnesses.append(
+                        f"acvp CBC-CS variants unresolvable ({file_rel} calls load_cbc_cs_vectors)"
+                    )
+                for cs_version in sorted(cs_versions):
+                    algorithm_name = f"ACVP-AES-CBC-CS{cs_version}-1.0"
+                    if not _dir_has_pairs(acvp_root / algorithm_name):
+                        missing_witnesses.append(
+                            f"acvp {algorithm_name} prompt/expectedResults pairs ({file_rel})"
+                        )
+            if "SLH-DSA-sigGen-FIPS205" in text and not _projection_nonempty(
+                acvp_root / "SLH-DSA-sigGen-FIPS205" / "internalProjection.json"
+            ):
+                missing_witnesses.append(
+                    f"acvp SLH-DSA-sigGen-FIPS205/internalProjection.json "
+                    f"({file_rel} via SLH-DSA siggen)"
+                )
+            if "load_mldsa_siggen_vectors" in text and not _projection_nonempty(
+                acvp_root / "ML-DSA-sigGen-FIPS204" / "internalProjection.json"
+            ):
+                missing_witnesses.append(
+                    f"acvp ML-DSA-sigGen-FIPS204/internalProjection.json "
+                    f"({file_rel} via ML-DSA siggen)"
+                )
+            if "load_mldsa_sigver_vectors" in text and not _dir_has_pairs(
+                acvp_root / "ML-DSA-sigVer-FIPS204"
+            ):
+                missing_witnesses.append(
+                    f"acvp ML-DSA-sigVer-FIPS204/*.json ({file_rel} via ML-DSA sigver)"
+                )
+            if "load_eddsa_keyver_vectors" in text and not _dir_has_pairs(
+                acvp_root / "EDDSA-KeyVer-1.0"
+            ):
+                missing_witnesses.append(
+                    f"acvp EDDSA-KeyVer-1.0/*.json ({file_rel} via EdDSA keyver)"
+                )
+            if "load_eddsa_sigver_vectors" in text and not _dir_has_pairs(
+                acvp_root / "EDDSA-SigVer-1.0"
+            ):
+                missing_witnesses.append(
+                    f"acvp EDDSA-SigVer-1.0/*.json ({file_rel} via EdDSA sigver)"
+                )
+            if re.search(r"\bload_keygen_vectors\b", text):
+                for algorithm in ("RSA-KeyGen-FIPS186-4", "RSA-KeyGen-FIPS186-5"):
+                    relpath = f"{algorithm}/internalProjection.json"
+                    if not _projection_nonempty(acvp_root / relpath):
+                        missing_witnesses.append(f"acvp {relpath} ({file_rel} via RSA keygen)")
+            if "load_siggen_pkcs15_vectors" in text or "load_siggen_pss_vectors" in text:
+                for algorithm in _rsa_siggen_dirs:
+                    if not _dir_has_pairs(acvp_root / algorithm):
+                        missing_witnesses.append(
+                            f"acvp {algorithm}/*.json ({file_rel} via RSA siggen)"
+                        )
+            if "load_sigver_pkcs15_vectors" in text or "load_sigver_pss_vectors" in text:
+                for algorithm in _rsa_sigver_dirs:
+                    if not _dir_has_pairs(acvp_root / algorithm):
+                        missing_witnesses.append(
+                            f"acvp {algorithm}/*.json ({file_rel} via RSA sigver)"
+                        )
+            for algorithm in re.findall(r'load_acvp_vectors\("([^"]+)"\)', text):
+                if not _dir_has_pairs(acvp_root / algorithm):
+                    missing_witnesses.append(
+                        f"acvp {algorithm}/*.json ({file_rel} via load_acvp_vectors)"
+                    )
+            for algorithm in re.findall(r'_load_internal_vectors\("([^"]+)"\)', text):
+                relpath = f"{algorithm}/internalProjection.json"
+                if not _projection_nonempty(acvp_root / relpath):
+                    missing_witnesses.append(f"acvp {relpath} ({file_rel} via internal loader)")
+            # AST algorithm literals: delegating loaders forward a
+            # variable to load_acvp_vectors, so the literal lives at
+            # the call site (_load_vectors("ACVP-AES-CCM-1.0")), in map
+            # keys iterated into load_acvp_vectors(alg_name), or as an
+            # f-string prefix (XTS). Versioned-shape literals in acvp
+            # files are algorithm directory names by convention.
+            try:
+                tree_ast = ast.parse(text)
+            except (SyntaxError, ValueError, RecursionError, MemoryError):
+                tree_ast = None
+            if tree_ast is not None:
+                # Two classes: explicit load-call literals must have
+                # pair files; map-key/literal candidates must also have
+                # pair files unless explicitly optional (SHA-1-1.0 in
+                # the hash map is never fetched -- the live example).
+                algorithm_dirs: set[str] = set()
+                algorithm_candidates: set[str] = set()
+                algorithm_prefixes: set[str] = set()
+                for node in ast.walk(tree_ast):
+                    if isinstance(node, ast.Call) and node.args:
+                        func = node.func
+                        func_name = (
+                            func.id
+                            if isinstance(func, ast.Name)
+                            else func.attr
+                            if isinstance(func, ast.Attribute)
+                            else ""
+                        )
+                        first = node.args[0]
+                        if (
+                            func_name
+                            in {
+                                "load_acvp_vectors",
+                                "_load_vectors",
+                                "_load_simple_vectors",
+                            }
+                            and isinstance(first, ast.Constant)
+                            and isinstance(first.value, str)
+                        ):
+                            algorithm_dirs.add(first.value)
+                        elif (
+                            func_name == "_load_internal_vectors"
+                            and isinstance(first, ast.Constant)
+                            and isinstance(first.value, str)
+                        ):
+                            relpath = f"{first.value}/internalProjection.json"
+                            if not _projection_nonempty(acvp_root / relpath):
+                                missing_witnesses.append(
+                                    f"acvp {relpath} ({file_rel} via internal loader)"
+                                )
+                        elif func_name in {
+                            "_load_vectors",
+                            "_load_simple_vectors",
+                            "load_acvp_vectors",
+                        } and isinstance(first, ast.JoinedStr):
+                            # Leading constant only (up to the first
+                            # interpolation): joining later constants
+                            # fabricates names (CBC-CS "...-1.0" suffix).
+                            prefix_parts: list[str] = []
+                            for part in first.values:
+                                if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                                    prefix_parts.append(part.value)
+                                else:
+                                    break
+                            prefix = "".join(prefix_parts)
+                            if prefix.endswith("-"):
+                                algorithm_prefixes.add(prefix)
+                    elif isinstance(node, ast.Dict) and "acvp" in file_rel.split("/"):
+                        for key_node in node.keys:
+                            if isinstance(key_node, ast.Constant) and isinstance(
+                                key_node.value, str
+                            ):
+                                candidate = key_node.value
+                                if re.fullmatch(
+                                    r"[A-Z][A-Za-z0-9]*(-[A-Za-z0-9._]+)+", candidate
+                                ) and (
+                                    "FIPS" in candidate
+                                    or re.search(r"-\d+\.\d+", candidate)
+                                    or candidate.startswith("ACVP-")
+                                ):
+                                    algorithm_candidates.add(candidate)
+                # XTS requests both 1.0 and 2.0 explicitly; a prefix
+                # witness accepting either alone would shrink silently.
+                if "ACVP-AES-XTS-" in algorithm_prefixes:
+                    xts_versions = {
+                        m for m in re.findall(r"\b_load_xts_vectors\(\s*[\"']([^\"']+)[\"']", text)
+                    }
+                    if not xts_versions:
+                        missing_witnesses.append(
+                            f"acvp AES-XTS variants unresolvable "
+                            f"({file_rel} calls _load_xts_vectors)"
+                        )
+                    for xts_version in sorted(xts_versions):
+                        algorithm_dirs.add(f"ACVP-AES-XTS-{xts_version}")
+                for algorithm in sorted(algorithm_dirs):
+                    if not _dir_has_pairs(acvp_root / algorithm):
+                        missing_witnesses.append(
+                            f"acvp {algorithm} prompt/expectedResults pairs ({file_rel})"
+                        )
+                for algorithm in sorted(algorithm_candidates):
+                    if algorithm in _optional_algorithm_dirs:
+                        continue
+                    if not _dir_has_pairs(acvp_root / algorithm):
+                        missing_witnesses.append(
+                            f"acvp {algorithm} prompt/expectedResults pairs ({file_rel})"
+                        )
+                for prefix in sorted(algorithm_prefixes):
+                    if (
+                        not any(
+                            _dir_has_pairs(sub)
+                            for sub in acvp_root.iterdir()
+                            if sub.is_dir() and sub.name.startswith(prefix)
+                        )
+                        if acvp_root.is_dir()
+                        else True
+                    ):
+                        missing_witnesses.append(
+                            f"acvp {prefix}*/ prompt/expectedResults pairs ({file_rel})"
+                        )
+            if "acvp" in file_rel.split("/"):
+                versioned = set(re.findall(r'"([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9._]+)+)"', text))
+                for candidate in sorted(versioned):
+                    if candidate in _optional_algorithm_dirs:
+                        continue
+                    if (
+                        "FIPS" in candidate
+                        or re.search(r"-\d+\.\d+", candidate)
+                        or candidate.startswith("ACVP-")
+                    ) and not _dir_has_pairs(acvp_root / candidate):
+                        missing_witnesses.append(
+                            f"acvp {candidate} prompt/expectedResults pairs ({file_rel})"
+                        )
+            if "acvp" in file_rel.split("/") and not any(acvp_root.rglob("prompt*.json")):
+                missing_witnesses.append(
+                    f"acvp/gen-val/json-files/prompt*.json ({file_rel} consumes ACVP vectors)"
+                )
+            if basename == "test_cctv_ed25519.py":
+                vectors = _corpus_json(data_dir / "cctv" / "ed25519" / "ed25519vectors.json")
+                if not (isinstance(vectors, list) and vectors):
+                    missing_witnesses.append(
+                        f"cctv/ed25519/ed25519vectors.json ({file_rel} consumes it)"
+                    )
+            if basename == "test_cctv_mldsa.py":
+                for param in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
+                    witness = data_dir / "cctv" / "ML-DSA" / "benchmark" / f"{param}.json"
+                    benchmark = _corpus_json(witness)
+                    if not (isinstance(benchmark, list) and benchmark):
+                        missing_witnesses.append(
+                            f"cctv/ML-DSA/benchmark/{param}.json ({file_rel} consumes it)"
+                        )
+            if "WYCHEPROOF_DIR" in text:
+                wp_dir = data_dir / "wycheproof" / "testvectors_v1"
+                literals = sorted(set(re.findall(r"([A-Za-z0-9_]+_test\.json)", text)))
+                if basename == "test_wycheproof_hmac.py":
+                    # The HMAC loader explicitly skips its sha256 entry
+                    # (key_type/mechanism None); demanding that file
+                    # would invent a dependency the loader bypasses.
+                    literals = [lit for lit in literals if lit != "hmac_sha256_test.json"]
+                for literal in literals:
+                    if not _projection_nonempty(wp_dir / literal):
+                        missing_witnesses.append(
+                            f"wycheproof/testvectors_v1/{literal} with usable testGroups "
+                            f"({file_rel} consumes it)"
+                        )
+                if "rsa_pss_" in text and not any(
+                    candidate.name.startswith("rsa_pss_")
+                    and candidate.name.endswith("_test.json")
+                    and "shake" not in candidate.name
+                    and _projection_nonempty(candidate)
+                    for candidate in wp_dir.glob("rsa_pss_*_test.json")
+                ):
+                    missing_witnesses.append(
+                        f"wycheproof/testvectors_v1/rsa_pss_*_test.json ({file_rel} globs it)"
+                    )
+                if not literals and not any(
+                    candidate.name.rpartition(".")[0].strip(".")
+                    for candidate in wp_dir.glob("*.json")
+                ):
+                    missing_witnesses.append(
+                        f"wycheproof/testvectors_v1/*.json ({file_rel} consumes WYCHEPROOF_DIR)"
+                    )
+        if missing_witnesses:
+            _planner_fail(
+                "selected corpus families lack required corpus files: "
+                + "; ".join(sorted(set(missing_witnesses)))
+            )
+
+        # Admitted: disabled-baseline exclusions with typed reasons.
+        disabled: set[str] = set()
+        baseline_digest: str | None = None
+        if not ignore_disabled_tests:
+            disabled, _fingerprint = resolve_disabled_nodeids(
+                disabled_tests_file=SelectionConfig().disabled_tests_file,
+                on_auto_discover=lambda path: _err.print(
+                    f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
+                ),
+            )
+            if disabled:
+                baseline_digest = _disabled_content_digest(disabled)
+        exclusions: dict[str, str] = {}
+        if disabled:
+            # Same roster the legacy listing freezes over: the SELECTED
+            # forms (selector-filtered), never the eligible universe.
+            matcher = prepare_selection_matcher(
+                disabled, [(d, c) for _p, d, c, _m in selected_forms]
+            )
+            # Legacy parity (list-tests): the matcher alone decides, over
+            # the selected forms; no portable-id shortcut exists there.
+            for portable, display, canonical, _markers in selected_forms:
+                if matcher.matches(
+                    (display, canonical),
+                    file_key=str((root / portable.partition("::")[0]).resolve()),
+                    tail=display.partition("::")[2],
+                ):
+                    exclusions[portable] = "disabled baseline"
+        # Safety skips the plugin would apply at runtime (destructive /
+        # thread_safe markers gated off) are execution-policy exclusions
+        # with typed reasons, never admitted work: planned shards run
+        # serially, so thread_safe items are always policy-skipped here.
+        for portable, _display, _canonical, markers in selected_forms:
+            if portable in exclusions:
+                continue
+            reason = _safety_reason(markers, destructive_enabled=destructive)
+            if reason is not None:
+                exclusions[portable] = reason
+
+        admitted = tuple(n for n in selected if n not in exclusions)
+
+        by_file: dict[str, list[str]] = {}
+        for nodeid in admitted:
+            by_file.setdefault(nodeid.partition("::")[0], []).append(nodeid)
+        affinity_groups = tuple(
+            (file_path, tuple(members)) for file_path, members in sorted(by_file.items())
+        )
+        admitted_files = {file_path for file_path, _m in affinity_groups}
+
+        selection = SelectionIdentity(
+            match=match,
+            marker=marker,
+            category=category,
+            skip_slow=skip_slow,
+            only_slow=only_slow,
+            disabled_baseline_sha256=baseline_digest,
+            isolation=isolation,
+            isolation_policy_sha256=isolation_policy_sha256(isolation),
+            destructive=destructive,
+            ckr_strict=ckr_strict,
+        )
+        # History identity binds to the workload (trees + selection +
+        # capabilities): a history bound to a different workload is
+        # ignored outright, never silently consumed under this plan.
+        # Canonical JSONL framing (same as roster sidecars): portable
+        # ids may contain literal newlines, so plain joining is ambiguous.
+        roster_sha256 = _node_digest(admitted)
+        if history.status == "accepted" and history_identity_sha != _history_workload_sha256(
+            identity_early.payload_sha256(),
+            selection,
+            capability.digest(),
+            module_sha256=module_sha,
+            corpus_sha256=corpus.sha256 or "",
+            runtime_sha256=runtime_sha,
+            roster_sha256=roster_sha256,
+        ):
+            history = DurationHistory(
+                status="ignored",
+                receipt_sha256=history.receipt_sha256,
+                ignored_reason="duration history identity does not match this selection",
+            )
+            estimated_costs = None
+
+        # Duration history is accepted only when complete for the admitted
+        # files (spec01); anything else downgrades to an ignored receipt.
+        if history.status == "accepted" and estimated_costs is not None:
+            if set(estimated_costs) != admitted_files:
+                history = DurationHistory(
+                    status="ignored",
+                    receipt_sha256=history.receipt_sha256,
+                    ignored_reason=("duration history does not cover exactly the admitted files"),
+                )
+                estimated_costs = None
+
+        # Per-shard recomposition (spec step 6): recollect each shard's scoped
+        # targets under the same selection and prove exact recomposition
+        # BEFORE anything is published.
+        if admitted:
+            if shards > len(by_file):
+                _planner_fail(
+                    f"shard count {shards} exceeds nonempty affinity groups "
+                    f"{len(by_file)}; planned mode does not create empty shards"
+                )
+            weights = {
+                file_path: estimate_unit_weight(
+                    file_path,
+                    duration_by_unit=dict(estimated_costs) if estimated_costs else None,
+                )
+                for file_path in sorted(by_file)
+            }
+            placement = plan_shards(sorted(by_file), shards, duration_by_unit=weights)
+            sel_args = selection_args(
+                match=match,
+                marker=marker,
+                category=category,
+                skip_slow=skip_slow,
+                only_slow=only_slow,
+            )
+
+            def _prove_scoped(file_list: list[str]) -> None:
+                shard_files = file_list
+                scoped = collect_portable([str(root / f) for f in sorted(shard_files)], sel_args)
+                # Scoped recollect sees the selected universe (collection does
+                # not apply the disabled baseline); planned shards hold the
+                # admitted subset, so exclusions leave the comparison set.
+                # Safety policy is re-derived from the SCOPED markers: a
+                # hook that gates a marker only for file-scoped collection
+                # must fail the proof, not slip past the stale exclusion set.
+                scoped_ids = {p for p, _d, _c, _m in scoped}
+                scoped_safety = {
+                    portable
+                    for portable, _d, _c, markers in scoped
+                    if _safety_reason(markers, destructive_enabled=destructive) is not None
+                }
+                # Bidirectional membership, not reason equality: a
+                # disabled+safety item legitimately carries the disabled
+                # reason in the plan while the scoped pass derives safety.
+                for portable in sorted(scoped_safety):
+                    if portable not in exclusions:
+                        _planner_fail(
+                            "safety policy drift in scoped recollection for "
+                            f"{sorted(shard_files)}: {portable} newly safety-gated"
+                        )
+                planned_safety = {
+                    portable
+                    for portable, reason in exclusions.items()
+                    if reason.startswith("safety skip")
+                }
+                # Safety exclusions must reappear scoped (vanish = drift);
+                # disabled exclusions may legitimately be deselected by a
+                # scope-aware hook without affecting the admitted set.
+                planned_safety_scoped = {
+                    portable
+                    for portable in planned_safety
+                    if portable.partition("::")[0] in shard_files
+                }
+                if not planned_safety_scoped <= scoped_ids:
+                    _planner_fail(
+                        "safety-excluded node vanished from scoped recollection for "
+                        f"{sorted(shard_files)}: {sorted(planned_safety_scoped - scoped_ids)}"
+                    )
+                for portable in sorted(planned_safety & scoped_ids):
+                    if portable not in scoped_safety:
+                        _planner_fail(
+                            "safety policy drift in scoped recollection for "
+                            f"{sorted(shard_files)}: {portable} lost its safety marker"
+                        )
+                scoped_set = {p for p, _d, _c, _m in scoped} - set(exclusions)
+                expected = {n for f in shard_files for n in by_file.get(f, [])}
+                if scoped_set != expected:
+                    _planner_fail(
+                        "shard recomposition mismatch for "
+                        f"{sorted(shard_files)}: recollected "
+                        f"{sorted(scoped_set)} != planned {sorted(expected)}"
+                    )
+
+            for shard_files in placement:
+                if not shard_files:
+                    continue
+                _prove_scoped(list(shard_files))
+
+            # Exclusion-only files never enter placement, so the shard
+            # proof above never visits them: prove their scoped
+            # collection too, or safety drift there escapes entirely.
+            exclusion_only = sorted(selected_files - admitted_files)
+            if exclusion_only:
+                _prove_scoped(exclusion_only)
+
+        # Final binding pass: corpus, module, and identity are hashed
+        # AFTER every collection (including recomposition), so the bound
+        # receipt describes the bytes actually consumed. Any drift from
+        # the early snapshot refuses the plan instead of binding stale
+        # evidence.
+        corpus_final = corpus_receipt_v1(data_dir)
+        if corpus_final.state != "present" or corpus_final.sha256 is None:
+            _planner_fail("corpus changed during planning; refusing to bind")
+        if corpus_final.sha256 != corpus.sha256:
+            _planner_fail("corpus changed during planning; refusing to bind")
+        corpus = corpus_final
+        corpus_sha256_bound = corpus_final.sha256
+        module_sha_final = hashlib.sha256(module.read_bytes()).hexdigest()
+        if module_sha_final != module_sha:
+            _planner_fail(
+                "module changed during planning; refusing to bind capabilities "
+                "from a different module than the bound digest"
+            )
+        module_sha = module_sha_final
+        identity = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
+        if identity.payload_sha256() != identity_early.payload_sha256():
+            _planner_fail("package or collected-root tree changed during planning")
+        plan = build_shard_plan(
+            out,
+            eligible=eligible,
+            selected=selected,
+            admitted=admitted,
+            exclusions=exclusions,
+            affinity_groups=affinity_groups,
+            num_shards=shards,
+            selection=selection,
+            capability_identity=capability,
+            corpus_receipt_sha256=corpus_sha256_bound,
+            product_tree_sha256=identity.payload_sha256(),
+            package_version=str(_package_version),
+            module_sha256=module_sha,
+            runtime_equivalence_sha256=runtime_sha,
+            requested_interface=interface,
+            slot_selector_value=int(slot),
+            duration_history=history,
+            planner_preflight_raw=preflight_raw,
+            estimated_costs=estimated_costs,
+        )
+        console.print(f"plan_id: {plan.plan_id}")
+        console.print(f"transport_id: {plan.transport_id}")
+        console.print(f"plan_dir: {out}")
+        console.print(
+            f"eligible={len(plan.eligible)} admitted={len(plan.admitted)} "
+            f"excluded={len(plan.exclusions)} shards={len(plan.shards)}"
+        )
+    finally:
+        _plan_tmp.__exit__(None, None, None)

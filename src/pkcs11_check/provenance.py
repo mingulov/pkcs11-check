@@ -767,6 +767,138 @@ def finalize_run_block(clock: RunClock, *, finished_at: str, mono_end: float) ->
     return out
 
 
+@dataclass(frozen=True)
+class CorpusReceiptV1:
+    """IN3b corpus identity receipt bound into shard plans (CI3).
+
+    ``state`` is ``present`` (digest computed over the resolved corpus),
+    ``absent`` (no corpus directory), or ``error`` (unreadable, broken
+    symlink, empty directory, or non-regular content; ``detail`` says
+    why). Planned admission requires ``present``: an absent/error receipt
+    is an admission failure, never a default-digest pass. The digest
+    recipe is root-independent: sorted posix relpaths, one
+    ``relpath NUL size NUL sha256(content) LF`` line per file. Symlinked
+    directories are followed (collection follows them too) and
+    symlinked files are bound by target content, so no
+    collection-consumed byte is silently unbound. The planner binds the
+    computed digest and refuses pin mismatches at admission (CI3); bound
+    execution (CI4) re-verifies the receipt digest against the plan.
+    """
+
+    schema: int
+    state: str
+    sha256: str | None
+    file_count: int
+    detail: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": self.schema,
+            "state": self.state,
+            "sha256": self.sha256,
+            "file_count": self.file_count,
+            "detail": self.detail,
+        }
+
+
+def corpus_receipt_v1(data_dir: Path) -> CorpusReceiptV1:
+    """Compute the corpus receipt for ``data_dir`` (never raises on content)."""
+    if not data_dir.is_dir():
+        return CorpusReceiptV1(schema=1, state="absent", sha256=None, file_count=0, detail=None)
+    hasher = hashlib.sha256()
+    count = 0
+    entries: list[tuple[str, Path]] = []
+
+    def walk(directory: Path) -> str | None:
+        # Error detail or None. Follows symlinked directories like
+        # collection does; symlinked files bind by target content.
+        try:
+            children = sorted(directory.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            return str(exc)
+        for child in children:
+            if child.is_dir():
+                detail = walk(child)
+                if detail is not None:
+                    return detail
+            elif child.is_file():
+                entries.append((child.relative_to(data_dir).as_posix(), child))
+            else:
+                return f"non-regular corpus entry: {child}"
+        return None
+
+    try:
+        detail = walk(data_dir)
+    except RecursionError:
+        detail = "corpus symlink cycle"
+    if detail is not None:
+        return CorpusReceiptV1(
+            schema=1, state="error", sha256=None, file_count=count, detail=detail
+        )
+
+    # Consumer evidence, not mere non-emptiness: a fetched corpus carries
+    # a top-level versions.json with at least one complete receipt plus
+    # at least one other regular file. A placeholder JSON, a stray
+    # .gitignore/disabled-tests.txt, or a nested versions.json alone
+    # does not qualify. (Receipt completeness is shape evidence; the
+    # digest binds every byte regardless.)
+    top_versions = data_dir / "versions.json"
+    receipt_packages: set[str] = set()
+    parsed = None
+    try:
+        with top_versions.open("rb") as handle:
+            raw_versions = handle.read(2 * 1024 * 1024 + 1)
+        if len(raw_versions) <= 2 * 1024 * 1024:
+            parsed = json.loads(raw_versions.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        parsed = None
+    if isinstance(parsed, dict):
+        receipt_packages = {
+            str(name) for name, entry in parsed.items() if _fetched_receipt(entry) is not None
+        }
+
+    # Payload must sit under a receipt-named package directory: a stale
+    # receipt beside versions.json.lock alone carries no consumable vectors.
+    def _is_vector_payload(relpath: str) -> bool:
+        name = relpath.rsplit("/", 1)[-1]
+        stem, dot, suffix = name.rpartition(".")
+        return bool(dot and stem.strip(".")) and suffix.lower() in {"json", "zip"}
+
+    has_payload = any(
+        "/" in relpath
+        and relpath.split("/", 1)[0] in receipt_packages
+        and _is_vector_payload(relpath)
+        for relpath, _ in entries
+    )
+    has_receipt = bool(receipt_packages)
+    if not (has_receipt and has_payload):
+        return CorpusReceiptV1(
+            schema=1,
+            state="error",
+            sha256=None,
+            file_count=0,
+            detail="corpus carries no complete versions.json receipt with payload files",
+        )
+    try:
+        for relpath, path in sorted(entries):
+            file_hasher = hashlib.sha256()
+            size = 0
+            with path.open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    file_hasher.update(chunk)
+                    size += len(chunk)
+            line = f"{relpath}\x00{size}\x00{file_hasher.hexdigest()}\n"
+            hasher.update(line.encode("utf-8"))
+            count += 1
+    except OSError as exc:
+        return CorpusReceiptV1(
+            schema=1, state="error", sha256=None, file_count=count, detail=str(exc)
+        )
+    return CorpusReceiptV1(
+        schema=1, state="present", sha256=hasher.hexdigest(), file_count=count, detail=None
+    )
+
+
 def check_contract_versions(payloads: Sequence[Mapping[str, Any]]) -> str | None:
     """Agree on one contract across payloads: version, or None when all-legacy.
 
