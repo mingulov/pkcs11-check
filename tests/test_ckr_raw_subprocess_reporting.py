@@ -1401,8 +1401,29 @@ def test_double_digest_init_marker_after_abrupt_exit_is_not_skip(
             SimpleNamespace(module="/fake/p11.so", pin=None, slot=1)
         )
     except BaseException as exc:
-        assert type(exc).__name__ in {"Failed", "AssertionError"}, exc
-        assert type(exc).__name__ != "Skipped"
+        # Require the abrupt-termination classification itself, not
+        # any downstream assertion failure.
+        assert type(exc).__name__ == "Failed", exc
+        assert "terminated the calling process" in str(exc)
+    else:
+        raise AssertionError("abrupt exit after marker must not pass silently")
+
+
+def test_raw_state_marker_after_abrupt_exit_is_not_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R5: the raw-state parent applies the same disposition rule."""
+
+    def fake_run_probe(cfg: Any, probe: str, **_kwargs: Any) -> tuple[int, str, str]:
+        return (0, "SKIP_NO_SHA256\n", "_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n")
+
+    monkeypatch.setattr(test_ckr_raw_state, "_run_probe", fake_run_probe)
+    test_case = test_ckr_raw_state.TestOperationActive()
+    try:
+        test_case.test_double_digest_init(SimpleNamespace(module="/fake/p11.so", pin=None, slot=1))
+    except BaseException as exc:
+        assert type(exc).__name__ == "Failed", exc
+        assert "terminated the calling process" in str(exc)
     else:
         raise AssertionError("abrupt exit after marker must not pass silently")
 
