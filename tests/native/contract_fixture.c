@@ -3,7 +3,10 @@
  * A tiny hand-written PKCS#11 module with mode-selectable faults, used
  * to prove pkcs11-check native reporting distinguishes returned errors
  * from process termination. Mode comes from PKCS11_CONTRACT_FIXTURE_MODE:
- *   healthy | returned-error | abrupt | hang | exit0-close | exit0-finalize
+ *   healthy | returned-error | abrupt | abrupt-init | hang | exit0-close | exit0-finalize
+ *   | segv-close (SIGSEGV in C_CloseSession) | error-finalize (C_Finalize
+ *   returns CKR_FUNCTION_FAILED) | segv-exit (destructor SIGSEGV
+ *   at process exit, after C_Finalize)
  * Not shipped provider content and not a reference implementation.
  */
 #include <signal.h>
@@ -27,14 +30,23 @@ static int mode_is(const char *name) {
 
 static CK_RV not_supported(void) { return CKR_FUNCTION_NOT_SUPPORTED; }
 
+/* B1 probe: segfault in a library destructor at process exit, i.e. after
+ * C_Finalize already returned OK. Mode is read at exit time so a test can
+ * arm it after preflight (preflight children must stay healthy). */
+__attribute__((destructor)) static void segv_at_exit(void) {
+    if (mode_is("segv-exit")) raise(SIGSEGV);
+}
+
 CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
+    if (mode_is("abrupt-init")) raise(SIGSEGV);
     return CKR_OK;
 }
 
 CK_RV C_Finalize(CK_VOID_PTR pLockedLibrary) {
     (void)pLockedLibrary;
     if (mode_is("exit0-finalize")) exit(0);
+    if (mode_is("error-finalize")) return CKR_FUNCTION_FAILED;
     return CKR_OK;
 }
 
@@ -103,6 +115,7 @@ CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication,
 CK_RV C_CloseSession(CK_SESSION_HANDLE hSession) {
     (void)hSession;
     if (mode_is("exit0-close")) exit(0);
+    if (mode_is("segv-close")) raise(SIGSEGV);
     return CKR_OK;
 }
 

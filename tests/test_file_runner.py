@@ -5337,6 +5337,9 @@ def test_write_unit_report_record_cache_from_jsonl_paths_streams_sources(
     cache_text = file_runner_mod._report_record_cache_path(state_file, "test_a.py").read_text(
         encoding="utf-8"
     )
+    # The missing (zero-record) source still owns an attempt slot:
+    # its marker-only segment keeps ordinal launch pairing exact
+    # for consumers (tier-2 R12), shifting later markers by one.
     assert [json.loads(line) for line in cache_text.splitlines()] == [
         {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 0},
         {
@@ -5346,6 +5349,7 @@ def test_write_unit_report_record_cache_from_jsonl_paths_streams_sources(
             "outcome": "passed",
         },
         {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 1},
+        {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 2},
         {
             "$report_type": "SelectionReport",
             "selection_coverage": {
@@ -5357,6 +5361,306 @@ def test_write_unit_report_record_cache_from_jsonl_paths_streams_sources(
             },
         },
     ]
+
+
+def test_cache_writer_supplement_source_tagged_non_launch(tmp_path: Path) -> None:
+    """Tier-2 R13 F1: recovery-supplement sources frame with a tagged
+    marker (consuming its own attempt slot, tier-1 delta), so the
+    following real launch segments cleanly and ordinal pairing never
+    shifts."""
+    from pkcs11_check.core._durability_io import supplements_path
+
+    state_file = tmp_path / "state.json"
+    supplements = supplements_path(state_file, "test_a.py")
+    supplements.write_text(
+        json.dumps({"$report_type": "CallCountersLost", "end_state": "killed"}) + "\n",
+        encoding="utf-8",
+    )
+    launch = tmp_path / "launch.jsonl"
+    launch.write_text(
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_one",
+                "when": "call",
+                "outcome": "passed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    file_runner_mod._write_unit_report_record_cache_from_jsonl_paths(
+        state_file, "test_a.py", [supplements, launch]
+    )
+    records = [
+        json.loads(line)
+        for line in file_runner_mod._report_record_cache_path(state_file, "test_a.py")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert records[0] == {
+        "$report_type": "IsolatedUnitReport",
+        "target": "test_a.py",
+        "attempt": 0,
+        "supplement": True,
+    }
+    assert records[1]["$report_type"] == "CallCountersLost"
+    assert records[2] == {"$report_type": "SessionStart"}
+    assert records[3] == {
+        "$report_type": "IsolatedUnitReport",
+        "target": "test_a.py",
+        "attempt": 1,
+    }
+    segments = report_records_mod._split_report_segments(records)
+    assert report_records_mod._segment_is_supplement(segments[0])
+    assert not report_records_mod._segment_is_supplement(segments[1])
+
+
+def test_cache_writer_multi_batch_supplement_all_tagged(tmp_path: Path) -> None:
+    """Tier-1 delta: supplements append one SessionStart bookend per
+    recovery batch, so EVERY batch must frame tagged -- a later
+    untagged batch would segment as a launch and consume an ordinal."""
+    from pkcs11_check.core._durability_io import supplements_path
+
+    state_file = tmp_path / "state.json"
+    supplements = supplements_path(state_file, "test_a.py")
+    batch = (
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps({"$report_type": "CallCountersLost", "end_state": "killed"})
+        + "\n"
+    )
+    supplements.write_text(batch + batch, encoding="utf-8")
+    file_runner_mod._write_unit_report_record_cache_from_jsonl_paths(
+        state_file, "test_a.py", [supplements]
+    )
+    records = [
+        json.loads(line)
+        for line in file_runner_mod._report_record_cache_path(state_file, "test_a.py")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    segments = report_records_mod._split_report_segments(records)
+    assert len(segments) == 2
+    assert all(report_records_mod._segment_is_supplement(seg) for seg in segments)
+
+
+def test_cache_writer_mixed_sources_attempts_unique(tmp_path: Path) -> None:
+    """Tier-1 delta 2: production ordering (supplements, prior-cache
+    snapshot, fresh child) must emit no duplicate (target, attempt)
+    pair -- copied markers renumber ONLY on collision, so the
+    prior-only stream stays byte-identical (companion test below)."""
+    from pkcs11_check.core._durability_io import supplements_path
+
+    state_file = tmp_path / "state.json"
+    supplements = supplements_path(state_file, "test_a.py")
+    supplements.write_text(
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps({"$report_type": "CallCountersLost", "end_state": "killed"})
+        + "\n",
+        encoding="utf-8",
+    )
+    prior = tmp_path / "prior.jsonl"
+    prior.write_text(
+        "\n".join(
+            [
+                json.dumps({"$report_type": "SessionStart"}),
+                json.dumps(
+                    {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 0}
+                ),
+                json.dumps(
+                    {
+                        "$report_type": "TestReport",
+                        "nodeid": "test_a.py::test_one",
+                        "when": "call",
+                        "outcome": "passed",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    child = tmp_path / "child.jsonl"
+    child.write_text(
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_one",
+                "when": "call",
+                "outcome": "passed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    file_runner_mod._write_unit_report_record_cache_from_jsonl_paths(
+        state_file, "test_a.py", [supplements, prior, child]
+    )
+    records = [
+        json.loads(line)
+        for line in file_runner_mod._report_record_cache_path(state_file, "test_a.py")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    attempts = [r["attempt"] for r in records if r.get("$report_type") == "IsolatedUnitReport"]
+    assert len(attempts) == len(set(attempts)) == 3
+    segments = report_records_mod._split_report_segments(records)
+    assert report_records_mod._segment_is_supplement(segments[0])
+    assert not report_records_mod._segment_is_supplement(segments[1])
+    assert not report_records_mod._segment_is_supplement(segments[2])
+
+
+def test_cache_writer_renumbered_attempt_not_reused_by_later_copy(tmp_path: Path) -> None:
+    """Tier-2 R16: supplements + multi-launch prior cache. The first
+    prior marker renumbers across the class boundary; a later prior
+    marker whose raw attempt equals that renumbered value must
+    renumber too, or the writer itself collides two launches."""
+    from pkcs11_check.core._durability_io import supplements_path
+
+    state_file = tmp_path / "state.json"
+    supplements = supplements_path(state_file, "test_a.py")
+    supplements.write_text(
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps({"$report_type": "CallCountersLost", "end_state": "killed"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _launch(attempt: int, *, empty: bool) -> list[str]:
+        if empty:
+            return [
+                json.dumps(
+                    {
+                        "$report_type": "IsolatedUnitReport",
+                        "target": "test_a.py",
+                        "attempt": attempt,
+                    }
+                )
+            ]
+        return [
+            json.dumps({"$report_type": "SessionStart"}),
+            json.dumps(
+                {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": attempt}
+            ),
+            json.dumps(
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": "test_a.py::test_one",
+                    "when": "call",
+                    "outcome": "passed",
+                }
+            ),
+        ]
+
+    # Production children are raw logs (SessionStart + reports, no
+    # marker of their own) -- tier-2 R17.
+    child = tmp_path / "child.jsonl"
+    child.write_text(
+        json.dumps({"$report_type": "SessionStart"})
+        + "\n"
+        + json.dumps(
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_a.py::test_one",
+                "when": "call",
+                "outcome": "passed",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    for label, prior_launches in (
+        ("three-full", [(0, False), (1, False), (2, False)]),
+        ("empty-empty-full", [(0, True), (1, True), (2, False)]),
+    ):
+        prior = tmp_path / f"prior-{label}.jsonl"
+        prior.write_text(
+            "\n".join(line for att, emp in prior_launches for line in _launch(att, empty=emp))
+            + "\n",
+            encoding="utf-8",
+        )
+        file_runner_mod._write_unit_report_record_cache_from_jsonl_paths(
+            state_file, "test_a.py", [supplements, prior, child]
+        )
+        records = [
+            json.loads(line)
+            for line in file_runner_mod._report_record_cache_path(state_file, "test_a.py")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        attempts = [r["attempt"] for r in records if r.get("$report_type") == "IsolatedUnitReport"]
+        # supplement + 3 prior launches + child: every attempt unique
+        # AND in ingestion order (tier-2 R17: attempt is an
+        # ingestion-order marker; out-of-order values lose
+        # first_attempt findings downstream).
+        assert len(attempts) == len(set(attempts)) == 5, (label, attempts)
+        assert attempts == sorted(attempts), (label, attempts)
+        segments = report_records_mod._split_report_segments(records)
+        assert len(segments) == 5, label
+        assert report_records_mod._segment_is_supplement(segments[0]), label
+
+
+def test_cache_writer_prior_cache_source_no_duplicate_marker(tmp_path: Path) -> None:
+    """Tier-2 R13 F1: a prior-cache source already carrying its marker
+    after SessionStart must not gain a second synthesized marker --
+    one launch stays one segment."""
+    state_file = tmp_path / "state.json"
+    prior = tmp_path / "prior.jsonl"
+    prior.write_text(
+        "\n".join(
+            [
+                json.dumps({"$report_type": "SessionStart"}),
+                json.dumps(
+                    {"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 0}
+                ),
+                json.dumps(
+                    {
+                        "$report_type": "TestReport",
+                        "nodeid": "test_a.py::test_one",
+                        "when": "call",
+                        "outcome": "passed",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    file_runner_mod._write_unit_report_record_cache_from_jsonl_paths(
+        state_file, "test_a.py", [prior]
+    )
+    records = [
+        json.loads(line)
+        for line in file_runner_mod._report_record_cache_path(state_file, "test_a.py")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    markers = [r for r in records if r.get("$report_type") == "IsolatedUnitReport"]
+    assert markers == [{"$report_type": "IsolatedUnitReport", "target": "test_a.py", "attempt": 0}]
+    segments = report_records_mod._split_report_segments(records)
+    assert len(segments) == 1
+
+
+def test_split_report_segments_empty_launch_keeps_ordinal() -> None:
+    """Tier-2 R13 F1 control: a genuine marker-only empty launch is a
+    segment of its own (untagged), so it still consumes its ordinal."""
+    records: list[dict[str, Any]] = [
+        {"$report_type": "IsolatedUnitReport", "target": "u", "attempt": 0},
+        {"$report_type": "SessionStart"},
+        {"$report_type": "IsolatedUnitReport", "target": "u", "attempt": 1},
+        {"$report_type": "TestReport", "nodeid": "u::t"},
+    ]
+    segments = report_records_mod._split_report_segments(records)
+    assert [len(seg) for seg in segments] == [1, 3]
+    assert not report_records_mod._segment_is_supplement(segments[0])
 
 
 def test_write_unit_report_record_cache_bool_attempt_marker_not_treated_as_valid(
