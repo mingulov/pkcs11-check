@@ -221,7 +221,10 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                     # flat {"lines": [...]} entries are the legacy shape.
                     # Serialized entries REQUIRE lines (both pytest
                     # entry classes carry it); missing/null is damage.
-                    serialized = "data" in entry
+                    serialized = "data" in entry or entry.get("type") in (
+                        "ReprEntry",
+                        "ReprEntryNative",
+                    )
                     entry_data = entry.get("data", entry)
                     if not isinstance(entry_data, dict):
                         damaged = True
