@@ -2135,7 +2135,9 @@ def _build_detail_from_report_records(
                 ):
                     _flag_damage()
                     break
-        elif _sections_value is not None:
+        else:
+            # Absent sections default to [] above; an explicit null
+            # (or any non-list) is malformed damage.
             _flag_damage()
         if when != "call" and mapped == "passed":
             continue
@@ -2220,7 +2222,7 @@ def _build_detail_from_report_records(
                         _flag_damage()
                 else:
                     _flag_damage()
-        elif sections is not None:
+        else:
             _flag_damage()
         non_passing.append(entry)
 

@@ -299,6 +299,23 @@ def test_detail_flags_falsy_malformed_diagnostics() -> None:
     detail = _detail([_failed_report("test_x.py::test_a", sections=0)])
     assert detail["counts"]["failed"] == 1
     assert detail.get("incomplete") is True
+    # Explicit null sections is damage on failed AND successful records
+    # (absent sections defaults to [] and stays clean).
+    detail = _detail([_failed_report("test_x.py::test_a", sections=None)])
+    assert detail["counts"]["failed"] == 1
+    assert detail.get("incomplete") is True
+    detail = _detail(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "test_x.py::test_a",
+                "when": "setup",
+                "outcome": "passed",
+                "sections": None,
+            }
+        ]
+    )
+    assert detail.get("incomplete") is True
     detail = _detail([_failed_report("test_x.py::test_a", sections=[["stdout", 7]])])
     assert detail["counts"]["failed"] == 1
     assert detail.get("incomplete") is True
@@ -634,6 +651,11 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
         for data in ({}, {"lines": None}):
             shape = {"reprtraceback": {"reprentries": [{"type": entry_type, "data": data}]}}
             assert _flatten_longrepr_detail(shape) == ("", True), (entry_type, data)
+    # Serialized entry with declared type but no data container at
+    # all is still serialized -- missing lines is damage.
+    for entry_type in ("ReprEntry", "ReprEntryNative"):
+        shape = {"reprtraceback": {"reprentries": [{"type": entry_type}]}}
+        assert _flatten_longrepr_detail(shape) == ("", True), entry_type
     # ReprEntryNative lines carry their own separators: no extra joins.
     native = {
         "reprtraceback": {
