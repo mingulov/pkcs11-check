@@ -605,6 +605,27 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
         "ab",
         True,
     )
+    # pytest-reportlog serialized shape {"type","data":{"lines":[...]}}:
+    # well-formed renders clean; malformed lines flag damage.
+    for entry_type in ("ReprEntry", "ReprEntryNative"):
+        nested_ok = {
+            "reprtraceback": {
+                "reprentries": [{"type": entry_type, "data": {"lines": ["real line", "second"]}}]
+            }
+        }
+        assert _flatten_longrepr_detail(nested_ok) == ("real line\nsecond", False)
+        nested_bad = {
+            "reprtraceback": {
+                "reprentries": [{"type": entry_type, "data": {"lines": ["valid", 42]}}]
+            }
+        }
+        assert _flatten_longrepr_detail(nested_bad) == ("valid", True)
+    assert (
+        _flatten_longrepr_detail(
+            {"reprtraceback": {"reprentries": [{"type": "ReprEntry", "data": 5}]}}
+        )[1]
+        is True
+    )
     assert _flatten_longrepr_detail([])[1] is True
     # Well-formed shapes stay undamaged.
     assert _flatten_longrepr_detail({"reprcrash": {"message": "m"}}) == ("m", False)
