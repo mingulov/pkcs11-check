@@ -15,7 +15,9 @@ copies differ only in a docstring line and a loop-hoisting inside the
 
 from __future__ import annotations
 
+import contextlib
 import sys
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -245,13 +247,24 @@ def test_engine_no_sha256_skip_skips(module: str) -> None:
         _call(module, "SKIP:no_sha256\n", func=_NO_SHA256_FN[module])
 
 
+@contextlib.contextmanager
+def _skip_is_failure() -> Iterator[None]:
+    """A capability skip escaping a negative pin is a regression, not a
+    silently-green skipped test (tier-2 Codex R12)."""
+    try:
+        yield
+    except pytest.skip.Exception:
+        pytest.fail("regression: SKIP:no_sha256 preempted provider evidence")
+
+
 @pytest.mark.parametrize("module", ["v30", "v32"])
 def test_engine_no_sha256_skip_with_abrupt_exit_fails(module: str) -> None:
     """exit(0) with the abrupt-exit sentinel is a crash, never this skip."""
-    with pytest.raises(pytest.fail.Exception):
+    with _skip_is_failure(), pytest.raises(pytest.fail.Exception):
         _call(
             module,
             "SKIP:no_sha256\n",
             func=_NO_SHA256_FN[module],
             err="_P11CHECK_SUBPROCESS_ABRUPT_EXIT:0\n",
         )
+    assert any(record.reason == "crash" for record in C.get_records())

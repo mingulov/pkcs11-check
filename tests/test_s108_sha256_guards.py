@@ -309,6 +309,7 @@ class _FakeListRaw:
         list_rv: int = 0,
         second_count: int | None = None,
         claimed_count: int | None = None,
+        fill_count: int | None = None,
         exc: BaseException | None = None,
     ) -> None:
         self._mechs = mechs
@@ -316,6 +317,7 @@ class _FakeListRaw:
         self._list_rv = list_rv
         self._second_count = second_count
         self._claimed_count = claimed_count
+        self._fill_count = fill_count
         self._exc = exc
 
     def C_GetMechanismList(self, slot_id: Any, arr: Any, count_ref: Any) -> int:  # noqa: N802
@@ -326,7 +328,8 @@ class _FakeListRaw:
                 len(self._mechs) if self._claimed_count is None else self._claimed_count
             )
             return self._list_rv
-        for i, mech in enumerate(self._mechs):
+        fill = self._mechs if self._fill_count is None else self._mechs[: self._fill_count]
+        for i, mech in enumerate(fill):
             arr[i] = mech
         count_ref._obj.value = (  # type: ignore[attr-defined]
             len(self._mechs) if self._second_count is None else self._second_count
@@ -345,6 +348,10 @@ def test_mechanism_advertised_proven_present_and_absent() -> None:
     assert mechanism_advertised(_ctx(_FakeListRaw([_OTHER, _SHA256])), _SHA256) is True
     assert mechanism_advertised(_ctx(_FakeListRaw([_OTHER])), _SHA256) is False
     assert mechanism_advertised(_ctx(_FakeListRaw([])), _SHA256) is False
+    # CKM_RSA_PKCS_KEY_PAIR_GEN is legitimately 0x0: a complete list
+    # containing it (and no SHA-256) still proves absence (tier-2
+    # Codex R12 F1 / Claude R4 M1).
+    assert mechanism_advertised(_ctx(_FakeListRaw([0, _OTHER])), _SHA256) is False
 
 
 @pytest.mark.parametrize(
@@ -356,7 +363,7 @@ def test_mechanism_advertised_proven_present_and_absent() -> None:
         _FakeListRaw([_OTHER], second_count=2),
         _FakeListRaw([_OTHER, _SHA256], second_count=1),
         _FakeListRaw([_OTHER], claimed_count=10**9),
-        _FakeListRaw([0, _SHA256]),
+        _FakeListRaw([_OTHER, 0x1234, 0x5678], fill_count=2),
     ],
     ids=[
         "list-refused",
@@ -365,7 +372,7 @@ def test_mechanism_advertised_proven_present_and_absent() -> None:
         "second-count-grows",
         "second-count-shrinks",
         "absurd-claimed-count",
-        "zero-padded-fill",
+        "short-fill-unchanged-count",
     ],
 )
 def test_mechanism_advertised_fails_open_when_unprovable(raw: _FakeListRaw) -> None:
@@ -398,6 +405,13 @@ def test_digest_child_skips_only_when_provably_unadvertised(
 
     absent = _FakeListRaw([_OTHER], digest_rv=int(CKR_MECHANISM_INVALID))
     _digest_buffer_too_small(_ctx(absent))
+    out = capsys.readouterr().out
+    assert "SKIP:no_sha256" in out
+    assert "SETUP_REFUSED" not in out
+
+    # RSA keygen (legitimate 0x0) advertised, SHA-256 not: still a skip.
+    rsa_only = _FakeListRaw([0, _OTHER], digest_rv=int(CKR_MECHANISM_INVALID))
+    _digest_buffer_too_small(_ctx(rsa_only))
     out = capsys.readouterr().out
     assert "SKIP:no_sha256" in out
     assert "SETUP_REFUSED" not in out

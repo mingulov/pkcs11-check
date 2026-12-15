@@ -106,8 +106,14 @@ def assert_ckr_subprocess_ok(
     stderr: str,
     *,
     context: str,
+    allow_no_sha256_skip: bool = False,
 ) -> None:
-    """Classify CKR child-process results without hiding provider crashes."""
+    """Classify CKR child-process results without hiding provider crashes.
+
+    ``allow_no_sha256_skip`` is an explicit per-caller opt-in: only the
+    digest-after-final probe's parent enables it, so the capability
+    marker can never skip an unrelated probe sharing this helper.
+    """
     lines = stdout.splitlines()
     semantic: list[Classification] = []
     malformed_marker: str | None = None
@@ -269,7 +275,8 @@ def assert_ckr_subprocess_ok(
         raise_for_record(strongest)
 
     if (
-        "SKIP:no_sha256" in lines
+        allow_no_sha256_skip
+        and "SKIP:no_sha256" in lines
         and not semantic
         and not complete
         and not any(line.startswith("CKR:") for line in lines)

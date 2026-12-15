@@ -1361,6 +1361,8 @@ def _check_buffer_probe(
         probe in {"digest_buffer_too_small", "get_operation_state_buffer_too_small"}
         and not semantic
         and not failures
+        and not fields
+        and not has_terminal_marker
         and "SKIP:no_sha256" in output.splitlines()
     ):
         # S108 capability absence, adjudicated LAST: process disposition
