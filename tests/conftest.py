@@ -115,6 +115,9 @@ _MIXED_VECTOR_MODULES: dict[str, tuple[Path, ...]] = {
     # Batch 3b's RFC 6979 inputs are embedded, not read from CCTV_DIR.
     "test_import_skip_xfail_batch3a.py": (WYCHEPROOF_DIR,),
     "test_import_skip_xfail_batch3b.py": (WYCHEPROOF_DIR,),
+    # Raw-PSS leg: digest/wiring pins run without vendor data; the
+    # corpus-shape pins carry the mixed_module_vectors marker.
+    "test_rsa_pss_raw_leg.py": (WYCHEPROOF_DIR,),
 }
 _VECTOR_DEPENDENT_MODULES: dict[str, tuple[Path, ...]] = {
     "test_acvp_ecdh_loader.py": (WYCHEPROOF_DIR,),

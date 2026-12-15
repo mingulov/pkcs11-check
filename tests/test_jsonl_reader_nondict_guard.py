@@ -283,6 +283,60 @@ def test_flatten_longrepr_never_raises_and_preserves_order() -> None:
     )
 
 
+def test_detail_flags_falsy_malformed_diagnostics() -> None:
+    """F4: malformed values that are falsy (0/False) are still damage;
+    a scalar longrepr and non-str section content likewise. Verdicts
+    are always retained."""
+    for bad in (
+        {"reprcrash": {"message": 0}},
+        {"reprtraceback": {"reprentries": False}},
+        7,
+    ):
+        detail = _detail([_failed_report("test_x.py::test_a", longrepr=bad)])
+        assert detail["counts"]["failed"] == 1, bad
+        assert detail.get("incomplete") is True, bad
+        assert detail.get("diagnostic_damage") is True, bad
+    detail = _detail([_failed_report("test_x.py::test_a", sections=0)])
+    assert detail["counts"]["failed"] == 1
+    assert detail.get("incomplete") is True
+    detail = _detail([_failed_report("test_x.py::test_a", sections=[["stdout", 7]])])
+    assert detail["counts"]["failed"] == 1
+    assert detail.get("incomplete") is True
+
+
+def test_detail_passed_record_malformed_diagnostics_incomplete() -> None:
+    """Damage validation is outcome-independent: a passed record with
+    malformed sections/longrepr still makes the detail incomplete
+    while the pass itself is retained."""
+    passed = {
+        "$report_type": "TestReport",
+        "nodeid": "test_x.py::test_a",
+        "when": "call",
+        "outcome": "passed",
+        "sections": [["stdout", 7]],
+    }
+    detail = _detail([passed])
+    assert detail["counts"]["passed"] == 1
+    assert detail.get("incomplete") is True
+    assert detail.get("diagnostic_damage") is True
+
+
+def test_detail_empty_skip_longrepr_keeps_skipped_bucket() -> None:
+    """F11: an empty-string skip longrepr buckets as ``skipped``
+    (base behavior), not as an empty-string reason."""
+    skipped = {
+        "$report_type": "TestReport",
+        "nodeid": "test_x.py::test_a",
+        "when": "call",
+        "outcome": "skipped",
+        "longrepr": "",
+    }
+    detail = _detail([skipped])
+    assert detail["counts"]["skipped"] == 1
+    assert detail.get("skip_reasons") == {"skipped": 1}
+    assert detail.get("incomplete") is None
+
+
 def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     # Tier-1 minor: non-dict repr fragments and short list longreprs
     # must report damage (incomplete), not silently flatten clean.

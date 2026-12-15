@@ -4654,6 +4654,48 @@ def test_junit_writer_uses_resolved_report_file_alias(tmp_path: Path) -> None:
     assert "TestDSA::test_case[SHA3-512]" in rendered
 
 
+def test_junit_damaged_setup_error_keeps_provider_attribution(tmp_path: Path) -> None:
+    """F5: a provider setup failure whose diagnostics are damaged
+    (``incomplete`` via ``diagnostic_damage``, no collection files)
+    renders as a provider error -- never ``pytest collection
+    failed``. The legacy fallback still fires when the marker is
+    absent (pre-marker artifacts)."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "tests/test_x.py::test_a",
+                "when": "setup",
+                "outcome": "failed",
+                "longrepr": {"reprcrash": {"message": 0}},
+            }
+        ]
+    )
+    assert detail is not None
+    assert detail.get("diagnostic_damage") is True
+    assert detail.get("incomplete") is True
+
+    def _render(detail: dict[str, Any]) -> str:
+        state = FileRunState(
+            units=["tests/test_x.py"],
+            fingerprint="fp",
+            results=[FileRunResult("tests/test_x.py", "failed", 1, 0.1)],
+        )
+        output = tmp_path / "results.xml"
+        write_isolated_junit_report(output, state, per_unit_details={"tests/test_x.py": detail})
+        return output.read_text(encoding="utf-8")
+
+    rendered = _render(detail)
+    assert "pytest collection failed" not in rendered
+
+    legacy_detail = dict(detail)
+    legacy_detail.pop("diagnostic_damage", None)
+    rendered_legacy = _render(legacy_detail)
+    assert "pytest collection failed" in rendered_legacy
+
+
 def test_run_isolated_pytest_units_resume_json_streams_complete_cache(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

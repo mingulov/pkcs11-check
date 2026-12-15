@@ -202,15 +202,22 @@ def _attempted_outcomes(
     }
 
 
-def load_provider_outcomes(records: Iterable[Mapping[str, Any]]) -> dict[str, str]:
-    """Extract a node-id -> unified-outcome map from one provider's report.jsonl records.
+def load_provider_attempts(
+    records: Iterable[Mapping[str, Any]],
+) -> tuple[dict[str, str], dict[str, frozenset[str]]]:
+    """Fold one provider's records in a single streaming pass.
 
-    Uses the ``call`` phase outcome (with wasxfail mapping); a test that only reached a
-    ``setup`` skip is recorded as skipped. Retained attempts of one node-id fold by
-    the shared outcome priority (a failure is never overwritten by a later pass);
-    use :func:`load_provider_mixed_attempts` for the per-attempt evidence.
+    Returns ``(outcomes, mixed)``: the node-id -> unified-outcome map
+    and the per-node-id mixed-attempt evidence. Retained attempts of
+    one node-id fold by the shared outcome priority (a failure is
+    never overwritten by a later pass), uniformly across ``call`` and
+    participating ``setup`` records — a retained setup failure is a
+    failure-class attempt, so it both wins the fold over a pass and
+    marks the node-id mixed. A test that only reached a ``setup``
+    skip is recorded as skipped.
     """
     outcomes: dict[str, str] = {}
+    classes_by_nodeid: dict[str, set[str]] = {}
     for rec in records:
         if rec.get("$report_type") != "TestReport":
             continue
@@ -224,42 +231,48 @@ def load_provider_outcomes(records: Iterable[Mapping[str, Any]]) -> dict[str, st
         when = rec.get("when")
         if when == "call":
             candidate = map_report_record_outcome(rec)
-            if _outcome_is_higher(candidate, outcomes.get(nodeid)):
-                outcomes[nodeid] = candidate
         elif when == "setup" and raw_outcome in {"failed", "skipped"}:
-            outcomes.setdefault(nodeid, map_report_record_outcome(rec))
+            candidate = map_report_record_outcome(rec)
+        else:
+            continue
+        if _outcome_is_higher(candidate, outcomes.get(nodeid)):
+            outcomes[nodeid] = candidate
+        cls = _outcome_class(candidate)
+        if cls in _ATTEMPTED_CLASSES:
+            classes_by_nodeid.setdefault(nodeid, set()).add(cls)
+    mixed = {
+        nodeid: frozenset(classes)
+        for nodeid, classes in classes_by_nodeid.items()
+        if len(classes) > 1
+    }
+    return outcomes, mixed
+
+
+def load_provider_outcomes(records: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """Extract a node-id -> unified-outcome map from one provider's report.jsonl records.
+
+    Uses the ``call`` phase outcome (with wasxfail mapping); a test that only reached a
+    ``setup`` skip is recorded as skipped. Retained attempts of one node-id fold by
+    the shared outcome priority (a failure is never overwritten by a later pass);
+    use :func:`load_provider_mixed_attempts` for the per-attempt evidence.
+    """
+    outcomes, _mixed = load_provider_attempts(records)
     return outcomes
 
 
 def load_provider_mixed_attempts(
     records: Iterable[Mapping[str, Any]],
 ) -> dict[str, frozenset[str]]:
-    """Node-ids whose retained call-phase attempts reached different classes.
+    """Node-ids whose retained attempts reached different classes.
 
     Only attempted classes (pass/failure/xfail) count: a pass beside a
-    skip is not intermittence. The folded outcome lives in
-    :func:`load_provider_outcomes`; this map preserves what the fold
-    would otherwise erase.
+    skip is not intermittence. ``setup`` failures count as
+    failure-class attempts beside a call-phase pass. The folded
+    outcome lives in :func:`load_provider_outcomes`; this map
+    preserves what the fold would otherwise erase.
     """
-    classes_by_nodeid: dict[str, set[str]] = {}
-    for rec in records:
-        if rec.get("$report_type") != "TestReport" or rec.get("when") != "call":
-            continue
-        raw_nodeid = rec.get("nodeid")
-        raw_outcome = rec.get("outcome")
-        if not isinstance(raw_nodeid, str) or not isinstance(raw_outcome, str):
-            continue
-        nodeid = normalize_nodeid(raw_nodeid).strip()
-        if not nodeid:
-            continue
-        cls = _outcome_class(map_report_record_outcome(rec))
-        if cls in _ATTEMPTED_CLASSES:
-            classes_by_nodeid.setdefault(nodeid, set()).add(cls)
-    return {
-        nodeid: frozenset(classes)
-        for nodeid, classes in classes_by_nodeid.items()
-        if len(classes) > 1
-    }
+    _outcomes, mixed = load_provider_attempts(records)
+    return mixed
 
 
 def is_kat_nodeid(nodeid: str) -> bool:

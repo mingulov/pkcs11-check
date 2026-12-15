@@ -1,0 +1,71 @@
+"""F8 pin: crash/hang dispositions precede capability markers.
+
+The threaded-digest child prints ``SKIP_NO_SHA256`` and exits 0 when
+SHA-256 is unadvertised. A child that prints the marker and then
+crashes during shutdown must classify as crash, never as skipped --
+crash precedence over capability markers.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.testcases import test_threading as threading_mod
+
+
+class _CrashSentinelError(Exception):
+    def __init__(self, label: str) -> None:
+        super().__init__(label)
+        self.label = label
+
+
+class _HangSentinelError(Exception):
+    pass
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    rc: int | None,
+    stdout: str,
+) -> None:
+    def _fake_classify(*args: Any, **kwargs: Any) -> None:
+        raise _CrashSentinelError(str(kwargs.get("label", args[0] if args else "?")))
+
+    def _fake_fail_as(*args: Any, **kwargs: Any) -> None:
+        raise _HangSentinelError(str(kwargs.get("label", args[0] if args else "?")))
+
+    monkeypatch.setattr(threading_mod, "_mint_throwaway_token", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        threading_mod,
+        "_run_threaded_workload",
+        lambda *_a, **_k: (rc, stdout, ""),
+    )
+    monkeypatch.setattr(threading_mod, "classify", _fake_classify)
+    monkeypatch.setattr(threading_mod, "fail_as", _fake_fail_as)
+    threading_mod.TestConcurrentUnderOSLocking().test_concurrent_workload_os_locking(
+        object(), "digest", tmp_path
+    )
+
+
+def test_marker_then_crash_is_crash_not_skip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(_CrashSentinelError) as excinfo:
+        _run(monkeypatch, tmp_path, rc=-11, stdout="SKIP_NO_SHA256")
+    assert excinfo.value.label.startswith("threading:digest")
+
+
+def test_marker_then_hang_is_hang_not_skip(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    with pytest.raises(_HangSentinelError):
+        _run(monkeypatch, tmp_path, rc=None, stdout="SKIP_NO_SHA256")
+
+
+def test_marker_on_clean_exit_still_skips(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    with pytest.raises(BaseException) as excinfo:
+        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256")
+    assert type(excinfo.value).__name__ == "Skipped"

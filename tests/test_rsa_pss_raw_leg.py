@@ -55,6 +55,7 @@ _FORCED_TC3 = {
 }
 
 
+@pytest.mark.mixed_module_vectors
 def test_raw_vectors_include_forced_tc3s() -> None:
     raw_ids = {vec_id for vec_id, _ in _RAW_PSS_VECTORS}
     assert _FORCED_TC3 <= raw_ids
@@ -68,7 +69,7 @@ def test_raw_leg_wiring_verifies_digest_with_raw_mechanism(
     (message instead of digest, combined mechanism) would pass the
     digest-mapping pins above and only fail against a live provider.
     """
-    from pkcs11_check.raw.types_std import CKM_RSA_PKCS_PSS
+    from pkcs11_check.raw.types_std import CKG_MGF1_SHA256, CKM_RSA_PKCS_PSS, CKM_SHA256
     from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
 
     captured: dict[str, object] = {}
@@ -97,8 +98,8 @@ def test_raw_leg_wiring_verifies_digest_with_raw_mechanism(
         "sig": "00" * 256,
         "result": "valid",
         "_sha": "SHA-256",
-        "_mgf": 0x00000041,  # CKG_MGF1_SHA256
-        "_hash_mech": 0x00000060,  # CKM_SHA256
+        "_mgf": int(CKG_MGF1_SHA256),
+        "_hash_mech": int(CKM_SHA256),
         "_sLen": 32,
         "_mechanism": 0x43,  # combined; raw leg must NOT use this
         "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
@@ -108,8 +109,128 @@ def test_raw_leg_wiring_verifies_digest_with_raw_mechanism(
     assert captured["mech"] == int(CKM_RSA_PKCS_PSS)
     assert captured["data"] == raw_pss_digest("SHA-256", _MSG)
     assert captured["data"] != _MSG
+    assert captured["kw"].get("mech_param") is not None  # type: ignore[attr-defined]
 
 
+def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Behavioral pin: pss_raw_operability's self-roundtrip feeds the
+    externally computed digest (never the probe message) to both sign
+    and verify under CKM_RSA_PKCS_PSS -- the property that makes the
+    raw probe independent from the combined probe, which signs the
+    message itself under the combined mechanism.
+    """
+    from pkcs11_check.raw.types_std import (
+        CKG_MGF1_SHA256,
+        CKM_RSA_PKCS_PSS,
+        CKM_SHA256,
+    )
+    from pkcs11_check.testcases import _rsa_pss_operability as ops
+    from pkcs11_check.testcases._operability import Operability
+
+    seen: dict[str, object] = {}
+
+    def _fake_sign(
+        raw: object, sh: object, key: object, mech: object, data: object, **kw: object
+    ) -> bytes:
+        seen["sign_mech"] = mech
+        seen["sign_data"] = data
+        return b"probe-sig"
+
+    def _fake_verify(
+        raw: object, sh: object, key: object, mech: object, data: object, sig: object, **kw: object
+    ) -> bool:
+        seen["verify_mech"] = mech
+        seen["verify_data"] = data
+        seen["verify_sig"] = sig
+        return True
+
+    monkeypatch.setattr(ops, "gen_rsa_keypair", lambda *a, **k: (11, 12))
+    monkeypatch.setattr(ops, "sign_single", _fake_sign)
+    monkeypatch.setattr(ops, "verify_single", _fake_verify)
+    monkeypatch.setattr(ops, "destroy_quietly", lambda *a, **k: None)
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+    # salt_len=33 keeps the probe cache key unique to this test.
+    probe = ops.pss_raw_operability(
+        _FakeRs(),
+        int(CKM_SHA256),
+        int(CKG_MGF1_SHA256),
+        33,
+        "SHA-256",
+    )
+    result = probe  # pss_raw_operability returns the executed result
+    assert result.status is Operability.OPERATIONAL
+    expected = raw_pss_digest("SHA-256", ops._PSS_PROBE_MESSAGE)
+    assert seen["sign_mech"] == int(CKM_RSA_PKCS_PSS)
+    assert seen["verify_mech"] == int(CKM_RSA_PKCS_PSS)
+    assert seen["sign_data"] == expected
+    assert seen["verify_data"] == expected
+    assert seen["sign_data"] != ops._PSS_PROBE_MESSAGE
+    assert seen["verify_sig"] == b"probe-sig"
+
+
+def test_raw_leg_consults_raw_probe_not_combined(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wiring pin: on a cleanly rejected invalid vector the raw leg
+    consults pss_raw_operability (its own probe), never the combined
+    probe. Swapping the leg's probe lambda would fail here even
+    though the happy-path wiring test above stays green.
+    """
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import (
+        CKG_MGF1_SHA256,
+        CKM_SHA256,
+        CKR_SIGNATURE_INVALID,
+    )
+    from pkcs11_check.testcases._operability import Operability, OperabilityResult
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
+
+    calls: list[str] = []
+
+    def _raw_probe(*_a: object) -> OperabilityResult:
+        calls.append("raw")
+        return OperabilityResult(Operability.OPERATIONAL, "raw probe consulted")
+
+    def _combo_probe(*_a: object) -> OperabilityResult:
+        calls.append("combined")
+        raise AssertionError("combined probe must not be consulted by the raw leg")
+
+    def _rejecting_verify(*_a: object, **_k: object) -> bool:
+        raise CkrAssertionError("bad signature", int(CKR_SIGNATURE_INVALID), "C_Verify")
+
+    monkeypatch.setattr(pss_mod, "verify_single", _rejecting_verify)
+    monkeypatch.setattr(pss_mod, "pss_raw_operability", _raw_probe)
+    monkeypatch.setattr(pss_mod, "pss_combo_operability", _combo_probe)
+    monkeypatch.setattr(pss_mod, "import_rsa_public_key_negotiated", lambda *a, **k: 7)
+    monkeypatch.setattr(pss_mod, "destroy_quietly", lambda *a, **k: None)
+    monkeypatch.setattr(pss_mod, "set_params", lambda *a, **k: None)
+    monkeypatch.setattr(pss_mod, "get_session_info", lambda *a, **k: {})
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+        def has_mechanism(self, _name: str) -> bool:
+            return True
+
+    vec = {
+        "msg": _MSG.hex(),
+        "sig": "00" * 256,
+        "result": "invalid",
+        "_sha": "SHA-256",
+        "_mgf": int(CKG_MGF1_SHA256),
+        "_hash_mech": int(CKM_SHA256),
+        "_sLen": 32,
+        "_mechanism": 0x43,
+        "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
+    }
+    pss_mod.test_rsa_pss_raw(_FakeRs(), "pin:tc-invalid", vec)
+    assert calls == ["raw"]
+
+
+@pytest.mark.mixed_module_vectors
 def test_raw_loader_idempotent_and_shaped() -> None:
     again = _load_raw_pss_vectors()
     assert again == _RAW_PSS_VECTORS

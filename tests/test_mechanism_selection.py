@@ -223,3 +223,28 @@ def test_filter_for_scenario_keeps_only_matching_entries() -> None:
     selected = catalog.filter_for_scenario(selection.WRAP_ROUNDTRIP)
 
     assert selected == [wrap_ok]
+
+
+def test_refused_info_entry_selects_as_info_refused_not_missing_flags() -> None:
+    """S72/F7: a refused C_GetMechanismInfo entry (placeholder flags=0)
+    selects with the sole ``info_refused`` reason -- never serialized
+    as ``missing_flags`` like a measured zero. The measured-zero
+    control keeps ``missing_flags``."""
+    refused = MechEntry(
+        mech_id=1,
+        mech_name="DUMMY",
+        flags=0,
+        min_key_size=0,
+        max_key_size=0,
+        config=MechConfig(multi_part_supported=True),
+        info_error="CKR_FUNCTION_FAILED",
+    )
+    decision = selection.wrap_roundtrip(refused)
+    assert not decision.selected
+    assert [reason.code for reason in decision.reasons] == ["info_refused"]
+    assert decision.reasons[0].actual == "CKR_FUNCTION_FAILED"
+
+    measured_zero = _entry(flags=0)
+    zero_decision = selection.wrap_roundtrip(measured_zero)
+    assert not zero_decision.selected
+    assert [reason.code for reason in zero_decision.reasons] == ["missing_flags"]

@@ -23,8 +23,7 @@ from pkcs11_check.core.differential import (
     comparison_components,
     find_disagreements,
     is_kat_nodeid,
-    load_provider_mixed_attempts,
-    load_provider_outcomes,
+    load_provider_attempts,
     provenance_fingerprint,
     provenance_fingerprints_agree,
 )
@@ -245,9 +244,7 @@ def differential_command(
     per_provider_mixed: dict[str, dict[str, frozenset[str]]] = {}
     for name, path in parsed_inputs:
         try:
-            records = list(_iter_report_records_strict(path))
-            outcomes = load_provider_outcomes(records)
-            mixed = load_provider_mixed_attempts(records)
+            outcomes, mixed = load_provider_attempts(_iter_report_records_strict(path))
             if not outcomes:
                 raise ValueError(f"report log contains no test outcomes: {path}")
             results_path = path.with_name("results.json")

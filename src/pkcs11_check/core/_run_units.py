@@ -198,7 +198,7 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
             if isinstance(msg, str):
                 if msg:
                     parts.append(msg)
-            elif msg:
+            elif msg is not None:
                 damaged = True
         reprtraceback = longrepr.get("reprtraceback")
         if reprtraceback is not None and not isinstance(reprtraceback, dict):
@@ -220,12 +220,12 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                             damaged = True
                         if text_lines:
                             parts.append("\n".join(text_lines))
-                    elif lines:
+                    elif lines is not None:
                         damaged = True
-            elif entries:
+            elif "reprentries" in reprtraceback:
                 damaged = True
         return ("\n".join(parts) if parts else ""), damaged
-    return str(longrepr), False
+    return str(longrepr), True
 
 
 def _flatten_longrepr(longrepr: Any) -> str:

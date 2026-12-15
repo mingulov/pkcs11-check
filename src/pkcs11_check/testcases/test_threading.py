@@ -285,13 +285,9 @@ class TestConcurrentUnderOSLocking:
         rc, stdout, stderr = _run_threaded_workload(
             p11_config, workload=workload, threads=16, iters=100, throwaway_conf=conf
         )
-        if "SKIP_CANT_LOCK" in stdout:
-            pytest.skip(
-                "module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK "
-                "(no multi-threaded support advertised)"
-            )
-        if "SKIP_NO_SHA256" in stdout:
-            pytest.skip("CKM_SHA256 not supported")
+        # Crash/hang dispositions precede capability markers: a child
+        # that printed a marker and then crashed during shutdown is a
+        # crash, never a skip. Markers are only honored on clean exit.
         if rc is None:
             fail_as(
                 "crash",
@@ -313,6 +309,13 @@ class TestConcurrentUnderOSLocking:
                     f"crash-safe. stderr: {stderr}"
                 ),
             )
+        if "SKIP_CANT_LOCK" in stdout:
+            pytest.skip(
+                "module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK "
+                "(no multi-threaded support advertised)"
+            )
+        if "SKIP_NO_SHA256" in stdout:
+            pytest.skip("CKM_SHA256 not supported")
         assert "OK" in stdout, (
             f"{workload}: child did not finish cleanly under CKF_OS_LOCKING_OK "
             f"(rc={rc}); stdout={stdout!r} stderr={stderr!r}"
