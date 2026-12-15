@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from rich.console import Console
 
@@ -420,6 +421,7 @@ def _refresh_state_plan(
     env: Mapping[str, str],
     *,
     baseline_fingerprint: str | None = None,
+    shard_identity: Mapping[str, Any] | None = None,
 ) -> None:
     state.units = list(units)
     state.fingerprint = build_state_fingerprint(
@@ -427,6 +429,7 @@ def _refresh_state_plan(
         pytest_args,
         env,
         baseline_fingerprint=baseline_fingerprint,
+        shard_identity=shard_identity,
     )
 
 
@@ -452,6 +455,7 @@ def _limit_remaining_units_for_file(
     console: Console,
     max_crashes_per_file: int,
     baseline_fingerprint: str | None = None,
+    shard_identity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     if max_crashes_per_file <= 0 or "::" not in unit:
         return []
@@ -490,6 +494,7 @@ def _limit_remaining_units_for_file(
         pytest_args,
         env,
         baseline_fingerprint=baseline_fingerprint,
+        shard_identity=shard_identity,
     )
     console.print(
         "[yellow]Adaptive isolation:[/yellow] "
@@ -509,6 +514,7 @@ def _insert_escalated_units(
     env: Mapping[str, str],
     *,
     baseline_fingerprint: str | None = None,
+    shard_identity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     existing = set(units)
     additions = [unit for unit in new_units if unit not in existing]
@@ -523,6 +529,7 @@ def _insert_escalated_units(
         pytest_args,
         env,
         baseline_fingerprint=baseline_fingerprint,
+        shard_identity=shard_identity,
     )
     return additions
 
@@ -539,6 +546,7 @@ def _escalate_current_file(
     disabled_nodeids: set[str] | None = None,
     exclude_nodeids: set[str] | None = None,
     baseline_fingerprint: str | None = None,
+    shard_identity: Mapping[str, Any] | None = None,
 ) -> list[str]:
     collection_env = dict(env)
     collection_env["PKCS11_CHECK_NO_COLLECTION_CACHE"] = "1"
@@ -584,6 +592,7 @@ def _escalate_current_file(
         pytest_args,
         env,
         baseline_fingerprint=baseline_fingerprint,
+        shard_identity=shard_identity,
     )
     if additions:
         console.print(

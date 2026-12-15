@@ -2551,6 +2551,23 @@ def test_command(
         "--junit-file",
         help="Also write JUnit XML to PATH (requires --output json)",
     ),
+    shard_plan: Path | None = typer.Option(
+        None, "--shard-plan", help="Execute one shard of a verified shard plan (CI4 planned mode)"
+    ),
+    shard_index: int | None = typer.Option(
+        None, "--shard-index", help="Shard index within the plan"
+    ),
+    shard_attempt_id: str | None = typer.Option(
+        None, "--shard-attempt-id", help="Bounded attempt identifier (required with --shard-plan)"
+    ),
+    shard_resource_id: str | None = typer.Option(
+        None, "--shard-resource-id", help="Bounded caller resource identifier"
+    ),
+    shard_runtime_equivalence_sha256: str | None = typer.Option(
+        None,
+        "--runtime-equivalence-sha256",
+        help="SHA-256 of the runtime-equivalence evidence (must match the plan)",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-V", help="Verbose output"),
     ignore_disabled_tests: bool = typer.Option(
         False,
@@ -2764,6 +2781,137 @@ def test_command(
             }
         )
         raise typer.Exit(code=0)
+    shard_binding = None
+    _shard_requested = any(
+        value is not None
+        for value in (
+            shard_plan,
+            shard_index,
+            shard_attempt_id,
+            shard_resource_id,
+            shard_runtime_equivalence_sha256,
+        )
+    )
+    if _shard_requested:
+        from pkcs11_check.core.shard_execution import (
+            ShardAdmissionError,
+            admit_shard_binding,
+        )
+        from pkcs11_check.core.shard_plan import ShardPlanError
+
+        def _shard_refuse(reason: str) -> None:
+            console.print(f"[red]Error:[/red] {reason}")
+            raise typer.Exit(code=2)
+
+        if shard_plan is None:
+            _shard_refuse("--shard-index/--shard-attempt-id require --shard-plan")
+        if stop_on_failure:
+            _shard_refuse("--stop-on-failure is rejected in planned shard mode")
+        if selection_manifest is not None:
+            _shard_refuse("--selection-manifest is rejected in planned shard mode")
+        if targets:
+            _shard_refuse("positional targets are rejected in planned shard mode")
+        if isolation == "none":
+            _shard_refuse("--isolation none is rejected in planned shard mode")
+        if output != "json" or output_file is None:
+            _shard_refuse("planned shard mode requires --output json with --output-file")
+        if vendor_mechanism:
+            _shard_refuse("--vendor-mechanism is rejected in planned shard mode")
+        if recover_mode != "off" or recover_cmd is not None:
+            _shard_refuse("--recover-mode/--recover-cmd is rejected in planned shard mode")
+        if timeout != 180:
+            _shard_refuse("--timeout must hold its planned-mode default (180)")
+        if max_crashes_per_file != 10:
+            _shard_refuse("--max-crashes-per-file must hold its planned-mode default (10)")
+        if junit_file is not None:
+            _shard_refuse("--junit-file is rejected in planned shard mode")
+        _cfg_overrides: dict[str, object] = {}
+        if destructive:
+            _cfg_overrides["destructive"] = True
+        if key_inject != "off":
+            _cfg_overrides["key_inject"] = key_inject
+        if wrap_key_source != "bootstrap":
+            _cfg_overrides["wrap_key_source"] = wrap_key_source
+        if wrap_key_label is not None:
+            _cfg_overrides["wrap_key_label"] = wrap_key_label
+        if wrap_key_handle is not None:
+            _cfg_overrides["wrap_key_handle"] = wrap_key_handle
+        if wrap_key_value is not None:
+            _cfg_overrides["wrap_key_value"] = wrap_key_value
+        if wrap_mech is not None:
+            _cfg_overrides["wrap_mech"] = wrap_mech
+        if wrap_rsa_bits != 2048:
+            _cfg_overrides["wrap_rsa_bits"] = wrap_rsa_bits
+        if wrap_oaep_hash != "auto":
+            _cfg_overrides["wrap_oaep_hash"] = wrap_oaep_hash
+        if allow_external_provision:
+            _cfg_overrides["allow_external_provision"] = True
+        if external_provision_cmd is not None:
+            _cfg_overrides["external_provision_cmd"] = external_provision_cmd
+        if rv_trace:
+            _cfg_overrides["rv_trace"] = True
+        if rv_trace_compact is not None:
+            _cfg_overrides["rv_trace_compact"] = rv_trace_compact
+        try:
+            _effective_cfg = P11TestConfig(module=module, **_cfg_overrides)  # type: ignore[arg-type]
+            # Mirror the planner: digest of the resolved disabled set,
+            # present only when the set is non-empty.
+            _disabled_digest: str | None = None
+            _disabled_set, _baseline_fp = resolve_disabled_nodeids(
+                disabled_tests_file=_effective_cfg.disabled_tests_file,
+                ignore=ignore_disabled_tests,
+            )
+            if _disabled_set:
+                from pkcs11_check.cli.shard_cmd import _disabled_content_digest
+
+                _disabled_digest = _disabled_content_digest(set(_disabled_set))
+        except (ValueError, OSError) as _cfg_exc:
+            _shard_refuse(f"effective configuration invalid: {_cfg_exc}")
+            raise
+        _effective = {
+            "interface": str(interface),
+            "slot": int(slot),
+            "isolation": isolation,
+            "destructive": bool(_effective_cfg.destructive),
+            "ckr_strict": ckr_strict,
+            "match": match,
+            "marker": marker,
+            "category": category,
+            "skip_slow": skip_slow,
+            "only_slow": only_slow,
+            "disabled_baseline_sha256": _disabled_digest,
+            "max_sessions": int(_effective_cfg.max_sessions),
+            "skip_unsupported": bool(_effective_cfg.skip_unsupported),
+            "timeout_operation": int(_effective_cfg.timeout_operation),
+            "key_inject": _effective_cfg.key_inject,
+            "wrap_key_source": _effective_cfg.wrap_key_source,
+            "wrap_key_label": _effective_cfg.wrap_key_label,
+            "wrap_key_handle": _effective_cfg.wrap_key_handle,
+            "wrap_key_value_present": _effective_cfg.wrap_key_value is not None,
+            "wrap_mech": _effective_cfg.wrap_mech,
+            "wrap_rsa_bits": _effective_cfg.wrap_rsa_bits,
+            "wrap_oaep_hash": _effective_cfg.wrap_oaep_hash,
+            "allow_external_provision": bool(_effective_cfg.allow_external_provision),
+            "external_provision_cmd": _effective_cfg.external_provision_cmd,
+            "rv_trace": bool(_effective_cfg.rv_trace),
+            "rv_trace_compact": _effective_cfg.rv_trace_compact,
+        }
+        try:
+            shard_binding = admit_shard_binding(
+                plan_path=shard_plan,  # type: ignore[arg-type]
+                shard_index=shard_index,
+                attempt_id=shard_attempt_id,
+                resource_id=shard_resource_id,
+                runtime_equivalence_sha256=shard_runtime_equivalence_sha256,
+                effective=_effective,
+                env=os.environ,
+                testcases_root=get_testcases_root(),
+            )
+        except (ShardAdmissionError, ShardPlanError, ValueError, OSError) as _shard_exc:
+            _shard_refuse(str(_shard_exc))
+        # QE1-seam boundary: planned dispatch lands with CI4 core; until
+        # then an admitted binding must never silently run the full suite.
+        _shard_refuse("planned shard execution is not yet wired (CI4 core pending)")
     if isolation == "none" and resume:
         console.print(
             "[red]Error:[/red] --isolation none cannot be combined with "
@@ -2874,6 +3022,8 @@ def test_command(
     had_original_isolation = ISOLATION_ENV in os.environ
     original_run_id = os.environ.get(RUN_ID_ENV)
     had_original_run_id = RUN_ID_ENV in os.environ
+    original_attempt_id = os.environ.get("PKCS11_CHECK_ATTEMPT_ID")
+    had_original_attempt_id = "PKCS11_CHECK_ATTEMPT_ID" in os.environ
     original_preflight_evidence = os.environ.get(PREFLIGHT_EVIDENCE_ENV)
     had_preflight_evidence = PREFLIGHT_EVIDENCE_ENV in os.environ
     original_counters_dir = os.environ.get(COUNTERS_DIR_ENV)
@@ -2969,6 +3119,10 @@ def test_command(
             os.environ[RUN_ID_ENV] = original_run_id or ""
         else:
             os.environ.pop(RUN_ID_ENV, None)
+        if had_original_attempt_id:
+            os.environ["PKCS11_CHECK_ATTEMPT_ID"] = original_attempt_id or ""
+        else:
+            os.environ.pop("PKCS11_CHECK_ATTEMPT_ID", None)
         if had_preflight_evidence:
             os.environ[PREFLIGHT_EVIDENCE_ENV] = original_preflight_evidence or ""
         else:
@@ -3039,6 +3193,11 @@ def test_command(
         # and make no provider calls, so they emit nothing.
         os.environ.pop(RUN_ID_ENV, None)
         os.environ[RUN_ID_ENV] = _new_run_id()
+        if shard_binding is not None:
+            # CI4: seed with the run id, before preflight/collection
+            # children, so every observation is attempt-stamped.
+            os.environ.pop("PKCS11_CHECK_ATTEMPT_ID", None)
+            os.environ["PKCS11_CHECK_ATTEMPT_ID"] = shard_binding.attempt_id
         manifest_fd, manifest_raw_path = tempfile.mkstemp(
             prefix="pkcs11-check-manifest-",
             suffix=".json",
@@ -4055,6 +4214,9 @@ def test_command(
                     setup_exit_code = _resume_exit_code(state_file, 2) if resume else 2
                     raise typer.Exit(code=setup_exit_code) from exc
                 runner_kwargs: dict[str, Any] = {}
+                if shard_binding is not None:
+                    # Legacy call shape stays byte-identical when unplanned.
+                    runner_kwargs["shard_binding"] = shard_binding
                 if collected_items:
                     runner_kwargs["collected_items"] = collected_items
                 if case_selection is not None:

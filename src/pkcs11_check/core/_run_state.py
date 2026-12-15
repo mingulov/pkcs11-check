@@ -213,6 +213,9 @@ _COUNTERS_IGNORED_ENV_KEYS = frozenset(
 )
 
 _POLICY_IGNORED_ENV_KEYS = {
+    # CI4 attempt identity rides the env bridge like the run id; the
+    # binding itself is carried explicitly in the state fingerprint.
+    "PKCS11_CHECK_ATTEMPT_ID",
     "P11TEST_ISOLATION",
     "P11TEST_POLICY_FILE",
     "P11TEST_RESUME",
@@ -232,7 +235,13 @@ _POLICY_IGNORED_ENV_KEYS = {
 # The run id joins it for the same reason as above: resume across run ids is
 # the normal case (each CLI invocation seeds a fresh one), not a config change.
 _STATE_IGNORED_ENV_KEYS = frozenset(
-    {"PKCS11_CHECK_FRAMEWORK_VERSION", ISOLATION_ENV, RUN_ID_ENV, *_COUNTERS_IGNORED_ENV_KEYS}
+    {
+        "PKCS11_CHECK_FRAMEWORK_VERSION",
+        "PKCS11_CHECK_ATTEMPT_ID",
+        ISOLATION_ENV,
+        RUN_ID_ENV,
+        *_COUNTERS_IGNORED_ENV_KEYS,
+    }
 )
 
 
@@ -718,8 +727,12 @@ def build_state_fingerprint(
     baseline_fingerprint: str | None = None,
     selection_batch_id: str | None = None,
     selection_digest: str | None = None,
+    shard_identity: Mapping[str, Any] | None = None,
 ) -> str:
-    """Build a stable fingerprint for resume validation."""
+    """Build a stable fingerprint for resume validation.
+
+    ``shard_identity`` (CI4 binding payload) is included only when a
+    binding exists, so legacy fingerprints are byte-identical."""
     manifest_digest = _manifest_digest(pytest_args)
     # Secrets first (central policy: values must not invalidate resume), then
     # manifest paths (stability across renames — a different reason, kept local).
@@ -744,18 +757,21 @@ def build_state_fingerprint(
     if module_path is not None:
         module_snapshot = _path_snapshot(module_path)
 
+    payload_obj: dict[str, Any] = {
+        "baseline_fingerprint": baseline_fingerprint,
+        "env": _fingerprint_env(env or os.environ, ignored_keys=_STATE_IGNORED_ENV_KEYS),
+        "manifest_digest": manifest_digest,
+        "module": module_snapshot,
+        "pytest_args": redacted_args,
+        "selection_batch_id": selection_batch_id,
+        "selection_digest": selection_digest,
+        "unit_files": _fingerprint_units(units),
+        "units": units,
+    }
+    if shard_identity is not None:
+        payload_obj["shard"] = dict(shard_identity)
     payload = json.dumps(
-        {
-            "baseline_fingerprint": baseline_fingerprint,
-            "env": _fingerprint_env(env or os.environ, ignored_keys=_STATE_IGNORED_ENV_KEYS),
-            "manifest_digest": manifest_digest,
-            "module": module_snapshot,
-            "pytest_args": redacted_args,
-            "selection_batch_id": selection_batch_id,
-            "selection_digest": selection_digest,
-            "unit_files": _fingerprint_units(units),
-            "units": units,
-        },
+        payload_obj,
         sort_keys=True,
         separators=(",", ":"),
     )
