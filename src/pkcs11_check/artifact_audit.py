@@ -636,6 +636,28 @@ def audit_artifacts(
         report_log_records=report_records,
         quality_report_evidence=report_evidence,
     )
+    # S175 declaration: this reconstruction rebuilds skip ownership from
+    # persisted artifacts alone. Collected-file identities are not
+    # persisted in the artifact set, so when publication held or
+    # resolved ambiguous skip ownership, the reconstructed
+    # framework_skip_candidates may differ from the published
+    # quality.json. Declare that limit instead of implying parity;
+    # full persisted-evidence reconstruction is future work.
+    reconstruction_limits: list[dict[str, str]] = []
+    if quality.get("framework_skip_candidates"):
+        reconstruction_limits.append(
+            {
+                "area": "skip_ownership",
+                "evidence": "unavailable",
+                "detail": (
+                    "framework_skip_candidates reconstructed from persisted "
+                    "artifacts alone; collected-file identities are not "
+                    "persisted, so counts may differ from the published "
+                    "quality.json when skip ownership was held or ambiguous "
+                    "at publication"
+                ),
+            }
+        )
     return {
         "schema_version": _SCHEMA_VERSION,
         "kind": "pkcs11-check-artifact-audit",
@@ -651,6 +673,7 @@ def audit_artifacts(
         },
         "installation": installation,
         "quality_audit": quality,
+        **({"reconstruction_limits": reconstruction_limits} if reconstruction_limits else {}),
     }
 
 
