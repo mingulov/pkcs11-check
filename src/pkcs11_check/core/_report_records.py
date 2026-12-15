@@ -2115,16 +2115,15 @@ def _build_detail_from_report_records(
                 compliance_notes.append(note)
 
         mapped = _map_record_outcome(rec)
-        _current_damage_file[0] = str(nodeid).split("::", 1)[0]
-        # Outcome-independent diagnostic validation: successful
-        # setup/teardown reports are filtered out below, but their
-        # malformed diagnostics still degrade the detail. Skipped
-        # longreprs are validated in the skip branch (reason reuse);
-        # sections are validated for every outcome here.
-        if mapped != "skipped":
-            _flat, _damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
-            if _damaged_lr:
-                _flag_damage()
+        _current_damage_file[0] = str(nodeid).split("::", 1)[0] or "<collection>"
+        # Outcome-independent diagnostic validation: every record is
+        # flattened once here -- successful setup/teardown reports are
+        # filtered out below, and losing retries must not silently
+        # drop their diagnostic damage. The winning skip-reason and
+        # non-passing entry paths reuse this flattening.
+        _hoisted_flat, _hoisted_damaged = _flatten_longrepr_detail(rec.get("longrepr"))
+        if _hoisted_damaged:
+            _flag_damage()
         _sections_value = rec.get("sections", [])
         if isinstance(_sections_value, list):
             for _section in _sections_value:
@@ -2161,6 +2160,7 @@ def _build_detail_from_report_records(
                 if (
                     isinstance(raw_longrepr, (list, tuple))
                     and len(raw_longrepr) >= 3
+                    and isinstance(raw_longrepr[0], str)
                     and isinstance(raw_longrepr[1], int)
                     and not isinstance(raw_longrepr[1], bool)
                     and isinstance(raw_longrepr[2], str)
@@ -2173,9 +2173,7 @@ def _build_detail_from_report_records(
                         reason = reason[len("Skipped:") :].strip()
                     reason = reason or "skipped"
                 else:
-                    reason, damaged_lr = _flatten_longrepr_detail(raw_longrepr)
-                    if damaged_lr:
-                        _flag_damage()
+                    reason = _hoisted_flat
                     if not reason:
                         reason = "skipped"
                     if "Skipped:" in reason:
@@ -2200,9 +2198,7 @@ def _build_detail_from_report_records(
             entry["start"] = rec["start"]
         if rec.get("wasxfail") is not None:
             entry["wasxfail"] = rec["wasxfail"]
-        flat, damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
-        if damaged_lr:
-            _flag_damage()
+        flat = _hoisted_flat
         if flat:
             entry["longrepr"] = flat
         if rec.get("location"):
@@ -2279,7 +2275,7 @@ def _build_detail_from_report_records(
                 harness_entry[field] = rec[field]
         flat, damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
         if damaged_lr:
-            _current_damage_file[0] = nodeid.split("::", 1)[0]
+            _current_damage_file[0] = nodeid.split("::", 1)[0] or "<collection>"
             _flag_damage()
         if flat:
             harness_entry["longrepr"] = flat

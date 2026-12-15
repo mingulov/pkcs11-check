@@ -1336,6 +1336,47 @@ def test_double_digest_init_dispatches_digest_probe(
     assert params["probe"] == "double_digest_init"
 
 
+def test_double_digest_init_forwards_configured_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-F4: the configured slot index reaches the probe params so
+    the child-local capability check names the configured token."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_run_probe(probe: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
+        calls.append((probe, params))
+        return SimpleNamespace(returncode=0, stdout="OK:double_digest_init_active\n", stderr="")
+
+    monkeypatch.setattr(test_ckr_dual, "run_probe", fake_run_probe)
+    test_case = test_ckr_dual.TestOperationStateSubprocess()
+    test_case.test_double_digest_init_via_subprocess(
+        SimpleNamespace(module="/fake/p11.so", pin=None, slot=1)
+    )
+    assert calls[0][1]["slot_id"] == 1
+
+
+def test_double_digest_init_marker_after_crash_is_not_skip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3-F1: disposition precedes the capability marker -- a child
+    that printed SKIP_NO_SHA256 and then crashed is a crash finding,
+    never a skip."""
+
+    def fake_run_probe(probe: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(returncode=-11, stdout="SKIP_NO_SHA256\n", stderr="segfault")
+
+    monkeypatch.setattr(test_ckr_dual, "run_probe", fake_run_probe)
+    test_case = test_ckr_dual.TestOperationStateSubprocess()
+    try:
+        test_case.test_double_digest_init_via_subprocess(
+            SimpleNamespace(module="/fake/p11.so", pin=None, slot=1)
+        )
+    except BaseException as exc:
+        assert type(exc).__name__ != "Skipped", "crash after marker must not skip"
+    else:
+        raise AssertionError("crash after marker must not pass silently")
+
+
 # --- QF5 multipart-family rollout: after-final setup refusals (fw#28) ---
 #
 # Each fake refuses exactly one setup call with CKR_FUNCTION_FAILED (0x06)

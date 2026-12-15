@@ -2209,6 +2209,16 @@ def _assemble_none_units(
     carrier_index = _CarrierIndex(tested_all)
     del tested_all
 
+    def _file_set(value: object) -> set[str]:
+        return (
+            {part for part in value if isinstance(part, str)} if isinstance(value, list) else set()
+        )
+
+    incomplete_files = detail.get("incomplete_files")
+    damage_files = detail.get("diagnostic_damage_files")
+    attributed_files = _file_set(incomplete_files) | _file_set(damage_files)
+    files_known = isinstance(incomplete_files, list) or isinstance(damage_files, list)
+
     for target in sorted(
         set(
             list(by_file.keys())
@@ -2235,18 +2245,6 @@ def _assemble_none_units(
             "duration_s": 0.0,
             "counts": counts,
         }
-        incomplete_files = detail.get("incomplete_files")
-        damage_files = detail.get("diagnostic_damage_files")
-
-        def _file_set(value: object) -> set[str]:
-            return (
-                {part for part in value if isinstance(part, str)}
-                if isinstance(value, list)
-                else set()
-            )
-
-        attributed_files = _file_set(incomplete_files) | _file_set(damage_files)
-        files_known = isinstance(incomplete_files, list) or isinstance(damage_files, list)
         if detail.get("incomplete") is True and (not files_known or target in attributed_files):
             unit["incomplete"] = True
         if not completion.complete:
@@ -2326,6 +2324,16 @@ def _assemble_none_units(
     summary["child_timeout"] = child_timeout
     summary["incomplete"] = not completion.complete
     summary["incomplete"] = run_is_incomplete(summary, units)
+    # Aggregate retention: diagnostic damage owned by a file that
+    # emitted no unit (e.g. a damaged setup with no call record)
+    # cannot be represented per-unit; the run stays incomplete.
+    if detail.get("diagnostic_damage") is True:
+        emitted_targets = {str(unit.get("target", "")) for unit in units}
+        if any(
+            file_part not in emitted_targets
+            for file_part in _file_set(detail.get("diagnostic_damage_files"))
+        ):
+            summary["incomplete"] = True
     if not completion.complete:
         for unit in units:
             unit["incomplete"] = True

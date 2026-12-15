@@ -77,3 +77,17 @@ def test_marker_on_clean_exit_still_skips(monkeypatch: pytest.MonkeyPatch, tmp_p
     with pytest.raises(BaseException) as excinfo:
         _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256")
     assert type(excinfo.value).__name__ == "Skipped"
+
+
+def test_nonzero_exit_with_ok_text_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """R3-F7: ``OK`` text on a nonzero exit is not a pass."""
+    with pytest.raises(AssertionError):
+        _run(monkeypatch, tmp_path, rc=1, stdout="OK")
+
+
+def test_marker_substring_extra_is_not_a_skip(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R3-F7: markers match whole protocol lines only."""
+    with pytest.raises(AssertionError):
+        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256_extra")
