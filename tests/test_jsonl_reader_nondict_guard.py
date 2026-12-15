@@ -281,3 +281,18 @@ def test_flatten_longrepr_never_raises_and_preserves_order() -> None:
         )
         == "x\nx\ny"
     )
+
+
+def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
+    # Tier-1 minor: non-dict repr fragments and short list longreprs
+    # must report damage (incomplete), not silently flatten clean.
+    from pkcs11_check.core._run_units import _flatten_longrepr_detail
+
+    assert _flatten_longrepr_detail({"reprcrash": "boom"})[1] is True
+    assert _flatten_longrepr_detail({"reprtraceback": ["x"]})[1] is True
+    assert _flatten_longrepr_detail(["only-path"])[1] is True
+    assert _flatten_longrepr_detail([])[1] is True
+    # Well-formed shapes stay undamaged.
+    assert _flatten_longrepr_detail({"reprcrash": {"message": "m"}}) == ("m", False)
+    assert _flatten_longrepr_detail(["p", 1, "Skipped: r"]) == ("Skipped: r", False)
+    assert _flatten_longrepr_detail("plain") == ("plain", False)
