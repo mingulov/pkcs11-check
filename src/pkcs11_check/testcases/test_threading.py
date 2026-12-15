@@ -317,7 +317,7 @@ class TestConcurrentUnderOSLocking:
             )
         if rc == 0 and workload == "digest" and "SKIP_NO_SHA256" in stdout_lines:
             pytest.skip("CKM_SHA256 not supported")
-        assert rc == 0 and "OK" in stdout, (
+        assert rc == 0 and "OK" in stdout_lines, (
             f"{workload}: child did not finish cleanly under CKF_OS_LOCKING_OK "
             f"(rc={rc}); stdout={stdout!r} stderr={stderr!r}"
         )

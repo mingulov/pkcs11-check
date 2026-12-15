@@ -20,7 +20,10 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import xfail_as
-from pkcs11_check.core.process_observation import record_process_observation
+from pkcs11_check.core.process_observation import (
+    SUBPROCESS_ABRUPT_EXIT_MARKER,
+    record_process_observation,
+)
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import CKR_OK, CKR_OPERATION_ACTIVE
 from pkcs11_check.testcases._probes.runner import run_probe
@@ -150,8 +153,13 @@ class TestOperationActive:
             slot_id=getattr(p11_config, "slot", None),
         )
         # Child-local advertisement check on the configured slot;
-        # disposition precedes the exact marker line.
-        if rc == 0 and "SKIP_NO_SHA256" in out.splitlines():
+        # disposition (clean exit, no abrupt sentinel) precedes the
+        # exact marker line.
+        if (
+            rc == 0
+            and SUBPROCESS_ABRUPT_EXIT_MARKER not in err
+            and "SKIP_NO_SHA256" in out.splitlines()
+        ):
             pytest.skip("CKM_SHA256 not supported")
         _assert_probe_completed(rc, out, err)
         _classify_state_ckr(out, label="double C_DigestInit (operation-active state)")

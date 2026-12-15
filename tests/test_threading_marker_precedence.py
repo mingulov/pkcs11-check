@@ -32,6 +32,7 @@ def _run(
     *,
     rc: int | None,
     stdout: str,
+    expect_skip: bool = False,
 ) -> None:
     def _fake_classify(*args: Any, **kwargs: Any) -> None:
         raise _CrashSentinelError(str(kwargs.get("label", args[0] if args else "?")))
@@ -52,10 +53,10 @@ def _run(
             object(), "digest", tmp_path
         )
     except BaseException as exc:
-        # On crash/hang paths an escaping skip must fail loudly,
-        # never record the regression test itself as skipped. On the
-        # clean-exit path the skip is the expected outcome.
-        if rc != 0 and type(exc).__name__ == "Skipped":
+        # Unless the pin explicitly expects the clean-exit skip, an
+        # escaping skip fails loudly -- never record the regression
+        # test itself as skipped.
+        if not expect_skip and type(exc).__name__ == "Skipped":
             raise AssertionError(f"capability marker escaped as skip: {exc}") from exc
         raise
 
@@ -75,7 +76,7 @@ def test_marker_then_hang_is_hang_not_skip(monkeypatch: pytest.MonkeyPatch, tmp_
 
 def test_marker_on_clean_exit_still_skips(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     with pytest.raises(BaseException) as excinfo:
-        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256")
+        _run(monkeypatch, tmp_path, rc=0, stdout="SKIP_NO_SHA256", expect_skip=True)
     assert type(excinfo.value).__name__ == "Skipped"
 
 

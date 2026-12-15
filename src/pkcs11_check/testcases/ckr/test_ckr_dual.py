@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.core.process_observation import SUBPROCESS_ABRUPT_EXIT_MARKER
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
     digest_single,
@@ -135,8 +136,12 @@ class TestOperationStateSubprocess:
         )
         # The probe checks SHA-256 advertisement child-locally on the
         # configured slot it digests on. Process disposition precedes
-        # the marker: only a clean exit with the exact marker line
-        # means skip (a crash during child cleanup stays a finding).
-        if result.returncode == 0 and "SKIP_NO_SHA256" in result.stdout.splitlines():
+        # the marker: only a clean exit (rc 0, no abrupt-exit sentinel
+        # on stderr) with the exact marker line means skip.
+        if (
+            result.returncode == 0
+            and SUBPROCESS_ABRUPT_EXIT_MARKER not in result.stderr
+            and "SKIP_NO_SHA256" in result.stdout.splitlines()
+        ):
             pytest.skip("CKM_SHA256 not supported")
         _assert_operation_subprocess_ok(result, context="double C_DigestInit")
