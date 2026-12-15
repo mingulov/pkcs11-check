@@ -626,6 +626,23 @@ def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
         )[1]
         is True
     )
+    # Serialized entries require lines: missing/null is damage.
+    for entry_type in ("ReprEntry", "ReprEntryNative"):
+        for data in ({}, {"lines": None}):
+            shape = {"reprtraceback": {"reprentries": [{"type": entry_type, "data": data}]}}
+            assert _flatten_longrepr_detail(shape) == ("", True), (entry_type, data)
+    # ReprEntryNative lines carry their own separators: no extra joins.
+    native = {
+        "reprtraceback": {
+            "reprentries": [
+                {
+                    "type": "ReprEntryNative",
+                    "data": {"lines": ["first\n", "second\n"]},
+                }
+            ]
+        }
+    }
+    assert _flatten_longrepr_detail(native) == ("first\nsecond\n", False)
     assert _flatten_longrepr_detail([])[1] is True
     # Well-formed shapes stay undamaged.
     assert _flatten_longrepr_detail({"reprcrash": {"message": "m"}}) == ("m", False)

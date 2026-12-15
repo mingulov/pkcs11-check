@@ -149,6 +149,77 @@ def test_raw_leg_malformed_sig_never_imports_key(monkeypatch: pytest.MonkeyPatch
     assert imports == []
 
 
+def test_raw_leg_bad_salt_len_never_imports_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R7-F2: PSS parameter packing also precedes key import, so a
+    malformed sLen raises before any session object exists."""
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
+
+    imports: list[object] = []
+    monkeypatch.setattr(
+        pss_mod,
+        "import_rsa_public_key_negotiated",
+        lambda *a, **k: imports.append(a) or 7,
+    )
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+        def has_mechanism(self, _name: str) -> bool:
+            return True
+
+    vec = {
+        "msg": _MSG.hex(),
+        "sig": "00" * 256,
+        "result": "valid",
+        "_sha": "SHA-256",
+        "_mgf": 0x41,
+        "_hash_mech": 0x60,
+        "_sLen": "bad",
+        "_mechanism": 0x43,
+        "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
+    }
+    with pytest.raises(TypeError):
+        pss_mod.test_rsa_pss_raw(_FakeRs(), "pin:tc-badsalt", vec)  # type: ignore[arg-type]
+    assert imports == []
+
+
+def test_combined_leg_bad_salt_len_never_imports_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R7-F2 (combined leg): same packing-before-import ordering."""
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
+
+    imports: list[object] = []
+    monkeypatch.setattr(
+        pss_mod,
+        "import_rsa_public_key_negotiated",
+        lambda *a, **k: imports.append(a) or 7,
+    )
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+        def has_mechanism(self, _name: str) -> bool:
+            return True
+
+    vec = {
+        "msg": _MSG.hex(),
+        "sig": "00" * 256,
+        "result": "valid",
+        "_sha": "SHA-256",
+        "_mgf": 0x41,
+        "_hash_mech": 0x60,
+        "_sLen": "bad",
+        "_mechanism": 0x43,
+        "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
+    }
+    with pytest.raises(TypeError):
+        pss_mod.test_rsa_pss(_FakeRs(), "pin:tc-badsalt", vec)  # type: ignore[arg-type]
+    assert imports == []
+
+
 def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Behavioral pin: pss_raw_operability's self-roundtrip feeds the
     externally computed digest (never the probe message) to both sign

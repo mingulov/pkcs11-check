@@ -219,11 +219,19 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                     # pytest-reportlog serializes entries as
                     # {"type": "ReprEntry", "data": {"lines": [...]}};
                     # flat {"lines": [...]} entries are the legacy shape.
+                    # Serialized entries REQUIRE lines (both pytest
+                    # entry classes carry it); missing/null is damage.
+                    serialized = "data" in entry
                     entry_data = entry.get("data", entry)
                     if not isinstance(entry_data, dict):
                         damaged = True
                         continue
-                    lines = entry_data.get("lines", [])
+                    lines = entry_data.get("lines")
+                    if serialized and lines is None:
+                        damaged = True
+                        continue
+                    if lines is None:
+                        lines = []
                     if isinstance(lines, str):
                         # pytest serializes lines as list[str]; a bare
                         # string is a damaged shape (text preserved),
@@ -238,7 +246,12 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                         if text_lines and all(line == "" for line in text_lines):
                             damaged = True
                         if text_lines:
-                            parts.append("\n".join(text_lines))
+                            # ReprEntryNative lines already carry their
+                            # separators; ReprEntry lines are joined.
+                            if entry.get("type") == "ReprEntryNative":
+                                parts.append("".join(text_lines))
+                            else:
+                                parts.append("\n".join(text_lines))
                     elif lines is not None:
                         damaged = True
             elif "reprentries" in reprtraceback:
