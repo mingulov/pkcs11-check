@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.3.16] - 2026-12-15
+
+Hardening release. Reports with damaged records degrade honestly
+instead of aborting or silently losing evidence, several probes now
+skip cleanly when the module does not advertise the mechanism they
+need, and run merging no longer credits traces across boundaries
+they do not belong to.
+
+### Fixed
+
+- A malformed or undecodable record in a test report can no longer
+  abort reporting: the affected evidence is marked incomplete and
+  attributed to its file, while every well-formed record keeps its
+  exact previous verdict. This covers damaged sections, explanation
+  text, and serialized traceback fragments.
+- When a module's own key-operation traces are copied onto failed
+  reports during a merge, a trace is now only credited within the
+  same run segment: traces no longer cross shard, session, attempt,
+  or damaged-record boundaries. Merges of well-formed reports are
+  unchanged.
+- A module that refuses to describe its mechanisms is now reported
+  visibly as that refusal, kept distinct from measured results,
+  instead of being treated as supporting everything or nothing.
+- Differential comparisons now keep mixed attempt evidence instead
+  of silently folding it into a single verdict: attempts that
+  disagree stay visibly in disagreement.
+- Probes that need SHA-256 now skip cleanly when the module does
+  not advertise it, instead of failing or passing vacuously. A
+  module that advertises SHA-256 but refuses to use it still
+  produces a visible finding.
+- The Wycheproof RSA-PSS suite gains coverage for the raw
+  (pre-hashed) PSS verification leg, with its own operability check.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.15] - 2026-12-14
 
 Hardening release. Three small fixes: crash-culprit identification no
