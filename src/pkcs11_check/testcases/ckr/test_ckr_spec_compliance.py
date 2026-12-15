@@ -424,6 +424,8 @@ class TestCKRMultipartCompliance:
         import hashlib
 
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         data = b"multipart digest compliance test" * 100
         p11_digest = digest_single(rs.raw, rs.sh, CKM_SHA256, data)
         py_digest = hashlib.sha256(data).digest()

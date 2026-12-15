@@ -573,6 +573,8 @@ class TestROCryptoOperations:
     def test_digest_in_ro_session(self, p11_raw_session: Any, p11_config: Any) -> None:
         """SHA-256 digest works in RO session."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         pin_bytes = get_pin_bytes(p11_config)
         ro_sh = raw_open_session(rs.raw, rs.slot_id, CKF_SERIAL_SESSION)
         _login_ro(rs.raw, ro_sh, pin_bytes)

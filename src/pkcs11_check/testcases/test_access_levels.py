@@ -646,6 +646,8 @@ class TestPublicSessionVisibility:
     def test_public_session_can_digest(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Public session can perform digest operations (no login needed)."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         pub_sh = _open_access_session_or_skip(rs, CKF_SERIAL_SESSION)
         try:
             digest = digest_single(rs.raw, pub_sh, CKM_SHA256, b"public digest")

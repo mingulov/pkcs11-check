@@ -127,7 +127,13 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
     open_session,
 )
-from pkcs11_check.raw.recipes import destroy_quietly, digest_single, gen_aes_key, generate_random
+from pkcs11_check.raw.recipes import (
+    destroy_quietly,
+    digest_single,
+    gen_aes_key,
+    generate_random,
+    get_mechanism_list,
+)
 from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CKF_OS_LOCKING_OK,
@@ -161,6 +167,11 @@ assert rv == int(CKR_OK), hex(rv)
 
 slots = get_slot_ids(raw)
 slot = slots[SLOT_INDEX] if SLOT_INDEX < len(slots) else slots[0]
+
+if WORKLOAD == "digest" and int(CKM_SHA256) not in get_mechanism_list(raw, slot):
+    print("SKIP_NO_SHA256")
+    print("P11_CALL_COUNTERS_JSON:" + json.dumps(flatten_current()))
+    sys.exit(0)
 
 
 def _op(sh):
@@ -279,6 +290,8 @@ class TestConcurrentUnderOSLocking:
                 "module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK "
                 "(no multi-threaded support advertised)"
             )
+        if "SKIP_NO_SHA256" in stdout:
+            pytest.skip("CKM_SHA256 not supported")
         if rc is None:
             fail_as(
                 "crash",
