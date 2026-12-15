@@ -151,6 +151,159 @@ def _classification_from_teardown_finalize(report: dict[str, Any]) -> dict[str, 
     }
 
 
+def _classifications_from_recovery_rows(
+    report: dict[str, Any], dedup_state: dict[str, Any], record_index: int | None = None
+) -> list[dict[str, Any]]:
+    """IN12: independently classified crashes retained in recovery rows.
+
+    A ctypes AV recovered by a later successful attempt must still reach
+    the findings report as its own crash diagnostic. Dedup is scoped so
+    distinct crashes survive: exact copies by (pid, obs_seq) (obs_seq
+    restarts per process), and loader+fixture double-rows of ONE physical
+    crash by adjacency signature (pid, windows_status, error,
+    recovery_attempt) -- only immediately consecutive crashed rows with
+    the same signature collapse; any intervening non-crashed recovery
+    row (e.g. ``recovered``) breaks adjacency, so separate episodes with
+    identical signatures stay distinct. Malformed field types are
+    repr-normalized, never fatal.
+    """
+    if report.get("$report_type") == "SessionStart":
+        # Producer scope boundary: a concatenated multi-session log
+        # restarts exact-dedup scopes so pid/obs_seq reuse across
+        # sessions cannot collapse distinct crashes.
+        dedup_state["exact"] = set()
+        dedup_state["last_signature"] = None
+        dedup_state["signature_record"] = None
+        return []
+    rows: list[Any] = []
+    if report.get("$report_type") == "OrphanedObservations":
+        raw_rows = report.get("observations")
+        if isinstance(raw_rows, list):
+            rows.extend(raw_rows)
+    props = report.get("user_properties")
+    if isinstance(props, list):
+        for entry in props:
+            if (
+                isinstance(entry, (list, tuple))
+                and len(entry) == 2
+                and entry[0] == "pkcs11_process_observations"
+            ):
+                if isinstance(entry[1], list):
+                    rows.extend(entry[1])
+    # Episode disposition per row position: first terminal recovery row
+    # (recovered/exhausted/attempt_rejected) after this row in the same
+    # record. Suppression may only drop rows whose episode propagated
+    # (exhausted/attempt_rejected/open), never a recovered crash.
+    _terminals: list[tuple[int, str, str]] = [
+        (
+            _i,
+            str(_r.get("recovery_phase")),
+            str(_r.get("error") or ""),
+        )
+        for _i, _r in enumerate(rows)
+        if isinstance(_r, dict)
+        and _r.get("kind") == "recovery"
+        and _r.get("recovery_phase") in ("recovered", "exhausted", "attempt_rejected")
+    ]
+    _last_crashed_pos = max(
+        (
+            _i
+            for _i, _r in enumerate(rows)
+            if isinstance(_r, dict)
+            and _r.get("kind") == "recovery"
+            and _r.get("outcome") == "crashed"
+        ),
+        default=-1,
+    )
+    synthesized: list[dict[str, Any]] = []
+    seen_exact: set[Any] = dedup_state.setdefault("exact", set())
+    # Adjacency collapse is scoped to one record: loader+fixture double
+    # rows of one crash drain together, while a later execution's
+    # identical-signature crash (next record) is a distinct episode.
+    if dedup_state.get("signature_record") != record_index:
+        dedup_state["last_signature"] = None
+        dedup_state["signature_record"] = record_index
+    for _row_pos, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("kind") != "recovery":
+            continue
+        if row.get("outcome") != "crashed":
+            dedup_state["last_signature"] = None
+            continue
+        pid = row.get("pid")
+        obs_seq = row.get("obs_seq")
+        exact_key = (repr(pid), repr(obs_seq), repr(row.get("attempt_id")))
+        if isinstance(obs_seq, int) and not isinstance(obs_seq, bool):
+            if exact_key in seen_exact:
+                continue
+            seen_exact.add(exact_key)
+        signature = (
+            repr(pid),
+            repr(row.get("windows_status")),
+            str(row.get("error") or ""),
+            repr(row.get("recovery_attempt")),
+            repr(row.get("attempt_id")),
+        )
+        # Adjacency collapse only within a numbered attempt: unnumbered
+        # rows (direct reinitialize calls) are distinct episodes.
+        if (
+            isinstance(row.get("recovery_attempt"), int)
+            and not isinstance(row.get("recovery_attempt"), bool)
+            and dedup_state.get("last_signature") == signature
+            # login->following-row pairs are distinct physical crashes
+            # (login AV, then close AV) even at identical text/attempt.
+            and dedup_state.get("last_operation") != "login"
+        ):
+            continue
+        dedup_state["last_signature"] = signature
+        dedup_state["last_operation"] = str(row.get("operation") or "")
+        operation = str(row.get("operation") or "recovery")
+        _parent_raw = row.get("parent_nodeid")
+        _parent = _parent_raw if isinstance(_parent_raw, str) and _parent_raw else None
+        if row.get("orphaned"):
+            # Orphans never fall back to the draining report, even when
+            # the recorded owner is malformed (non-string truthy).
+            hint = _parent
+        elif _parent is not None:
+            hint = _parent
+        else:
+            _report_nodeid = report.get("nodeid")
+            hint = _report_nodeid if isinstance(_report_nodeid, str) else None
+        synthesized.append(
+            {
+                "schema": 1,
+                "reason": "crash",
+                "outcome": "fail",
+                "severity": "HIGH",
+                "kind": "lifecycle",
+                "label": operation,
+                "summary": str(row.get("error") or f"{operation} crashed").strip(),
+                "operation": operation,
+                "mechanism": None,
+                "expected_ckr": ["CKR_OK"],
+                "actual_ckr": None,
+                "spec_ref": "PKCS#11 recovery",
+                "source": None,
+                "vector_id": None,
+                "detail": dict(row),
+                "_nodeid_hint": hint,
+                "_record_index": record_index,
+                "_disposition": next(
+                    (_phase for _pos, _phase, _err_t in _terminals if _pos > _row_pos), "open"
+                ),
+                "_terminal_error": next(
+                    (_err_t for _pos, _phase, _err_t in _terminals if _pos > _row_pos), None
+                ),
+                "_last_crashed": _row_pos == _last_crashed_pos,
+                "_phase_hint": row.get("phase") if isinstance(row.get("phase"), str) else None,
+            }
+        )
+    if synthesized:
+        for _synth in synthesized:
+            _synth["_last_crashed"] = False
+        synthesized[-1]["_last_crashed"] = True
+    return synthesized
+
+
 def _test_file_for(rec: dict[str, Any], nodeid: str | None) -> str:
     """Determine the grouping ``test_file`` for a finding.
 
@@ -360,15 +513,48 @@ def extract_groups(
     # deferred (encounter order) and ingested after every ordinary
     # occurrence, exactly as the previous second pass ordered them.
     deferred_finalizes: list[dict[str, Any]] = []
+    deferred_recovery: list[dict[str, Any]] = []
+    _recovery_dedup_state: dict[str, Any] = {}
 
     def _records() -> Iterator[dict[str, Any]]:
-        for record in _iter_report_records(path):
+        for _record_index, record in enumerate(_iter_report_records(path)):
             finalize = _classification_from_teardown_finalize(record)
             if finalize is not None:
                 deferred_finalizes.append(finalize)
+            deferred_recovery.extend(
+                _classifications_from_recovery_rows(record, _recovery_dedup_state, _record_index)
+            )
             yield record
 
+    # Ordinary crash occurrences keyed by (nodeid, phase) with an error
+    # blob for signature matching: a deferred recovery row suppresses
+    # only when its error actually appears in that crash's evidence --
+    # unrelated crashes in the same phase are never dropped.
+    _ordinary_crashes: list[tuple[Any, Any, str, int, bool, Any, Any]] = []
     for occurrence in _iter_classification_occurrences(_records()):
+        if occurrence.classification.get("reason") == "crash":
+            _blob = (
+                str(occurrence.classification.get("summary") or "")
+                + "\0"
+                + str(occurrence.classification.get("detail") or "")
+            )
+            _cls_detail = occurrence.classification.get("detail")
+            _has_obs_key = isinstance(_cls_detail, dict) and (
+                "recovery_obs_seq" in _cls_detail or "recovery_pid" in _cls_detail
+            )
+            _obs_seq = _cls_detail.get("recovery_obs_seq") if _has_obs_key and _cls_detail else None
+            _obs_pid = _cls_detail.get("recovery_pid") if _has_obs_key and _cls_detail else None
+            _ordinary_crashes.append(
+                (
+                    occurrence.nodeid,
+                    occurrence.phase,
+                    _blob,
+                    occurrence.record_index,
+                    _has_obs_key,
+                    _obs_seq,
+                    _obs_pid,
+                )
+            )
         ingest(
             dict(occurrence.classification),
             occurrence.nodeid,
@@ -379,6 +565,99 @@ def extract_groups(
 
     for finalize in deferred_finalizes:
         ingest(finalize, "C_Finalize::teardown")
+
+    # Final-attempt AV exhaustion: the propagated exception is already
+    # classified as a crash occurrence. Suppression is bound to the SAME
+    # report record (record_index) and the FINAL recovery attempt of
+    # that record: drop, per ordinary crash, the last deferred row in
+    # that record with the max numbered recovery_attempt (or the last
+    # unnumbered row when none are numbered) whose error signature
+    # appears in the crash blob. Earlier attempts and later executions
+    # of the same node always survive. Core-only matches require a
+    # non-trivial core (>= 8 chars) so generic fragments cannot match.
+    _drop_idx: set[int] = set()
+    for _nodeid, _phase, _blob, _rec_idx, _has_obs_key, _obs_seq, _obs_pid in _ordinary_crashes:
+        if _has_obs_key:
+            # Current-producer provenance: suppress only on an exact
+            # (pid, obs_seq) int-pair identity match. Unbound (None) or
+            # malformed identity never suppresses.
+            if (
+                isinstance(_obs_seq, int)
+                and not isinstance(_obs_seq, bool)
+                and isinstance(_obs_pid, int)
+                and not isinstance(_obs_pid, bool)
+            ):
+                for _idx, _rc in enumerate(deferred_recovery):
+                    if _idx in _drop_idx or _rc.get("_record_index") != _rec_idx:
+                        continue
+                    if _rc.get("_nodeid_hint") != _nodeid or _rc.get("_phase_hint") != _phase:
+                        continue
+                    if _rc.get("_disposition") == "recovered":
+                        continue
+                    _det = _rc.get("detail") or {}
+                    _row_seq = _det.get("obs_seq")
+                    _row_pid = _det.get("pid")
+                    if (
+                        isinstance(_row_seq, int)
+                        and not isinstance(_row_seq, bool)
+                        and isinstance(_row_pid, int)
+                        and not isinstance(_row_pid, bool)
+                        and _row_seq == _obs_seq
+                        and _row_pid == _obs_pid
+                    ):
+                        _drop_idx.add(_idx)
+                        break
+            continue
+        _candidates: list[int] = []
+        for _idx, _rc in enumerate(deferred_recovery):
+            if _idx in _drop_idx or _rc.get("_record_index") != _rec_idx:
+                continue
+            if _rc.get("_nodeid_hint") != _nodeid or _rc.get("_phase_hint") != _phase:
+                continue
+            _err = str((_rc.get("detail") or {}).get("error") or "")
+            _core = _err.split(": ", 1)[-1] if ": " in _err else _err
+            if _err and (_err in _blob or (len(_core) >= 8 and _core in _blob)):
+                _candidates.append(_idx)
+        if not _candidates:
+            continue
+
+        def _attempt_of(_i: int) -> int | None:
+            _a = (deferred_recovery[_i].get("detail") or {}).get("recovery_attempt")
+            return _a if isinstance(_a, int) and not isinstance(_a, bool) else None
+
+        # Eligibility binds to the PROPAGATED observation: exhausted or
+        # rejected episodes suppress only when the terminal row's error
+        # is THIS row's error (the exception that actually propagated);
+        # recovered episodes never; open-ended records (truncated
+        # drain) only for their last crashed row.
+        def _is_propagated(_i: int) -> bool:
+            _rc = deferred_recovery[_i]
+            _disp = _rc.get("_disposition")
+            if _disp == "recovered":
+                return False
+            if _disp == "open":
+                return bool(_rc.get("_last_crashed"))
+            _row_err = str((_rc.get("detail") or {}).get("error") or "")
+            return bool(_row_err) and _rc.get("_terminal_error") == _row_err
+
+        _candidates = [_i for _i in _candidates if _is_propagated(_i)]
+        if not _candidates:
+            continue
+        _numbered = [_attempt_of(_i) for _i in _candidates]
+        _final = max((a for a in _numbered if a is not None), default=None)
+        _eligible = [_i for _i in _candidates if _attempt_of(_i) == _final]
+        if _eligible:
+            _drop_idx.add(_eligible[-1])
+    for _idx, recovery_crash in enumerate(deferred_recovery):
+        _hint = recovery_crash.pop("_nodeid_hint", None)
+        recovery_crash.pop("_phase_hint", None)
+        recovery_crash.pop("_record_index", None)
+        recovery_crash.pop("_disposition", None)
+        recovery_crash.pop("_terminal_error", None)
+        recovery_crash.pop("_last_crashed", None)
+        if _idx in _drop_idx:
+            continue
+        ingest(recovery_crash, _hint)
 
     for crash in crashes:
         ingest(crash, _crash_nodeid(crash))

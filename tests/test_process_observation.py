@@ -148,6 +148,7 @@ def test_record_and_drain_process_observations_is_context_local() -> None:
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    assert isinstance(_drained[0].pop("pid", None), int)
     assert _drained == [observation]
     assert drain_process_observations() == []
 
@@ -163,4 +164,5 @@ def test_record_in_child_context_does_not_mutate_parent_observations() -> None:
     _child_drained = child_context.run(drain_process_observations)
     assert len(_child_drained) == 1 and isinstance(_child_drained[0].pop("obs_seq", None), int)
     _child_drained[0].pop("active_item", None)
+    assert isinstance(_child_drained[0].pop("pid", None), int)
     assert _child_drained == [observation]

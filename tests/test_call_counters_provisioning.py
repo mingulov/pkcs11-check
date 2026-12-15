@@ -154,7 +154,7 @@ def test_open_or_reinit_retry_keeps_module_init_nested(
         call_counters.record_return("C_OpenSession", 0)
         return (object(), 7, 0, True)
 
-    def _reinit() -> None:
+    def _reinit(*_args: Any, **_kwargs: Any) -> None:
         # Simulates P11Module.reinitialize's own module_init region.
         with call_counters.counted_bucket("module_init"):
             call_counters.record_call("C_Initialize")

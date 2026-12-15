@@ -13,6 +13,7 @@ from typing import Any
 
 from pkcs11_check.core.call_counters import counted_bucket
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
+from pkcs11_check.core.process_observation import record_process_observation
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import get_slot_ids, resolve_slot_id
 from pkcs11_check.raw.rv import expect_rv
@@ -199,7 +200,7 @@ class P11Module:
         """Return the underlying RawPKCS11 instance."""
         return self._raw
 
-    def reinitialize(self) -> None:
+    def reinitialize(self, *, recovery_attempt: int | None = None) -> None:
         """Re-establish C_Initialize state after the library lost it.
 
         When a proxied provider crashes and the proxy restarts, the loaded
@@ -207,16 +208,123 @@ class P11Module:
         until re-initialized. ``C_Finalize`` is best-effort (it drops any stale
         "initialized" belief so ``C_Initialize`` reconnects); ``C_Initialize``
         must then succeed (``CKR_OK`` or ``CKR_CRYPTOKI_ALREADY_INITIALIZED``).
+
+        IN12: every phase records an informational recovery observation
+        (exact RV / crashed classification retained even if a later
+        attempt succeeds); ``recovery_attempt`` links loader rows to the
+        fixture-loop attempt that drove this reinitialize.
         """
+        from pkcs11_check.core.crash_codes import crash_detail_name
+
+        def _rec(record: dict[str, object]) -> dict[str, object]:
+            if recovery_attempt is not None:
+                record.setdefault("recovery_attempt", recovery_attempt)
+            return record_process_observation(record)
+
         with counted_bucket("module_init"):
+            finalize_rv: int | None = None
             try:
-                self._raw.C_Finalize(None)
+                _fin = self._raw.C_Finalize(None)
+                finalize_rv = int(_fin) if _fin is not None else None
             except OSError as exc:
-                if ctypes_access_violation_code(exc) is not None:
+                av_code = ctypes_access_violation_code(exc)
+                if av_code is not None:
+                    _stamped = _rec(
+                        {
+                            "kind": "recovery",
+                            "operation": "reinit_finalize",
+                            "outcome": "crashed",
+                            "error": f"OSError: {exc}",
+                            "windows_status": av_code,
+                            "crash_detail": crash_detail_name(av_code),
+                        }
+                    )
+                    from pkcs11_check.core.process_observation import (
+                        mark_recovery_recorded,
+                        set_recovery_obs_id,
+                    )
+
+                    mark_recovery_recorded(exc)
+                    set_recovery_obs_id(exc, _stamped.get("obs_seq"), _stamped.get("pid"))
                     raise
-            except AttributeError:
-                pass
-            rv = int(self._raw.C_Initialize(None))
+                _rec(
+                    {
+                        "kind": "recovery",
+                        "operation": "reinit_finalize",
+                        "outcome": "error",
+                        "error": f"OSError: {exc}",
+                    }
+                )
+            except AttributeError as exc:
+                _rec(
+                    {
+                        "kind": "recovery",
+                        "operation": "reinit_finalize",
+                        "outcome": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+            else:
+                _rec(
+                    {
+                        "kind": "recovery",
+                        "operation": "reinit_finalize",
+                        "rv": finalize_rv,
+                        "outcome": "ok" if finalize_rv == 0 else "error",
+                    }
+                )
+            try:
+                rv = int(self._raw.C_Initialize(None))
+            except OSError as exc:
+                av_code = ctypes_access_violation_code(exc)
+                if av_code is not None:
+                    _stamped = _rec(
+                        {
+                            "kind": "recovery",
+                            "operation": "reinit_initialize",
+                            "outcome": "crashed",
+                            "error": f"OSError: {exc}",
+                            "windows_status": av_code,
+                            "crash_detail": crash_detail_name(av_code),
+                        }
+                    )
+                    from pkcs11_check.core.process_observation import (
+                        mark_recovery_recorded,
+                        set_recovery_obs_id,
+                    )
+
+                    mark_recovery_recorded(exc)
+                    set_recovery_obs_id(exc, _stamped.get("obs_seq"), _stamped.get("pid"))
+                else:
+                    _rec(
+                        {
+                            "kind": "recovery",
+                            "operation": "reinit_initialize",
+                            "outcome": "error",
+                            "error": f"OSError: {exc}",
+                        }
+                    )
+                raise
+            except Exception as exc:  # noqa: BLE001 - record exact, then propagate
+                _rec(
+                    {
+                        "kind": "recovery",
+                        "operation": "reinit_initialize",
+                        "outcome": "error",
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                raise
+            _rec(
+                {
+                    "kind": "recovery",
+                    "operation": "reinit_initialize",
+                    "rv": rv,
+                    "outcome": "ok"
+                    if rv in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED)
+                    else "error",
+                }
+            )
             if rv not in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED):
                 raise RuntimeError(f"re-C_Initialize failed: 0x{rv:08x}")
             self.reinit_count += 1

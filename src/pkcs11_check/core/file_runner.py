@@ -1369,6 +1369,8 @@ def _cache_attempt_report(
                                     detail={
                                         "mode": "abrupt-exit",
                                         "returncode": returncode,
+                                        "recovery_obs_seq": None,
+                                        "recovery_pid": None,
                                     },
                                 )
                             ]

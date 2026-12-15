@@ -139,8 +139,60 @@ def build_process_observation(
     return observation
 
 
-def record_process_observation(observation: dict[str, object]) -> None:
-    """Record an observation in the current execution context."""
+_RECOVERY_EPISODE = 0
+_RECOVERY_MARK = "_p11c_recovery_recorded"
+
+
+def begin_recovery_episode() -> None:
+    """IN12: advance the recovery-episode token. Marks stamped in an
+    earlier episode no longer suppress recording -- ``_open_or_reinit``
+    calls this on entry so a reused exception instance (instance-caching
+    layers, test doubles) records fresh in a new episode."""
+    global _RECOVERY_EPISODE
+    _RECOVERY_EPISODE += 1
+
+
+def mark_recovery_recorded(exc: BaseException) -> None:
+    """Stamp ``exc`` as already recovery-recorded in the current episode."""
+    try:
+        object.__setattr__(exc, _RECOVERY_MARK, _RECOVERY_EPISODE)
+    except Exception:  # noqa: BLE001 - marking is best-effort identity
+        pass
+
+
+_RECOVERY_OBS_SEQ = "_p11c_recovery_obs_seq"
+_RECOVERY_OBS_PID = "_p11c_recovery_obs_pid"
+
+
+def set_recovery_obs_id(exc: BaseException, obs_seq: object, pid: object) -> None:
+    """Bind the recovery observation identity onto the exception so the
+    classification built from it can name the exact observation."""
+    try:
+        object.__setattr__(exc, _RECOVERY_OBS_SEQ, obs_seq)
+        object.__setattr__(exc, _RECOVERY_OBS_PID, pid)
+    except Exception:  # noqa: BLE001 - identity binding is best-effort
+        pass
+
+
+def recovery_obs_id(exc: BaseException) -> tuple[object, object] | None:
+    """The (obs_seq, pid) bound on ``exc`` by a recovery recording."""
+    obs_seq = getattr(exc, _RECOVERY_OBS_SEQ, None)
+    if obs_seq is None:
+        return None
+    return (obs_seq, getattr(exc, _RECOVERY_OBS_PID, None))
+
+
+def recovery_already_recorded(exc: BaseException) -> bool:
+    """True when ``exc`` was marked in the CURRENT recovery episode."""
+    mark = getattr(exc, _RECOVERY_MARK, None)
+    return isinstance(mark, int) and not isinstance(mark, bool) and mark == _RECOVERY_EPISODE
+
+
+def record_process_observation(observation: dict[str, object]) -> dict[str, object]:
+    """Record an observation in the current execution context.
+
+    Returns the stamped copy (with obs_seq/pid filled) so producers can
+    bind the observation identity onto exceptions they propagate."""
     observations = _OBSERVATIONS.get()
     if observations is None:
         observations = []
@@ -148,6 +200,7 @@ def record_process_observation(observation: dict[str, object]) -> None:
         observations = list(observations)
     copied = dict(observation)
     copied.setdefault("obs_seq", next(_OBS_SEQ))
+    copied.setdefault("pid", os.getpid())
     # IN7 attempt identity: stamped from the environment when the bounded
     # execution driver arms it (PKCS11_CHECK_ATTEMPT_ID; CI4 --shard-attempt-id
     # lands with the planned driver and MUST set it -- planned acceptance is
@@ -161,6 +214,7 @@ def record_process_observation(observation: dict[str, object]) -> None:
         copied.setdefault("active_item", active)
     observations.append(copied)
     _OBSERVATIONS.set(observations)
+    return copied
 
 
 def drain_process_observations() -> list[dict[str, object]]:

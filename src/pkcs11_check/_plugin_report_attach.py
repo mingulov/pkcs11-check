@@ -345,16 +345,28 @@ def _synthetic_unclassified_record(
     if isinstance(exc_type, type) and issubclass(exc_type, OSError):
         windows_status = _ctypes_access_violation_code(exc)
         if windows_status is not None:
+            _detail: dict[str, Any] = {
+                "windows_status": windows_status,
+                "signal": _crash_detail_name(windows_status),
+            }
+            # IN12: exact recovery-observation identity when the
+            # propagated exception was recorded by recovery reporting --
+            # lets the extractor suppress precisely that row.
+            from pkcs11_check.core.process_observation import recovery_obs_id
+
+            _obs_id = recovery_obs_id(exc)  # type: ignore[arg-type]
+            # Always emit both keys: presence marks current-producer
+            # provenance (None = never recovery-recorded); absence in a
+            # record means a pre-IN12 legacy producer.
+            _detail["recovery_obs_seq"] = _obs_id[0] if _obs_id is not None else None
+            _detail["recovery_pid"] = _obs_id[1] if _obs_id is not None else None
             return Classification(
                 reason="crash",
                 outcome="fail",
                 severity="HIGH",
                 label=item_nodeid(item),
                 summary=_report_text(report) or "ctypes access violation",
-                detail={
-                    "windows_status": windows_status,
-                    "signal": _crash_detail_name(windows_status),
-                },
+                detail=_detail,
             )
 
     return Classification(
@@ -448,6 +460,17 @@ def _attach_classification_to_report(
         _apply_recorded_outcome(report, collected)
 
     records = serialize(collected)
+    # IN12 provenance: every CURRENT crash record carries the recovery
+    # identity keys (None unless bound at the synthetic site above), so
+    # the extractor's legacy heuristic applies only to pre-IN12 records.
+    for _record in records:
+        if isinstance(_record, dict) and _record.get("reason") == "crash":
+            _detail = _record.get("detail")
+            if not isinstance(_detail, dict):
+                _detail = {}
+                _record["detail"] = _detail
+            _detail.setdefault("recovery_obs_seq", None)
+            _detail.setdefault("recovery_pid", None)
     if not records:
         return
     props = list(getattr(report, "user_properties", []) or [])

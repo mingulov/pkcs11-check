@@ -249,6 +249,7 @@ def test_run_probe_records_passing_process_observation() -> None:
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
 
 
@@ -268,6 +269,7 @@ def test_run_probe_records_sigkill_process_observation(
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
 
 
@@ -297,6 +299,7 @@ def test_run_probe_records_timeout_process_observation(
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
     assert calls == ["communicate"] * (2 if sys.platform == "win32" else 1)
 
@@ -317,6 +320,7 @@ def test_run_probe_records_windows_access_violation_process_observation(
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
 
 
@@ -347,6 +351,7 @@ def test_run_probe_records_ctypes_windows_access_violation_from_stderr(
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
 
 
@@ -484,6 +489,7 @@ def test_run_probe_marks_zero_exit_without_finalizer_as_abrupt(
     _drained = drain_process_observations()
     assert len(_drained) == 1 and isinstance(_drained[0].pop("obs_seq", None), int)
     _drained[0].pop("active_item", None)
+    _drained[0].pop("pid", None)
     assert _drained == [result.observation]
 
 
