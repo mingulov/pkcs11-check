@@ -70,6 +70,8 @@ class TestOperationStateWrapper:
     def test_digest_twice_succeeds(self, p11_raw_session: Any) -> None:
         """Two consecutive digests should both work."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         d1 = digest_single(rs.raw, rs.sh, CKM_SHA256, b"data1")
         d2 = digest_single(rs.raw, rs.sh, CKM_SHA256, b"data2")
         assert len(d1) == 32

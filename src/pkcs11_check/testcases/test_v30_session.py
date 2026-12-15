@@ -892,6 +892,9 @@ class TestSessionCancel:
         rv = rs.raw.C_SessionCancel(rs.sh, 0)
         _handle_cancel_rv(rv, "C_SessionCancel")
 
+        # Cancellation is judged above; only the usability leg needs SHA-256.
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported; cancel itself already judged")
         # Session must still be usable: perform a SHA-256 digest.
         result = digest_single(rs.raw, rs.sh, CKM_SHA256, b"pkcs11-cancel-test")
         assert len(result) == 32, f"Expected 32-byte SHA-256 digest, got {len(result)} bytes"

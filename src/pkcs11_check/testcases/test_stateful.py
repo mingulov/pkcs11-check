@@ -135,9 +135,11 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
         data = generate_random(rs.raw, rs.sh, 32)
         assert len(data) == 32
 
-        # Digest should always work
-        digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"stateful test")
-        assert len(digest) == 32
+        # Digest should always work (when advertised; the lifecycle
+        # obligations above are already judged by this point)
+        if rs.has_mechanism("SHA256"):
+            digest = digest_single(rs.raw, rs.sh, CKM_SHA256, b"stateful test")
+            assert len(digest) == 32
 
     finally:
         for key in keys:
