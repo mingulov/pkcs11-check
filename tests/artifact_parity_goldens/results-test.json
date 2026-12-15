@@ -1,0 +1,215 @@
+{
+ "call_counters": {
+  "by_module": {
+   "by_module": {},
+   "total_calls": 0
+  },
+  "by_process": [
+   {
+    "complete": true,
+    "isolation": "test",
+    "total_calls": 0
+   },
+   {
+    "complete": true,
+    "isolation": "test",
+    "total_calls": 0
+   },
+   {
+    "complete": true,
+    "isolation": "test",
+    "total_calls": 0
+   }
+  ],
+  "by_round": [
+   {
+    "by_module": {
+     "by_module": {},
+     "total_calls": 0
+    },
+    "by_process": [
+     {
+      "complete": true,
+      "isolation": "test",
+      "total_calls": 0
+     },
+     {
+      "complete": true,
+      "isolation": "test",
+      "total_calls": 0
+     },
+     {
+      "complete": true,
+      "isolation": "test",
+      "total_calls": 0
+     }
+    ],
+    "complete": true,
+    "probes_lost": 0,
+    "total_calls": 0
+   }
+  ],
+  "complete": true,
+  "probes_lost": 0,
+  "total_calls": 0
+ },
+ "contract_version": "1",
+ "kind": "test-run",
+ "provenance": {
+  "environment": {
+   "interface": "3.2",
+   "mechanisms": 0,
+   "slots": 1
+  },
+  "framework": {
+   "source": "git-describe"
+  },
+  "module": {
+   "file": {
+    "basename": "<MODULE>"
+   }
+  }
+ },
+ "run": {
+  "isolation": "test",
+  "mode": "fresh",
+  "selection": {
+   "slot_index": 0,
+   "targets": [
+    "<TMP>/stubs"
+   ]
+  }
+ },
+ "summary": {
+  "child_crash": 0,
+  "child_timeout": 0,
+  "crash_limited": 0,
+  "crashed": 0,
+  "error": 0,
+  "failed": 0,
+  "incomplete": false,
+  "passed": 3,
+  "skipped": 0,
+  "timeout": 0,
+  "total": 3,
+  "xfailed": 0,
+  "xpassed": 0
+ },
+ "tool": "pkcs11-check",
+ "units": [
+  {
+   "counts": {
+    "crash_limited": 0,
+    "crashed": 0,
+    "error": 0,
+    "failed": 0,
+    "passed": 1,
+    "skipped": 0,
+    "timeout": 0,
+    "xfailed": 0,
+    "xpassed": 0
+   },
+   "executions": [
+    {
+     "attempt": 0,
+     "memory": {
+      "limit_bytes": null,
+      "peak_rss_bytes": null
+     },
+     "oom": {
+      "sources": [],
+      "status": "unknown"
+     },
+     "parent_nodeid": null,
+     "role": "unit",
+     "target": "<TMP>/stubs/test_alpha.py::test_alpha",
+     "termination": {
+      "kind": "exit",
+      "raw_code": 0,
+      "signal_name": null,
+      "windows_status": null
+     }
+    }
+   ],
+   "returncode": 0,
+   "status": "passed",
+   "target": "<TMP>/stubs/test_alpha.py"
+  },
+  {
+   "counts": {
+    "crash_limited": 0,
+    "crashed": 0,
+    "error": 0,
+    "failed": 0,
+    "passed": 1,
+    "skipped": 0,
+    "timeout": 0,
+    "xfailed": 0,
+    "xpassed": 0
+   },
+   "executions": [
+    {
+     "attempt": 0,
+     "memory": {
+      "limit_bytes": null,
+      "peak_rss_bytes": null
+     },
+     "oom": {
+      "sources": [],
+      "status": "unknown"
+     },
+     "parent_nodeid": null,
+     "role": "unit",
+     "target": "<TMP>/stubs/test_beta.py::test_beta",
+     "termination": {
+      "kind": "exit",
+      "raw_code": 0,
+      "signal_name": null,
+      "windows_status": null
+     }
+    }
+   ],
+   "returncode": 0,
+   "status": "passed",
+   "target": "<TMP>/stubs/test_beta.py"
+  },
+  {
+   "counts": {
+    "crash_limited": 0,
+    "crashed": 0,
+    "error": 0,
+    "failed": 0,
+    "passed": 1,
+    "skipped": 0,
+    "timeout": 0,
+    "xfailed": 0,
+    "xpassed": 0
+   },
+   "executions": [
+    {
+     "attempt": 0,
+     "memory": {
+      "limit_bytes": null,
+      "peak_rss_bytes": null
+     },
+     "oom": {
+      "sources": [],
+      "status": "unknown"
+     },
+     "parent_nodeid": null,
+     "role": "unit",
+     "target": "<TMP>/stubs/test_gamma.py::test_gamma",
+     "termination": {
+      "kind": "exit",
+      "raw_code": 0,
+      "signal_name": null,
+      "windows_status": null
+     }
+    }
+   ],
+   "returncode": 0,
+   "status": "passed",
+   "target": "<TMP>/stubs/test_gamma.py"
+  }
+ ]
+}

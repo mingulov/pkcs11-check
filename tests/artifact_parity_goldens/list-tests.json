@@ -1,0 +1,5 @@
+[
+ "stubs/test_alpha.py::test_alpha",
+ "stubs/test_beta.py::test_beta",
+ "stubs/test_gamma.py::test_gamma"
+]
