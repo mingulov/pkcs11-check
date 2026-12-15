@@ -23,6 +23,10 @@ class MechEntry:
     min_key_size: int
     max_key_size: int
     config: MechConfig | None  # None for unregistered/vendor mechanisms
+    # Set only when C_GetMechanismInfo itself was refused: flags/min/max
+    # are then unmeasured placeholders, never evidence. Consumers must
+    # branch on this before reading the numeric fields as measurements.
+    info_error: str | None = None
 
 
 class MechanismCatalog:
@@ -50,6 +54,12 @@ class MechanismCatalog:
             if mech_id is None:
                 continue
             config = MECHANISM_REGISTRY.get(mech_id)
+            # A refused info call arrives as {"error": ...} with no flags:
+            # keep the refusal visible instead of defaulting to measured
+            # zeros. Measured entries (flags present, even 0) are untouched.
+            info_error: str | None = None
+            if "flags" not in info and info.get("error") is not None:
+                info_error = str(info["error"])
             entries[mech_id] = MechEntry(
                 mech_id=mech_id,
                 mech_name=mname,
@@ -57,6 +67,7 @@ class MechanismCatalog:
                 min_key_size=info.get("min_key_size", 0),
                 max_key_size=info.get("max_key_size", 0),
                 config=config,
+                info_error=info_error,
             )
         return cls(entries)
 

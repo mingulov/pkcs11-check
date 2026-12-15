@@ -105,6 +105,29 @@ def _flag_names(mask: int) -> list[str]:
     return names
 
 
+def _record_info_refused(entry: MechEntry) -> bool:
+    """Record the bounded not-operational finding for a refused info call.
+
+    Returns True when the entry's numeric fields are unmeasured
+    placeholders (C_GetMechanismInfo was refused) and the refusal has
+    been recorded; callers must not then judge the placeholder zeros.
+    """
+    if entry.info_error is None:
+        return False
+    classify(
+        "not_operational",
+        kind="metadata",
+        label=f"{entry.mech_name}:info-refused",
+        operation="C_GetMechanismInfo",
+        mechanism=entry.mech_name,
+        summary=(
+            f"{entry.mech_name}: C_GetMechanismInfo refused ({entry.info_error}); "
+            "flags and key-size bounds are unmeasured, not zero"
+        ),
+    )
+    return True
+
+
 class TestMechFlags:
     """Validate mechanism flags reported by C_GetMechanismInfo."""
 
@@ -119,6 +142,8 @@ class TestMechFlags:
         universal requirement that every implementation expose every operation.
         """
         entry = mech_any_entry
+        if _record_info_refused(entry):
+            return
         if entry.config is None:
             pytest.skip("No registry config for flag validation")
         if entry.config.expected_flags == 0:
@@ -158,6 +183,8 @@ class TestMechFlags:
         constraints return 0/0 per spec).
         """
         entry = mech_any_entry
+        if _record_info_refused(entry):
+            return
         if entry.min_key_size == 0 and entry.max_key_size == 0:
             return  # 0/0 means "no key size constraint" -- valid
         assert entry.min_key_size <= entry.max_key_size, (
