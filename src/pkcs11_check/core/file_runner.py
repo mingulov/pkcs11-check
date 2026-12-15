@@ -3157,6 +3157,7 @@ def run_isolated_pytest_units(
     selection_batch_id: str | None = None,
     selection_digest: str | None = None,
     counters_barrier_plan: CountersBarrierPlan | None = None,
+    shard_binding: Any | None = None,
     quiet_unit_display: bool = False,
     on_summary_saved: Callable[[], None] | None = None,
 ) -> int:
@@ -3211,6 +3212,7 @@ def run_isolated_pytest_units(
             file_test_counts[k] = v
             file_test_counts[norm_k] = v
             file_test_counts[unit_k] = v
+    _shard_identity = shard_binding.fingerprint_payload() if shard_binding is not None else None
     fingerprint = (
         build_state_fingerprint(
             units,
@@ -3219,6 +3221,7 @@ def run_isolated_pytest_units(
             baseline_fingerprint=baseline_fingerprint,
             selection_batch_id=selection_batch_id,
             selection_digest=selection_digest,
+            shard_identity=_shard_identity,
         )
         if units
         else ""
@@ -4081,6 +4084,7 @@ def run_isolated_pytest_units(
                             disabled_nodeids=unit_disabled_nodeids,
                             exclude_nodeids=to_deselect,
                             baseline_fingerprint=baseline_fingerprint,
+                            shard_identity=_shard_identity,
                         )
                         if escalated_units:
                             _record_result(
@@ -4112,6 +4116,7 @@ def run_isolated_pytest_units(
                             console=console,
                             max_crashes_per_file=max_crashes_per_file,
                             baseline_fingerprint=baseline_fingerprint,
+                            shard_identity=_shard_identity,
                         )
                         if limited_units:
                             save_run_state(state_file, state)
@@ -4745,6 +4750,7 @@ def run_isolated_pytest_units(
                             disabled_nodeids=unit_disabled_nodeids,
                             exclude_nodeids=deselect_set,
                             baseline_fingerprint=baseline_fingerprint,
+                            shard_identity=_shard_identity,
                         )
                         if escalated_units:
                             _record_result(
@@ -4779,6 +4785,10 @@ def run_isolated_pytest_units(
                         env=env,
                         console=console,
                         max_crashes_per_file=max_crashes_per_file,
+                        baseline_fingerprint=baseline_fingerprint
+                        if shard_binding is not None
+                        else None,
+                        shard_identity=_shard_identity,
                     )
                     if limited_units:
                         save_run_state(state_file, state)
