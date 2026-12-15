@@ -103,10 +103,13 @@ def _record_cross_operation_ckr(out: str) -> None:
     )
 
 
-def _run_probe(p11_config: Any, probe: str) -> tuple[int, str, str]:
+def _run_probe(p11_config: Any, probe: str, *, slot_id: int | None = None) -> tuple[int, str, str]:
+    params: dict[str, Any] = {"module_path": str(p11_config.module), "probe": probe}
+    if slot_id is not None:
+        params["slot_id"] = slot_id
     result = run_probe(
         "ckr_raw_state",
-        {"module_path": str(p11_config.module), "probe": probe},
+        params,
         pin=pin_from_config(p11_config),
         timeout=15,
         coverage="session",
@@ -141,9 +144,14 @@ class TestOperationActive:
 
     def test_double_digest_init(self, p11_config: Any) -> None:
         """Double C_DigestInit -> CKR_OPERATION_ACTIVE."""
-        rc, out, err = _run_probe(p11_config, "double_digest_init")
-        # Child-local advertisement check on the resolved slot.
-        if "SKIP_NO_SHA256" in out:
+        rc, out, err = _run_probe(
+            p11_config,
+            "double_digest_init",
+            slot_id=getattr(p11_config, "slot", None),
+        )
+        # Child-local advertisement check on the configured slot;
+        # disposition precedes the exact marker line.
+        if rc == 0 and "SKIP_NO_SHA256" in out.splitlines():
             pytest.skip("CKM_SHA256 not supported")
         _assert_probe_completed(rc, out, err)
         _classify_state_ckr(out, label="double C_DigestInit (operation-active state)")

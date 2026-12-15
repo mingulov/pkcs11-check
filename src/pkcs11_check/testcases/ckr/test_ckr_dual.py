@@ -123,14 +123,20 @@ class TestOperationStateSubprocess:
         """Two DigestInit calls without Digest -> second should get OPERATION_ACTIVE."""
         result = run_probe(
             "ckr_dual",
-            {"module_path": str(p11_config.module), "probe": "double_digest_init"},
+            {
+                "module_path": str(p11_config.module),
+                "probe": "double_digest_init",
+                "slot_id": getattr(p11_config, "slot", None),
+            },
             pin=pin_from_config(p11_config),
             timeout=15,
             coverage="session",
             interface=getattr(p11_config, "interface", "auto"),
         )
         # The probe checks SHA-256 advertisement child-locally on the
-        # resolved slot it digests on; the marker means skip.
-        if "SKIP_NO_SHA256" in result.stdout:
+        # configured slot it digests on. Process disposition precedes
+        # the marker: only a clean exit with the exact marker line
+        # means skip (a crash during child cleanup stays a finding).
+        if result.returncode == 0 and "SKIP_NO_SHA256" in result.stdout.splitlines():
             pytest.skip("CKM_SHA256 not supported")
         _assert_operation_subprocess_ok(result, context="double C_DigestInit")

@@ -430,6 +430,82 @@ def test_none_mode_damage_attributed_to_damaged_file_only() -> None:
     assert by_target["b.py"].get("incomplete") is None
 
 
+def test_losing_skipped_retry_damage_is_retained() -> None:
+    """R3-F2: a losing skipped retry's malformed longrepr still
+    degrades the detail -- priority folding must not silently drop
+    diagnostic damage from non-winning records."""
+    detail = _detail(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "t.py::test_a",
+                "when": "call",
+                "outcome": "passed",
+            },
+            {
+                "$report_type": "TestReport",
+                "nodeid": "t.py::test_a",
+                "when": "call",
+                "outcome": "skipped",
+                "longrepr": 42,
+            },
+        ]
+    )
+    assert detail["counts"]["passed"] == 1
+    assert detail.get("incomplete") is True
+    assert detail.get("diagnostic_damage") is True
+
+
+def test_none_mode_unattributable_damage_keeps_summary_incomplete() -> None:
+    """R3-F5b: damage owned by a file that emitted no unit (damaged
+    successful setup, no call) retains aggregate incompleteness."""
+    from pkcs11_check.core._jsonl_extract import _assemble_none_units
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+
+    records = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "a.py::test_x",
+            "when": "setup",
+            "outcome": "passed",
+            "sections": 0,
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "b.py::test_y",
+            "when": "call",
+            "outcome": "passed",
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 0},
+    ]
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    tracker = SessionCompletionTracker()
+    for rec in records:
+        tracker.observe(rec)
+    counts = {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0,
+        "error": 0,
+        "crashed": 0,
+        "timeout": 0,
+    }
+    units, summary = _assemble_none_units(
+        detail,
+        file_counts={"b.py": dict(counts)},
+        markers_by_target={},
+        completion=tracker,
+    )
+    assert [u["target"] for u in units] == ["b.py"]
+    assert summary.get("incomplete") is True
+
+
 def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     # Tier-1 minor: non-dict repr fragments and short list longreprs
     # must report damage (incomplete), not silently flatten clean.

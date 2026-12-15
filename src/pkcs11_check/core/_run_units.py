@@ -186,7 +186,8 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
     if isinstance(longrepr, (list, tuple)):
         if len(longrepr) >= 3:
             damaged = not (
-                isinstance(longrepr[1], int)
+                isinstance(longrepr[0], str)
+                and isinstance(longrepr[1], int)
                 and not isinstance(longrepr[1], bool)
                 and isinstance(longrepr[2], str)
             )
@@ -218,10 +219,11 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                     lines = entry.get("lines", [])
                     if isinstance(lines, str):
                         # pytest serializes lines as list[str]; a bare
-                        # string is a damaged shape (text preserved).
+                        # string is a damaged shape (text preserved),
+                        # flagged independently of its truthiness.
+                        damaged = True
                         if lines:
                             parts.append(lines)
-                            damaged = True
                     elif isinstance(lines, (list, tuple)):
                         text_lines = [line for line in lines if isinstance(line, str)]
                         if len(text_lines) != len(lines):

@@ -109,7 +109,7 @@ from pkcs11_check.testcases.security import (
     test_parameter_validation,
     test_tookan,
 )
-from tests._skip_assert import assert_skips
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 def _session_with_mechanisms(*mechanisms: str) -> SimpleNamespace:
@@ -2530,12 +2530,13 @@ def test_ckr_codes_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "SHA256")
 
-    with pytest.raises(
-        pytest.xfail.Exception, match="AES_KEY_GEN advertised but.*is not operational"
-    ):
-        test_ckr_codes.TestCKRMechanismErrors().test_ckr_mechanism_invalid(rs)
+    assert_xfails(
+        test_ckr_codes.TestCKRMechanismErrors().test_ckr_mechanism_invalid,
+        rs,
+        match="AES_KEY_GEN advertised but.*is not operational",
+    )
 
 
 def test_ckr_object_xfail_when_advertised_aes_keygen_rejects_runtime(
@@ -2554,14 +2555,13 @@ def test_ckr_spec_compliance_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "SHA256")
 
-    with pytest.raises(
-        pytest.xfail.Exception, match="AES_KEY_GEN advertised but.*is not operational"
-    ):
-        test_ckr_spec_compliance.TestCKRMechanismCompliance().test_sha256_as_encrypt_returns_mechanism_invalid(
-            rs
-        )
+    assert_xfails(
+        test_ckr_spec_compliance.TestCKRMechanismCompliance().test_sha256_as_encrypt_returns_mechanism_invalid,
+        rs,
+        match="AES_KEY_GEN advertised but.*is not operational",
+    )
 
 
 def test_mech_state_xfail_when_advertised_aes_keygen_rejects_runtime(
@@ -2869,10 +2869,14 @@ def test_ckr_derive_xfail_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "SHA256")
 
-    with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
-        test_ckr_derive.TestDeriveKeyErrors().test_mechanism_invalid(rs, True)
+    assert_xfails(
+        test_ckr_derive.TestDeriveKeyErrors().test_mechanism_invalid,
+        rs,
+        True,
+        match="AES_KEY_GEN advertised",
+    )
 
 
 def test_ckr_priority_xfail_when_advertised_aes_keygen_rejects_runtime(
@@ -3020,12 +3024,13 @@ def test_session_edge_cases_wrap_xfail_when_advertised_aes_keygen_rejects_runtim
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(raw_recipes, "gen_aes_key", _raise_function_not_supported)
-    rs = _session_with_mechanisms("AES_KEY_GEN")
+    rs = _session_with_mechanisms("AES_KEY_GEN", "SHA256")
 
-    with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
-        test_session_edge_cases.TestSessionEdgeRegressions().test_wrap_unsupported_mechanism_returns_proper_ckr(
-            rs
-        )
+    assert_xfails(
+        test_session_edge_cases.TestSessionEdgeRegressions().test_wrap_unsupported_mechanism_returns_proper_ckr,
+        rs,
+        match="AES_KEY_GEN advertised",
+    )
 
 
 def test_session_exhaustion_xfail_when_advertised_aes_keygen_rejects_runtime(

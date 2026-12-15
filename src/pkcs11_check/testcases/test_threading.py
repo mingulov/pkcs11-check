@@ -309,14 +309,15 @@ class TestConcurrentUnderOSLocking:
                     f"crash-safe. stderr: {stderr}"
                 ),
             )
-        if rc == 0 and "SKIP_CANT_LOCK" in stdout:
+        stdout_lines = stdout.splitlines()
+        if rc == 0 and "SKIP_CANT_LOCK" in stdout_lines:
             pytest.skip(
                 "module returned CKR_CANT_LOCK for CKF_OS_LOCKING_OK "
                 "(no multi-threaded support advertised)"
             )
-        if rc == 0 and workload == "digest" and "SKIP_NO_SHA256" in stdout:
+        if rc == 0 and workload == "digest" and "SKIP_NO_SHA256" in stdout_lines:
             pytest.skip("CKM_SHA256 not supported")
-        assert "OK" in stdout, (
+        assert rc == 0 and "OK" in stdout, (
             f"{workload}: child did not finish cleanly under CKF_OS_LOCKING_OK "
             f"(rc={rc}); stdout={stdout!r} stderr={stderr!r}"
         )
