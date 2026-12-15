@@ -169,7 +169,21 @@ the evidence through resume and merge, which exit `1` the same way.
   in `docs/classification-model-design.md`: a crash or a wrong-accept is `fail`;
   an honest single deviation is `xfail`.
 - Units may carry an `executions` array of process-execution evidence rows
-  (`target`, `role`, `attempt`, `termination`, `parent_nodeid`, ...). Every
+  (`target`, `role`, `attempt`, `termination`, `parent_nodeid`, ...). Nested
+  rows drained by the pytest plugin additionally carry `phase`
+  (`setup`/`call`/`teardown`), `item_seq` (per-item monotonic), `obs_seq`
+  (per-process record-time monotonic, not a cross-process identity),
+  `active_item` (item executing at record time, when any), and `attempt_id`
+  (when the execution driver arms `PKCS11_CHECK_ATTEMPT_ID`). Rows recorded
+  outside the draining item are orphans: `orphaned: true` with
+  `orphaned_from` naming the recorded owner (or null); they keep that owner,
+  consume no `item_seq`, never associate for child-crash/timeout metrics
+  (association considers only `phase == "call"` or legacy no-phase rows),
+  and leftovers at session end are emitted as an `OrphanedObservations`
+  report record when report logging is active. Ownerless orphans
+  (`parent_nodeid` null) are outer rows: they remain visible in
+  `report.jsonl` executions but are not routed into any unit in
+  `results.json`. Every
   nested row (non-null `parent_nodeid`) from a current writer also carries
   `occurrence_id`: `{parent_nodeid}#{n}`, the nth occurrence of that parent in
   report order, or the explicit string `"unknown"` when the row bypassed the

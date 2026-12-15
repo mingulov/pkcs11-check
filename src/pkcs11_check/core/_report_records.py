@@ -374,6 +374,19 @@ def _occurrence_index(execution: Mapping[str, Any]) -> int | None:
     return index
 
 
+def _association_rows(
+    rows: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Rows eligible for child-crash association (IN7 F1/F2).
+
+    Only call-phase rows (or legacy rows without a phase stamp) may
+    associate; setup/teardown rows stay visible in executions but must
+    not sway the counted-occurrence tie-break. Orphaned rows never
+    associate to any parent.
+    """
+    return [row for row in rows if row.get("phase") in (None, "call") and not row.get("orphaned")]
+
+
 def counted_execution_for_parent(
     rows: Sequence[Mapping[str, Any]], failed_entry_count: int
 ) -> Mapping[str, Any] | None:
@@ -398,6 +411,7 @@ def counted_execution_for_parent(
     invisible here; that needs outcome linkage (a schema change) to
     close fully.
     """
+    rows = _association_rows(rows)
     if failed_entry_count <= 0 or not rows:
         return None
     indexed: list[tuple[int, Mapping[str, Any]]] = []
@@ -436,6 +450,7 @@ def associable_executions_for_parent(
     (legacy rule); unknown and malformed rows never. Blank parents
     never, matching the historical truthy-parent filter.
     """
+    rows = _association_rows(rows)
     if not rows:
         return []
     keyed = any(OCCURRENCE_ID_KEY in row for row in rows)
@@ -2085,26 +2100,27 @@ def _build_detail_from_report_records(
         if when not in ("setup", "call", "teardown"):
             continue
 
-        if when == "call":
-            observations = _process_observations_from_user_properties(rec.get("user_properties"))
-            if observations:
-                source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
-                dedup_key = (attempt_scope, source_key)
-                if dedup_key not in execution_records_seen:
-                    execution_records_seen.add(dedup_key)
-                    # The enclosing report proves each attached row's
-                    # occurrence: nth same-parent row in flatten order. First
-                    # stamp wins; every row consumes a counter slot.
-                    for observation in observations:
-                        parent = observation.get("parent_nodeid")
-                        if parent is None:
-                            execution_observations.append(observation)
-                            continue
-                        slot = occurrence_counters.get(str(parent), 0)
-                        occurrence_counters[str(parent)] = slot + 1
-                        if OCCURRENCE_ID_KEY not in observation:
-                            observation[OCCURRENCE_ID_KEY] = f"{parent}#{slot}"
+        # IN7: observations drain on their owning phase report (all phases).
+        observations = _process_observations_from_user_properties(rec.get("user_properties"))
+        if observations:
+            source_key = json.dumps(rec, sort_keys=True, separators=(",", ":"))
+            dedup_key = (attempt_scope, source_key)
+            if dedup_key not in execution_records_seen:
+                execution_records_seen.add(dedup_key)
+                # The enclosing report proves each attached row's
+                # occurrence: nth same-parent row in flatten order. First
+                # stamp wins; every row consumes a counter slot.
+                for observation in observations:
+                    parent = observation.get("parent_nodeid")
+                    if parent is None:
                         execution_observations.append(observation)
+                        continue
+                    slot = occurrence_counters.get(str(parent), 0)
+                    occurrence_counters[str(parent)] = slot + 1
+                    if OCCURRENCE_ID_KEY not in observation:
+                        observation[OCCURRENCE_ID_KEY] = f"{parent}#{slot}"
+                    execution_observations.append(observation)
+        if when == "call":
             for note in _compliance_notes_from_user_properties(
                 rec.get("user_properties"), nodeid=str(nodeid)
             ):

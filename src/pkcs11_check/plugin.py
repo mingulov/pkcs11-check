@@ -874,8 +874,25 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     _ensure_manifest(config)
 
 
+def pytest_runtest_logstart(nodeid: str, location: Any) -> None:
+    # IN7 F5: logstart fires for every item incl. skip-marked ones (the
+    # skipping plugin's tryfirst setup raises before runtest_setup).
+    from pkcs11_check.core.process_observation import set_active_item
+
+    set_active_item(nodeid)
+
+
+def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
+    from pkcs11_check.core.process_observation import set_active_item
+
+    set_active_item(None)
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Apply dynamic skip decisions from the capability manifest at runtime."""
+    from pkcs11_check.core.process_observation import set_active_item
+
+    set_active_item(getattr(item, "nodeid", None))  # IN7 phase ownership
     if not _is_testcase_item(item) or not _has_dynamic_markers(item):
         return
 
@@ -1105,6 +1122,27 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     # NOT align the exitstatus: reportlog receives the original argument, so a
     # failed finalize still yields SessionFinish(0) + exit 1 -- that mismatch
     # is accepted by the narrow completion rule (F-044), never by hook order.
+    from pkcs11_check.core.process_observation import drain_process_observations
+
+    _leftovers = drain_process_observations()
+    if _leftovers:
+        # IN7 F3: observations recorded after the last teardown report are
+        # durable orphan evidence, emitted before reportlog's SessionFinish
+        # bookend (same ordering as the finalize hook, N-006).
+        from pkcs11_check.core.process_observation import set_active_item as _clear_active
+
+        _clear_active(None)
+        for _obs in _leftovers:
+            _obs["orphaned"] = True
+            _obs.setdefault("orphaned_from", _obs.get("active_item"))
+        _rl_plugin = getattr(session.config, "_report_log_plugin", None)
+        if _rl_plugin is not None and hasattr(_rl_plugin, "_write_json_data"):
+            _rl_plugin._write_json_data(
+                {"$report_type": "OrphanedObservations", "observations": _leftovers}
+            )
+    from pkcs11_check.core.process_observation import set_active_item
+
+    set_active_item(None)  # IN7: no item active after the session
     config = session.config
     if config.getoption("p11_module", default=None) is None:
         return

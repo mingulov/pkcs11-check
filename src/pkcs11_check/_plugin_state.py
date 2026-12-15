@@ -73,6 +73,7 @@ _TEARDOWN_FINALIZED: pytest.StashKey[bool] = pytest.StashKey()
 # which observations belong to setup/call/teardown and carry setup observations to
 # the final call outcome without reattaching them there.
 _CLASSIFICATION_CURSOR: pytest.StashKey[int] = pytest.StashKey()
+_PROCESS_OBS_ITEM_SEQ: pytest.StashKey[int] = pytest.StashKey()
 
 _PENDING_CLASSIFICATIONS: pytest.StashKey[list[Any]] = pytest.StashKey()
 

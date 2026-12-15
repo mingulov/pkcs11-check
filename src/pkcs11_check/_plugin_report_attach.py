@@ -22,6 +22,9 @@ from pkcs11_check._plugin_state import (
     _PENDING_CLASSIFICATIONS as _PENDING_CLASSIFICATIONS,
 )
 from pkcs11_check._plugin_state import (
+    _PROCESS_OBS_ITEM_SEQ as _PROCESS_OBS_ITEM_SEQ,
+)
+from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
 )
 from pkcs11_check.core.crash_codes import (
@@ -191,8 +194,21 @@ def _report_needs_rv_trace(report: Any) -> bool:
 
 
 def _attach_process_observations_to_report(item: pytest.Item, report: Any) -> None:
-    """Attach nested probe observations to the executing call report."""
-    if getattr(report, "when", None) != "call":
+    """Attach nested probe observations to the report of the phase that owns them.
+
+    IN7 phase ownership: drain on setup/call/teardown (not call-only, which
+    mis-attributed setup/teardown observations to a later call report) and
+    stamp each observation with its phase, a per-item monotonic sequence,
+    and its owner nodeid. An observation recorded outside the draining
+    item (active-item mismatch, or no active item at all) is an orphan:
+    it keeps its recorded owner, consumes no item_seq, and is marked
+    ``orphaned``/``orphaned_from`` instead of being silently reattributed.
+    Fixture scope is NOT recorded: a session-scoped fixture's observations
+    are stamped with the first requesting item (deferred distinction,
+    owned by IN6); they are indistinguishable from that item's own.
+    """
+    when = getattr(report, "when", None)
+    if when not in {"setup", "call", "teardown"}:
         return
     user_properties = getattr(report, "user_properties", None)
     if not isinstance(user_properties, list):
@@ -201,10 +217,35 @@ def _attach_process_observations_to_report(item: pytest.Item, report: Any) -> No
     if not observations:
         return
     nodeid = getattr(report, "nodeid", None)
+    stash = getattr(item, "stash", None)
     enriched = []
     for observation in observations:
         copied = dict(observation)
-        copied["parent_nodeid"] = nodeid
+        original_owner = observation.get("parent_nodeid")
+        active_item = observation.get("active_item")
+        orphan_from: Any = None
+        is_orphan = False
+        if active_item is not None and active_item != nodeid:
+            orphan_from, is_orphan = active_item, True
+        elif active_item is None and "active_item" not in observation:
+            # Recorded outside any item phase: never silently adopt.
+            is_orphan = True
+        elif original_owner is not None and original_owner != nodeid:
+            orphan_from, is_orphan = original_owner, True
+        copied["phase"] = when
+        if is_orphan:
+            copied["orphaned"] = True
+            copied["orphaned_from"] = orphan_from
+            copied["parent_nodeid"] = orphan_from if orphan_from is not None else original_owner
+        else:
+            copied["parent_nodeid"] = nodeid
+            if stash is not None:
+                try:
+                    seq = stash.get(_PROCESS_OBS_ITEM_SEQ, 0) + 1
+                    stash[_PROCESS_OBS_ITEM_SEQ] = seq
+                    copied["item_seq"] = seq
+                except (AttributeError, TypeError, KeyError):
+                    pass  # fakes without a real stash degrade gracefully
         enriched.append(copied)
     user_properties.append(("pkcs11_process_observations", enriched))
 
