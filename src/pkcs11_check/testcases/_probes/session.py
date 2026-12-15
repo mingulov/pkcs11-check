@@ -43,6 +43,12 @@ from pkcs11_check.core.call_counters import (
     note_own_probe_spawn,
     probes_lost,
 )
+from pkcs11_check.core.cleanup_evidence import (
+    KIND_MODULE_FINALIZE,
+    KIND_SESSION_CLOSE,
+    record_cleanup_intent,
+    record_cleanup_outcome,
+)
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
@@ -248,15 +254,78 @@ class _ProbeTeardown:
         self._done = True
         legacy = _snapshot_legacy_coverage(self.raw)
         if self.sh is not None:
-            close_session_quietly(self.raw, self.sh)
-        if self.initialized:
+            # FW2: durable intent-before-call + outcome-after-return, so a
+            # hang/abort inside C_CloseSession leaves attributable evidence.
+            record_cleanup_intent(KIND_SESSION_CLOSE)
             try:
-                self.raw.C_Finalize(None)
+                close_rv = close_session_quietly(self.raw, self.sh)
             except OSError as exc:
                 if ctypes_access_violation_code(exc) is not None:
+                    record_cleanup_outcome(
+                        KIND_SESSION_CLOSE, outcome="crashed", error=f"OSError: {exc}"
+                    )
+                raise
+            except Exception as exc:  # noqa: BLE001 - record exact, then propagate
+                record_cleanup_outcome(
+                    KIND_SESSION_CLOSE,
+                    outcome="error",
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                raise
+            record_cleanup_outcome(
+                KIND_SESSION_CLOSE,
+                rv=close_rv,
+                outcome="ok" if close_rv == 0 else "error",
+                error=None if close_rv is not None else "close raised or returned None",
+            )
+        if self.initialized:
+            record_cleanup_intent(KIND_MODULE_FINALIZE)
+            finalize_rv: int | None = None
+            finalize_outcome = "ok"
+            finalize_error: str | None = None
+            try:
+                _fin_rv = self.raw.C_Finalize(None)
+            except OSError as exc:
+                if ctypes_access_violation_code(exc) is not None:
+                    record_cleanup_outcome(
+                        KIND_MODULE_FINALIZE, outcome="crashed", error=f"OSError: {exc}"
+                    )
                     raise
-            except (AttributeError, ctypes.ArgumentError):
-                pass
+                finalize_outcome = "error"
+                finalize_error = f"OSError: {exc}"
+            except (AttributeError, ctypes.ArgumentError) as exc:
+                record_cleanup_outcome(
+                    KIND_MODULE_FINALIZE, outcome="error", error=f"{type(exc).__name__}: {exc}"
+                )
+                _write_coverage(legacy)
+                return
+            except Exception as exc:  # noqa: BLE001 - record exact, then propagate (HEAD parity)
+                record_cleanup_outcome(
+                    KIND_MODULE_FINALIZE, outcome="error", error=f"{type(exc).__name__}: {exc}"
+                )
+                raise
+            else:
+                try:
+                    finalize_rv = int(_fin_rv) if _fin_rv is not None else None
+                except Exception as exc:  # noqa: BLE001 - conversion of a foreign return type
+                    record_cleanup_outcome(
+                        KIND_MODULE_FINALIZE,
+                        outcome="error",
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                    _write_coverage(legacy)
+                    return
+            if finalize_rv is None and finalize_outcome == "ok":
+                finalize_outcome = "error"
+                finalize_error = "C_Finalize returned None"
+            elif finalize_rv is not None and finalize_rv != 0:
+                finalize_outcome = "error"
+            record_cleanup_outcome(
+                KIND_MODULE_FINALIZE,
+                rv=finalize_rv,
+                outcome=finalize_outcome,
+                error=finalize_error,
+            )
         _write_coverage(legacy)
 
 

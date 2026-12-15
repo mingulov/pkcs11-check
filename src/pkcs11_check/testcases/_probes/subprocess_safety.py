@@ -423,6 +423,9 @@ def _isolation_child_env() -> dict[str, str]:
 
     env = dict(os.environ)
     env.pop("_P11CHECK_SUBPROCESS_COVERAGE", None)
+    # FW2: a grandchild must never append cleanup evidence into the
+    # owning attempt's sidecar (attempt ownership, ruling row 5).
+    env.pop("PKCS11_CHECK_CLEANUP_EVIDENCE", None)
     for key in (
         PROBE_SIDECAR_ENV,
         PROBE_PARENT_ENV,
