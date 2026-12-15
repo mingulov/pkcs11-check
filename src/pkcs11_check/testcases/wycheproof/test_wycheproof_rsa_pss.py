@@ -32,6 +32,7 @@ from pkcs11_check.raw.types_std import (
     CKG_MGF1_SHA256,
     CKG_MGF1_SHA384,
     CKG_MGF1_SHA512,
+    CKM_RSA_PKCS_PSS,
     CKM_SHA1_RSA_PKCS_PSS,
     CKM_SHA3_224,
     CKM_SHA3_224_RSA_PKCS_PSS,
@@ -68,7 +69,11 @@ from pkcs11_check.testcases._operability import (
     not_operational_reason,
     xfail_vacuous_reject,
 )
-from pkcs11_check.testcases._rsa_pss_operability import pss_combo_operability
+from pkcs11_check.testcases._rsa_pss_operability import (
+    pss_combo_operability,
+    pss_raw_operability,
+    raw_pss_digest,
+)
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
     import_rsa_public_key_negotiated,
@@ -303,74 +308,39 @@ def _pss_valid_under_auto_salt(
         return None
 
 
-@pytest.mark.parametrize("vec_id,vec", _ALL_PSS_VECTORS, ids=[v[0] for v in _ALL_PSS_VECTORS])
-def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
-    """RSA-PSS signature verification from Wycheproof vectors."""
-    rs = p11_module_session
-    mechanism = vec["_mechanism"]
-    name = _MECH_DISPLAY.get(mechanism, "RSA_PKCS_PSS")
-    if not rs.has_mechanism(name):
-        pytest.skip(f"{name} not supported")
+def _run_pss_verify_leg(
+    rs: Any,
+    pub_key: Any,
+    vec: dict[str, Any],
+    vec_id: str,
+    *,
+    mechanism: int,
+    verify_input: bytes,
+    msg: bytes,
+    modulus: bytes,
+    exponent: bytes,
+    probe: Any,
+) -> None:
+    """Shared combined/raw PSS verify leg: params, verify, classification.
 
-    if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 RSA-PSS operation input; covered by {duplicate_of}")
-
-    msg = bytes.fromhex(vec["msg"])
+    ``verify_input`` is the original message for combined mechanisms and
+    the externally computed digest for the raw prehashed mechanism;
+    ``probe`` is the leg's own operability probe (never the sibling
+    leg's, so a broken raw path cannot hide behind a working combined
+    roundtrip or vice versa).
+    """
     sig = bytes.fromhex(vec["sig"])
     result = vec["result"]
-    mechanism = vec["_mechanism"]
-    group = vec["_group"]
-    s_len = vec["_sLen"]
     hash_mech = vec["_hash_mech"]
     mgf = vec["_mgf"]
-
-    pk = group.get("publicKey", {})
-    modulus_hex = pk.get("modulus", "")
-    exp_hex = pk.get("publicExponent", "")
-    if not modulus_hex or not exp_hex:
-        pytest.skip("No RSA public key in vector group")
-
-    modulus = pkcs11_bigint_from_hex(modulus_hex)
-    exponent = pkcs11_bigint_from_hex(exp_hex)
-    key_bits = len(modulus) * 8
-    set_params({"rsa_bits": str(key_bits), "hash": str(vec.get("_sha", ""))})
-
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                f"{name}:key-import",
-                f"RSA {key_bits}-bit key import refused (cached)",
-            ),
-        )
-
-    try:
-        pub_key = import_rsa_public_key_negotiated(
-            rs,
-            n=modulus,
-            e=exponent,
-            attrs={CKA_VERIFY: True},
-        )
-    except AssertionError as exc:
-        if not isinstance(exc, CkrAssertionError):
-            raise
-        # Only cache permanent key-size rejections, not transient errors.
-        if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                f"{name}:key-import",
-                f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
-            ),
-        )
-
-    # Build PSS params
+    s_len = vec["_sLen"]
     pss_param = mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
 
     verified: bool | None = None
     try:
-        verified = verify_single(rs.raw, rs.sh, pub_key, mechanism, msg, sig, mech_param=pss_param)
+        verified = verify_single(
+            rs.raw, rs.sh, pub_key, mechanism, verify_input, sig, mech_param=pss_param
+        )
     except AssertionError as exc:
         if result == "valid":
             _xfail_if_rsa_pss_runtime_reject(exc, vec_id)
@@ -384,7 +354,7 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         signature_rejected_or_xfail(exc, vec_id)
         if result == "invalid":
             xfail_vacuous_reject(
-                pss_combo_operability(rs, mechanism, hash_mech, mgf, s_len),
+                probe(),
                 label=f"{vec_id}: invalid-PSS reject",
             )
         return
@@ -434,12 +404,12 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         # evaluated -> vacuous reject (xfail). INCONCLUSIVE (keypair staging
         # refused, no combo evidence) leaves the legacy pass untouched.
         xfail_vacuous_reject(
-            pss_combo_operability(rs, mechanism, hash_mech, mgf, s_len),
+            probe(),
             label=f"{vec_id}: invalid-PSS reject",
         )
         return
     if result == "valid" and not verified:
-        combo = pss_combo_operability(rs, mechanism, hash_mech, mgf, s_len)
+        combo = probe()
         if combo.status is Operability.NOT_OPERATIONAL:
             classify(
                 "not_operational",
@@ -473,3 +443,169 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         )
 
     get_session_info(rs.raw, rs.sh)
+
+
+@pytest.mark.parametrize("vec_id,vec", _ALL_PSS_VECTORS, ids=[v[0] for v in _ALL_PSS_VECTORS])
+def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+    """RSA-PSS signature verification from Wycheproof vectors."""
+    rs = p11_module_session
+    mechanism = vec["_mechanism"]
+    name = _MECH_DISPLAY.get(mechanism, "RSA_PKCS_PSS")
+    if not rs.has_mechanism(name):
+        pytest.skip(f"{name} not supported")
+
+    if duplicate_of := vec.get("_pkcs11_duplicate_of"):
+        pytest.skip(f"Duplicate PKCS#11 RSA-PSS operation input; covered by {duplicate_of}")
+
+    msg = bytes.fromhex(vec["msg"])
+    mechanism = vec["_mechanism"]
+    group = vec["_group"]
+    s_len = vec["_sLen"]
+    hash_mech = vec["_hash_mech"]
+    mgf = vec["_mgf"]
+
+    pk = group.get("publicKey", {})
+    modulus_hex = pk.get("modulus", "")
+    exp_hex = pk.get("publicExponent", "")
+    if not modulus_hex or not exp_hex:
+        pytest.skip("No RSA public key in vector group")
+
+    modulus = pkcs11_bigint_from_hex(modulus_hex)
+    exponent = pkcs11_bigint_from_hex(exp_hex)
+    key_bits = len(modulus) * 8
+    set_params({"rsa_bits": str(key_bits), "hash": str(vec.get("_sha", ""))})
+
+    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
+        classify(
+            "not_operational",
+            summary=not_operational_reason(
+                f"{name}:key-import",
+                f"RSA {key_bits}-bit key import refused (cached)",
+            ),
+        )
+
+    try:
+        pub_key = import_rsa_public_key_negotiated(
+            rs,
+            n=modulus,
+            e=exponent,
+            attrs={CKA_VERIFY: True},
+        )
+    except AssertionError as exc:
+        if not isinstance(exc, CkrAssertionError):
+            raise
+        # Only cache permanent key-size rejections, not transient errors.
+        if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
+            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+        classify(
+            "not_operational",
+            summary=not_operational_reason(
+                f"{name}:key-import",
+                f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
+            ),
+        )
+
+    _run_pss_verify_leg(
+        rs,
+        pub_key,
+        vec,
+        vec_id,
+        mechanism=mechanism,
+        verify_input=msg,
+        msg=msg,
+        modulus=modulus,
+        exponent=exponent,
+        probe=lambda: pss_combo_operability(rs, mechanism, hash_mech, mgf, s_len),
+    )
+
+
+def _load_raw_pss_vectors() -> list[tuple[str, dict[str, Any]]]:
+    """Representatives per combined fingerprint, plus the named tc3s.
+
+    The raw operation input (digest, raw mechanism) differs from the
+    combined one (message), so raw execution reuses the same grouping;
+    the two issue-named tc3 vectors execute even when deduped to their
+    ``_params`` twins in the combined leg.
+    """
+    representatives = [(vid, t) for vid, t in _ALL_PSS_VECTORS if not t.get("_pkcs11_duplicate_of")]
+    forced_ids = {
+        "rsa_pss_2048_sha256_mgf1_0_test.json:tc3-valid",
+        "rsa_pss_2048_sha256_mgf1_32_test.json:tc3-valid",
+    }
+    seen = {vid for vid, _ in representatives}
+    forced = [(vid, t) for vid, t in _ALL_PSS_VECTORS if vid in forced_ids and vid not in seen]
+    return representatives + forced
+
+
+_RAW_PSS_VECTORS = _load_raw_pss_vectors()
+
+
+@pytest.mark.parametrize(
+    "vec_id,vec", _RAW_PSS_VECTORS, ids=[f"raw:{v[0]}" for v in _RAW_PSS_VECTORS]
+)
+def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+    """Raw CKM_RSA_PKCS_PSS verification over the externally computed digest."""
+    rs = p11_module_session
+    if not rs.has_mechanism("RSA_PKCS_PSS"):
+        pytest.skip("RSA_PKCS_PSS not supported")
+
+    msg = bytes.fromhex(vec["msg"])
+    group = vec["_group"]
+    hash_mech = vec["_hash_mech"]
+    mgf = vec["_mgf"]
+    s_len = vec["_sLen"]
+
+    pk = group.get("publicKey", {})
+    modulus_hex = pk.get("modulus", "")
+    exp_hex = pk.get("publicExponent", "")
+    if not modulus_hex or not exp_hex:
+        pytest.skip("No RSA public key in vector group")
+
+    modulus = pkcs11_bigint_from_hex(modulus_hex)
+    exponent = pkcs11_bigint_from_hex(exp_hex)
+    key_bits = len(modulus) * 8
+    leg_id = f"{vec_id}[raw]"
+    set_params({"rsa_bits": str(key_bits), "hash": str(vec.get("_sha", ""))})
+
+    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
+        classify(
+            "not_operational",
+            summary=not_operational_reason(
+                "RSA_PKCS_PSS:key-import",
+                f"RSA {key_bits}-bit key import refused (cached)",
+            ),
+        )
+
+    try:
+        pub_key = import_rsa_public_key_negotiated(
+            rs,
+            n=modulus,
+            e=exponent,
+            attrs={CKA_VERIFY: True},
+        )
+    except AssertionError as exc:
+        if not isinstance(exc, CkrAssertionError):
+            raise
+        if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
+            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
+        classify(
+            "not_operational",
+            summary=not_operational_reason(
+                "RSA_PKCS_PSS:key-import",
+                f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
+            ),
+        )
+
+    digest = raw_pss_digest(str(vec["_sha"]), msg)
+    _run_pss_verify_leg(
+        rs,
+        pub_key,
+        vec,
+        leg_id,
+        mechanism=int(CKM_RSA_PKCS_PSS),
+        verify_input=digest,
+        msg=msg,
+        modulus=modulus,
+        exponent=exponent,
+        probe=lambda: pss_raw_operability(rs, hash_mech, mgf, s_len, str(vec["_sha"])),
+    )
