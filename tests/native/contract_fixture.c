@@ -1,0 +1,224 @@
+/* QE3-minimal native contract fixture (test infrastructure only).
+ *
+ * A tiny hand-written PKCS#11 module with mode-selectable faults, used
+ * to prove pkcs11-check native reporting distinguishes returned errors
+ * from process termination. Mode comes from PKCS11_CONTRACT_FIXTURE_MODE:
+ *   healthy | returned-error | abrupt | hang | exit0-close | exit0-finalize
+ * Not shipped provider content and not a reference implementation.
+ */
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "pkcs11.h"
+
+static void pad_copy(unsigned char *dst, const char *src, size_t len) {
+    memset(dst, ' ', len);
+    size_t n = strlen(src);
+    if (n > len) n = len;
+    memcpy(dst, src, n);
+}
+
+static int mode_is(const char *name) {
+    const char *mode = getenv("PKCS11_CONTRACT_FIXTURE_MODE");
+    return mode != NULL && strcmp(mode, name) == 0;
+}
+
+static CK_RV not_supported(void) { return CKR_FUNCTION_NOT_SUPPORTED; }
+
+CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
+    (void)pInitArgs;
+    return CKR_OK;
+}
+
+CK_RV C_Finalize(CK_VOID_PTR pLockedLibrary) {
+    (void)pLockedLibrary;
+    if (mode_is("exit0-finalize")) exit(0);
+    return CKR_OK;
+}
+
+CK_RV C_GetInfo(CK_INFO_PTR pInfo) {
+    memset(pInfo, 0, sizeof(*pInfo));
+    pInfo->cryptokiVersion.major = 3;
+    pInfo->cryptokiVersion.minor = 0;
+    pad_copy(pInfo->manufacturerID, "pkcs11-check-qe3", 20);
+    pad_copy(pInfo->libraryDescription, "qe3 contract fixture", 32);
+    pInfo->libraryVersion.major = 0;
+    pInfo->libraryVersion.minor = 1;
+    return CKR_OK;
+}
+
+CK_RV C_GetSlotList(CK_BBOOL tokenPresent, CK_SLOT_ID_PTR pSlotList, CK_ULONG_PTR pulCount) {
+    (void)tokenPresent;
+    if (pSlotList == NULL || *pulCount < 1) {
+        *pulCount = 1;
+        return CKR_OK;
+    }
+    pSlotList[0] = 4242;
+    *pulCount = 1;
+    return CKR_OK;
+}
+
+CK_RV C_GetSlotInfo(CK_SLOT_ID slotID, CK_SLOT_INFO_PTR pInfo) {
+    (void)slotID;
+    memset(pInfo, 0, sizeof(*pInfo));
+    pInfo->flags = CKF_TOKEN_PRESENT | CKF_REMOVABLE_DEVICE;
+    pad_copy(pInfo->slotDescription, "qe3 slot", 32);
+    pad_copy(pInfo->manufacturerID, "pkcs11-check-qe3", 20);
+    pInfo->hardwareVersion.major = 1;
+    pInfo->firmwareVersion.major = 1;
+    return CKR_OK;
+}
+
+CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo) {
+    (void)slotID;
+    memset(pInfo, 0, sizeof(*pInfo));
+    pInfo->flags = CKF_TOKEN_INITIALIZED | CKF_USER_PIN_INITIALIZED | CKF_RNG;
+    pad_copy(pInfo->label, "qe3-token", 32);
+    pad_copy(pInfo->manufacturerID, "pkcs11-check-qe3", 32);
+    pad_copy(pInfo->model, "qe3-model", 16);
+    pad_copy(pInfo->serialNumber, "qe3serial", 16);
+    pInfo->ulTotalPublicMemory = 1024;
+    pInfo->ulFreePublicMemory = 1024;
+    pInfo->ulTotalPrivateMemory = 1024;
+    pInfo->ulFreePrivateMemory = 1024;
+    pInfo->hardwareVersion.major = 1;
+    pInfo->firmwareVersion.major = 1;
+    pInfo->ulSessionCount = 4;
+    pInfo->ulMaxSessionCount = 16;
+    pInfo->utcTime[0] = '2'; pInfo->utcTime[1] = '6';
+    return CKR_OK;
+}
+
+CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication, CK_NOTIFY Notify, CK_SESSION_HANDLE_PTR phSession) {
+    (void)slotID; (void)flags; (void)pApplication; (void)Notify;
+    if (mode_is("abrupt")) raise(SIGSEGV);
+    if (mode_is("hang")) { for (;;) pause(); }
+    if (mode_is("returned-error")) return CKR_FUNCTION_FAILED;
+    *phSession = 1;
+    return CKR_OK;
+}
+
+CK_RV C_CloseSession(CK_SESSION_HANDLE hSession) {
+    (void)hSession;
+    if (mode_is("exit0-close")) exit(0);
+    return CKR_OK;
+}
+
+CK_RV C_Login(CK_SESSION_HANDLE hSession, CK_USER_TYPE userType, CK_UTF8CHAR_PTR pPin, CK_ULONG ulPinLen) {
+    (void)hSession; (void)userType; (void)pPin; (void)ulPinLen;
+    return CKR_OK;
+}
+
+CK_RV C_Logout(CK_SESSION_HANDLE hSession) {
+    (void)hSession;
+    return CKR_OK;
+}
+
+CK_RV C_GetMechanismList(CK_SLOT_ID slotID, CK_MECHANISM_TYPE_PTR pMechanismList, CK_ULONG_PTR pulCount) {
+    (void)slotID; (void)pMechanismList;
+    *pulCount = 0;
+    return CKR_OK;
+}
+
+static CK_FUNCTION_LIST_3_0 function_list = {
+    {3, 0},
+        C_Initialize,
+        C_Finalize,
+        C_GetInfo,
+        (CK_C_GetFunctionList)not_supported,
+        C_GetSlotList,
+        C_GetSlotInfo,
+        C_GetTokenInfo,
+        C_GetMechanismList,
+        (CK_C_GetMechanismInfo)not_supported,
+        (CK_C_InitToken)not_supported,
+        (CK_C_InitPIN)not_supported,
+        (CK_C_SetPIN)not_supported,
+        C_OpenSession,
+        C_CloseSession,
+        (CK_C_CloseAllSessions)not_supported,
+        (CK_C_GetSessionInfo)not_supported,
+        (CK_C_GetOperationState)not_supported,
+        (CK_C_SetOperationState)not_supported,
+        C_Login,
+        C_Logout,
+        (CK_C_CreateObject)not_supported,
+        (CK_C_CopyObject)not_supported,
+        (CK_C_DestroyObject)not_supported,
+        (CK_C_GetObjectSize)not_supported,
+        (CK_C_GetAttributeValue)not_supported,
+        (CK_C_SetAttributeValue)not_supported,
+        (CK_C_FindObjectsInit)not_supported,
+        (CK_C_FindObjects)not_supported,
+        (CK_C_FindObjectsFinal)not_supported,
+        (CK_C_EncryptInit)not_supported,
+        (CK_C_Encrypt)not_supported,
+        (CK_C_EncryptUpdate)not_supported,
+        (CK_C_EncryptFinal)not_supported,
+        (CK_C_DecryptInit)not_supported,
+        (CK_C_Decrypt)not_supported,
+        (CK_C_DecryptUpdate)not_supported,
+        (CK_C_DecryptFinal)not_supported,
+        (CK_C_DigestInit)not_supported,
+        (CK_C_Digest)not_supported,
+        (CK_C_DigestUpdate)not_supported,
+        (CK_C_DigestKey)not_supported,
+        (CK_C_DigestFinal)not_supported,
+        (CK_C_SignInit)not_supported,
+        (CK_C_Sign)not_supported,
+        (CK_C_SignUpdate)not_supported,
+        (CK_C_SignFinal)not_supported,
+        (CK_C_SignRecoverInit)not_supported,
+        (CK_C_SignRecover)not_supported,
+        (CK_C_VerifyInit)not_supported,
+        (CK_C_Verify)not_supported,
+        (CK_C_VerifyUpdate)not_supported,
+        (CK_C_VerifyFinal)not_supported,
+        (CK_C_VerifyRecoverInit)not_supported,
+        (CK_C_VerifyRecover)not_supported,
+        (CK_C_DigestEncryptUpdate)not_supported,
+        (CK_C_DecryptDigestUpdate)not_supported,
+        (CK_C_SignEncryptUpdate)not_supported,
+        (CK_C_DecryptVerifyUpdate)not_supported,
+        (CK_C_GenerateKey)not_supported,
+        (CK_C_GenerateKeyPair)not_supported,
+        (CK_C_WrapKey)not_supported,
+        (CK_C_UnwrapKey)not_supported,
+        (CK_C_DeriveKey)not_supported,
+        (CK_C_SeedRandom)not_supported,
+        (CK_C_GenerateRandom)not_supported,
+        (CK_C_GetFunctionStatus)not_supported,
+        (CK_C_CancelFunction)not_supported,
+        (CK_C_WaitForSlotEvent)not_supported,
+        (CK_C_GetInterfaceList)not_supported,
+        (CK_C_GetInterface)not_supported,
+        (CK_C_LoginUser)not_supported,
+        (CK_C_SessionCancel)not_supported,
+        (CK_C_MessageEncryptInit)not_supported,
+        (CK_C_EncryptMessage)not_supported,
+        (CK_C_EncryptMessageBegin)not_supported,
+        (CK_C_EncryptMessageNext)not_supported,
+        (CK_C_MessageEncryptFinal)not_supported,
+        (CK_C_MessageDecryptInit)not_supported,
+        (CK_C_DecryptMessage)not_supported,
+        (CK_C_DecryptMessageBegin)not_supported,
+        (CK_C_DecryptMessageNext)not_supported,
+        (CK_C_MessageDecryptFinal)not_supported,
+        (CK_C_MessageSignInit)not_supported,
+        (CK_C_SignMessage)not_supported,
+        (CK_C_SignMessageBegin)not_supported,
+        (CK_C_SignMessageNext)not_supported,
+        (CK_C_MessageSignFinal)not_supported,
+        (CK_C_MessageVerifyInit)not_supported,
+        (CK_C_VerifyMessage)not_supported,
+        (CK_C_VerifyMessageBegin)not_supported,
+        (CK_C_VerifyMessageNext)not_supported,
+        (CK_C_MessageVerifyFinal)not_supported
+};
+
+CK_RV C_GetFunctionList(CK_FUNCTION_LIST **ppFunctionList) {
+    *ppFunctionList = (CK_FUNCTION_LIST *)&function_list;
+    return CKR_OK;
+}
