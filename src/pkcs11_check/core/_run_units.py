@@ -212,8 +212,11 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                         continue
                     lines = entry.get("lines", [])
                     if isinstance(lines, str):
+                        # pytest serializes lines as list[str]; a bare
+                        # string is a damaged shape (text preserved).
                         if lines:
                             parts.append(lines)
+                            damaged = True
                     elif isinstance(lines, (list, tuple)):
                         text_lines = [line for line in lines if isinstance(line, str)]
                         if len(text_lines) != len(lines):

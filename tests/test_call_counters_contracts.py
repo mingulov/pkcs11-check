@@ -1718,3 +1718,32 @@ def test_copy_round_block_drops_bool_probe_seq_rows() -> None:
     copied = _copy_round_block(block)
     seqs = [row.get("probe_seq") for row in copied["probes_detail"]]
     assert seqs == [3, None]
+
+
+def test_merge_blocks_bool_probe_seq_never_fuses_with_int_seq(tmp_path: Path) -> None:
+    """The merge-side twin gate (``_merge_call_counter_blocks``): a
+    bool ``probe_seq`` must not enter the detail triples -- without
+    the gate ``True`` hashes equal to ``1`` and fuses with the real
+    seq-1 row."""
+    from pkcs11_check.core.merge import _merge_call_counter_blocks
+
+    def _block(seq: object) -> dict[str, Any]:
+        return {
+            "complete": True,
+            "probes_lost": 0,
+            "by_module": {"total_calls": 0, "by_module": {}},
+            "by_process": [],
+            "by_round": {},
+            "probes_detail": [{"worker_uuid": "u", "probe_seq": seq, "status": "lost"}],
+        }
+
+    shard_a = tmp_path / "shard-a"
+    shard_b = tmp_path / "shard-b"
+    shard_a.mkdir()
+    shard_b.mkdir()
+    merged = _merge_call_counter_blocks([(shard_a, _block(True)), (shard_b, _block(1))])
+    assert merged is not None
+    rows = merged["probes_detail"]
+    assert len(rows) == 1
+    assert rows[0]["probe_seq"] == 1
+    assert type(rows[0]["probe_seq"]) is int

@@ -61,7 +61,6 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_CANT_LOCK,
     CKR_FUNCTION_NOT_SUPPORTED,
-    CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
     CKR_PIN_INCORRECT,
@@ -103,13 +102,6 @@ _RSA_CAPABILITY_RVS = frozenset(
         int(CKR_ATTRIBUTE_VALUE_INVALID),
         int(CKR_TEMPLATE_INCONSISTENT),
         int(CKR_MECHANISM_PARAM_INVALID),
-    }
-)
-
-_DIGEST_CAPABILITY_RVS = frozenset(
-    {
-        int(CKR_MECHANISM_INVALID),
-        int(CKR_FUNCTION_NOT_SUPPORTED),
     }
 )
 
@@ -178,14 +170,13 @@ def _worker(
             else:
                 handles.extend((pub, priv))
         if stimulus["digest"]:
+            # The parent only enables this stimulus when SHA-256 is
+            # advertised (_mech_supported), so a refusal here is a
+            # provider finding (WORKER_FAILED), never a skipped
+            # stimulus -- mirroring the RSA precedent, which excludes
+            # CKR_MECHANISM_INVALID from capability refusals.
             op = "digest"
-            try:
-                digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
-            except CkrAssertionError as exc:
-                if exc.rv in _DIGEST_CAPABILITY_RVS:
-                    _say(f"STIMULUS_SKIPPED:digest:0x{exc.rv:08x}")
-                else:
-                    raise
+            digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)
         for handle in handles:
             op = "destroy"
             drv = destroy_quietly(raw, sh, handle)

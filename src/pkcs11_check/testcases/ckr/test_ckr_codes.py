@@ -72,6 +72,8 @@ class TestCKRMechanismErrors:
     def test_ckr_mechanism_invalid(self, p11_raw_session: Any) -> None:
         """Using a non-existent mechanism triggers CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         key = gen_aes_key_or_xfail(rs, 256)
         try:
             # Use SHA256 (digest mech) for encrypt - should fail

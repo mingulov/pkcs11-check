@@ -165,6 +165,8 @@ class TestGenerateKeyErrors:
     def test_mechanism_invalid(self, p11_raw_session: Any, ckr_strict: bool) -> None:
         """Using hash mechanism for keygen -> CKR_MECHANISM_INVALID."""
         rs = p11_raw_session
+        if not rs.has_mechanism("SHA256"):
+            pytest.skip("CKM_SHA256 not supported")
         mech = mech_simple(CKM_SHA256)
         tmpl = template(attr_ulong(CKA_VALUE_LEN, 32))
         key = CK_OBJECT_HANDLE(0)
