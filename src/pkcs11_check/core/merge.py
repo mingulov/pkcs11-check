@@ -157,9 +157,13 @@ def _rv_trace_props(record: dict[str, Any]) -> list[list[Any]]:
             # from hashing an unhashable name (TypeError aborts the merge).
             continue
         if name in {"pkcs11_rv_trace", "pkcs11_rv_trace_dropped"}:
+            # A non-list trace value is malformed evidence: it must not
+            # participate in promotion at all (not counted, not stored).
+            if name == "pkcs11_rv_trace" and not isinstance(value, list):
+                continue
             props.append([name, value])
             if name == "pkcs11_rv_trace":
-                current_trace_len = len(value or []) if isinstance(value, list) else 0
+                current_trace_len = len(value)
 
     trace = extract_subprocess_rv_trace(_record_text(record.get("longrepr")))
     if trace and len(trace) > current_trace_len:
@@ -250,8 +254,13 @@ def _promote_rv_traces_to_outcome_reports(jsonl_path: Path) -> frozenset[int]:
         if not nodeid or not props:
             continue
         current = trace_by_node.get(nodeid, [])
-        current_trace_len = len(dict(current).get("pkcs11_rv_trace") or [])
-        new_trace_len = len(dict(props).get("pkcs11_rv_trace") or [])
+        # Same list-only discipline as _rv_trace_props: a non-list trace
+        # value (int, str, dict) counts as length zero, never raises and
+        # never wins by character/key count.
+        current_value = dict(current).get("pkcs11_rv_trace") if current else None
+        current_trace_len = len(current_value) if isinstance(current_value, list) else 0
+        new_value = dict(props).get("pkcs11_rv_trace")
+        new_trace_len = len(new_value) if isinstance(new_value, list) else 0
         if not current or new_trace_len > current_trace_len:
             trace_by_node[nodeid] = props
 
@@ -635,7 +644,18 @@ def _copy_round_block(block: dict[str, Any]) -> dict[str, Any]:
     if block.get("lost_processes"):
         copied["lost_processes"] = [dict(row) for row in block["lost_processes"]]
     if block.get("probes_detail"):
-        copied["probes_detail"] = [dict(row) for row in block["probes_detail"]]
+        copied["probes_detail"] = [
+            dict(row)
+            for row in block["probes_detail"]
+            if isinstance(row, Mapping)
+            and (
+                row.get("probe_seq") is None
+                or (
+                    isinstance(row.get("probe_seq"), int)
+                    and not isinstance(row.get("probe_seq"), bool)
+                )
+            )
+        ]
     return copied
 
 
@@ -817,7 +837,12 @@ def _merge_call_counter_blocks(
             uuid = detail.get("worker_uuid")
             seq = detail.get("probe_seq")
             status = detail.get("status")
-            if isinstance(uuid, str) and isinstance(seq, int) and isinstance(status, str):
+            if (
+                isinstance(uuid, str)
+                and isinstance(seq, int)
+                and not isinstance(seq, bool)
+                and isinstance(status, str)
+            ):
                 # Triples, not pairs: the same probe folded in one shard
                 # and lost-claimed in another stays visible as both rows
                 # (merge unions; it never fuses across statuses).

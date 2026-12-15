@@ -184,3 +184,100 @@ def test_identify_crash_culprit_skips_malformed_when(tmp_path: Path) -> None:
     culprit, _completed = _identify_crash_culprit(jsonl)
 
     assert culprit == "test_x.py::test_boom"
+
+
+def _failed_report(nodeid: object, **extra: object) -> dict[str, object]:
+    rec: dict[str, object] = {
+        "$report_type": "TestReport",
+        "nodeid": nodeid,
+        "when": "call",
+        "outcome": "failed",
+    }
+    rec.update(extra)
+    return rec
+
+
+def _detail(records: list[dict[str, object]]) -> dict[str, object]:
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    return detail
+
+
+def test_detail_survives_malformed_sections_and_keeps_verdict() -> None:
+    """Malformed sections degrade to incomplete; the failure still counts."""
+    for bad_sections in (5, "stdout", [[5, "out"]], [{"stdout": "x"}]):
+        detail = _detail([_failed_report("test_x.py::test_a", sections=bad_sections)])
+        assert detail["counts"]["failed"] == 1, bad_sections
+        assert detail.get("incomplete") is True, bad_sections
+
+
+def test_detail_wellformed_sections_unchanged() -> None:
+    """No-over-fix control: well-formed sections flow through exactly."""
+    detail = _detail(
+        [
+            _failed_report(
+                "test_x.py::test_a",
+                sections=[["stdout", "hello"], ["stderr", "oops"]],
+            )
+        ]
+    )
+    entry = detail["tests"][0]
+    assert entry["stdout"] == "hello"
+    assert entry["stderr"] == "oops"
+    assert "incomplete" not in detail
+
+
+def test_detail_survives_malformed_longrepr_shapes() -> None:
+    """Malformed traceback shapes never abort; valid siblings survive."""
+    shapes = [
+        {"reprcrash": {"message": 7}, "reprtraceback": {"reprentries": [{"lines": ["real line"]}]}},
+        {"reprtraceback": {"reprentries": 5}},
+        {"reprtraceback": {"reprentries": [{"lines": 5}]}},
+        {"reprtraceback": {"reprentries": [{"lines": [1, 2]}]}},
+        {"reprtraceback": {"reprentries": [{"lines": ["a", 2, "b"]}]}},
+    ]
+    for shape in shapes:
+        detail = _detail([_failed_report("test_x.py::test_a", longrepr=shape)])
+        assert detail["counts"]["failed"] == 1, shape
+        assert detail.get("incomplete") is True, shape
+    detail = _detail([_failed_report("test_x.py::test_a", longrepr=shapes[0])])
+    assert "real line" in detail["tests"][0]["longrepr"]
+    detail = _detail([_failed_report("test_x.py::test_a", longrepr=shapes[4])])
+    assert detail["tests"][0]["longrepr"] == "a\nb"
+
+
+def test_detail_malformed_nodeids_counted_but_flagged_incomplete() -> None:
+    """F5: malformed nodeids never drop a failure and never pass silently.
+
+    A malformed failed record beside a valid passing record must not
+    leave a green result: the failure counts and the detail is
+    incomplete.
+    """
+    passed = {
+        "$report_type": "TestReport",
+        "nodeid": "test_x.py::test_ok",
+        "when": "call",
+        "outcome": "passed",
+    }
+    detail = _detail([passed, _failed_report(123)])
+    assert detail["counts"]["failed"] == 1
+    assert detail.get("incomplete") is True
+    detail = _detail([_failed_report("")])
+    assert detail["counts"]["failed"] == 1
+    assert detail.get("incomplete") is True
+
+
+def test_flatten_longrepr_never_raises_and_preserves_order() -> None:
+    from pkcs11_check.core._run_units import _flatten_longrepr
+
+    assert _flatten_longrepr({"reprcrash": {"message": 7}}) == ""
+    assert _flatten_longrepr({"reprtraceback": {"reprentries": 5}}) == ""
+    assert _flatten_longrepr({"reprtraceback": {"reprentries": [{"lines": "ab"}]}}) == "ab"
+    assert (
+        _flatten_longrepr(
+            {"reprtraceback": {"reprentries": [{"lines": ["x", "x"]}, {"lines": ["y"]}]}}
+        )
+        == "x\nx\ny"
+    )

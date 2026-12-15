@@ -68,6 +68,9 @@ from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
 )
 from pkcs11_check.core._run_units import (
+    _flatten_longrepr_detail as _flatten_longrepr_detail,
+)
+from pkcs11_check.core._run_units import (
     _state_summary as _state_summary,
 )
 from pkcs11_check.core._run_units import (
@@ -1998,6 +2001,11 @@ def _build_detail_from_report_records(
     harness_errors: list[Mapping[str, Any]] = []
     static_markers: list[Mapping[str, Any]] = []
     saw_evidence = False
+    # Malformed diagnostic fragments (bad sections/longrepr shapes,
+    # non-string nodeids) never abort the build and never change a
+    # verdict, but they degrade the detail to incomplete so the damage
+    # is declared instead of silently absorbed.
+    damaged_diagnostics = False
     collect_error_files: set[str] = set()
     finalize_events: list[Mapping[str, Any]] = []
     # Execution dedup is scoped by attempt framing: equal records in distinct
@@ -2105,6 +2113,10 @@ def _build_detail_from_report_records(
             if when == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
             else "error"
         )
+        if not (isinstance(nodeid, str) and nodeid):
+            # Malformed identity: keep counting this record (dropping a
+            # failure could turn the run green) but declare the damage.
+            damaged_diagnostics = True
         logical_nodeid = str(nodeid)
         if _outcome_is_higher(effective_outcome, logical_outcomes.get(logical_nodeid)):
             logical_outcomes[logical_nodeid] = effective_outcome
@@ -2129,7 +2141,11 @@ def _build_detail_from_report_records(
                         reason = reason[len("Skipped:") :].strip()
                     reason = reason or "skipped"
                 else:
-                    reason = _flatten_longrepr(raw_longrepr) or "skipped"
+                    reason, damaged_lr = _flatten_longrepr_detail(raw_longrepr)
+                    if damaged_lr:
+                        damaged_diagnostics = True
+                    if not reason and raw_longrepr is None:
+                        reason = "skipped"
                     if "Skipped:" in reason:
                         reason = reason.split("Skipped:", 1)[1].strip().rstrip("')")
                 logical_skip_reasons[logical_nodeid] = reason
@@ -2150,18 +2166,29 @@ def _build_detail_from_report_records(
             entry["start"] = rec["start"]
         if rec.get("wasxfail") is not None:
             entry["wasxfail"] = rec["wasxfail"]
-        flat = _flatten_longrepr(rec.get("longrepr"))
+        flat, damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
+        if damaged_lr:
+            damaged_diagnostics = True
         if flat:
             entry["longrepr"] = flat
         if rec.get("location"):
             entry["location"] = rec["location"]
-        for section in rec.get("sections", []):
-            if isinstance(section, list) and len(section) >= 2:
-                name, content = section[0], section[1]
-                if "stdout" in name.lower():
-                    entry["stdout"] = content
-                elif "stderr" in name.lower():
-                    entry["stderr"] = content
+        sections = rec.get("sections", [])
+        if isinstance(sections, list):
+            for section in sections:
+                if isinstance(section, list) and len(section) >= 2:
+                    name, content = section[0], section[1]
+                    if isinstance(name, str):
+                        if "stdout" in name.lower():
+                            entry["stdout"] = content
+                        elif "stderr" in name.lower():
+                            entry["stderr"] = content
+                    else:
+                        damaged_diagnostics = True
+                else:
+                    damaged_diagnostics = True
+        elif sections:
+            damaged_diagnostics = True
         non_passing.append(entry)
 
     for nodeid, effective_outcome in logical_outcomes.items():
@@ -2192,7 +2219,9 @@ def _build_detail_from_report_records(
             "evidence_type": "collection",
             "duration": rec.get("duration", 0.0),
         }
-        flat = _flatten_longrepr(rec.get("longrepr"))
+        flat, damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
+        if damaged_lr:
+            damaged_diagnostics = True
         if flat:
             entry["longrepr"] = flat
         non_passing.append(entry)
@@ -2210,7 +2239,9 @@ def _build_detail_from_report_records(
         for field in ("returncode", "completion_verified", "stdout", "stderr"):
             if field in rec:
                 harness_entry[field] = rec[field]
-        flat = _flatten_longrepr(rec.get("longrepr"))
+        flat, damaged_lr = _flatten_longrepr_detail(rec.get("longrepr"))
+        if damaged_lr:
+            damaged_diagnostics = True
         if flat:
             harness_entry["longrepr"] = flat
         non_passing.append(harness_entry)
@@ -2297,6 +2328,8 @@ def _build_detail_from_report_records(
         result["incomplete"] = True
         if collect_error_files:
             result["incomplete_files"] = sorted(collect_error_files)
+    if damaged_diagnostics:
+        result["incomplete"] = True
     if harness_errors:
         result["incomplete"] = True
         result["harness_error"] = True

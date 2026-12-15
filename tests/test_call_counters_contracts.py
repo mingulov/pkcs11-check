@@ -1695,3 +1695,26 @@ class TestForwardTask5Structure:
         payload = extract_call_counters_from_jsonl(repeated)
         assert payload is not None
         assert [entry["worker_uuid"] for entry in payload["lost_processes"]] == [_UUID_A]
+
+
+def test_copy_round_block_drops_bool_probe_seq_rows() -> None:
+    """Bool probe_seq rows never survive the by_round copy (defensive twin
+    of the merge detail-triple gate): the extractor never emits them, so
+    a bool here is foreign/malformed input."""
+    from pkcs11_check.core.merge import _copy_round_block
+
+    block = {
+        "complete": True,
+        "probes_lost": 0,
+        "by_module": {"total_calls": 0, "by_module": {}},
+        "by_process": [],
+        "probes_detail": [
+            {"worker_uuid": "u1", "probe_seq": 3, "status": "lost"},
+            {"worker_uuid": "u2", "probe_seq": True, "status": "lost"},
+            {"worker_uuid": "u3", "status": "lost"},
+            "not-a-row",
+        ],
+    }
+    copied = _copy_round_block(block)
+    seqs = [row.get("probe_seq") for row in copied["probes_detail"]]
+    assert seqs == [3, None]
