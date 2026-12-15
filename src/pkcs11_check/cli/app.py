@@ -19,7 +19,11 @@ from pkcs11_check.cli.fetch_cmd import fetch_data_command, fetch_disabled_comman
 from pkcs11_check.cli.info_cmd import info_command
 from pkcs11_check.cli.list_cmd import list_command
 from pkcs11_check.cli.list_tests_cmd import list_tests_command
-from pkcs11_check.cli.shard_cmd import merge_shards_command, shard_units_command
+from pkcs11_check.cli.shard_cmd import (
+    merge_shards_command,
+    plan_shards_command,
+    shard_units_command,
+)
 from pkcs11_check.cli.state_cmd import state_command
 from pkcs11_check.cli.test_cmd import test_command
 
@@ -83,6 +87,7 @@ app.command("fetch-data")(fetch_data_command)
 app.command("fetch-disabled")(fetch_disabled_command)
 app.command("shard-units")(shard_units_command)
 app.command("merge-shards")(merge_shards_command)
+app.command("plan-shards")(plan_shards_command)
 app.command("crash-calls")(crash_calls_command)
 app.command("differential")(differential_command)
 app.command("evidence-export")(evidence_export_command)
