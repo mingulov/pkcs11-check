@@ -4678,13 +4678,18 @@ def test_junit_damaged_setup_error_keeps_provider_attribution(tmp_path: Path) ->
     assert detail.get("incomplete") is True
 
     def _render(detail: dict[str, Any]) -> str:
+        # Route through the production supplemental merge first
+        # (file_runner merges supplemental details before writing).
+        from pkcs11_check.core._unit_details import _merge_supplemental_special_details
+
+        merged = _merge_supplemental_special_details({"tests/test_x.py": detail}, {})
         state = FileRunState(
             units=["tests/test_x.py"],
             fingerprint="fp",
             results=[FileRunResult("tests/test_x.py", "failed", 1, 0.1)],
         )
         output = tmp_path / "results.xml"
-        write_isolated_junit_report(output, state, per_unit_details={"tests/test_x.py": detail})
+        write_isolated_junit_report(output, state, per_unit_details=merged)
         return output.read_text(encoding="utf-8")
 
     rendered = _render(detail)

@@ -288,7 +288,7 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "read_attributes", _fake_read_attributes)
     monkeypatch.setattr(test_stateful, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
-    session = SimpleNamespace(raw=object(), sh=1)
+    session = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda *_a: True)
     # No exception: the CKA_KEY_TYPE loop, the encrypt/decrypt continuation, the
     # random check, and the digest check all ran to completion.
     test_stateful.test_generate_use_destroy_cycle(session)

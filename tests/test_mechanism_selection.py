@@ -248,3 +248,38 @@ def test_refused_info_entry_selects_as_info_refused_not_missing_flags() -> None:
     zero_decision = selection.wrap_roundtrip(measured_zero)
     assert not zero_decision.selected
     assert [reason.code for reason in zero_decision.reasons] == ["missing_flags"]
+
+
+def test_refused_info_is_sole_reason_in_every_scenario() -> None:
+    """F7: refusal is terminal across selectors -- no input-constraint,
+    multi-part, or vector reasons may append on top of it, including
+    real registry configs (AES key wrap: input constraint ``none``;
+    AES-GCM: no multi-part support)."""
+    from pkcs11_check.raw.types_std import CKM_AES_GCM, CKM_AES_KEY_WRAP
+
+    selectors = [
+        selection.wrap_roundtrip,
+        selection.encrypt_roundtrip,
+        selection.sign_verify_roundtrip,
+        selection.multipart_encrypt_roundtrip,
+        selection.multipart_sign_verify_roundtrip,
+        selection.mac_kat,
+    ]
+    for mech in (CKM_AES_KEY_WRAP, CKM_AES_GCM):
+        entry = MechEntry(
+            mech_id=int(mech),
+            mech_name=str(mech),
+            flags=0,
+            min_key_size=0,
+            max_key_size=0,
+            config=MECHANISM_REGISTRY[int(mech)],
+            info_error="CKR_FUNCTION_FAILED",
+        )
+        for select in selectors:
+            decision = select(entry)
+            assert not decision.selected, (mech, select.__name__)
+            assert [r.code for r in decision.reasons] == ["info_refused"], (
+                mech,
+                select.__name__,
+                decision.reasons,
+            )

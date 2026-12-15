@@ -115,28 +115,41 @@ def _missing_flag_reason(
     )
 
 
-def _select_required_flags(
-    entry: _EntryLike, scenario: str, required_mask: int
-) -> SelectionDecision:
-    reasons: list[SelectionReason] = []
-    if entry.info_error is not None:
-        # Refused C_GetMechanismInfo: flags are an unmeasured
-        # placeholder (0), not a measured zero. The refusal is the
-        # sole selection reason; flag inspection must not serialize
-        # it as missing capabilities.
-        reasons.append(
+def _info_refused_decision(entry: _EntryLike, scenario: str) -> SelectionDecision | None:
+    """Terminal refusal decision, or None when info was measured.
+
+    Refused C_GetMechanismInfo: flags are an unmeasured placeholder
+    (0), not a measured zero. The refusal is the sole selection
+    reason in every scenario; no selector may append further reasons
+    (input constraints, multi-part support, vectors) on top of it.
+    """
+    if entry.info_error is None:
+        return None
+    return SelectionDecision(
+        scenario=scenario,
+        selected=False,
+        reasons=(
             SelectionReason(
                 code="info_refused",
                 field="info",
                 expected="mechanism info available",
                 actual=entry.info_error,
-            )
-        )
-        return SelectionDecision(
-            scenario=scenario,
-            selected=False,
-            reasons=tuple(reasons),
-        )
+            ),
+        ),
+    )
+
+
+def _is_info_refused(decision: SelectionDecision) -> bool:
+    return any(reason.code == "info_refused" for reason in decision.reasons)
+
+
+def _select_required_flags(
+    entry: _EntryLike, scenario: str, required_mask: int
+) -> SelectionDecision:
+    reasons: list[SelectionReason] = []
+    refused = _info_refused_decision(entry, scenario)
+    if refused is not None:
+        return refused
     config = entry.config
     if config is None:
         reasons.append(
@@ -182,6 +195,9 @@ def wrap_roundtrip(entry: _EntryLike) -> SelectionDecision:
 def encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that support encrypt and decrypt semantics."""
 
+    refused = _info_refused_decision(entry, ENCRYPT_ROUNDTRIP)
+    if refused is not None:
+        return refused
     config = entry.config
     if config is not None and config.input_constraint == "none":
         return SelectionDecision(
@@ -210,6 +226,8 @@ def multipart_encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that can encrypt/decrypt in multi-part mode."""
 
     decision = _retag_decision(encrypt_roundtrip(entry), MULTIPART_ENCRYPT_ROUNDTRIP)
+    if _is_info_refused(decision):
+        return decision
     config = entry.config
     if config is None or config.multi_part_supported:
         return decision
@@ -302,6 +320,8 @@ def multipart_sign_verify_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that can sign/verify in multi-part mode."""
 
     decision = _retag_decision(sign_verify_roundtrip(entry), MULTIPART_SIGN_VERIFY_ROUNDTRIP)
+    if _is_info_refused(decision):
+        return decision
     config = entry.config
     if config is None or config.multi_part_supported:
         return decision

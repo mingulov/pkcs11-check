@@ -185,7 +185,12 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
     # Skip-style: [path, lineno, "Skipped: reason"] or (path, lineno, reason)
     if isinstance(longrepr, (list, tuple)):
         if len(longrepr) >= 3:
-            return str(longrepr[2]), False
+            damaged = not (
+                isinstance(longrepr[1], int)
+                and not isinstance(longrepr[1], bool)
+                and isinstance(longrepr[2], str)
+            )
+            return str(longrepr[2]), damaged
         return str(longrepr), True
     if isinstance(longrepr, dict):
         damaged = False
@@ -220,6 +225,8 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                     elif isinstance(lines, (list, tuple)):
                         text_lines = [line for line in lines if isinstance(line, str)]
                         if len(text_lines) != len(lines):
+                            damaged = True
+                        if text_lines and all(line == "" for line in text_lines):
                             damaged = True
                         if text_lines:
                             parts.append("\n".join(text_lines))

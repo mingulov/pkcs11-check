@@ -2236,9 +2236,18 @@ def _assemble_none_units(
             "counts": counts,
         }
         incomplete_files = detail.get("incomplete_files")
-        if detail.get("incomplete") is True and (
-            not isinstance(incomplete_files, list) or target in incomplete_files
-        ):
+        damage_files = detail.get("diagnostic_damage_files")
+
+        def _file_set(value: object) -> set[str]:
+            return (
+                {part for part in value if isinstance(part, str)}
+                if isinstance(value, list)
+                else set()
+            )
+
+        attributed_files = _file_set(incomplete_files) | _file_set(damage_files)
+        files_known = isinstance(incomplete_files, list) or isinstance(damage_files, list)
+        if detail.get("incomplete") is True and (not files_known or target in attributed_files):
             unit["incomplete"] = True
         if not completion.complete:
             unit["completion_verified"] = False

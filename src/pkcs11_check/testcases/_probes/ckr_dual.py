@@ -37,7 +37,7 @@ from ctypes import byref
 from typing import Any
 
 from pkcs11_check.raw.pack import mech_simple
-from pkcs11_check.raw.recipes import to_ubyte_buf
+from pkcs11_check.raw.recipes import get_mechanism_list, to_ubyte_buf
 from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
@@ -60,6 +60,12 @@ def _encrypt_without_init(ctx: ProbeContext) -> None:
 
 def _double_digest_init(ctx: ProbeContext) -> None:
     """Two C_DigestInit calls: first CKR_OK, second CKR_OPERATION_ACTIVE."""
+    # Child-local capability check on the resolved slot the digest
+    # runs on (ctx.slot_id was resolved by probe_main) -- a parent-side
+    # check could name a different slot.
+    if ctx.slot_id is None or int(CKM_SHA256) not in get_mechanism_list(ctx.raw, ctx.slot_id):
+        print("SKIP_NO_SHA256")
+        return
     mech = mech_simple(CKM_SHA256)
     rv = ctx.raw.C_DigestInit(ctx.sh, mech.byref())
     expect_rv(rv, CKR_OK)

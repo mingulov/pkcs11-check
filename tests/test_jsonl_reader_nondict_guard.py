@@ -337,6 +337,99 @@ def test_detail_empty_skip_longrepr_keeps_skipped_bucket() -> None:
     assert detail.get("incomplete") is None
 
 
+def test_copy_and_supplemental_merge_preserve_diagnostic_damage() -> None:
+    """R2-F1: the marker survives _copy_detail and the supplemental
+    merge -- the production path to the JUnit writer (file_runner
+    merges supplemental details before writing)."""
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core._unit_details import (
+        _copy_detail,
+        _merge_attempt_details,
+        _merge_supplemental_special_details,
+    )
+
+    detail = _build_detail_from_report_records(
+        [
+            {
+                "$report_type": "TestReport",
+                "nodeid": "tests/test_x.py::test_a",
+                "when": "setup",
+                "outcome": "failed",
+                "longrepr": {"reprcrash": {"message": 0}},
+            }
+        ]
+    )
+    assert detail is not None
+    assert detail.get("diagnostic_damage") is True
+    assert detail.get("diagnostic_damage_files") == ["tests/test_x.py"]
+
+    copied = _copy_detail(detail)
+    assert copied.get("diagnostic_damage") is True
+    assert copied.get("diagnostic_damage_files") == ["tests/test_x.py"]
+
+    merged = _merge_supplemental_special_details(
+        {"tests/test_x.py": detail}, {"tests/test_x.py": copied}
+    )
+    assert merged["tests/test_x.py"].get("diagnostic_damage") is True
+
+    attempt_merged = _merge_attempt_details(
+        detail, _build_detail_from_report_records([]) or {}, unit="tests/test_x.py"
+    )
+    assert attempt_merged.get("diagnostic_damage") is True
+
+
+def test_none_mode_damage_attributed_to_damaged_file_only() -> None:
+    """R2-F7: in none mode, diagnostic damage marks only the damaged
+    file's unit incomplete -- not every unit, and not none."""
+    from pkcs11_check.core._jsonl_extract import _assemble_none_units
+    from pkcs11_check.core._report_records import _build_detail_from_report_records
+    from pkcs11_check.core.report_log import SessionCompletionTracker
+
+    records = [
+        {"$report_type": "SessionStart"},
+        {
+            "$report_type": "TestReport",
+            "nodeid": "a.py::test_x",
+            "when": "call",
+            "outcome": "failed",
+            "longrepr": {"reprcrash": {"message": 0}},
+        },
+        {
+            "$report_type": "TestReport",
+            "nodeid": "b.py::test_y",
+            "when": "call",
+            "outcome": "passed",
+        },
+        {"$report_type": "SessionFinish", "exitstatus": 1},
+    ]
+    detail = _build_detail_from_report_records(records)
+    assert detail is not None
+    assert detail.get("diagnostic_damage_files") == ["a.py"]
+    tracker = SessionCompletionTracker()
+    for rec in records:
+        tracker.observe(rec)
+    assert tracker.complete
+    counts = {
+        "passed": 1,
+        "failed": 1,
+        "skipped": 0,
+        "xfailed": 0,
+        "xpassed": 0,
+        "error": 0,
+        "crashed": 0,
+        "timeout": 0,
+    }
+    units, _summary = _assemble_none_units(
+        detail,
+        file_counts={"a.py": dict(counts), "b.py": dict(counts)},
+        markers_by_target={},
+        completion=tracker,
+    )
+    by_target = {u["target"]: u for u in units}
+    assert by_target["a.py"].get("incomplete") is True
+    assert by_target["b.py"].get("incomplete") is None
+
+
 def test_flatten_longrepr_detail_flags_exotic_damage() -> None:
     # Tier-1 minor: non-dict repr fragments and short list longreprs
     # must report damage (incomplete), not silently flatten clean.

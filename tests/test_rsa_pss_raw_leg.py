@@ -125,7 +125,7 @@ def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) ->
         CKM_SHA256,
     )
     from pkcs11_check.testcases import _rsa_pss_operability as ops
-    from pkcs11_check.testcases._operability import Operability
+    from pkcs11_check.testcases._operability import Operability, reset_operability_cache
 
     seen: dict[str, object] = {}
 
@@ -153,7 +153,9 @@ def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) ->
         raw = object()
         sh = object()
 
-    # salt_len=33 keeps the probe cache key unique to this test.
+    # Isolate the process-global operability cache so a repeated run
+    # in this interpreter still executes the capture doubles.
+    reset_operability_cache()
     probe = ops.pss_raw_operability(
         _FakeRs(),
         int(CKM_SHA256),
@@ -170,6 +172,7 @@ def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) ->
     assert seen["verify_data"] == expected
     assert seen["sign_data"] != ops._PSS_PROBE_MESSAGE
     assert seen["verify_sig"] == b"probe-sig"
+    reset_operability_cache()
 
 
 def test_raw_leg_consults_raw_probe_not_combined(monkeypatch: pytest.MonkeyPatch) -> None:

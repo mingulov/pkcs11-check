@@ -519,6 +519,12 @@ def _copy_detail(detail: Mapping[str, Any] | None) -> dict[str, Any]:
         copied["file_skip"] = True
     if isinstance(detail, Mapping) and detail.get("incomplete") is True:
         copied["incomplete"] = True
+    if isinstance(detail, Mapping) and detail.get("diagnostic_damage") is True:
+        copied["diagnostic_damage"] = True
+    if isinstance(detail, Mapping) and isinstance(detail.get("diagnostic_damage_files"), list):
+        copied["diagnostic_damage_files"] = [
+            str(part) for part in detail["diagnostic_damage_files"] if isinstance(part, str)
+        ]
     if isinstance(detail, Mapping) and detail.get("harness_error") is True:
         copied["harness_error"] = True
     if isinstance(detail, Mapping) and isinstance(detail.get("incomplete_files"), list):
@@ -621,7 +627,7 @@ def _merge_attempt_details(
             prior_executions if isinstance(prior_executions, list) else [],
             [item for item in source_executions if isinstance(item, Mapping)],
         )
-    for flag in ("file_skip", "incomplete", "harness_error"):
+    for flag in ("file_skip", "incomplete", "harness_error", "diagnostic_damage"):
         if source.get(flag) is True:
             merged[flag] = True
     incomplete_files = {
@@ -632,6 +638,14 @@ def _merge_attempt_details(
     }
     if incomplete_files:
         merged["incomplete_files"] = sorted(incomplete_files)
+    damage_files = {
+        file_part
+        for detail in (merged, source)
+        for file_part in detail.get("diagnostic_damage_files", [])
+        if isinstance(file_part, str)
+    }
+    if damage_files:
+        merged["diagnostic_damage_files"] = sorted(damage_files)
     return merged
 
 
@@ -976,6 +990,21 @@ def _merge_supplemental_special_details(
             target = merged.setdefault(unit, _copy_detail(None))
             target["incomplete"] = True
             target["harness_error"] = True
+        if detail.get("diagnostic_damage") is True:
+            target = merged.setdefault(unit, _copy_detail(None))
+            target["incomplete"] = True
+            target["diagnostic_damage"] = True
+            damage_files = {
+                file_part
+                for file_part in target.get("diagnostic_damage_files", [])
+                if isinstance(file_part, str)
+            } | {
+                file_part
+                for file_part in detail.get("diagnostic_damage_files", [])
+                if isinstance(file_part, str)
+            }
+            if damage_files:
+                target["diagnostic_damage_files"] = sorted(damage_files)
         raw_tests = detail.get("tests")
         if not isinstance(raw_tests, list):
             continue
