@@ -30,7 +30,7 @@ from pkcs11_check.core._jsonl_extract import (
     extract_provisioning_from_jsonl,
 )
 from pkcs11_check.core._report_records import extract_quality_report_records_from_jsonl
-from pkcs11_check.core.merge import _promote_rv_traces_to_outcome_reports
+from pkcs11_check.core.merge import _promote_rv_traces_to_outcome_reports, _stream_records
 
 # Not a valid UTF-8 continuation anywhere: 0xFF and 0xFE are never valid lead
 # bytes, so this always raises UnicodeDecodeError under text-mode decoding.
@@ -60,13 +60,16 @@ def test_quality_report_records_survive_corrupt_byte_mid_stream(tmp_path: Path) 
 
 
 def test_merge_stream_records_survive_corrupt_byte_mid_stream(tmp_path: Path) -> None:
-    """core.merge._stream_records via _promote_rv_traces_to_outcome_reports (defect 1b).
+    """core.merge._stream_records survives a corrupt byte mid-stream (defect 1b).
 
-    A failed report (no trace of its own) precedes the corrupt line; the teardown
-    record carrying the trace to promote onto it follows the corrupt line. Both
-    passes over `_stream_records` must see both records around the bad line for
-    the promotion to happen at all -- so a successful promotion is proof that
-    records before AND after the bad line survived.
+    A failed report precedes the corrupt line; the teardown record carrying
+    an RV trace follows it. ``_stream_records`` must yield BOTH records
+    around the bad line without raising. Promotion deliberately does NOT
+    cross the damaged line: damaged framing opens a fresh promotion
+    segment (F4), so the teardown trace is never credited to the earlier
+    failure, no rewrite happens, and the file stays byte-identical
+    (tier-2 Codex R11 / Claude R3 adjudication of the pre-F4 expectation
+    that promotion across the bad line proved survival).
     """
     path = tmp_path / "report.jsonl"
     failed = json.dumps(
@@ -88,15 +91,16 @@ def test_merge_stream_records_survive_corrupt_byte_mid_stream(tmp_path: Path) ->
             "user_properties": [["pkcs11_rv_trace", trace]],
         }
     ).encode("utf-8")
-    path.write_bytes(failed + b"\n" + _BAD_BYTES + teardown + b"\n")
+    original = failed + b"\n" + _BAD_BYTES + teardown + b"\n"
+    path.write_bytes(original)
 
-    _promote_rv_traces_to_outcome_reports(path)
+    recs = list(_stream_records(path))
+    assert [r["when"] for r in recs] == ["call", "teardown"]
+    assert ["pkcs11_rv_trace", trace] in recs[1]["user_properties"]
 
-    lines = path.read_text(encoding="utf-8").splitlines()
-    recs = [json.loads(line) for line in lines if line.strip()]
-    assert len(recs) == 2
-    promoted = next(r for r in recs if r["when"] == "call")
-    assert ["pkcs11_rv_trace", trace] in promoted["user_properties"]
+    breaks = _promote_rv_traces_to_outcome_reports(path)
+    assert breaks == frozenset()
+    assert path.read_bytes() == original
 
 
 def test_extract_coverage_survives_corrupt_byte_mid_stream(tmp_path: Path) -> None:

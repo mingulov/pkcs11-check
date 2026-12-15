@@ -115,9 +115,21 @@ def mechanism_advertised(ctx: ProbeContext, mechanism: int) -> bool:
         mechs = (CK_MECHANISM_TYPE * count)()
         if ctx.raw.C_GetMechanismList(slot_id, mechs, ctypes.byref(needed)) != CKR_OK:
             return True
+        if needed.value != count:
+            # The provider changed its story between calls (or filled
+            # short): absence is unproven.
+            return True
+    except OSError as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        return True
     except Exception:
         return True
-    return any(int(mech) == mechanism for mech in mechs[: needed.value])
+    filled = mechs[:count]
+    if any(int(mech) == 0 for mech in filled):
+        # A zero entry is padding, not a mechanism type: incomplete fill.
+        return True
+    return any(int(mech) == mechanism for mech in filled)
 
 
 # ---------------------------------------------------------------------------

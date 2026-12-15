@@ -57,7 +57,12 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases._probes.session import Level, ProbeContext, probe_main
+from pkcs11_check.testcases._probes.session import (
+    Level,
+    ProbeContext,
+    mechanism_advertised,
+    probe_main,
+)
 
 
 def _encrypt_update(ctx: ProbeContext) -> None:
@@ -157,8 +162,9 @@ def _digest_update_after_final(ctx: ProbeContext) -> None:
 
     # Init
     rv_init = ctx.raw.C_DigestInit(ctx.sh, ctypes.byref(mech))
-    if rv_init == CKR_MECHANISM_INVALID:
-        # S108: unadvertised SHA-256 is capability absence -> skip, not refusal.
+    if rv_init == CKR_MECHANISM_INVALID and not mechanism_advertised(ctx, int(CKM_SHA256)):
+        # S108: provably unadvertised SHA-256 is capability absence -> skip,
+        # not refusal. Advertised-but-refused stays SETUP_REFUSED below.
         print("SKIP:no_sha256", flush=True)
     elif rv_init != CKR_OK:
         print(f"SETUP_REFUSED:C_DigestInit:0x{rv_init:08x}")
