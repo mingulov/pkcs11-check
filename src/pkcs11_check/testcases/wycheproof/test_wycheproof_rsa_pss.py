@@ -316,6 +316,7 @@ def _run_pss_verify_leg(
     *,
     mechanism: int,
     verify_input: bytes,
+    sig: bytes,
     msg: bytes,
     modulus: bytes,
     exponent: bytes,
@@ -327,9 +328,10 @@ def _run_pss_verify_leg(
     the externally computed digest for the raw prehashed mechanism;
     ``probe`` is the leg's own operability probe (never the sibling
     leg's, so a broken raw path cannot hide behind a working combined
-    roundtrip or vice versa).
+    roundtrip or vice versa). ``sig`` is decoded by the caller BEFORE
+    the public key is imported, so preparation failures never leak
+    the imported session object.
     """
-    sig = bytes.fromhex(vec["sig"])
     result = vec["result"]
     hash_mech = vec["_hash_mech"]
     mgf = vec["_mgf"]
@@ -484,6 +486,9 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
             ),
         )
 
+    # Decode before importing the key: a malformed signature must
+    # never leak the imported session object.
+    sig = bytes.fromhex(vec["sig"])
     try:
         pub_key = import_rsa_public_key_negotiated(
             rs,
@@ -512,6 +517,7 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
         vec_id,
         mechanism=mechanism,
         verify_input=msg,
+        sig=sig,
         msg=msg,
         modulus=modulus,
         exponent=exponent,
@@ -576,6 +582,9 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
             ),
         )
 
+    # Decode + digest before importing the key (cleanup ordering).
+    sig = bytes.fromhex(vec["sig"])
+    digest = raw_pss_digest(str(vec["_sha"]), msg)
     try:
         pub_key = import_rsa_public_key_negotiated(
             rs,
@@ -596,7 +605,6 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
             ),
         )
 
-    digest = raw_pss_digest(str(vec["_sha"]), msg)
     _run_pss_verify_leg(
         rs,
         pub_key,
@@ -604,6 +612,7 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
         leg_id,
         mechanism=int(CKM_RSA_PKCS_PSS),
         verify_input=digest,
+        sig=sig,
         msg=msg,
         modulus=modulus,
         exponent=exponent,

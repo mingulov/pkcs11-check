@@ -216,7 +216,14 @@ def _flatten_longrepr_detail(longrepr: Any) -> tuple[str, bool]:
                     if not isinstance(entry, dict):
                         damaged = True
                         continue
-                    lines = entry.get("lines", [])
+                    # pytest-reportlog serializes entries as
+                    # {"type": "ReprEntry", "data": {"lines": [...]}};
+                    # flat {"lines": [...]} entries are the legacy shape.
+                    entry_data = entry.get("data", entry)
+                    if not isinstance(entry_data, dict):
+                        damaged = True
+                        continue
+                    lines = entry_data.get("lines", [])
                     if isinstance(lines, str):
                         # pytest serializes lines as list[str]; a bare
                         # string is a damaged shape (text preserved),

@@ -112,6 +112,43 @@ def test_raw_leg_wiring_verifies_digest_with_raw_mechanism(
     assert captured["kw"].get("mech_param") is not None  # type: ignore[attr-defined]
 
 
+def test_raw_leg_malformed_sig_never_imports_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R6-F2: signature decoding happens before key import, so a
+    malformed hex signature raises without importing (nothing to
+    clean up, no leaked session object)."""
+    from pkcs11_check.testcases.wycheproof import test_wycheproof_rsa_pss as pss_mod
+
+    imports: list[object] = []
+
+    def _fake_import(*a: object, **k: object) -> int:
+        imports.append(a)
+        return 7
+
+    monkeypatch.setattr(pss_mod, "import_rsa_public_key_negotiated", _fake_import)
+
+    class _FakeRs:
+        raw = object()
+        sh = object()
+
+        def has_mechanism(self, _name: str) -> bool:
+            return True
+
+    vec = {
+        "msg": _MSG.hex(),
+        "sig": "not-hex!",
+        "result": "valid",
+        "_sha": "SHA-256",
+        "_mgf": 0x41,
+        "_hash_mech": 0x60,
+        "_sLen": 32,
+        "_mechanism": 0x43,
+        "_group": {"publicKey": {"modulus": "C1" * 128, "publicExponent": "010001"}},
+    }
+    with pytest.raises(ValueError):
+        pss_mod.test_rsa_pss_raw(_FakeRs(), "pin:tc-badsig", vec)  # type: ignore[arg-type]
+    assert imports == []
+
+
 def test_raw_probe_signs_and_verifies_digest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Behavioral pin: pss_raw_operability's self-roundtrip feeds the
     externally computed digest (never the probe message) to both sign
