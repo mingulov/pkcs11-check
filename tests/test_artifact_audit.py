@@ -822,3 +822,43 @@ def test_receipt_rejects_missing_record(tmp_path: Path, monkeypatch: pytest.Monk
 
     with pytest.raises(ArtifactAuditError, match="RECORD"):
         build_installation_receipt(install_prefix=tmp_path)
+
+
+def test_reconstruction_declares_skip_ownership_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # S175: reconstruction cannot prove skip-ownership parity with the
+    # published quality.json (collected-file identities are not
+    # persisted), so the audit must declare the limit when skip
+    # candidates exist instead of implying parity.
+    import pkcs11_check.artifact_audit as module
+
+    monkeypatch.setattr(module, "build_installation_receipt", lambda **_: _receipt())
+    audited = audit_artifacts(_artifact_dir(tmp_path), producer_stopped=True)
+
+    assert audited["quality_audit"]["framework_skip_candidates"]
+    limits = audited["reconstruction_limits"]
+    assert len(limits) == 1
+    assert limits[0]["area"] == "skip_ownership"
+    assert limits[0]["evidence"] == "unavailable"
+    assert "may differ from the published" in limits[0]["detail"]
+
+
+def test_reconstruction_limit_absent_without_skip_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pkcs11_check.artifact_audit as module
+
+    monkeypatch.setattr(module, "build_installation_receipt", lambda **_: _receipt())
+    artifact_dir = _artifact_dir(tmp_path)
+    results = _results()
+    results["units"][0]["tests"] = [
+        t for t in results["units"][0]["tests"] if t["outcome"] != "skipped"
+    ]
+    results["units"][0]["skip_reasons"] = {}
+    _write_json(artifact_dir / "results.json", results)
+
+    audited = audit_artifacts(artifact_dir, producer_stopped=True)
+
+    assert not audited["quality_audit"]["framework_skip_candidates"]
+    assert "reconstruction_limits" not in audited
