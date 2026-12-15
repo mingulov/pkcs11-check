@@ -113,15 +113,20 @@ def login_user(
     )
 
 
-def close_session_quietly(raw: RawPKCS11, session: int) -> None:
+def close_session_quietly(raw: RawPKCS11, session: int) -> int | None:
+    """Close a session best-effort; return the exact RV (None on raise)."""
     try:
-        raw.C_CloseSession(session)
+        rv = raw.C_CloseSession(session)
     except OSError as exc:
         if ctypes_access_violation_code(exc) is not None:
             raise
-        return
+        return None
     except (AttributeError, ctypes.ArgumentError):
-        return
+        return None
+    try:
+        return int(rv) if rv is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def logout(raw: RawPKCS11, session: int) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import signal
 import sys
 from contextvars import ContextVar
+from typing import Any
 
 from pkcs11_check.core.crash_codes import (
     ctypes_access_violation_from_stderr,
@@ -93,9 +94,11 @@ def build_process_observation(
     peak_rss_bytes: int | None = None,
     limit_bytes: int | None = None,
     stderr: str | None = None,
+    cleanup_state: str | None = None,
+    cleanup_detail: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     """Build the additive process-execution evidence object."""
-    return {
+    observation: dict[str, object] = {
         "target": target,
         "parent_nodeid": parent_nodeid,
         "role": role,
@@ -113,6 +116,11 @@ def build_process_observation(
         },
         "oom": {"status": "unknown", "sources": []},
     }
+    if cleanup_state is not None:
+        observation["cleanup_state"] = cleanup_state
+    if cleanup_detail is not None:
+        observation["cleanup_detail"] = cleanup_detail
+    return observation
 
 
 def record_process_observation(observation: dict[str, object]) -> None:

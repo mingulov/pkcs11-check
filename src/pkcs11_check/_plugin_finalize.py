@@ -20,6 +20,11 @@ from pkcs11_check._plugin_state import (
     _TEARDOWN_FINALIZED as _TEARDOWN_FINALIZED,
 )
 from pkcs11_check.core.call_counters import counted_bucket
+from pkcs11_check.core.cleanup_evidence import (
+    KIND_MODULE_FINALIZE,
+    record_cleanup_intent,
+    record_cleanup_outcome,
+)
 from pkcs11_check.core.crash_codes import crash_detail_name, ctypes_access_violation_code
 from pkcs11_check.raw.types_std import (
     CKR_OK,
@@ -85,6 +90,10 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
     def _on_alarm(_signum: int, _frame: Any) -> None:
         raise _TeardownFinalizeTimeoutError
 
+    # FW2: durable intent BEFORE the native call; the outcome record below
+    # is written only after the call returns/raises, so an intent without
+    # an outcome proves the process died or hung inside C_Finalize.
+    record_cleanup_intent(KIND_MODULE_FINALIZE)
     try:
         if use_watchdog:
             previous_handler = signal.signal(signal.SIGALRM, _on_alarm)
@@ -115,6 +124,8 @@ def _finalize_on_teardown(config: pytest.Config, raw: Any) -> str | None:
             signal.setitimer(signal.ITIMER_REAL, *old_timer)
             if previous_handler is not None:
                 signal.signal(signal.SIGALRM, previous_handler)
+
+    record_cleanup_outcome(KIND_MODULE_FINALIZE, rv=rv, outcome=outcome, error=error)
 
     record: dict[str, Any] = {
         "$report_type": "TeardownFinalize",

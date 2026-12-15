@@ -431,6 +431,13 @@ from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
+from pkcs11_check.core.cleanup_evidence import (
+    CLEANUP_EVIDENCE_ENV,
+    KIND_MODULE_FINALIZE,
+    CleanupEvidenceState,
+    cleanup_sidecar_for,
+    read_cleanup_evidence,
+)
 from pkcs11_check.core.collection import CollectedPytestItem
 from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
@@ -576,6 +583,131 @@ def _module_terminated_process(
     )
 
 
+def _unlink_cleanup_sidecar(jsonl_path: Path) -> None:
+    """Remove an attempt's FW2 cleanup sidecar beside its report log.
+
+    Irregular evidence (dangling/contradictory/failed finalize) is RETAINED
+    on disk: it is the only durable proof of a hang/abort inside cleanup,
+    and deleting it unread would erase exactly what FW2 exists to prove.
+    """
+    sidecar = cleanup_sidecar_for(jsonl_path)
+    try:
+        state = read_cleanup_evidence(sidecar)
+    except Exception:  # noqa: BLE001 - retention check must never break cleanup
+        return
+    if state.contradictory or state.dangling_kinds:
+        return
+    if state.outcomes.get(KIND_MODULE_FINALIZE) not in (None, "ok"):
+        return
+    try:
+        sidecar.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _attach_cleanup_evidence(
+    run_state: Any | None, state_file: Path, unit: str, jsonl_path: Path | None
+) -> Any:
+    """Reconcile FW2 cleanup evidence and stamp the attempt observation.
+
+    Returns the CleanupEvidenceState (absent when no path). Stamps the
+    caller's in-memory run state when given; disk load/save is only a
+    fallback for callers without one. Best-effort: never raises.
+    """
+    if jsonl_path is None:
+        return CleanupEvidenceState(present=False)
+    try:
+        cleanup_state = read_cleanup_evidence(cleanup_sidecar_for(jsonl_path))
+    except Exception:  # noqa: BLE001 - best-effort attach must never raise
+        return CleanupEvidenceState(present=True, contradictory=True)
+    if not (cleanup_state.present or cleanup_state.contradictory):
+        return cleanup_state
+    _label = (
+        "contradictory"
+        if cleanup_state.contradictory
+        else "dangling"
+        if cleanup_state.dangling_kinds
+        else "failed"
+        if cleanup_state.failed_kinds
+        else "complete"
+    )
+    _observations: list[Any] | None = None
+    _loaded: Any = None
+    _owns_state = False
+    if run_state is not None:
+        _observations = getattr(run_state, "process_observations", None)
+    else:
+        try:
+            _loaded = load_run_state(state_file)
+        except Exception:  # noqa: BLE001 - attach is best-effort
+            _loaded = None
+        if _loaded is not None:
+            _observations = _loaded.process_observations
+            _owns_state = True
+    matched = False
+    if _observations is not None:
+        for _obs in reversed(_observations):
+            if isinstance(_obs, dict) and _obs.get("target") == unit:
+                _obs["cleanup_state"] = _label
+                if cleanup_state.details:
+                    _obs["cleanup_detail"] = cleanup_state.details
+                matched = True
+                break
+    if _owns_state and matched:
+        try:
+            save_run_state(state_file, _loaded)
+        except Exception:  # noqa: BLE001 - attach is best-effort; retention backstops
+            pass
+    return cleanup_state
+
+
+def _cleanup_rejection_reason(
+    cleanup_state: Any,
+    jsonl_path: Path | None,
+    returncode: int,
+    session_exitstatus: int | None,
+) -> str | None:
+    """Human reason when FW2 cleanup evidence rejects verification."""
+    if cleanup_state.contradictory:
+        return "contradictory cleanup evidence"
+    if cleanup_state.has_dangling(KIND_MODULE_FINALIZE):
+        return "dangling finalize intent (died or hung inside C_Finalize)"
+    finalize_outcome = cleanup_state.outcomes.get(KIND_MODULE_FINALIZE)
+    if returncode == 0 and finalize_outcome not in (None, "ok"):
+        return "finalize failed but worker exited 0"
+    if (
+        returncode == 1
+        and session_exitstatus == 0
+        and finalize_outcome == "ok"
+        and jsonl_path is not None
+        and _stream_has_failed_teardown_finalize(jsonl_path)
+    ):
+        return "cleanup evidence contradicts failed-finalize stream record"
+    if (
+        returncode in {0, 1}
+        and finalize_outcome is None
+        and jsonl_path is not None
+        and _stream_has_coverage_report(jsonl_path)
+    ):
+        return "missing finalize evidence"
+    return None
+
+
+def _stream_has_coverage_report(jsonl_path: Path | None) -> bool:
+    """Whether the stream carries a CoverageReport (raw-present path proof).
+
+    sessionfinish writes CoverageReport only when a raw module instance
+    was populated, which is exactly the path that also runs the teardown
+    finalize hook -- so its presence proves finalize evidence was due.
+    """
+    if jsonl_path is None:
+        return False
+    for record in iter_report_log_records(jsonl_path):
+        if record.get("$report_type") == "CoverageReport":
+            return True
+    return False
+
+
 def _stream_has_failed_teardown_finalize(jsonl_path: Path | None) -> bool:
     """Whether the attempt stream carries a failed TeardownFinalize record.
 
@@ -625,19 +757,46 @@ def _completion_verified_for_attempt(
     status: str,
     returncode: int,
     session_exitstatus: int | None,
+    *,
+    cleanup_expected: bool = False,
 ) -> bool:
     """Verify normal pytest completion when an attempt emitted a report stream."""
     if status in {"crashed", "timeout"} or jsonl_path is None:
         return True
+    # FW2: a durable finalize intent with no outcome means the child died
+    # or hung inside C_Finalize -- matching exit codes cannot verify such
+    # an attempt clean. When the parent armed evidence for this launch
+    # (cleanup_expected), a missing or contradictory sidecar likewise
+    # cannot verify: missing completion never qualifies as clean.
+    _cleanup = read_cleanup_evidence(cleanup_sidecar_for(jsonl_path))
+    if _cleanup.contradictory:
+        return False
+    if _cleanup.present and _cleanup.has_dangling(KIND_MODULE_FINALIZE):
+        return False
+    _finalize_outcome = _cleanup.outcomes.get(KIND_MODULE_FINALIZE)
     if returncode in {0, 1, 5} and session_exitstatus == returncode:
+        # Evidence-presence gate (FW2): only when the stream proves the
+        # finalize hook was expected to run (CoverageReport is written on
+        # the raw-present sessionfinish path only; no-raw units legitimately
+        # produce no finalize evidence). rc 5 never loads the module. The
+        # F-044 path below carries its own positive evidence.
+        if cleanup_expected and returncode in {0, 1}:
+            if _finalize_outcome is None and _stream_has_coverage_report(jsonl_path):
+                return False
+        # A failed finalize beside rc 0 is contradictory evidence (the
+        # plugin flips the process to 1 on finalize failure); never verify.
+        if returncode == 0 and _finalize_outcome not in (None, "ok"):
+            return False
         return True
     # F-044 narrow 0-to-1 rule: reportlog writes SessionFinish(0) from the
     # original exitstatus argument, then a failed C_Finalize flips the process
     # to 1. That mismatch verifies ONLY with a failed TeardownFinalize record
-    # in the same attempt -- never from the codes alone.
+    # in the same attempt -- never from the codes alone. A present sidecar
+    # must corroborate (ok outcome contradicts the stream claim).
     return (
         returncode == 1
         and session_exitstatus == 0
+        and _finalize_outcome != "ok"
         and _stream_has_failed_teardown_finalize(jsonl_path)
     )
 
@@ -1119,6 +1278,7 @@ def _write_counters_recovery_cache(
 def _cache_attempt_report(
     *,
     state_file: Path,
+    run_state: Any | None = None,
     unit: str,
     jsonl_path: Path,
     jsonl_paths: Sequence[Path] | None = None,
@@ -1139,15 +1299,30 @@ def _cache_attempt_report(
         unit, jsonl_path, status, returncode, timed_out=(status == "timeout")
     )
     jsonl_paths = _supplemented_cache_paths(state_file, unit, jsonl_paths or [jsonl_path])
+    # FW2: reconcile cleanup evidence for EVERY attempt (including
+    # crashed/timeout) and attach exact state to the attempt's process
+    # observation before any unlink path can discard the sidecar.
+    _cleanup_state = _attach_cleanup_evidence(run_state, state_file, unit, jsonl_path)
+    _cleanup_reason = _cleanup_rejection_reason(
+        _cleanup_state, jsonl_path, returncode, session_exitstatus
+    )
     completion_verified = _completion_verified_for_attempt(
-        jsonl_path, status, returncode, session_exitstatus
+        jsonl_path, status, returncode, session_exitstatus, cleanup_expected=True
     )
     if not completion_verified:
-        diagnostic = (
-            stderr.strip()
-            or stdout.strip()
-            or (f"pytest exited with code {returncode} without a matching SessionFinish record")
-        )
+        if stderr.strip() or stdout.strip():
+            diagnostic = stderr.strip() or stdout.strip()
+        elif _cleanup_reason is not None:
+            diagnostic = (
+                f"pytest exited with code {returncode} rejected by cleanup evidence: "
+                f"{_cleanup_reason}"
+            )
+        else:
+            diagnostic = (
+                f"pytest exited with code {returncode} without a matching SessionFinish record"
+            )
+        if _cleanup_reason is not None and (stderr.strip() or stdout.strip()):
+            diagnostic += f" [cleanup-evidence: {_cleanup_reason}]"
         marker_nodeid = evidence_nodeid or unit
         if _module_terminated_process(
             returncode=returncode,
@@ -1761,6 +1936,13 @@ def _run_outer_tee(
     observe. Inert when disengaged.
     """
     env.update(_counters_child_env(state, env, target, role))
+    # FW2: per-attempt cleanup-evidence sidecar next to the report log.
+    if "--report-log" in cmd:
+        _rl_index = cmd.index("--report-log") + 1
+        if _rl_index < len(cmd):
+            env[CLEANUP_EVIDENCE_ENV] = str(cleanup_sidecar_for(Path(cmd[_rl_index])))
+    else:
+        env.pop(CLEANUP_EVIDENCE_ENV, None)
     # Passed only when set (default False == absent): keeps the legacy call
     # shape for the many fixed-signature test doubles of the tee.
     tee_kwargs: dict[str, Any] = {"quiet_unit_display": True} if quiet_unit_display else {}
@@ -2106,6 +2288,7 @@ def _reset_fresh_run_artifacts(
             sidecar_paths = set()
         if report_config.jsonl_path is not None:
             report_config.jsonl_path.unlink(missing_ok=True)
+            _unlink_cleanup_sidecar(report_config.jsonl_path)
             sidecar_paths.update(
                 {report_config.jsonl_path.parent / name for name in _JSONL_SIDECAR_NAMES}
             )
@@ -3455,6 +3638,7 @@ def run_isolated_pytest_units(
                         returncode=_TIMEOUT_RETURN_CODE,
                         duration_s=duration_s,
                     )
+                    _attach_cleanup_evidence(state, state_file, unit, unit_jsonl_path)
                     _record_result(state, result)
                     save_run_state(state_file, state)
 
@@ -3493,6 +3677,7 @@ def run_isolated_pytest_units(
                                     ) = _analyze_report_jsonl(to_iter_jsonl)
                                     iter_detail, _ = _cache_attempt_report(
                                         state_file=state_file,
+                                        run_state=state,
                                         unit=unit,
                                         jsonl_path=to_iter_jsonl,
                                         jsonl_paths=to_report_jsonl_paths,
@@ -3568,6 +3753,7 @@ def run_isolated_pytest_units(
                                         _confirm_detail, confirm_completion_verified = (
                                             _cache_attempt_report(
                                                 state_file=state_file,
+                                                run_state=state,
                                                 unit=unit,
                                                 jsonl_path=confirm_jsonl_path,
                                                 jsonl_paths=to_report_jsonl_paths,
@@ -3601,6 +3787,7 @@ def run_isolated_pytest_units(
                                         _confirm_detail, confirm_completion_verified = (
                                             _cache_attempt_report(
                                                 state_file=state_file,
+                                                run_state=state,
                                                 unit=unit,
                                                 jsonl_path=confirm_jsonl_path,
                                                 jsonl_paths=to_report_jsonl_paths,
@@ -3744,6 +3931,7 @@ def run_isolated_pytest_units(
                                     ) = _analyze_report_jsonl(retry_jsonl_path)
                                     final_detail, retry_completion_verified = _cache_attempt_report(
                                         state_file=state_file,
+                                        run_state=state,
                                         unit=unit,
                                         jsonl_path=retry_jsonl_path,
                                         jsonl_paths=to_report_jsonl_paths,
@@ -3870,6 +4058,7 @@ def run_isolated_pytest_units(
                             save_run_state(state_file, state)
                             for tmp in dict.fromkeys(to_retry_temps + all_iter_jsonls):
                                 tmp.unlink(missing_ok=True)
+                                _unlink_cleanup_sidecar(tmp)
 
                         if not escalate:
                             # Retry loop succeeded
@@ -3954,6 +4143,7 @@ def run_isolated_pytest_units(
                     ) = _analyze_report_jsonl(unit_jsonl_path)
                     detail, completion_verified = _cache_attempt_report(
                         state_file=state_file,
+                        run_state=state,
                         unit=unit,
                         jsonl_path=unit_jsonl_path,
                         jsonl_paths=(
@@ -3969,7 +4159,13 @@ def run_isolated_pytest_units(
                     )
                     if status not in ("crashed", "timeout"):
                         unit_jsonl_path.unlink(missing_ok=True)
+                        _unlink_cleanup_sidecar(unit_jsonl_path)
                         crash_jsonl_path = None
+                    elif granularity != "mixed":
+                        # No deselect loop will consume the crash JSONL:
+                        # drop its cleanup sidecar now (retention guard
+                        # keeps irregular evidence on disk).
+                        _unlink_cleanup_sidecar(unit_jsonl_path)
                     unit_jsonl_path = None
 
                 # Keep output for non-passing units AND for units that
@@ -4061,6 +4257,7 @@ def run_isolated_pytest_units(
                                     ) = _analyze_report_jsonl(iter_jsonl_path)
                                     iter_detail, _ = _cache_attempt_report(
                                         state_file=state_file,
+                                        run_state=state,
                                         unit=unit,
                                         jsonl_path=iter_jsonl_path,
                                         jsonl_paths=report_jsonl_paths,
@@ -4136,6 +4333,7 @@ def run_isolated_pytest_units(
                                         _confirm_detail, confirm_completion_verified = (
                                             _cache_attempt_report(
                                                 state_file=state_file,
+                                                run_state=state,
                                                 unit=unit,
                                                 jsonl_path=confirm_jsonl_path,
                                                 jsonl_paths=report_jsonl_paths,
@@ -4174,6 +4372,7 @@ def run_isolated_pytest_units(
                                         _confirm_detail, confirm_completion_verified = (
                                             _cache_attempt_report(
                                                 state_file=state_file,
+                                                run_state=state,
                                                 unit=unit,
                                                 jsonl_path=confirm_jsonl_path,
                                                 jsonl_paths=report_jsonl_paths,
@@ -4412,6 +4611,7 @@ def run_isolated_pytest_units(
                                     ) = _analyze_report_jsonl(retry_jsonl_path)
                                     final_detail, retry_completion_verified = _cache_attempt_report(
                                         state_file=state_file,
+                                        run_state=state,
                                         unit=unit,
                                         jsonl_path=retry_jsonl_path,
                                         jsonl_paths=report_jsonl_paths,
@@ -4522,6 +4722,7 @@ def run_isolated_pytest_units(
                             save_run_state(state_file, state)
                             for tmp in dict.fromkeys(retry_temp_files + all_iter_jsonls):
                                 tmp.unlink(missing_ok=True)
+                                _unlink_cleanup_sidecar(tmp)
 
                         if not escalate:
                             # Deselect loop broke via successful retry
@@ -4594,6 +4795,7 @@ def run_isolated_pytest_units(
                     initial_deselect_path.unlink(missing_ok=True)
                 if unit_jsonl_path is not None:
                     unit_jsonl_path.unlink(missing_ok=True)
+                    _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
     finally:

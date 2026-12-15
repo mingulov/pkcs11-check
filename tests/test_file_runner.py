@@ -4935,9 +4935,16 @@ def test_run_isolated_pytest_units_resume_json_streams_partial_existing_report(
         env: dict[str, str] | None = None,
         timeout: int = 0,
     ) -> tuple[int, str, str]:
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         del env, timeout
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 Path(cmd[i + 1]).write_text(
                     "\n".join(
                         [
@@ -5135,11 +5142,18 @@ def _resume_file_harness(
         env: dict[str, str] | None = None,
         timeout: int = 0,
     ) -> tuple[int, str, str]:
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         del env, timeout
         seen_cmds.append(list(cmd))
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
                 jsonl_path = Path(cmd[i + 1])
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 jsonl_path.write_text(
                     "\n".join(
                         [
@@ -5744,9 +5758,16 @@ def test_run_isolated_pytest_units_persists_report_records_into_state(
         env: dict[str, str] | None = None,
         timeout: int = 0,
     ) -> tuple[int, str, str]:
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         del env, timeout
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 Path(cmd[i + 1]).write_text(
                     "\n".join(
                         [
@@ -6008,11 +6029,18 @@ def test_run_isolated_pytest_units_iterative_deselect_persists_aggregated_record
         timeout: int = 0,
     ) -> tuple[int, str, str]:
         del timeout
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         target = cmd[3]
         calls.append((target, list(cmd)))
         report_log_path: Path | None = None
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 report_log_path = Path(cmd[i + 1])
                 break
 
@@ -8448,10 +8476,17 @@ def test_run_isolated_pytest_units_writes_quality_report(
         env: dict[str, str] | None = None,
         timeout: int = 0,
     ) -> tuple[int, str, str]:
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         del env, timeout
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
                 jsonl_path = Path(cmd[i + 1])
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 jsonl_path.write_text(
                     "\n".join(
                         [
@@ -8660,11 +8695,18 @@ def test_run_isolated_pytest_units_uses_report_log_for_test_level_when_merging_j
         env: dict[str, str] | None = None,
         timeout: int = 0,
     ) -> tuple[int, str, str]:
+        _fw2_cleanup = (env or {}).get("PKCS11_CHECK_CLEANUP_EVIDENCE")
         del env, timeout
         seen_cmds.append(list(cmd))
         for i, arg in enumerate(cmd):
             if arg == "--report-log" and i + 1 < len(cmd):
                 jsonl_path = Path(cmd[i + 1])
+                if _fw2_cleanup:
+                    Path(_fw2_cleanup).write_text(
+                        '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+                        '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+                        encoding="utf-8",
+                    )
                 jsonl_path.write_text(
                     "\n".join(
                         [

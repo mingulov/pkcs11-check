@@ -70,6 +70,10 @@ from pkcs11_check.core.call_counters import (
     note_probe_spawned,
     registration_info,
 )
+from pkcs11_check.core.cleanup_evidence import (
+    CLEANUP_EVIDENCE_ENV,
+    read_cleanup_evidence,
+)
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
 from pkcs11_check.core.loader import SUPPORTED_INTERFACES
 from pkcs11_check.core.process_observation import (
@@ -110,6 +114,11 @@ class ProbeResult:
     stdout: str
     stderr: str
     observation: dict[str, object] | None = None
+    # FW2: parent-reconciled cleanup evidence state for this launch
+    # ("complete" | "dangling" | "failed" | "absent"), None when unread.
+    cleanup_state: str | None = None
+    # FW2: exact per-kind cleanup evidence (outcome/rv/error).
+    cleanup_detail: dict[str, Any] | None = None
 
 
 _PYTHON_TRACEBACK = "Traceback (most recent call last)"
@@ -1002,11 +1011,16 @@ def run_probe(
     cov_fd, cov_path = tempfile.mkstemp(suffix=".json", prefix="p11cov-")
     os.close(cov_fd)
     env["_P11CHECK_SUBPROCESS_COVERAGE"] = cov_path
+    # FW2: per-launch cleanup-evidence sidecar (always ours, never ambient).
+    cleanup_fd, cleanup_path = tempfile.mkstemp(suffix=".jsonl", prefix="p11cleanup-")
+    os.close(cleanup_fd)
+    env[CLEANUP_EVIDENCE_ENV] = cleanup_path
 
     rc: int | None = None
     out: str = ""
     err: str = ""
     timed_out = False
+    _fw2_reconciled = False
 
     try:
         with os.fdopen(params_fd, "w", encoding="utf-8") as fh:
@@ -1116,11 +1130,43 @@ def run_probe(
         # ingestion and loss accounting (fw#73).
         record_subprocess_rv_trace(out, err)  # I7
 
+        # FW2 parent reconciliation: classify this launch's cleanup
+        # evidence into the structured observation (never stderr: markers
+        # there would break last-line capability classification). Verdict
+        # consumption of irregular states is deferred to CI4 core bound
+        # execution; the evidence is durable here from day one.
+        _cleanup = read_cleanup_evidence(Path(cleanup_path))
+        if _cleanup.contradictory:
+            cleanup_state: str | None = "contradictory"
+        elif not _cleanup.present:
+            cleanup_state = "absent"
+        elif _cleanup.dangling_kinds:
+            cleanup_state = "dangling"
+        elif _cleanup.failed_kinds:
+            cleanup_state = "failed"
+        else:
+            cleanup_state = "complete"
+        _fw2_reconciled = True
+
         observation = build_process_observation(
-            probe, "probe", 0, rc, timed_out=timed_out, stderr=err
+            probe,
+            "probe",
+            0,
+            rc,
+            timed_out=timed_out,
+            stderr=err,
+            cleanup_state=cleanup_state,
+            cleanup_detail=_cleanup.details or None,
         )
         record_process_observation(observation)
-        return ProbeResult(returncode=rc, stdout=out, stderr=err, observation=observation)
+        return ProbeResult(
+            returncode=rc,
+            stdout=out,
+            stderr=err,
+            observation=observation,
+            cleanup_state=cleanup_state,
+            cleanup_detail=_cleanup.details or None,
+        )
     finally:
         # The params file is a standalone-repro artifact, useful only for a
         # failed probe. Retain it only when the debug env var is set AND the probe
@@ -1131,7 +1177,21 @@ def run_probe(
         keep_params = (
             rc is not None and rc != 0 and bool(os.environ.get("PKCS11_CHECK_KEEP_PROBE_PARAMS"))
         )
-        to_remove = [cov_path] if keep_params else [cov_path, params_path]
+        to_remove = (
+            [cov_path, cleanup_path] if keep_params else [cov_path, params_path, cleanup_path]
+        )
+        # FW2: retain irregular cleanup evidence on disk even when a
+        # persistence error bypassed reconciliation above.
+        try:
+            _fin_state = read_cleanup_evidence(Path(cleanup_path))
+            if (
+                _fin_state.contradictory
+                or _fin_state.dangling_kinds
+                or (_fin_state.failed_kinds and not _fw2_reconciled)
+            ):
+                to_remove = [p for p in to_remove if p != cleanup_path]
+        except Exception:  # noqa: BLE001 - retention check must not break finally
+            pass
         for p in to_remove:
             try:
                 os.unlink(p)
