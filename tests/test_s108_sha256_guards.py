@@ -57,7 +57,8 @@ def _call_name(node: ast.AST) -> str:
 def _digest_line(fn: ast.FunctionDef) -> int:
     for node in ast.walk(fn):
         if _call_name(node) == "digest_single" and any(
-            isinstance(arg, ast.Name) and arg.id == "CKM_SHA256" for arg in node.args  # type: ignore[attr-defined]
+            isinstance(arg, ast.Name) and arg.id == "CKM_SHA256"
+            for arg in node.args  # type: ignore[attr-defined]
         ):
             return node.lineno  # type: ignore[attr-defined]
     raise AssertionError(f"no CKM_SHA256 digest_single call in {fn.name}")
