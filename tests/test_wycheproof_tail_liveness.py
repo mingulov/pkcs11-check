@@ -120,7 +120,11 @@ _EXPECTED_TAILS = {
     ("test_wycheproof_dsa", "test_dsa"),
     ("test_wycheproof_ecdsa", "test_ecdsa_wycheproof"),
     ("test_wycheproof_rsa", "test_rsa_wycheproof"),
-    ("test_wycheproof_rsa_pss", "test_rsa_pss"),
+    # The RSA-PSS tail lives at the end of the shared verify leg, which
+    # both test_rsa_pss and test_rsa_pss_raw invoke as their last act
+    # (0.3.16 raw-PSS leg; structural position/args still enforced
+    # per-function above).
+    ("test_wycheproof_rsa_pss", "_run_pss_verify_leg"),
 }
 
 

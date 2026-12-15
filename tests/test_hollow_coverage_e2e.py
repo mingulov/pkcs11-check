@@ -353,8 +353,8 @@ def test_merge_boundary_counts_copied_content_not_live_source(
     grown = b"".join(_e2e_line(r) for r in _e2e_claims("C_Sign", 25, start=100))
     original_promote = merge_mod._promote_rv_traces_to_outcome_reports
 
-    def _grow_first_shard(jsonl_path: Path) -> Any:
-        result = original_promote(jsonl_path)
+    def _grow_first_shard(jsonl_path: Path, *, shard_boundaries: Any = frozenset()) -> Any:
+        result = original_promote(jsonl_path, shard_boundaries=shard_boundaries)
         with (s0 / "report.jsonl").open("ab") as fh:
             fh.write(grown)
         return result
