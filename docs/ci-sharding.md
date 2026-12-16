@@ -74,10 +74,8 @@ a checked case. An interruption following an earlier successful block
 is not a complete comparison. The first import may establish explicit
 non-support; a later skipped import cannot undo earlier work. Use
 separate disposable stores: a unique worker ID does not isolate a
-shared token. For a focused chain run, select the multiblock tests. In
-a mixed plan, compare `--vector-layout wide` if a small number of chains
-dominate. One short case and one chain are both one case, not equal
-durations.
+shared token. For a focused chain run, select the multiblock tests.
+One short case and one chain are both one case, not equal durations.
 
 For a first run with the prepared data and compatible disposable workers:
 
@@ -108,16 +106,27 @@ arbitrary Python helpers or certify all rows in a fetched archive.
 
 ### Choosing a layout
 
-* Default `stripe`: split files larger than an equal share of the
-  admitted vector population. If needed, allow more splits to fill
-  nonempty slots. Place the other files, largest count first, reversing
-  direction on alternate rows. Interleave each split file over slots
-  ordered by current case count. In a vector plan, `estimated_cost`
-  is a **case count**, not seconds. A file-duration history is not a
-  case model and cannot change vector assignment.
-* `--vector-layout wide`: interleave all declared files. This can help
-  if one small file is expensive and the larger file is unsupported.
-  It can also repeat file setup and parsing on more workers.
+With multiple declared files the default is `wide`. One declared file
+keeps the existing `stripe` plan identity and the same interleave as
+`wide`. Ordinary files remain atomic. In a vector plan,
+`estimated_cost` is a **case count**, not seconds. A file-duration
+history is not a case model and cannot change vector assignment.
+
+* `--vector-layout wide`: interleave **every declared file** in lexical
+  portable ID order. Any contiguous run of m admitted cases from a file
+  places at most ceil(m/K) cases on a worker, with K requested shards.
+  Adding a larger file cannot spoil this bound. This protects a small
+  expensive group even when other files are unsupported. It does not
+  balance arbitrary costs or imply that adjacent IDs share a cost.
+* `--vector-layout stripe`: the compact layout. Split only files larger
+  than an equal share of admitted vector cases, unless more splits are
+  needed to fill nonempty slots. Place the other files, largest count
+  first, reversing direction on alternate rows. This can save fixture
+  and parsing work, but adding files can collapse a previous split.
+  For example, at K=6, 12 and 48 independent cases both split. Add
+  three 72-case files and all 12 small-file cases now share one worker.
+  Wide still gives each worker two, at the cost of 30 file openings
+  across the run instead of 25 (under file isolation).
 * `--vector-layout pair`: exactly two declared files and no other work.
   Limit the worst relative peak under the model of one unknown setup
   cost and one uniform unknown case cost per file. Use disjoint slots
@@ -524,13 +533,14 @@ Read `shards.plan.vector_cost_projection` in the resulting
 ## Alternative deterministic interleave for periodic cases
 
 For files already safe to partition, `plan-shards --vector-layout digital`
-uses a different deterministic order. The default `stripe` uses rank
-modulo the requested slot count K. It can concentrate all slow cases
-at a fixed residue. The alternative uses the sum of base-K rank digits
-modulo K, up to a common relabeling so the final partial row goes to
-the least loaded slots. K=1 has only one choice. Both use the complete
-sorted admitted file roster and preserve the same whole-file boundaries
-and per-slot counts. No test becomes independent by choosing a layout.
+uses a different deterministic order. Both `stripe` and `wide` use
+rank modulo the requested slot count K on the files they split. This
+can concentrate all slow cases at a fixed residue. The alternative
+sums the base-K rank digits modulo K. A common relabeling puts the
+final partial row on the least loaded slots. K=1 has only one choice.
+The digital policy
+keeps the compact `stripe` file boundaries and per-slot counts; it
+can split fewer files than `wide`. Neither changes eligibility.
 
 For example, K=3 and ranks 0…8 give owner labels 012 120 201 rather
 than 012 012 012. In each aligned K-block every owner occurs once.

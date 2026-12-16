@@ -20,6 +20,15 @@ VECTOR_MARK = "independent_vector"
 _VECTOR_SUFFIX = re.compile(r"[^][\r\n]+\[([a-zA-Z0-9._:=/-]+)\]")
 
 
+def default_vector_algorithm(vector_files: tuple[str, ...]) -> str:
+    """Never narrow one independent file just because another was added.
+
+    Wide stripes every declared file. With only one, the original policy
+    already gives that placement; retain its existing plan identity.
+    """
+    return WIDE if len(vector_files) > 1 else ALGORITHM
+
+
 def vector_id(nodeid: str) -> str:
     """Extract the explicit case ID; the file and test name remain its namespace."""
     _, sep, tail = nodeid.partition("::")
@@ -95,11 +104,12 @@ def partition_cases(
 ) -> tuple[tuple[str, ...], ...]:
     """Assign one file or vector exactly once. Return sorted portable IDs.
 
-    By default, a vector file larger than an equal share of the vector population
-    is striped across slots. The remaining files stay whole unless additional
-    nonempty slots are needed. Rank-snake whole files by selected case count.
-    Then stripe each selected file from the least occupied slot; a heavy or
-    entirely unsupported prefix cannot concentrate on one worker by default.
+    The compact algorithm stripes files larger than an equal share of the
+    admitted vector cases. The wide algorithm stripes every declared file.
+    Resolve a first-use default only when no algorithm is given; readers
+    always supply the bound algorithm. Compact can split extra declarations
+    to fill slots, never an ordinary file. Rank-snake unsplit files by case
+    count, then stripe each split file from the least occupied slot.
     These are *case* counts, not seconds. Each file is opened at most once
     per assigned slot. This does not claim optimal placement or speedup.
     """
@@ -114,6 +124,8 @@ def partition_cases(
         or tuple(sorted(set(vector_files))) != vector_files
     ):
         raise ValueError("vector files must be unique, sorted admitted file names")
+    if algorithm is None:
+        algorithm = default_vector_algorithm(vector_files)
     if not all(groups.values()):
         raise ValueError("an empty file cannot be a work unit")
     vectors = set(vector_files)

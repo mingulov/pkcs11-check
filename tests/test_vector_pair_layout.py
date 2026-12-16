@@ -44,12 +44,13 @@ def test_two_families_exact_and_support_agnostic(k: int) -> None:
 
 
 def test_large_unsupported_family_cannot_force_a_fourfold_tail() -> None:
-    threshold = allocation(1500, 456, 4, None)
+    threshold = allocation(1500, 456, 4, "spread-vectors-v1")
     robust = allocation(1500, 456, 4)
     wide = allocation(1500, 456, 4, WIDE)
     assert max(r[1] for r in threshold) == 456
     assert robust == [(750, 0), (750, 0), (0, 228), (0, 228)]
     assert wide == [(375, 114)] * 4
+    assert allocation(1500, 456, 4, None) == wide
     assert [sum(bool(a) + bool(b) for a, b in rows) for rows in (threshold, robust, wide)] == [
         5,
         4,
