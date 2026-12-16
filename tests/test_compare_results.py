@@ -503,6 +503,45 @@ def test_json_counts_carry_pairs_and_deltas(tmp_path: Path) -> None:
     assert payload2["counts"]["total"] == {"baseline": 2, "current": 1, "delta": -1}
 
 
+def test_json_cli_reads_verdict_and_metadata_from_the_same_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, curr = tmp_path / "base.json", tmp_path / "current.json"
+    _write_doc(base, [_u("a.py", "passed")], {"passed": 1})
+    _write_doc(
+        curr,
+        [_u("a.py", "failed", completion_verified=False)],
+        {"failed": 1},
+        provenance={"framework": {"version": "first"}},
+    )
+    original = Path.read_text
+    reads = {base: 0, curr: 0}
+
+    def refresh_after_read(path: Path, *args, **kwargs) -> str:
+        data = original(path, *args, **kwargs)
+        if path in reads:
+            reads[path] += 1
+            if path == curr and reads[path] == 1:
+                _write_doc(
+                    curr,
+                    [_u("a.py", "passed")],
+                    {"passed": 1},
+                    provenance={"framework": {"version": "second"}},
+                )
+        return data
+
+    monkeypatch.setattr(Path, "read_text", refresh_after_read)
+    result = _plain_runner.invoke(
+        app, ["compare-results", str(base), str(curr), "--output", "json"]
+    )
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["new_failures"] == ["a.py"]
+    assert payload["tool_version"]["current"] == "first"
+    assert payload["incomplete_by_side"] == {"baseline": False, "current": True}
+    assert reads == {base: 1, curr: 1}
+
+
 def test_json_incomplete_ors_either_side_with_by_side_detail(tmp_path: Path) -> None:
     clean_units = [_u("a.py", "passed")]
     clean_summary: dict[str, Any] = {"passed": 1, "total": 1}

@@ -75,7 +75,7 @@ def compare_results_command(
     from pkcs11_check.core.compare_results import (
         compare_results,
         load_results,
-        load_results_extras,
+        load_results_snapshot,
         render_json,
         render_text,
     )
@@ -91,8 +91,12 @@ def compare_results_command(
             console.print(f"[red]Error:[/red] {path} not found")
             raise typer.Exit(code=2)
     try:
-        base_map, base_summary = load_results(baseline)
-        curr_map, curr_summary = load_results(current)
+        if output == "json":
+            base_map, base_summary, base_side = load_results_snapshot(baseline)
+            curr_map, curr_summary, curr_side = load_results_snapshot(current)
+        else:
+            base_map, base_summary = load_results(baseline)
+            curr_map, curr_summary = load_results(current)
         comparison = compare_results(base_map, base_summary, curr_map, curr_summary)
         if output == "json":
             typer.echo(
@@ -100,8 +104,8 @@ def compare_results_command(
                     comparison,
                     base_map=base_map,
                     curr_map=curr_map,
-                    base_side=load_results_extras(baseline),
-                    curr_side=load_results_extras(current),
+                    base_side=base_side,
+                    curr_side=curr_side,
                 )
             )
         else:

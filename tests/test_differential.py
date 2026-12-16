@@ -416,6 +416,84 @@ def test_differential_rejects_harness_error_before_provenance_override(tmp_path)
     assert "HarnessError" in result.output or "harness" in result.output.lower()
 
 
+def test_differential_cannot_combine_two_revisions_of_one_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    # Neither candidate revision is admissible: the first has incompatible
+    # provenance, the second is incomplete. Combining the two can look clean.
+    b = _write_artifact(tmp_path, "b", {_KAT_A: "passed"}, framework_version="different")
+    sibling = b.with_name("results.json")
+    replacement = json.loads(a.with_name("results.json").read_text(encoding="utf-8"))
+    replacement["summary"] = {"incomplete": True}
+    original = Path.read_text
+    reads = 0
+
+    def refresh_after_read(path: Path, *args, **kwargs) -> str:
+        nonlocal reads
+        data = original(path, *args, **kwargs)
+        if path == sibling:
+            reads += 1
+            if reads == 1:
+                path.write_text(json.dumps(replacement), encoding="utf-8")
+        return data
+
+    monkeypatch.setattr(Path, "read_text", refresh_after_read)
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}"])
+    assert result.exit_code == 2, result.output
+    assert "incompatible framework/test-data provenance" in result.output
+    assert reads == 1
+
+
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"summary": {"timeout": 1}},
+        {"summary": {"crash_limited": 1}},
+        {"units": [{"status": "timeout"}]},
+        {"units": [{"incomplete": True}]},
+        {"units": [{"completion_verified": False}]},
+        {"units": [None]},
+        {"units": None},
+        {"summary": {"timeout": []}},
+        {"summary": {"timeout": -1}},
+        {"summary": {"incomplete": 0}},
+        {"summary": {"crash_limited": "invalid"}},
+        {"units": [{"incomplete": "no"}]},
+        {"units": [{"completion_verified": 0}]},
+    ],
+)
+def test_differential_checks_sibling_completion_evidence(
+    tmp_path: Path, override: bool, extra: dict[str, object]
+) -> None:
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    b = _write_artifact(tmp_path, "b", {_KAT_A: "passed"})
+    sibling = b.with_name("results.json")
+    payload = json.loads(sibling.read_text(encoding="utf-8"))
+    payload.update(extra)
+    sibling.write_text(json.dumps(payload), encoding="utf-8")
+    args = ["differential", f"a={a}", f"b={b}"]
+    if override:
+        args.append("--allow-unverified-provenance")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "sibling results.json" in " ".join(result.output.split())
+
+
+def test_override_allows_missing_provenance_not_unreadable_results(tmp_path: Path) -> None:
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    b = _write_artifact(tmp_path, "b", {_KAT_A: "passed"})
+    sibling = b.with_name("results.json")
+    args = ["differential", f"a={a}", f"b={b}", "--allow-unverified-provenance"]
+    sibling.write_text('{"units": [{}]}', encoding="utf-8")
+    assert runner.invoke(app, args).exit_code == 0
+    sibling.write_text("{", encoding="utf-8")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "cannot read provenance" in result.output
+
+
 def test_differential_rejects_malformed_results_json(tmp_path) -> None:
     a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
     b = _write_artifact(tmp_path, "b", {_KAT_A: "passed"})

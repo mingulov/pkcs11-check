@@ -211,7 +211,9 @@ previously-exercised target, an increase in the failure or crash/timeout count, 
 unrecognized unit status) - use it for release sign-off and before trusting a refactor.
 `--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
 codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
-comparison"); `--verbose` affects text only.
+comparison"); `--verbose` affects text only. Each side's verdict, tool version and
+incompleteness come from one read of the corresponding file. Publish finished artifacts
+before comparing: reading two paths is not a transaction.
 
 For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff them with
 `compare-results` and `compare-coverage` - see [docker-examples.md](docker-examples.md).
@@ -239,6 +241,9 @@ Validation is strict: duplicate provider names or report paths, incomplete or ma
 invalid minima, zero comparable nodes, and a disconnected provider graph are errors. The
 artifact provenance in `results.json` must match across providers. `--allow-unverified-provenance`
 is a visible, unsafe escape hatch that warns while skipping only provenance verification.
+It permits a missing sibling but not an unreadable or incomplete one. A present sibling's
+summary and unit completion evidence are checked even under this override. Keep the report
+and its sibling together in a finished, immutable artifact directory.
 Exit 1 means a disagreement; exit 2 means invalid evidence. Even when the recorded calls
 agree, failed or skipped teardown, failed finalization, and interrupted sessions are invalid
 evidence, not a verdict on either provider. A session must finish with pytest status 0 or 1,

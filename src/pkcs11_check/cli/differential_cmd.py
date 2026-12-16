@@ -28,6 +28,7 @@ from pkcs11_check.core.differential import (
     provenance_fingerprints_agree,
 )
 from pkcs11_check.core.report_log import SessionCompletionTracker, lifecycle_failed
+from pkcs11_check.core.run_metrics import run_is_incomplete
 
 console = Console()
 _err = Console(stderr=True)
@@ -182,19 +183,50 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
         raise ValueError(f"incomplete report log (missing start/finish): {path}")
 
 
-def _load_provenance(report_path: Path) -> ProvenanceFingerprint:
+def _check_completion(payload: Mapping[str, Any], path: Path) -> None:
+    """Check fields the completion policy consumes, retaining legacy sparse files."""
+    summary = payload.get("summary", {})
+    units = payload.get("units", [])
+    if (
+        not isinstance(summary, dict)
+        or type(summary.get("incomplete", False)) is not bool
+        or any(
+            type(count) is not int or count < 0
+            for count in (summary.get("timeout", 0), summary.get("crash_limited", 0))
+        )
+        or not isinstance(units, list)
+        or any(
+            not isinstance(unit, dict)
+            or type(unit.get("incomplete", False)) is not bool
+            or type(unit.get("completion_verified", True)) is not bool
+            for unit in units
+        )
+    ):
+        raise ValueError(f"invalid completion evidence in sibling results.json: {path}")
+    if run_is_incomplete(summary, units):
+        raise ValueError(f"incomplete sibling results.json: {path}")
+
+
+def _check_sibling(report_path: Path, *, verify_provenance: bool) -> ProvenanceFingerprint | None:
+    """Use one revision for both completion and provenance; do not retain the full run."""
     try:
         results_path = report_path.with_name("results.json")
-        is_file = results_path.is_file()
+        if not results_path.is_file():
+            if not verify_provenance and not results_path.exists():
+                return None
+            raise ValueError(f"sibling results.json not found: {results_path}")
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"cannot read provenance beside {report_path}: {exc}") from exc
-    if not is_file:
-        raise ValueError(f"sibling results.json not found: {results_path}")
     try:
         payload = json.loads(results_path.read_text(encoding="utf-8"))
     except (OSError, RuntimeError, UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read provenance from {results_path}: {exc}") from exc
-    if not isinstance(payload, dict) or (fingerprint := provenance_fingerprint(payload)) is None:
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid sibling results.json: {results_path}")
+    _check_completion(payload, results_path)
+    if not verify_provenance:
+        return None
+    if (fingerprint := provenance_fingerprint(payload)) is None:
         raise ValueError(f"incomplete framework/test-data provenance: {results_path}")
     return fingerprint
 
@@ -256,33 +288,27 @@ def differential_command(
             outcomes, mixed = load_provider_attempts(_iter_report_records_strict(path))
             if not outcomes:
                 raise ValueError(f"report log contains no test outcomes: {path}")
-            results_path = path.with_name("results.json")
-            try:
-                payload = json.loads(results_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError):
-                payload = None
-            if isinstance(payload, Mapping) and isinstance(payload.get("summary"), Mapping):
-                if payload["summary"].get("incomplete") is True:
-                    raise ValueError(f"incomplete sibling results.json: {results_path}")
         except ValueError as exc:
             _err.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(code=2) from exc
         per_provider[name] = outcomes
         per_provider_mixed[name] = mixed
 
+    fingerprints: list[ProvenanceFingerprint] = []
+    try:
+        for _, path in parsed_inputs:
+            fingerprint = _check_sibling(path, verify_provenance=not allow_unverified_provenance)
+            if fingerprint is not None:
+                fingerprints.append(fingerprint)
+    except ValueError as exc:
+        _err.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+
     if allow_unverified_provenance:
         _err.print("[yellow]WARNING: provenance verification disabled[/yellow]")
-    else:
-        try:
-            fingerprints = [_load_provenance(path) for _, path in parsed_inputs]
-        except ValueError as exc:
-            _err.print(f"[red]Error:[/red] {exc}")
-            raise typer.Exit(code=2) from exc
-        if not provenance_fingerprints_agree(fingerprints):
-            _err.print(
-                "[red]Error:[/red] incompatible framework/test-data provenance across providers"
-            )
-            raise typer.Exit(code=2)
+    elif not provenance_fingerprints_agree(fingerprints):
+        _err.print("[red]Error:[/red] incompatible framework/test-data provenance across providers")
+        raise typer.Exit(code=2)
 
     nodeid_filter = None
     if not include_all:

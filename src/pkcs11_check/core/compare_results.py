@@ -103,7 +103,10 @@ def load_results(path: Path) -> tuple[dict[str, str], dict[str, int]]:
     last-row-wins projection: a bare path match there proves no common
     ownership, so no fold is attempted.
     """
-    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return _project_results(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _project_results(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, int]]:
     units: list[dict[str, Any]] = data.get("units", [])
     merged = bool(data.get("shards"))
     target_map: dict[str, str] = {}
@@ -146,16 +149,18 @@ def _extract_tool_version(data: Mapping[str, Any]) -> str | None:
 
 
 def load_results_extras(path: Path) -> ResultsSideInfo:
-    """Load one file's JSON-only side fields (a second read beside ``load_results``).
+    """Read only one file's JSON-side fields. Use load_results_snapshot for both views."""
+    return _project_side_info(json.loads(path.read_text(encoding="utf-8")))
 
-    Kept separate so the text path -- including its error behavior -- stays
-    untouched. Incompleteness re-derives the published flag via the same
-    helper the writers use. Raises the same structural faults as
-    ``load_results`` when the re-read bytes are corrupt (the CLI maps them
-    per mode). Non-structural drift between the two reads is silently
-    absorbed; compared artifacts are static in practice.
-    """
+
+def load_results_snapshot(path: Path) -> tuple[dict[str, str], dict[str, int], ResultsSideInfo]:
+    """Project verdict and metadata from the same bytes; retain no raw unit rows."""
     data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    targets, summary = _project_results(data)
+    return targets, summary, _project_side_info(data)
+
+
+def _project_side_info(data: Mapping[str, Any]) -> ResultsSideInfo:
     units: list[dict[str, Any]] = data.get("units", [])
     raw_summary: dict[str, Any] = data.get("summary", {})
     return ResultsSideInfo(
