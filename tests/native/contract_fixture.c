@@ -14,11 +14,19 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+/* Windows PKCS#11 (pkcs11w.h) declares the API under pack(1); the
+ * binding mirrors that ABI, so the fixture must too -- natural
+ * alignment here makes every CK_* layout mismatch on Windows. */
+#pragma pack(push, 1)
 #else
 #include <unistd.h>
 #endif
 
 #include "pkcs11.h"
+
+#ifdef _WIN32
+#pragma pack(pop)
+#endif
 
 static void pad_copy(unsigned char *dst, const char *src, size_t len) {
     memset(dst, ' ', len);
