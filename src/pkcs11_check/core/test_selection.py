@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
@@ -284,12 +285,24 @@ class DisabledMatcher:
     tail_index: frozenset[str]
     alias_entries: frozenset[str]
 
+    @cached_property
+    def _aliases_by_tail(self) -> dict[str, tuple[str, ...]]:
+        # The physical fallback first requires an exact suffix. Preserve
+        # iteration order within each bucket, including embedded '::' and
+        # literal backslashes in parameter IDs. Cache no filesystem facts.
+        buckets: dict[str, list[str]] = {}
+        for entry in self.alias_entries:
+            buckets.setdefault(entry.partition("::")[2], []).append(entry)
+        return {key: tuple(entries) for key, entries in buckets.items()}
+
     def matches(self, forms: Iterable[str], *, file_key: str, tail: str) -> bool:
         """True when the item's forms or proven identity hit the baseline."""
         form_list = list(forms)
         if _forms_match(form_list, self.disabled, self.tail_index):
             return True
-        return _disabled_set_matches_file(self.alias_entries, file_key, tail)
+        if not self.alias_entries:
+            return False
+        return _disabled_set_matches_file(self._aliases_by_tail.get(tail, ()), file_key, tail)
 
 
 def prepare_disabled_matcher(
@@ -920,7 +933,7 @@ def _disabled_entry_matches_file(entry: str, item_file: str, item_tail: str) -> 
     return _resolve_candidate_file(head, expected, root) == expected
 
 
-def _disabled_set_matches_file(entries: AbstractSet[str], item_file: str, item_tail: str) -> bool:
+def _disabled_set_matches_file(entries: Iterable[str], item_file: str, item_tail: str) -> bool:
     """Whether any baseline entry names the item's proven identity."""
     return any(_disabled_entry_matches_file(entry, item_file, item_tail) for entry in entries)
 
@@ -1109,11 +1122,11 @@ def portable_nodeid(
         raise ValueError(f"malformed collected nodeid: {collected_nodeid!r}")
 
     root = (testcases_root or get_testcases_root()).resolve()
-    _validate_source_path(source, root)
-    expected_file = (root / source).resolve()
+    expected_file = _validate_source_path(source, root)
 
-    resolved = _resolve_candidate_file(head, expected_file, root)
-    if resolved != expected_file:
+    # A literal head names precisely the source we just validated for
+    # this row. Resolve alternate spellings; never cache across rows.
+    if head != source and _resolve_candidate_file(head, expected_file, root) != expected_file:
         raise ValueError(
             f"collected nodeid source {head!r} does not match manifest source {source!r} "
             f"(expected file: {expected_file})"
