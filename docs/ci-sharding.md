@@ -11,8 +11,8 @@ GitLab CI.
 
 1. **Plan once** (any job): fetch the corpus first
    (`pkcs11-check fetch-data all` -- planning refuses without a corpus
-   receipt), then `pkcs11-check plan-shards --module … 
-   --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
+   receipt), then `pkcs11-check plan-shards --module … --shards N
+   --out PLAN_DIR --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
    required) writes a plan directory (`plan.json` plus receipt).
    Publish both the plan and the exact prepared corpus. Workers
    restore this snapshot; do not fetch the inputs independently.
@@ -53,6 +53,116 @@ configuration); every worker must present the plan's digest, and
 the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
+
+## Splitting an independent vector file
+
+The planner needs **no calibration run**. If the admitted roster contains
+a file declared independent, it writes a schema-2 plan. The vector unit
+is one complete pytest case. It keeps its portable file, function and
+parameter ID; the same file may appear on several shards, never the same
+case. The HMAC and SLH-DSA ACVP declarations use this contract. The
+planner does not split a test's internal loop, a Monte Carlo sequence,
+a dependent operation, or an ordinary undeclared file.
+
+For a first run with the prepared data and compatible disposable workers:
+
+```sh
+pkcs11-check plan-shards --module "$MODULE" --shards 3 \
+  --runtime-equivalence-sha256 "$RUNTIME" --match test_acvp_hmac --out plan
+pkcs11-check inspect-plan plan
+# Run the three normal planned workers from step 2 above, indices 0, 1, 2.
+pkcs11-check merge-shards --plan plan attempt-0 attempt-1 attempt-2 \
+  --require-vectors applicable --output merged
+```
+
+Plan and inspect first. The requested number of nonempty shards may be
+impossible, or a filter may not admit any of the intended cases.
+A plan without admitted declarations uses the whole-file contract;
+`--require-vectors` refuses it rather than treating an empty vector
+denominator as a success. Files with no collected cases and rows a
+loader did not admit are **not** certified by this proof. Compare the
+eligible, selected, excluded and admitted rosters to the intended input.
+
+The planner asks selected **consumers** for input witnesses. A local
+arithmetic test under `acvp/` does not need ACVP prompts; a known
+Wycheproof-only loader there still needs its named Wycheproof files.
+The adapter recognizes the shipped direct, delegated, mapped and
+versioned ACVP calls, independent of the selected root. A recognized
+call whose inputs it cannot resolve fails closed. It does not interpret
+arbitrary Python helpers or certify all rows in a fetched archive.
+
+### Choosing a layout
+
+* Default `stripe`: split files larger than an equal share of the
+  admitted vector population. If needed, allow more splits to fill
+  nonempty slots. Place the other files, largest count first, reversing
+  direction on alternate rows. Interleave each split file over slots
+  ordered by current case count. In a vector plan, `estimated_cost`
+  is a **case count**, not seconds. A file-duration history is not a
+  case model and cannot change vector assignment.
+* `--vector-layout wide`: interleave all declared files. This can help
+  if one small file is expensive and the larger file is unsupported.
+  It can also repeat file setup and parsing on more workers.
+* `--vector-layout pair`: exactly two declared files and no other work.
+  Limit the worst relative peak under the model of one unknown setup
+  cost and one uniform unknown case cost per file. Use disjoint slots
+  when possible at the best bound; some odd counts need a shared slot.
+  The bound does not apply to arbitrary cost variation within a file,
+  queueing, contention, session limits or startup.
+* `--vector-layout digital`: an alternative for periodic costs, below.
+* `--whole-files`: request the older whole-file plan, without a vector
+  ledger or per-vector acceptance policy. Unmeasured whole-file weights
+  (including the legacy 660 heavy-basename hint) are placement heuristics,
+  not measured durations. Unplanned execution is unchanged.
+
+Every assigned file can pay setup, parsing and teardown separately.
+Enough workers to cover every case is not necessarily efficient. Start
+small when calls are cheap, support is unknown or resources are scarce.
+Do not pool different providers, builds or configurations to fill a plan.
+Workers need the same package and data snapshot. No broker or shared
+live session is needed. A worker recollects the file and verifies the
+parent scope before narrowing it to its exact assignment.
+
+### Interpreting evidence
+
+The strict merge writes `vector-coverage.jsonl` and binds its digest and
+denominator in `results.json` under `shards.plan.vector_coverage`. Each
+admitted vector has one row with its full node ID, owner, accepted
+attempt (if present), verdict, effect, reason and phase observations.
+The case ID alone is not globally unique.
+
+* `attempted` counts observations of reaching the tested operation;
+  `checked` counts comparisons. A comparison is not necessarily a clean
+  terminal result. `positive_checks` requires all three phases to pass.
+  A skipped teardown prevents complete accounting, even after a comparison.
+* `unsupported` needs a typed reason: unadvertised mechanism, an observed
+  missing operation flag, or an explicit unsupported prerequisite return.
+  An unavailable observation is not the same as an observed zero flag.
+  An unexpected return is not support evidence. A plain skip or missing
+  input gives incomplete coverage; a skip after beginning work cannot
+  stand in for the result.
+* Failed, errored and expected-deviation outcomes remain distinct.
+  `missing` means no shard input; `unfinished` is not accepted as a
+  completed observation. Raw partial work remains diagnostic, not credit.
+  Submit **one** accepted attempt per shard. Do not mix retries.
+* Without a requirement, all explicitly unsupported cases can be
+  completely accounted for with status `no_applicable` and ordinary
+  exit 0. This does **not** mean any answer was checked.
+  `--require-vectors all` requires full positive coverage.
+  `--require-vectors applicable` also accepts explicit partial support
+  only with at least one positive check in **every** declared file.
+  A failed requirement retains evidence and returns 1 unless a stronger
+  error applies. Neither option rewrites the observations.
+
+For a new declaration, first prove that fixture lifetimes and case-local
+state permit independent execution. Every eligible sibling in the file
+must carry `pytest.mark.independent_vector` with an explicit stable
+`vec_id` equal to its complete pytest parameter ID. The `p11_vector`
+fixture records typed prerequisite evidence, optional preparation,
+`begin()` immediately before the tested operation, and `checked()` only
+after comparing the result. Do not add a marker just to obtain more
+shards. In particular, keep stateful sequences and cleanup obligations
+inside their original semantic unit.
 
 ## Inspect assignment size before dispatch
 
