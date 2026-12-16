@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -98,6 +98,34 @@ def test_one_file_exact_execution(
     run_panel(arithmetic, monkeypatch, isolation, selector)
 
 
+def _expected_unit(tree: PurePath, name: str) -> str:
+    # Files use native paths. Test units use a canonical slash path plus
+    # the exact pytest suffix, which is not itself a filesystem path.
+    head, sep, suffix = name.partition("::")
+    if not sep:
+        return str(tree / head)
+    return (tree / head).as_posix() + sep + suffix
+
+
+@pytest.mark.parametrize(
+    ("tree", "native", "canonical"),
+    [
+        (
+            PureWindowsPath(r"C:\work\stubs"),
+            r"C:\work\stubs\test_sum.py",
+            "C:/work/stubs/test_sum.py",
+        ),
+        (PurePosixPath("/work/stubs"), "/work/stubs/test_sum.py", "/work/stubs/test_sum.py"),
+    ],
+)
+def test_dispatch_guard_preserves_file_and_selector_spellings(
+    tree: PurePath, native: str, canonical: str
+) -> None:
+    assert _expected_unit(tree, FILE) == native
+    for suffix in ("::test_sum[v0]", "::test_sum[a//b]", r"::test_sum[a\b::c]"):
+        assert _expected_unit(tree, FILE + suffix) == canonical + suffix
+
+
 def run_panel(
     arithmetic: dict[str, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -147,7 +175,7 @@ def run_panel(
         ids = binding.assignment.nodeids
         assert set(ids) <= set(plan.admitted)
         wanted = ids if isolation == "test" else (FILE,)
-        assert sorted(units) == sorted(str(tree / name) for name in wanted)
+        assert sorted(units) == sorted(_expected_unit(tree, name) for name in wanted)
         return run(units, *args, **kw)
 
     monkeypatch.setattr(test_cmd, "run_isolated_pytest_units", guard)
