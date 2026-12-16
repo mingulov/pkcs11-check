@@ -42,7 +42,7 @@ from pkcs11_check.core.preflight import (
     CapabilityIdentityV1,
     observed_mechanism_flags,
 )
-from pkcs11_check.core.sharding import estimate_unit_weight, plan_shards
+from pkcs11_check.core.sharding import place_whole_files
 
 SCHEMA = 1
 VECTOR_SCHEMA = 2
@@ -898,12 +898,9 @@ def build_shard_plan(
             heads = tuple(sorted({n.partition("::")[0] for n in nodes}))
             work.append((heads, nodes, float(len(nodes))))
     else:
-        costs = dict(estimated_costs) if estimated_costs else None
-        weights = {
-            file_path: estimate_unit_weight(file_path, duration_by_unit=costs)
-            for file_path in members_by_file
-        }
-        placement = plan_shards(list(members_by_file), num_shards, duration_by_unit=weights)
+        placement, weights = place_whole_files(
+            list(members_by_file), num_shards, duration_by_unit=estimated_costs
+        )
         for group in placement:
             nodes = tuple(sorted(n for f in group for n in members_by_file[f]))
             try:

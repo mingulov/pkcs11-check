@@ -12,7 +12,10 @@ import typer
 from rich.console import Console
 
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
-from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker, _opt_arg
+from pkcs11_check.cli._selection import (
+    _TESTCASES_DIR,
+    _build_list_selection_args,
+)
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
@@ -21,35 +24,6 @@ from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import prepare_selection_matcher
 
 _err = Console(stderr=True)
-
-
-def _build_list_selection_args(
-    *,
-    match: str | None,
-    marker: str | None,
-    category: str | None,
-    skip_slow: bool,
-    only_slow: bool,
-    module: Path | None,
-    interface: str,
-    slot: int,
-) -> list[str]:
-    """Build the pytest args for the collection subprocess (module trio + -m/-k selection)."""
-    args: list[str] = []
-    if module is not None:
-        args += (
-            _opt_arg("--p11-module", str(module))
-            + _opt_arg("--p11-interface", interface)
-            + _opt_arg("--p11-slot", slot)
-        )
-    combined_marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
-    if combined_marker:
-        args += _opt_arg("-m", combined_marker)
-    if match:
-        args += _opt_arg("-k", match)
-    elif category:
-        args += _opt_arg("-k", category)
-    return args
 
 
 def enumerate_nodeids(

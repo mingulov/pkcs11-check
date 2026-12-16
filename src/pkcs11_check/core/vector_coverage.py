@@ -12,10 +12,14 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
-from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import CapabilityIdentityV1
-from pkcs11_check.core.report_log import iter_user_properties, map_report_record_outcome
+from pkcs11_check.core.report_log import (
+    iter_user_properties,
+    logical_test_vote,
+    map_report_record_outcome,
+)
+from pkcs11_check.core.report_log import outcome_is_higher as _outcome_is_higher
 from pkcs11_check.core.vector_partition import vector_id
 
 EVIDENCE = "pkcs11_vector"
@@ -203,7 +207,7 @@ class VectorAudit:
             raise ValueError(f"repeated {phase} for vector {nodeid}")
         seconds = row.get("duration")
         if (
-            type(seconds) not in (float, int)
+            (type(seconds) is not float and type(seconds) is not int)
             or seconds < 0
             or seconds > 10**12
             or not math.isfinite(seconds)
@@ -233,13 +237,9 @@ class VectorAudit:
                 raise ValueError(f"missing or out-of-order vector phases: {nodeid}")
             winner = None
             for phase, (outcome, _) in steps.items():
-                if phase != "call":
-                    if outcome == "passed":
-                        continue
-                    if outcome == "failed":
-                        outcome = "error"
-                if _outcome_is_higher(outcome, winner):
-                    winner = outcome
+                vote = logical_test_vote(phase, outcome)
+                if vote is not None and _outcome_is_higher(vote, winner):
+                    winner = vote
             if winner is None or ledger.get(nodeid) != winner:
                 raise ValueError(f"vector phases disagree with outcome ledger: {nodeid}")
             stage, reason = self.effects.get(nodeid, ("idle", None))

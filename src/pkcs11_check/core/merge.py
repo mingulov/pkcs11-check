@@ -45,7 +45,6 @@ from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
-from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.artifact_bundle import publish_bundle
 from pkcs11_check.core.counters_schema import (
     canonicalize_module_first,
@@ -67,10 +66,13 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
+from pkcs11_check.core.report_log import logical_test_vote
 from pkcs11_check.core.report_log import map_report_record_outcome as _map_record_outcome
 from pkcs11_check.core.report_log import (
     map_teardown_finalize_outcome as _map_teardown_finalize_outcome,
 )
+from pkcs11_check.core.report_log import marker_attempt_scope as _promotion_attempt_scope
+from pkcs11_check.core.report_log import outcome_is_higher as _outcome_is_higher
 from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
@@ -199,21 +201,6 @@ def _stream_records(jsonl_path: Path) -> Iterator[dict[str, Any]]:
     every remaining record.
     """
     yield from _iter_report_log_records(jsonl_path)
-
-
-def _promotion_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
-    """Framing scope of an ``IsolatedUnitReport`` marker for segmentation.
-
-    Mirrors ``_report_records._marker_attempt_scope`` (kept local: the
-    merge must not import the report builder). Malformed fields degrade
-    to the shared degenerate scope, which splits from any proven scope.
-    """
-    target = record.get("target")
-    attempt = record.get("attempt")
-    return (
-        target if isinstance(target, str) else "",
-        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
-    )
 
 
 class _PromotionSegments:
@@ -1930,14 +1917,10 @@ def _recompute_planned_shard(
         when = row.get("when")
         # A tolerant legacy mapper defaults a missing outcome to
         # "passed". It cannot prove a positive planned observation.
-        if mapped == "passed" and (when != "call" or row.get("outcome") != "passed"):
+        if mapped == "passed" and row.get("outcome") != "passed":
             continue
-        effective = (
-            mapped
-            if when == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
-            else "error"
-        )
-        if effective not in _OUTCOME_VOCAB:
+        effective = logical_test_vote(when, mapped)
+        if effective is None or effective not in _OUTCOME_VOCAB:
             continue
         if _outcome_is_higher(effective, _winning.get(nodeid_value)):
             _winning[nodeid_value] = effective

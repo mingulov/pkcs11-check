@@ -25,7 +25,7 @@ from rich.console import Console
 
 from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
-from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
+from pkcs11_check.cli._selection import _build_list_selection_args
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core.collection_identity import (
     NORECURSEDIRS_RESET,
@@ -36,13 +36,17 @@ from pkcs11_check.core.collection_identity import (
     isolation_policy_sha256,
     safety_reason,
 )
-from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.disabled_baseline import (
+    disabled_content_digest as _disabled_content_digest,
+)
+from pkcs11_check.core.disabled_baseline import (
+    resolve_disabled_nodeids,
+)
 from pkcs11_check.core.merge import (
     PlannedMergeRefusedError,
     merge_planned_shard_dirs,
     merge_shard_dirs,
 )
-from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import (
     capability_identity_v1,
     run_preflight_subprocess,
@@ -55,10 +59,9 @@ from pkcs11_check.core.shard_plan import (
     build_shard_plan,
     load_shard_plan,
 )
-from pkcs11_check.core.sharding import plan_shards
+from pkcs11_check.core.sharding import place_whole_files, plan_shards
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
-    estimate_unit_weight,
     get_testcases_root,
 )
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
@@ -511,15 +514,6 @@ def _read_duration_history(
         costs,
         identity_sha,
     )
-
-
-def _disabled_content_digest(disabled: set[str]) -> str:
-    """Root-independent baseline digest (sorted normalized ids, canonical rows)."""
-    hasher = hashlib.sha256()
-    for nodeid in sorted(disabled):
-        hasher.update(normalize_nodeid(nodeid).encode("utf-8"))
-        hasher.update(b"\n")
-    return hasher.hexdigest()
 
 
 def _pin_manifest() -> dict[str, dict[str, object]]:
@@ -1380,14 +1374,9 @@ def _plan_shards_inner(
                         f"shard count {shards} exceeds nonempty affinity groups "
                         f"{len(by_file)}; planned mode does not create empty shards"
                     )
-                weights = {
-                    file_path: estimate_unit_weight(
-                        file_path,
-                        duration_by_unit=dict(estimated_costs) if estimated_costs else None,
-                    )
-                    for file_path in sorted(by_file)
-                }
-                placement = plan_shards(sorted(by_file), shards, duration_by_unit=weights)
+                placement, _ = place_whole_files(
+                    sorted(by_file), shards, duration_by_unit=estimated_costs
+                )
             sel_args = selection_args(
                 match=match,
                 marker=marker,
@@ -1523,9 +1512,10 @@ def _plan_shards_inner(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
                 "case-count proxy; duration and applicability unknown"
             )
-            for part in plan.shards:
+            for assignment in plan.shards:
                 console.print(
-                    f"shard {part.shard_id}: {len(part.nodeids)} cases in {len(part.files)} files"
+                    f"shard {assignment.shard_id}: {len(assignment.nodeids)} cases "
+                    f"in {len(assignment.files)} files"
                 )
         console.print(
             f"eligible={len(plan.eligible)} admitted={len(plan.admitted)} "

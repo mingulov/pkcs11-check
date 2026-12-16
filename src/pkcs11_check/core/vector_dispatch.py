@@ -92,8 +92,8 @@ def select_items(path: Path, items: Sequence[Any], *, final: bool) -> tuple[list
     assigned = _scope_ids(data["assigned"])
     if not assigned <= parent:
         raise ValueError("vector assignment outside admitted scope")
-    keep = []
-    drop = []
+    keep: list[Any] = []
+    drop: list[Any] = []
     seen: set[str] = set()
     for item in items:
         nodeid = normalize_nodeid(item.nodeid)

@@ -238,3 +238,18 @@ def test_typed_absence_rejects_advertisement_even_without_metadata() -> None:
         for row in rows:
             obj.observe(row)
         obj.finish({N: "skipped"})
+
+
+def test_duration_is_observed_not_imputed() -> None:
+    rows = normal()
+    for seconds in (0, 0.000001, 2, 10**12):
+        rows[1]["duration"] = seconds
+        assert audit(rows)["phase_us"] == [1000, round(seconds * 1_000_000), 1000]
+
+    for invalid in (None, "0", False, float("nan"), float("inf"), 10**12 + 1):
+        rows[1]["duration"] = invalid
+        with pytest.raises(ValueError, match="invalid vector duration"):
+            audit(rows)
+    del rows[1]["duration"]
+    with pytest.raises(ValueError, match="invalid vector duration"):
+        audit(rows)
