@@ -11,7 +11,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker, _opt_arg
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._run_units import _absolute_nodeid
@@ -158,6 +158,9 @@ def list_tests_command(
     are forward-slash on every platform. Diagnostics go to stderr, so
     ``list-tests --match X > disabled.txt`` yields a clean file.
     """
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        _err.print(f"[red]Error:[/red] {conflict}")
+        raise typer.Exit(code=2)
     try:
         nodeids = enumerate_nodeids(
             list(targets or []),

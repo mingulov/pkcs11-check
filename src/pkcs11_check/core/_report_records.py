@@ -2296,15 +2296,15 @@ def _build_detail_from_report_records(
                     if OCCURRENCE_ID_KEY not in observation:
                         observation[OCCURRENCE_ID_KEY] = f"{parent}#{slot}"
                     execution_observations.append(observation)
-        if when == "call":
-            for note in _compliance_notes_from_user_properties(
-                rec.get("user_properties"), nodeid=str(nodeid)
-            ):
-                key = tuple((field, note.get(field, "")) for field in _COMPLIANCE_NOTE_FIELDS)
-                if key in seen_compliance_notes:
-                    continue
-                seen_compliance_notes.add(key)
-                compliance_notes.append(note)
+        # Finalizers and terminal setups do not have a later call report.
+        for note in _compliance_notes_from_user_properties(
+            rec.get("user_properties"), nodeid=str(nodeid)
+        ):
+            key = tuple((field, note.get(field, "")) for field in _COMPLIANCE_NOTE_FIELDS)
+            if key in seen_compliance_notes:
+                continue
+            seen_compliance_notes.add(key)
+            compliance_notes.append(note)
 
         mapped = _map_record_outcome(rec)
         _current_damage_file[0] = str(nodeid).split("::", 1)[0] or "<collection>"

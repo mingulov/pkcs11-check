@@ -76,6 +76,7 @@ _CLASSIFICATION_CURSOR: pytest.StashKey[int] = pytest.StashKey()
 _PROCESS_OBS_ITEM_SEQ: pytest.StashKey[int] = pytest.StashKey()
 
 _PENDING_CLASSIFICATIONS: pytest.StashKey[list[Any]] = pytest.StashKey()
+_EARLY_TEARDOWN_NOTES: pytest.StashKey[list[dict[str, str]]] = pytest.StashKey()
 
 
 def _is_testcase_item(item: pytest.Item) -> bool:
