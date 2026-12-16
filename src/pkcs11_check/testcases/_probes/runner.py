@@ -20,7 +20,6 @@ probes.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
@@ -73,6 +72,7 @@ from pkcs11_check.core.call_counters import (
 )
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
+    CleanupEvidenceState,
     read_cleanup_evidence,
 )
 from pkcs11_check.core.counters_schema import is_lost_key, is_worker_uuid, mint_filename_nonce
@@ -1136,18 +1136,24 @@ def run_probe(
         # there would break last-line capability classification). Verdict
         # consumption of irregular states is deferred to CI4 core bound
         # execution; the evidence is durable here from day one.
-        _cleanup = read_cleanup_evidence(Path(cleanup_path))
-        if _cleanup.contradictory:
-            cleanup_state: str | None = "contradictory"
-        elif not _cleanup.present:
-            cleanup_state = "absent"
-        elif _cleanup.dangling_kinds:
-            cleanup_state = "dangling"
-        elif _cleanup.failed_kinds:
-            cleanup_state = "failed"
+        cleanup_state: str | None = None
+        try:
+            _cleanup = read_cleanup_evidence(Path(cleanup_path))
+        except Exception:  # noqa: BLE001 - unreadable evidence reads as contradictory
+            cleanup_state = "contradictory"
+            _cleanup = CleanupEvidenceState(present=True, contradictory=True)
         else:
-            cleanup_state = "complete"
-        _fw2_reconciled = True
+            if _cleanup.contradictory:
+                cleanup_state = "contradictory"
+            elif not _cleanup.present:
+                cleanup_state = "absent"
+            elif _cleanup.dangling_kinds:
+                cleanup_state = "dangling"
+            elif _cleanup.failed_kinds:
+                cleanup_state = "failed"
+            else:
+                cleanup_state = "complete"
+            _fw2_reconciled = True
 
         observation = build_process_observation(
             probe,
@@ -1182,11 +1188,14 @@ def run_probe(
             [cov_path, cleanup_path] if keep_params else [cov_path, params_path, cleanup_path]
         )
         # FW2: retain irregular cleanup evidence on disk even when a
-        # persistence error bypassed reconciliation above.
-        # The retention check must not break the finally path: on any
-        # read fault the cleanup evidence simply stays retained.
-        with contextlib.suppress(Exception):
+        # persistence error bypassed reconciliation above. The check
+        # must not break the finally path: unreadable evidence counts
+        # as irregular and stays retained.
+        try:
             _fin_state = read_cleanup_evidence(Path(cleanup_path))
+        except Exception:  # noqa: BLE001 - retention check must not break finally
+            to_remove = [p for p in to_remove if p != cleanup_path]
+        else:
             if (
                 _fin_state.contradictory
                 or _fin_state.dangling_kinds
