@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 from collections import Counter, defaultdict
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -633,6 +634,7 @@ def _synthetic_function_table(
     [
         ((2, 40), "v30_v32"),
         ((3, 0), "v32"),
+        ((3, 1), "v32"),
         ((3, 2), "none"),
     ],
 )
@@ -653,6 +655,12 @@ def test_missing_function_list_names_tracks_only_selected_layout(
         or (version >= (3, 0) and index < api._V32_START)
         or (version >= (3, 2) and index >= api._V32_START)
     }
+    # Slot coverage is a separate observation from pointer availability.
+    selected = raw.selected_function_list_names()
+    assert selected == selected_names
+    assert len(selected) == {(2, 40): 68, (3, 0): 92, (3, 1): 92, (3, 2): 104}[version]
+    selected.clear()
+    assert raw.selected_function_list_names() == selected_names
     missing = raw.missing_function_list_names()
     assert missing == selected_names
     missing.clear()
@@ -662,6 +670,44 @@ def test_missing_function_list_names_tracks_only_selected_layout(
         assert missing.isdisjoint(api._V30_FUNCTION_NAMES + api._V32_FUNCTION_NAMES)
     elif unselected == "v32":
         assert missing.isdisjoint(api._V32_FUNCTION_NAMES)
+
+
+def test_new_base_table_does_not_inherit_earlier_tail_observations() -> None:
+    from pkcs11_check.raw import api
+
+    ptr, table, callbacks = _synthetic_function_table(3, 2)
+    raw = api.RawPKCS11(funclist_ptr=ptr)
+    raw._load_versioned_function_list(ptr)
+    assert len(raw.selected_function_list_names()) == len(raw.missing_function_list_names()) == 104
+    raw._load_from_ptr(ptr)
+    assert len(raw.selected_function_list_names()) == len(raw.missing_function_list_names()) == 68
+    del table, callbacks
+
+
+def test_auto_legacy_fallback_counts_only_inspected_slots(tmp_path: Path) -> None:
+    """An auto fallback reads the legacy prefix even with a newer version label."""
+    from pkcs11_check.raw import api
+    from pkcs11_check.raw.types_std import CKR_OK
+
+    ptr, table, callbacks = _synthetic_function_table(
+        3, 2, non_null=("C_Initialize", "C_EncapsulateKey")
+    )
+
+    def get_list(out: object) -> int:
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_void_p))[0] = ptr
+        return int(CKR_OK)
+
+    fake = SimpleNamespace(C_GetFunctionList=get_list, C_DigestXof=Mock())
+    with patch.object(api.ctypes, "CDLL", return_value=fake):
+        raw = api.RawPKCS11.from_lib(str(tmp_path / "unused.so"), interface="auto")
+    assert raw.interface_version == "3.2"
+    assert raw.available_function_names() == {"C_Initialize", "C_DigestXof"}
+    selected = raw.selected_function_list_names()
+    assert selected == {n for n, i in api.metadata_std.FUNCTION_INDICES.items() if i < 68}
+    assert raw.missing_function_list_names() == selected - {"C_Initialize"}
+    assert "C_EncapsulateKey" not in selected and "C_DigestXof" not in selected
+    assert raw.call_count == 0
+    del table, callbacks
 
 
 def test_non_null_function_list_stub_is_available_and_not_missing() -> None:

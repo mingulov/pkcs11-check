@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.types_std import CK_SIGN_ADDITIONAL_CONTEXT
 from pkcs11_check.testcases.acvp import test_acvp_slhdsa
@@ -122,7 +123,7 @@ def _run_sigver(monkeypatch: pytest.MonkeyPatch, vec: dict[str, Any]) -> dict[st
     monkeypatch.setattr(test_acvp_slhdsa, "import_pqc_public_key", lambda *_a, **_k: 1)
     monkeypatch.setattr(test_acvp_slhdsa, "verify_single", _capture)
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
-    test_acvp_slhdsa.test_slhdsa_sigver(_session(), "sigVer-pin-tc1", vec)
+    test_acvp_slhdsa.test_slhdsa_sigver(_session(), "sigVer-pin-tc1", vec, VectorCase())
     return captured
 
 

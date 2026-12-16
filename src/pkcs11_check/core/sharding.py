@@ -1,12 +1,10 @@
 """Balance test files across N shards for parallel multi-container runs.
 
-Sharding is at **whole-file** granularity (preserves per-file isolation and
-file-scoped fixtures). Balance uses Longest-Processing-Time-first (LPT)
-bin-packing over per-file durations from a prior run's ``results.json`` so the
-heavy files (e.g. the ACVP-AES MCT files, ~11 min each on slow modules) are spread
-across shards rather than piling onto one — the difference between a ~Nx and a
-~2x speedup. Files with no known duration get the median (so a first run with
-no history still balances by count).
+This module selects **whole-file** assignments. It does not divide
+fixtures or certify that each file's cases are independent. Legacy LPT
+uses known file prices, a static hint for specific unmeasured basenames
+and a median (or one) for other unmeasured files. Without a history,
+these are policy weights, not a forecast in wall-clock seconds.
 
 Weight estimation is sole-owned by ``core.test_selection`` (FW7); this
 module owns only the LPT placement and re-exports the estimators for
@@ -15,11 +13,15 @@ existing callers.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from heapq import heapreplace
+
 from pkcs11_check.core.test_selection import (
     DEFAULT_HEAVY_BASENAMES,
     duration_by_unit_from_results,
     estimate_shard_load,
     estimate_unit_weight,
+    estimate_unit_weights,
 )
 
 __all__ = [
@@ -28,6 +30,7 @@ __all__ = [
     "estimate_shard_load",
     "estimate_unit_weight",
     "plan_shards",
+    "place_whole_files",
 ]
 
 
@@ -54,30 +57,53 @@ def plan_shards(
     plan -- keep their exact LPT assignment; the file multiset and every
     per-shard load sum stay identical either way.
     """
-    if num_shards < 1:
-        raise ValueError("num_shards must be >= 1")
+    # Retain this legacy single-slot shortcut: it needs no costs and
+    # preserves input order. The plan writer also needs weights at K=1.
     if num_shards == 1:
         return [list(units)]
+    groups, _ = place_whole_files(
+        units, num_shards, duration_by_unit=duration_by_unit, heavy_basenames=heavy_basenames
+    )
+    return groups
 
-    weights = {
-        unit: estimate_unit_weight(
-            unit,
-            duration_by_unit=duration_by_unit,
-            heavy_basenames=heavy_basenames,
-        )
-        for unit in units
-    }
 
+def place_whole_files(
+    units: list[str],
+    num_shards: int,
+    *,
+    duration_by_unit: Mapping[str, float] | None = None,
+    heavy_basenames: tuple[str, ...] | None = DEFAULT_HEAVY_BASENAMES,
+) -> tuple[list[list[str]], dict[str, float]]:
+    """One placement policy for CLI recomposition and plan materialization.
+
+    Return both assignment and weights so writers can total the *same*
+    values. Cost validation and history eligibility remain with callers.
+    """
+    if num_shards < 1:
+        raise ValueError("num_shards must be >= 1")
+    weights = estimate_unit_weights(
+        units, duration_by_unit=duration_by_unit, heavy_basenames=heavy_basenames
+    )
+    if num_shards == 1:
+        return [list(units)], weights
     shards: list[list[str]] = [[] for _ in range(num_shards)]
-    loads = [0.0] * num_shards
-    # Heaviest first; tie-break on name for determinism.
+    # Already a min-heap. (Current load, original index) preserves every
+    # old tie, including zero weights, independent of heap storage order.
+    slots = [(0.0, i) for i in range(num_shards)]
+    # Planned histories must be finite. Direct legacy calls can have NaN;
+    # preserve the ordinal scan there instead of heapifying a partial order.
+    ordered = all(w == w for w in weights.values())
     for unit in sorted(units, key=lambda u: (-weights[u], u)):
-        target = min(range(num_shards), key=lambda i: (loads[i], i))
+        if ordered:
+            load, target = slots[0]
+            heapreplace(slots, (load + weights[unit], target))
+        else:
+            load, target = min(slots)
+            slots[target] = (load + weights[unit], target)
         shards[target].append(unit)
-        loads[target] += weights[unit]
     if len(units) >= num_shards and any(not group for group in shards):
-        zero_bins = [i for i, load in enumerate(loads) if load == 0]
+        zero_bins = sorted(i for load, i in slots if load == 0)
         zero_items = [item for i in zero_bins for item in shards[i]]
         for offset, i in enumerate(zero_bins):
             shards[i] = zero_items[offset :: len(zero_bins)]
-    return shards
+    return shards, weights

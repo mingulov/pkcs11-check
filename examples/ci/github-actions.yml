@@ -25,9 +25,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install "pkcs11-check==$P11CHECK_VERSION"
-      - run: pkcs11-check fetch-data all
       - id: plan
         run: |
+          # New directory for public inputs only. Never upload a home cache.
+          export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
+          test ! -e "$PKCS11_CHECK_DATA_DIR"
+          test ! -L "$PKCS11_CHECK_DATA_DIR"
+          pkcs11-check fetch-data all
           pkcs11-check plan-shards --module "$P11_MODULE" \
             --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" \
             --shards 4 --output plan-bundle
@@ -41,6 +45,14 @@ jobs:
         with:
           name: shard-plan
           path: plan-bundle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-corpus
+          path: ci-public-corpus/
+          # Only safe on the fresh, public-inputs-only directory above.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
   shard:
     needs: plan
@@ -54,7 +66,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install "pkcs11-check==$P11CHECK_VERSION"
-      - run: pkcs11-check fetch-data all
+      - run: test ! -e ci-public-corpus && test ! -L ci-public-corpus
+      - uses: actions/download-artifact@v4
+        with:
+          name: shard-corpus
+          path: ci-public-corpus
       - uses: actions/download-artifact@v4
         with:
           name: shard-plan
@@ -67,6 +83,7 @@ jobs:
           P11TEST_PIN: ${{ secrets.P11TEST_PIN }}
           P11TEST_SO_PIN: ${{ secrets.P11TEST_SO_PIN }}
         run: |
+          export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
           pkcs11-check test --module "$P11_MODULE" \
             --shard-plan plan-bundle \
             --shard-index ${{ matrix.shard }} \
@@ -98,6 +115,7 @@ jobs:
           path: plan-bundle
       - uses: actions/download-artifact@v4
         with:
+          pattern: shard-attempt-*
           path: attempts
       - name: Strict planned merge
         run: |

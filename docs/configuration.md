@@ -51,11 +51,13 @@ PINs are never logged, printed, or passed on a command line that another process
 | `destructive` | `P11TEST_DESTRUCTIVE` | `false` | CLI > env > TOML | Allow tests that can modify or destroy token state. |
 | `skip_unsupported` | `P11TEST_SKIP_UNSUPPORTED` | `true` | none (locked on) | Skip tests whose mechanism the module does not advertise. Always on; it cannot be disabled from any layer. |
 
-The disabled-tests file holds pytest node-ids, one per line; `#` starts a comment. Node-ids always use forward slashes, on every platform, so a file written on Linux matches on Windows. Build one with `list-tests`:
+The disabled-tests file is UTF-8, one pytest node-id per line. Lines starting with `#` are comments. Node-ids always use forward slashes, on every platform, so a file written on Linux matches on Windows. Build one with `list-tests`:
 
 ```console
-$ pkcs11-check list-tests --match "rsa_signature" > disabled-tests.txt
+$ pkcs11-check list-tests --match "rsa_signature" > proposed-disabled.txt
 ```
+
+Review the output before replacing an active baseline. Redirecting into the baseline itself truncates it before the command can read it.
 
 `list-tests` reads this same setting and, by default, **excludes** node-ids the baseline already disables, so its output matches what `test` would actually run. Pass `--include-disabled` to list them anyway, which is how you audit an existing baseline.
 

@@ -136,7 +136,7 @@ def test_mldsa_sign(vec_id: str, vec: dict[str, Any], p11_module_session: Any) -
         # sign and "accepted" would be a false finding. Context vectors --
         # including the over-long reject -- are exercised faithfully via
         # CK_SIGN_ADDITIONAL_CONTEXT in test_wycheproof_mldsa_context.
-        pytest.skip("ctx vector not transmitted here; covered by test_wycheproof_mldsa_context")
+        pytest.skip("ctx vector not transmitted here; see test_wycheproof_mldsa_context")
 
     if not private_key_bytes:
         pytest.skip("No private key in vector")

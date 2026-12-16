@@ -203,6 +203,61 @@ def map_report_record_outcome(record: Mapping[str, Any]) -> str:
     return map_report_outcome(raw_outcome, record.get("wasxfail"))
 
 
+_LOGICAL_OUTCOME_PRIORITY = {
+    "timeout": 7,
+    "crashed": 6,
+    "error": 5,
+    "failed": 4,
+    "xpassed": 3,
+    "xfailed": 2,
+    "passed": 1,
+    "skipped": 0,
+}
+
+
+def outcome_is_higher(candidate: str, current: str | None) -> bool:
+    """Compare logical case votes, not diagnostics or overall unit status.
+
+    Strict priority retains the earlier record on ties. As in older logs,
+    unrecognized outcomes tie with skipped. Vocabulary admission belongs
+    to the reader; this comparator does not confer validity.
+    """
+    return current is None or _LOGICAL_OUTCOME_PRIORITY.get(candidate, 0) > (
+        _LOGICAL_OUTCOME_PRIORITY.get(current, 0)
+    )
+
+
+def logical_test_vote(phase: object, mapped: str) -> str | None:
+    """Project one admitted TestReport phase onto its logical outcome.
+
+    The caller chooses which rows and phases to accept and whether an
+    absent phase is a legacy call. A fixture pass is no outcome vote;
+    its diagnostics, properties and observations may still be evidence.
+    """
+    if phase == "call":
+        return mapped
+    if mapped == "passed":
+        return None
+    if mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
+        return mapped
+    return "error"
+
+
+def marker_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
+    """Parse an IsolatedUnitReport marker after checking its record type.
+
+    Keep the well-typed component even when the other one is absent.
+    Callers own grouping, including whether a partial marker can be used.
+    A boolean must never manufacture a numeric attempt.
+    """
+    target = record.get("target")
+    attempt = record.get("attempt")
+    return (
+        target if isinstance(target, str) else "",
+        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
+    )
+
+
 def map_teardown_finalize_outcome(record: Mapping[str, Any]) -> str | None:
     """Classify one session-finalization event; aggregation stays with callers.
 
@@ -222,6 +277,16 @@ def map_teardown_finalize_outcome(record: Mapping[str, Any]) -> str | None:
     if outcome in {"crashed", "timeout"}:
         return outcome
     return "error"
+
+
+def lifecycle_failed(record: Mapping[str, Any]) -> bool:
+    """Non-test failure evidence that contradicts a clean completion."""
+    kind = record.get(REPORT_TYPE_KEY)
+    return (
+        kind == "HarnessError"
+        or (kind == "CollectReport" and record.get("outcome") == "failed")
+        or (kind == "TeardownFinalize" and map_teardown_finalize_outcome(record) is not None)
+    )
 
 
 def iter_user_properties(record: Mapping[str, Any]) -> Iterator[Any]:

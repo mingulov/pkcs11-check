@@ -11,16 +11,20 @@ GitLab CI.
 
 1. **Plan once** (any job): fetch the corpus first
    (`pkcs11-check fetch-data all` -- planning refuses without a corpus
-   receipt), then `pkcs11-check plan-shards --module … 
-   --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
+   receipt), then `pkcs11-check plan-shards --module … --shards N
+   --out PLAN_DIR --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
    required) writes a plan directory (`plan.json` plus receipt).
-   Publish it as a CI artifact. Workers fetch the corpus too: the
-   worker corpus-drift gate compares against the plan receipt.
+   Publish both the plan and the exact prepared corpus. Workers
+   restore this snapshot; do not fetch the inputs independently.
 2. **Execute shards** (one disposable worker per shard):
    `pkcs11-check test --module … --shard-plan PLAN_DIR --shard-index N
    --shard-attempt-id ID --shard-resource-id RESOURCE
    --runtime-equivalence-sha256 HEX --isolation file --output json
    --output-file ATTEMPT_DIR/results.json`.
+   With a custom JSON basename, the worker keeps that file and also
+   publishes the same bytes as `results.json` before the terminal receipt.
+   Merge reads only the receipt-bound `results.json`. Use the default
+   name to avoid the extra copy.
    Each worker writes a self-contained attempt directory (receipt,
    results, report, outcomes, diagnostics, counters). **Upload the
    attempt directory unconditionally** (`if: always()` /
@@ -49,6 +53,347 @@ configuration); every worker must present the plan's digest, and
 the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
+
+## Splitting an independent vector file
+
+The planner needs **no calibration run**. If the admitted roster contains
+a file declared independent, it writes a schema-2 plan. The vector unit
+is one complete pytest case. It keeps its portable file, function and
+parameter ID; the same file may appear on several shards, never the same
+case. The HMAC and SLH-DSA ACVP declarations use this contract. The
+planner does not split a test's internal loop, a Monte Carlo sequence,
+a dependent operation, or an ordinary undeclared file.
+
+For a first run with the prepared data and compatible disposable workers:
+
+```sh
+pkcs11-check plan-shards --module "$MODULE" --shards 3 \
+  --runtime-equivalence-sha256 "$RUNTIME" --match test_acvp_hmac --out plan
+pkcs11-check inspect-plan plan
+# Run the three normal planned workers from step 2 above, indices 0, 1, 2.
+pkcs11-check merge-shards --plan plan attempt-0 attempt-1 attempt-2 \
+  --require-vectors applicable --output merged
+```
+
+Plan and inspect first. The requested number of nonempty shards may be
+impossible, or a filter may not admit any of the intended cases.
+A plan without admitted declarations uses the whole-file contract;
+`--require-vectors` refuses it rather than treating an empty vector
+denominator as a success. Files with no collected cases and rows a
+loader did not admit are **not** certified by this proof. Compare the
+eligible, selected, excluded and admitted rosters to the intended input.
+
+The planner asks selected **consumers** for input witnesses. A local
+arithmetic test under `acvp/` does not need ACVP prompts; a known
+Wycheproof-only loader there still needs its named Wycheproof files.
+The adapter recognizes the shipped direct, delegated, mapped and
+versioned ACVP calls, independent of the selected root. A recognized
+call whose inputs it cannot resolve fails closed. It does not interpret
+arbitrary Python helpers or certify all rows in a fetched archive.
+
+### Choosing a layout
+
+* Default `stripe`: split files larger than an equal share of the
+  admitted vector population. If needed, allow more splits to fill
+  nonempty slots. Place the other files, largest count first, reversing
+  direction on alternate rows. Interleave each split file over slots
+  ordered by current case count. In a vector plan, `estimated_cost`
+  is a **case count**, not seconds. A file-duration history is not a
+  case model and cannot change vector assignment.
+* `--vector-layout wide`: interleave all declared files. This can help
+  if one small file is expensive and the larger file is unsupported.
+  It can also repeat file setup and parsing on more workers.
+* `--vector-layout pair`: exactly two declared files and no other work.
+  Limit the worst relative peak under the model of one unknown setup
+  cost and one uniform unknown case cost per file. Use disjoint slots
+  when possible at the best bound; some odd counts need a shared slot.
+  The bound does not apply to arbitrary cost variation within a file,
+  queueing, contention, session limits or startup.
+* `--vector-layout digital`: an alternative for periodic costs, below.
+* `--whole-files`: request the older whole-file plan, without a vector
+  ledger or per-vector acceptance policy. Unmeasured whole-file weights
+  (including the legacy 660 heavy-basename hint) are placement heuristics,
+  not measured durations. Unplanned execution is unchanged.
+
+Every assigned file can pay setup, parsing and teardown separately.
+Enough workers to cover every case is not necessarily efficient. Start
+small when calls are cheap, support is unknown or resources are scarce.
+Do not pool different providers, builds or configurations to fill a plan.
+Workers need the same package and data snapshot. No broker or shared
+live session is needed. A worker recollects the file and verifies the
+parent scope before narrowing it to its exact assignment.
+
+### Whole files: read the counts, not a predicted duration
+
+The planner prints each shard's admitted ID and file counts. With
+`weights=basename-hints`, a tagged file has weight 660 and an ordinary
+file 1. These are **not measured seconds**. If the peak exceeds
+`ceil(files / shards)`, the planner reports file concentration before
+publishing the plan. This compares counts only. Five tagged files plus
+264 ordinary ones give peaks of 54, 264 and 88 files on 5, 6 and 8
+workers respectively. Isolating slow work can help. If those five files
+are unsupported, a fixed plan cannot move the remaining 264 files to
+workers that finished early. Review `inspect-plan` before dispatch.
+The advisory changes neither the assignment nor the exit status.
+
+Most users need **no** duration history. Optional `--duration-history`
+takes a separate JSON document, **not** a previous `results.json`:
+
+```json
+{
+  "schema": 1,
+  "selection_identity_sha256": "<prior matching whole-file plan's printed digest>",
+  "files": {"test_one.py": 3.2, "sub/test_two.py": 0.9}
+}
+```
+
+Record the prior digest with its measurements. Use every admitted path
+exactly once and only comparable, finite, nonnegative file seconds.
+Missing evidence is not zero. Do not copy a fresh digest onto old data,
+mix providers or reuse times from failed, incomplete or inapplicable
+work. The digest covers the product and collection trees, module, corpus,
+runtime evidence, effective capabilities, selection and admitted roster.
+Operator-supplied runtime evidence must distinguish material changes in
+provider build, token, platform and configuration. An accepted history
+checks the binding and file set, not the truth of supplied numbers.
+An ignored history leaves a reason in `plan.json` and falls back to hints
+for whole files. An absent path supplied explicitly is an error.
+Vector plans use case counts, not a file-duration history.
+
+### Interpreting evidence
+
+The strict merge writes `vector-coverage.jsonl` and binds its digest and
+denominator in `results.json` under `shards.plan.vector_coverage`. Each
+admitted vector has one row with its full node ID, owner, accepted
+attempt (if present), verdict, effect, reason and phase observations.
+The case ID alone is not globally unique.
+
+An ACVP or Wycheproof duplicate-input skip names an input representative,
+not its outcome. It may be filtered, disabled, assigned to another batch
+or itself skipped. Look for its own comparison evidence before counting it.
+
+* `attempted` counts cases that reached the operation under test.
+  The `checked` boolean and total count **completed comparison decisions**
+  (match or mismatch), not individual calls, subchecks or successful cases.
+  An operation interrupted without a decision is attempted but not checked.
+  A wrong answer that fails comparison is checked and **failed**, not a
+  positive result. `positive_checks` counts only cases with state `checked`
+  and all three phases passed. A skipped teardown prevents complete
+  accounting even after a comparison.
+* These observations refer to the case's own assertion, not necessarily
+  the operation named by its source dataset. The SLH-DSA keyGen case
+  checks consistency of an imported pair, not generation from a seed.
+  Its sigGen sibling uses verification, not byte equality with a reference
+  signature. A successful intermediate check alone is not a decision.
+* `unsupported` needs a typed reason: unadvertised mechanism, an observed
+  missing operation flag, or an explicit unsupported prerequisite return.
+  An unavailable observation is not the same as an observed zero flag.
+  An unexpected return is not support evidence. A plain skip or missing
+  input gives incomplete coverage; a skip after beginning work cannot
+  stand in for the result.
+* Failed, errored and expected-deviation outcomes remain distinct.
+  `missing` means no shard input; `unfinished` is not accepted as a
+  completed observation. Raw partial work remains diagnostic, not credit.
+  Submit **one** accepted attempt per shard. Do not mix retries.
+* Without a requirement, all explicitly unsupported cases can be
+  completely accounted for with status `no_applicable` and ordinary
+  exit 0. This does **not** mean any answer was checked.
+  `--require-vectors all` requires full positive coverage.
+  `--require-vectors applicable` also accepts explicit partial support
+  only with at least one positive check in **every** declared file.
+  A failed requirement retains evidence and returns 1 unless a stronger
+  error applies. Neither option rewrites the observations.
+
+For a new declaration, first prove that fixture lifetimes and case-local
+state permit independent execution. Every eligible sibling in the file
+must carry `pytest.mark.independent_vector` with an explicit stable
+`vec_id` equal to its complete pytest parameter ID. The `p11_vector`
+fixture records typed prerequisite evidence, optional preparation,
+`begin()` immediately before the tested operation, and `checked()` only
+after a terminal comparison and before reporting a mismatch. Do not add
+a marker just to obtain more shards. Keep stateful sequences and cleanup
+obligations inside their original semantic unit.
+
+## Inspect assignment size before dispatch
+
+```sh
+pkcs11-check inspect-plan PLAN_DIR > shape.json
+pkcs11-check inspect-plan PLAN_DIR --review-above 500 \
+  --review review.json --warn-above-ms 120000
+```
+
+This command verifies the existing bundle locally. It does not collect
+tests, contact a module, or change the plan. The JSON includes plan and
+transport IDs, the compatible pool description, job indices and roster
+digests, global counts, and per-file ownership. Dispatch **only** the
+indices in the verified plan to an operator-approved compatible pool.
+Keep the original bundle: the projection is not a plan, receipt or grant
+of permission. A separate target needs its own plan and full coverage.
+
+`eligible_nodes`, `selected_nodes`, `excluded_nodes` and `nodes` mean
+eligible, selected, explicitly excluded within selection, and admitted
+IDs, respectively. A filtered or wholly excluded file owns no jobs.
+`assigned_slots` counts file/worker openings in the assignment.
+`largest_bundle` counts the largest share of one file in a single
+job. A planned node counts once unless reported as a loop below.
+Neither a planning weight nor a count is a wall-time prediction.
+Applicability remains unknown until received evidence is validated.
+
+Review input is optional, UTF-8 JSON, at most 1 MiB. For example:
+
+```json
+{
+  "schema": 1,
+  "plan_id": "<use the exact ID from shape.json>",
+  "atomic": {"test_sequence.py": "Cases depend on prior state."},
+  "independent_cases": {"test_values.py::test_rows": 8000},
+  "elapsed_ms": {"test_sequence.py": 130000}
+}
+```
+
+The last three tables are optional. Use admitted files and exact
+admitted node IDs. Do not mix a file-level exemption and loop counts
+or override a declared independent vector file. A loop count replaces
+one node **only in this size diagnostic**. It does not certify that the
+loop can be split or add vector-level evidence. A review reason, not a
+duration, explains why a feedback chain must stay together. Treat
+review files and their reasons as operator inputs, not public logs.
+
+Without a threshold this is informational. A bundle strictly greater
+than `--review-above` requests review unless explicitly justified as
+atomic. Review the dependency or revise the assignment; do not enforce
+arbitrary source-file length or automatically divide unknown tests.
+`--warn-above-ms` flags supplied durations strictly above that number
+without changing status, placement or exit. Use comparable measurements
+only. Exit 0: no review requested; 1: review requested; 2: invalid input.
+These are not worker or merge exit codes.
+
+## Transfer the prepared inputs
+
+On clean jobs, two successful fetches of the same pins can write
+different fetch times into `versions.json`. The planned corpus v1
+digest includes every regular file by relative path, length and
+bytes, not just the pins. Independent worker fetches can therefore
+fail with `drift` even when the vectors are identical.
+
+In the examples, `PKCS11_CHECK_DATA_DIR` points to a dedicated
+`ci-public-corpus/` under each job's working directory. Start with
+clean workspaces. Only let the planner populate that directory,
+using the packaged public pins. Preserve the full tree, including
+the original receipt and any lock files. Do not mix in provider
+state, credentials, reports, or a home cache. Review dataset
+licenses and artifact access before sharing even public inputs.
+Keep the worker's drift check enabled. It checks equality with
+the plan, not an independent proof of dataset completeness.
+
+GitHub workers download the named corpus artifact; merge downloads
+only the plan and separate attempts. GitLab carries the inputs
+beside the plan, so merge also restores them. Check retention,
+storage and compressed artifact limits, especially on reruns.
+A verified immutable snapshot from a trusted cache or object store
+also works: restore exactly the bytes used by this plan, not the
+latest pack matching a pin prefix. If the snapshot has expired,
+prepare a new plan rather than mixing attempts.
+
+### Data-only lookup and verification
+
+```sh
+# Both commands are read-only and emit JSON.
+pkcs11-check fetch-data --snapshot-key
+pkcs11-check fetch-data --verify-snapshot --data-dir "$RESTORED" \
+  --expect-receipt "$TRUSTED_EXACT_SHA256"
+```
+
+1. **Look up** the dedicated full-data snapshot by `cache_key` from
+   the bundled public pins. It binds extraction schema, source names,
+   repositories, commits and dates, archive digests and include-selection
+   digests. It is not proof of contents. No prior timing or private provider
+   configuration is needed.
+2. **Restore** to an isolated, quiescent directory. Compare against
+   `corpus_receipt_sha256` obtained independently from the trusted
+   prepare step. Verification checks the closed source list, original
+   versions file and lock, normalized selected paths and per-file payload
+   hashes. It refuses missing or extra content, links, legacy unstamped
+   sources and mismatches. Do not repair or merge a questionable restore.
+   Metadata-only `fetch-data --status` cannot perform this check.
+3. **On a real miss before planning**, prepare once with
+   `pkcs11-check fetch-data all --data-dir "$EMPTY_NEW_DIR"` in a fresh
+   dedicated location. Check the command status, then use
+   `pkcs11-check fetch-data --verify-snapshot --data-dir "$EMPTY_NEW_DIR"`
+   to read the digest after a trusted fetch. Save the original exact tree
+   under an immutable name, and the expected digest in the parent record,
+   independently of a cache read. Never include local baselines, reports,
+   provider state or credentials. If offline and unavailable, stop.
+4. **Plan against that same unchanging directory.** Verify that its
+   trusted exact digest matches `pool.corpus_receipt_sha256` from
+   `inspect-plan` before dispatch. Later workers restore the same bytes,
+   never a new fetch. Keep all existing worker checks. A missed worker
+   transfer must retrieve the exact object or remain incomplete. A new
+   snapshot needs a new plan, not a combination of receipts.
+
+Success is exit 0. A missing, corrupt or incompatible restored directory
+is a miss (1). Invalid combinations or unpinned sources are errors (2).
+Without `--expect-receipt`, verification means `local-consistency`
+only: content and its own stamp can agree without establishing origin.
+With it, `expected-receipt` means equality, not proof the parent was
+trustworthy. Keep the directory immutable during reading and use.
+
+`payload_set_sha256` identifies the selected, stamped payloads and
+source metadata apart from validated fetch times and manifest encoding.
+It can compare two prepares but **cannot replace** the original v1
+receipt. Do not normalize line endings or rewrite the clock in transit.
+Raw payloads have no OS field. Use OS-specific transport or index keys
+where the representation requires them; a nonportable tree is a miss.
+Only share packaged public sources under suitable licenses and access
+controls. No cache service is necessary.
+
+### Bind a distributed run to issued attempts
+
+Typically the original strict merge is enough. An executor with an
+independent record of the issued tickets and received artifacts can add
+`--expect-receipts FILE` to `merge-shards --plan …`. The external controller
+must freeze that index from its own trusted records, **not** by enumerating
+whatever directories happened to be downloaded at merge time.
+
+JSON schema 1 (UTF-8, max 1 MiB) has exactly `schema`, `plan_id`,
+`transport_id` and `shards`. Include each planned index exactly once.
+For example, the following array illustrates three states. Replace
+placeholder digests with lowercase hexadecimal SHA-256 values:
+
+```json
+[
+  {"shard_id":0,"attempt_id":"a-1","resource_id":"r-1","receipt_sha256":"<hex>"},
+  {"shard_id":1,"attempt_id":"a-2","resource_id":"r-2","receipt_sha256":null},
+  {"shard_id":2,"attempt_id":null,"resource_id":null,"receipt_sha256":null}
+]
+```
+
+* First: the controller recorded the exact `shard-receipt.json` bytes.
+  Hash the original file, not reserialized JSON. The checker validates
+  these bytes and all normal evidence rules. A started-only receipt
+  still cannot count as completed.
+* Second: an attempt was issued but the controller has no committed
+  receipt. Third: nothing was issued. These are **missing work**,
+  never exemptions.
+* A supplied shard without a matching recorded attempt, resource and
+  digest refuses publication (2). If the controller recorded a receipt
+  but the input was lost, merge retains incomplete salvage (1, unless
+  a higher-priority error applies). Keep labels opaque, non-secret and
+  unique across issued attempts, even if a directory is missing.
+* In `results.json`, `shards.plan.receipt_set` reports index digest,
+  counts and `not_issued`, `no_receipt`, `not_supplied` IDs. Without
+  the index, issued/sealed counts are unknown, not zero. Each supplied
+  disposition records the digest of the original receipt bytes.
+  An index or a receipt hash alone is not proof of authenticity, cleanup
+  or full execution.
+
+This option is neutral to host, queue and CI system. It never schedules
+or chooses a retry. A controller can safely withdraw an undispatched
+reservation only when it can prevent a later handoff. A timeout after
+handoff is not proof that no work ran. Preserve ambiguous evidence for
+review, quarantine an uncertain resource and do not silently select the
+latest passing attempt. Never rename a shared resource to suggest two
+independent resources. Keep all normal attempt directories for audit.
 
 ## Merge exit codes (precedence)
 
@@ -115,3 +460,74 @@ tail only.
   unconditional artifact upload, merge job that always runs.
 - `examples/ci/gitlab-ci.yml` -- the same shape with stages and
   `parallel:matrix`.
+
+## Optional measured vector-cost projection
+
+No history is needed to plan or execute a vector run. To ask how a
+*previously observed* set of calls would be distributed over another
+strict plan for the same workload:
+
+```sh
+pkcs11-check merge-shards --plan previous-plan previous-attempt-* \
+  --project-vector-costs proposed-plan --output replay
+```
+
+This is the normal strict merge with one optional advisory projection.
+Prepare the proposed plan independently. Supply exactly one selected
+attempt for each shard of the **previous** plan. Use a fresh output
+directory outside both plans and every attempt. No provider is needed
+for the merge. The proposal is never executed or edited; projection
+changes neither admission nor assignment, and never selects a retry.
+
+Read `shards.plan.vector_cost_projection` in the resulting
+`results.json`:
+
+- `status: projected`: one complete compatible prior observation.
+  Source and target plan/transport IDs and the source coverage digest
+  identify the exact inputs. The shard count and placement can differ;
+  the declared families, product tree, package, module, runtime,
+  capabilities, selected and admitted rosters, exclusions and policy
+  must match. In particular, include provider build, platform and
+  meaningful configuration in runtime-equivalence evidence. Never
+  combine one provider's execution history with another's coverage.
+- Each proposed shard reports past checked-call and unsupported-call
+  counts and known microseconds **separately**. A refusal measures
+  classification time, not operation throughput or future support.
+  Zero at microsecond resolution is unresolved. A null value never
+  stands for a free call. Ordinary cases have no vector timing.
+- The reported peak is a sum of past vector call envelopes on a
+  proposed shard, not a forecast of elapsed wall time. Prior setup and
+  teardown are reported separately: their ownership and frequency can
+  change. Startup, queue, fixture, I/O and contention are not imputed.
+  A subsequent run must still account for every selected case.
+- `status: ignored`: no usable comparison. Invalid, stale or
+  incompatible timing inputs, non-applicable contracts or a non-clean
+  source do not change the ordinary merge verdict. Overlapping inputs
+  and output are an error, as are invalid source receipts. A failure,
+  interrupted run or unrecognized skip cannot become timing credit.
+
+## Alternative deterministic interleave for periodic cases
+
+For files already safe to partition, `plan-shards --vector-layout digital`
+uses a different deterministic order. The default `stripe` uses rank
+modulo the requested slot count K. It can concentrate all slow cases
+at a fixed residue. The alternative uses the sum of base-K rank digits
+modulo K, up to a common relabeling so the final partial row goes to
+the least loaded slots. K=1 has only one choice. Both use the complete
+sorted admitted file roster and preserve the same whole-file boundaries
+and per-slot counts. No test becomes independent by choosing a layout.
+
+For example, K=3 and ranks 0…8 give owner labels 012 120 201 rather
+than 012 012 012. In each aligned K-block every owner occurs once.
+The digital version also balances each column of that grid, and the same
+holds at strides K², K³, etc. Rank is **lexical portable ID order**,
+not a promise about source row order, numeric suffixes or runtime.
+Other correlations can still defeat the layout, and it can lose on
+ordinary data. Keep the simpler default absent evidence of aliasing.
+
+Explicit layouts require admitted vector files and conflict with
+`--whole-files`. The chosen algorithm is part of the schema-2 plan,
+not a worker flag. Readers reject unknown algorithms and recompute
+all assignments. Changing even an equivalent one-slot layout produces
+a new plan identity: do not reuse attempts across plans. A projection
+may compare the two layouts only when the rest of the workload matches.

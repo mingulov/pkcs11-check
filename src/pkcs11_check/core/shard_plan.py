@@ -40,10 +40,12 @@ from typing import Any
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
     CapabilityIdentityV1,
+    observed_mechanism_flags,
 )
-from pkcs11_check.core.sharding import estimate_unit_weight, plan_shards
+from pkcs11_check.core.sharding import place_whole_files
 
 SCHEMA = 1
+VECTOR_SCHEMA = 2
 PLANNER_REVISION = 1
 EXIT_POLICY = "pkcs11-check-v1"
 RESOURCE_POLICY_MODE = "exclusive_provider_instance_per_shard"
@@ -654,6 +656,20 @@ class ShardPlan:
     admitted: tuple[str, ...]
     exclusions: tuple[tuple[str, str], ...]
     shards: tuple[ShardAssignment, ...]
+    vector_files: tuple[str, ...] = ()
+    vector_algorithm: str | None = None
+    observed_flags: tuple[tuple[int, int], ...] = ()
+
+
+def _vector_flag_observations(
+    files: tuple[str, ...], capability: CapabilityIdentityV1, raw: bytes
+) -> tuple[tuple[int, int], ...]:
+    if not files:
+        return ()
+    evidence = _strict_parse_json(raw, "planner preflight")
+    if not isinstance(evidence, dict) or evidence.get("status") != "ok" or evidence.get("error"):
+        return ()
+    return observed_mechanism_flags(capability, evidence.get("mechanism_info"))
 
 
 def _validate_portable_nodeid(nodeid: Any, label: str) -> str:
@@ -708,6 +724,7 @@ def _validate_relations(
     exclusions: tuple[tuple[str, str], ...],
     groups: Sequence[tuple[str, Sequence[str]]],
     num_shards: int,
+    vector_files: tuple[str, ...] = (),
 ) -> None:
     if not set(admitted) <= set(selected):
         raise ShardPlanError("admitted roster is not a subset of selected roster")
@@ -742,23 +759,33 @@ def _validate_relations(
         raise ShardPlanError(f"shard count must be an integer: {num_shards!r}")
     if num_shards < 1:
         raise ShardPlanError(f"shard count must be >= 1: {num_shards}")
-    if num_shards > len(groups):
+    if not vector_files and num_shards > len(groups):
         raise ShardPlanError(
             f"shard count {num_shards} exceeds nonempty affinity groups "
             f"{len(groups)}; planned mode does not create empty shards"
         )
 
 
-def _sidecar_ref(path: str, nodeids: Sequence[str]) -> dict[str, Any]:
-    return {
-        "path": path,
-        "count": len(nodeids),
-        "sha256": _sha256_hex(_roster_jsonl_bytes(nodeids)),
-    }
+def _sidecar_ref(path: str, count: int, blob: bytes) -> dict[str, Any]:
+    return {"path": path, "count": count, "sha256": _sha256_hex(blob)}
 
 
 def _shard_rel(shard_id: int) -> str:
     return f"{SHARD_DIR}/{shard_id:04d}.json"
+
+
+def _vector_partition(
+    groups: Mapping[str, Sequence[str]],
+    files: tuple[str, ...],
+    num_shards: int,
+    algorithm: str | None,
+) -> tuple[tuple[str, ...], ...]:
+    from pkcs11_check.core.vector_partition import partition_cases
+
+    try:
+        return partition_cases(groups, files, num_shards, algorithm=algorithm)
+    except ValueError as exc:
+        raise ShardPlanError(f"invalid vector partition: {exc}") from exc
 
 
 def build_shard_plan(
@@ -782,13 +809,15 @@ def build_shard_plan(
     duration_history: DurationHistory,
     planner_preflight_raw: bytes,
     estimated_costs: Mapping[str, float] | None = None,
+    vector_files: tuple[str, ...] = (),
+    vector_algorithm: str | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
     Writes via a staging sibling + rename; validation failures write
-    nothing. ``out_dir`` must not exist. Placement reuses the legacy LPT
-    planner over whole-file affinity groups, but planned mode refuses
-    ``num_shards`` beyond the nonempty group count (no empty shards).
+    nothing. ``out_dir`` must not exist. Legacy placement reuses whole-file LPT. Explicit vector
+    declarations select schema 2 with count-based placement. Both
+    contracts reject empty shards.
     """
     _require_sha256(runtime_equivalence_sha256, "runtime equivalence")
     _require_sha256(module_sha256, "module")
@@ -841,34 +870,45 @@ def build_shard_plan(
         exclusions=exclusions_t,
         groups=groups,
         num_shards=num_shards,
+        vector_files=vector_files,
     )
     if len(planner_preflight_raw) > MAX_PREFLIGHT_BYTES:
         raise ShardPlanError("planner preflight evidence exceeds size bound")
 
-    weights = {
-        file_path: estimate_unit_weight(
-            file_path,
-            duration_by_unit=dict(estimated_costs) if estimated_costs else None,
-        )
-        for file_path, _members in groups
-    }
-    placement = plan_shards(
-        [file_path for file_path, _m in groups],
-        num_shards,
-        duration_by_unit=weights,
+    observed_flags = _vector_flag_observations(
+        vector_files, capability_identity, planner_preflight_raw
     )
     members_by_file = dict(groups)
     assignments: list[ShardAssignment] = []
     shard_blobs: dict[str, bytes] = {}
-    for shard_id, group_files in enumerate(placement):
-        nodeids = tuple(sorted(n for f in group_files for n in members_by_file[f]))
-        # fsum over sorted files: order-independent within a build, so
-        # identical inputs yield identical costs (and plan ids) anywhere
-        # the same summation is used. Overflow refuses, never inf.
-        try:
-            cost = math.fsum(weights[f] for f in sorted(group_files))
-        except OverflowError as exc:
-            raise ShardPlanError(f"estimated cost overflow in shard {shard_id}") from exc
+    if type(vector_files) is not tuple:
+        raise ShardPlanError("vector file declarations must be a tuple")
+    if vector_files and vector_algorithm is None:
+        from pkcs11_check.core.vector_partition import ALGORITHM
+
+        vector_algorithm = ALGORITHM
+    if not vector_files and vector_algorithm is not None:
+        raise ShardPlanError("a vector layout requires admitted vector files")
+    schema = VECTOR_SCHEMA if vector_files else SCHEMA
+    work: list[tuple[tuple[str, ...], tuple[str, ...], float]] = []
+    if vector_files:
+        if estimated_costs is not None or duration_history.status == "accepted":
+            raise ShardPlanError("file durations cannot be used for a vector partition")
+        for nodes in _vector_partition(members_by_file, vector_files, num_shards, vector_algorithm):
+            heads = tuple(sorted({n.partition("::")[0] for n in nodes}))
+            work.append((heads, nodes, float(len(nodes))))
+    else:
+        placement, weights = place_whole_files(
+            list(members_by_file), num_shards, duration_by_unit=estimated_costs
+        )
+        for group in placement:
+            nodes = tuple(sorted(n for f in group for n in members_by_file[f]))
+            try:
+                cost = math.fsum(weights[f] for f in sorted(group))
+            except OverflowError as exc:
+                raise ShardPlanError("estimated cost overflow in shard") from exc
+            work.append((tuple(sorted(group)), nodes, cost))
+    for shard_id, (group_files, nodeids, cost) in enumerate(work):
         assignment = ShardAssignment(
             shard_id=shard_id,
             files=tuple(sorted(group_files)),
@@ -887,13 +927,18 @@ def build_shard_plan(
             }
         )
 
+    # Reuse the canonical bytes for references and publication. Adjacent
+    # rosters often agree when no filters or exclusions are active.
+    eligible_blob = _roster_jsonl_bytes(eligible_t)
+    selected_blob = eligible_blob if selected_t == eligible_t else _roster_jsonl_bytes(selected_t)
+    admitted_blob = selected_blob if admitted_t == selected_t else _roster_jsonl_bytes(admitted_t)
     roster_refs = {
-        "eligible": _sidecar_ref(ELIGIBLE_FILE, eligible_t),
-        "selected": _sidecar_ref(SELECTED_FILE, selected_t),
-        "admitted": _sidecar_ref(ADMITTED_FILE, admitted_t),
+        "eligible": _sidecar_ref(ELIGIBLE_FILE, len(eligible_t), eligible_blob),
+        "selected": _sidecar_ref(SELECTED_FILE, len(selected_t), selected_blob),
+        "admitted": _sidecar_ref(ADMITTED_FILE, len(admitted_t), admitted_blob),
     }
     semantic: dict[str, Any] = {
-        "schema": SCHEMA,
+        "schema": schema,
         "product": {
             "logical_tree_sha256": product_tree_sha256,
             "package_version": package_version,
@@ -934,6 +979,12 @@ def build_shard_plan(
         "module_sha256": module_sha256,
         "runtime_equivalence_sha256": runtime_equivalence_sha256,
     }
+    if vector_files:
+        semantic["assignment"]["partition"] = {
+            "algorithm": vector_algorithm,
+            "cost": "case-count",
+            "files": list(vector_files),
+        }
     # Every semantic sidecar enters the plan id by digest ref.
     for rel_path, blob in shard_blobs.items():
         index = int(rel_path.split("/")[-1].split(".")[0])
@@ -944,14 +995,14 @@ def build_shard_plan(
 
     files: dict[str, bytes] = {
         PLAN_FILE: plan_blob,
-        ELIGIBLE_FILE: _roster_jsonl_bytes(eligible_t),
-        SELECTED_FILE: _roster_jsonl_bytes(selected_t),
-        ADMITTED_FILE: _roster_jsonl_bytes(admitted_t),
+        ELIGIBLE_FILE: eligible_blob,
+        SELECTED_FILE: selected_blob,
+        ADMITTED_FILE: admitted_blob,
         PREFLIGHT_REL: planner_preflight_raw,
         **shard_blobs,
     }
     transport = {
-        "schema": SCHEMA,
+        "schema": schema,
         "plan_id": plan_id,
         "files": [
             {
@@ -967,22 +1018,17 @@ def build_shard_plan(
 
     # The builder must never publish a bundle its own reader refuses:
     # enforce every reader bound before writing anything.
-    for roster in (eligible_t, selected_t, admitted_t):
-        if len(roster) > MAX_ROSTER_LINES:
-            raise ShardPlanError(f"roster line count exceeds bound {MAX_ROSTER_LINES}")
-        for nodeid in roster:
-            # Measure exactly what the reader measures: the serialized
-            # canonical JSONL row (framing + escaping), not the bare id.
-            row = json.dumps(
-                {"nodeid": nodeid},
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-            )
-            if len(row.encode("utf-8")) > MAX_ROSTER_LINE_BYTES:
-                raise ShardPlanError(
-                    f"serialized node-id exceeds line bound {MAX_ROSTER_LINE_BYTES}"
-                )
+    # Relations above prove admitted <= selected <= eligible as sets of
+    # unique IDs. Every serialized row is identical in each roster that
+    # contains it, so both reader bounds follow from the eligible bytes.
+    if len(eligible_t) > MAX_ROSTER_LINES:
+        raise ShardPlanError(f"roster line count exceeds bound {MAX_ROSTER_LINES}")
+    start = 0
+    while start < len(eligible_blob):
+        end = eligible_blob.index(b"\n", start)
+        if end - start > MAX_ROSTER_LINE_BYTES:
+            raise ShardPlanError(f"serialized node-id exceeds line bound {MAX_ROSTER_LINE_BYTES}")
+        start = end + 1
     # Reader inventory counts files + transport.json + the shards/ and
     # evidence/ directories; count the same here.
     if len(files) + 1 + 2 > MAX_BUNDLE_ENTRIES:
@@ -1040,6 +1086,9 @@ def build_shard_plan(
         admitted=admitted_t,
         exclusions=exclusions_t,
         shards=tuple(assignments),
+        vector_files=vector_files,
+        vector_algorithm=vector_algorithm,
+        observed_flags=observed_flags,
     )
 
 
@@ -1247,7 +1296,8 @@ def _load_shard_plan_verified(
         {"schema", "plan_id", "files"},
         TRANSPORT_FILE,
     )
-    if _require_int(transport["schema"], "transport.schema") != SCHEMA:
+    schema = _require_int(transport["schema"], "transport.schema")
+    if schema not in (SCHEMA, VECTOR_SCHEMA):
         raise ShardPlanError(f"unsupported transport schema: {transport['schema']!r}")
     transport_plan_id = _require_sha256(transport["plan_id"], "transport plan_id")
     entries_raw = transport["files"]
@@ -1309,7 +1359,7 @@ def _load_shard_plan_verified(
         },
         PLAN_FILE,
     )
-    if _require_int(plan_obj["schema"], "plan.schema") != SCHEMA:
+    if _require_int(plan_obj["schema"], "plan.schema") != schema:
         raise ShardPlanError(f"unsupported plan schema: {plan_obj['schema']!r}")
     plan_id = _require_sha256(plan_obj["plan_id"], "plan_id")
     if plan_id != transport_plan_id:
@@ -1376,16 +1426,26 @@ def _load_shard_plan_verified(
         "roster",
     )
     rosters: dict[str, tuple[str, ...]] = {}
+    previous_raw: bytes | None = None
+    parsed: tuple[str, ...] | None = None
     for label, rel in (
         ("eligible", ELIGIBLE_FILE),
         ("selected", SELECTED_FILE),
         ("admitted", ADMITTED_FILE),
     ):
         ref = _parse_sidecar_ref(roster[label], rel, f"roster.{label}")
-        nodeids = _parse_roster_jsonl(read(rel, MAX_ROSTER_BYTES), f"roster.{label}")
-        if len(nodeids) != ref["count"] or ref["sha256"] != _node_digest(nodeids):
+        # Always open and verify this file independently. Only reuse a
+        # parsed tuple for byte-identical input within this load.
+        raw = read(rel, MAX_ROSTER_BYTES)
+        if parsed is None or raw != previous_raw:
+            previous_raw = raw
+            parsed = _parse_roster_jsonl(raw, f"roster.{label}")
+        # The parser proves canonical, sorted JSONL; read verified
+        # the digest of exactly those bytes against the transport.
+        if len(parsed) != ref["count"] or ref["sha256"] != entries[rel]["sha256"]:
             raise ShardPlanError(f"roster.{label}: sidecar ref digest/count mismatch")
-        rosters[label] = nodeids
+        rosters[label] = parsed
+    del previous_raw, raw
     excluded_raw = roster["excluded"]
     if not isinstance(excluded_raw, list):
         raise ShardPlanError("roster.excluded must be a list")
@@ -1399,7 +1459,26 @@ def _load_shard_plan_verified(
     if exclusions != sorted(exclusions):
         raise ShardPlanError("roster.excluded must be sorted by nodeid")
 
-    assignment = _require_keys(plan_obj["assignment"], {"shards"}, "assignment")
+    keys = {"shards", "partition"} if schema == VECTOR_SCHEMA else {"shards"}
+    assignment = _require_keys(plan_obj["assignment"], keys, "assignment")
+    vector_files: tuple[str, ...] = ()
+    vector_algorithm: str | None = None
+    if schema == VECTOR_SCHEMA:
+        from pkcs11_check.core.vector_partition import PARTITIONS
+
+        vector_policy = _require_keys(
+            assignment["partition"], {"algorithm", "cost", "files"}, "partition"
+        )
+        if (
+            vector_policy["algorithm"] not in PARTITIONS
+            or vector_policy["cost"] != "case-count"
+            or not isinstance(vector_policy["files"], list)
+            or not vector_policy["files"]
+            or duration_history.status == "accepted"
+        ):
+            raise ShardPlanError("unsupported vector partition policy or file timing history")
+        vector_files = tuple(vector_policy["files"])
+        vector_algorithm = vector_policy["algorithm"]
     shard_refs = assignment["shards"]
     if not isinstance(shard_refs, list) or not shard_refs:
         raise ShardPlanError("assignment.shards must be a non-empty list")
@@ -1447,8 +1526,10 @@ def _load_shard_plan_verified(
         # Declared files must be exactly the roster's file heads: any node
         # outside its declared files (foreign/overlapping/unadmitted) is
         # refused here, never filtered out of the union check below.
-        heads = sorted({n.partition("::")[0] for n in nodeids})
-        if heads != list(files):
+        members_by_head: dict[str, list[str]] = {}
+        for nodeid in nodeids:
+            members_by_head.setdefault(nodeid.partition("::")[0], []).append(nodeid)
+        if sorted(members_by_head) != list(files):
             raise ShardPlanError(f"{_shard_rel(i)}: declared files do not match roster file heads")
         if list(sobj["nodeids"]) != list(nodeids):
             raise ShardPlanError(f"{_shard_rel(i)}: nodeids must be sorted")
@@ -1471,7 +1552,7 @@ def _load_shard_plan_verified(
             )
         )
         for f in files:
-            groups.append((f, tuple(n for n in nodeids if n.partition("::")[0] == f)))
+            groups.append((f, tuple(members_by_head[f])))
 
     # Closed world: transport entries must be exactly the derived set --
     # no extra entries even when matching files exist on disk.
@@ -1489,10 +1570,23 @@ def _load_shard_plan_verified(
             f"missing={sorted(derived_entries - set(entries))}"
         )
 
-    # The retained raw preflight is transport-bound evidence; read (and
-    # digest-verify) it even though execution uses only its identity.
-    read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
+    # A defaulted identity field is not direct evidence of a zero flag
+    # mask. Read the bound original bytes before trusting such a claim.
+    observed_flags = _vector_flag_observations(
+        vector_files, capability, read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
+    )
 
+    if vector_files:
+        # Validate against the independently bound parent, not the claimed
+        # shard union. A re-sealed exchange of two IDs is not this algorithm.
+        parent: dict[str, list[str]] = {}
+        for nodeid in rosters["admitted"]:
+            parent.setdefault(nodeid.partition("::")[0], []).append(nodeid)
+        expected = _vector_partition(parent, vector_files, len(assignments), vector_algorithm)
+        for actual, members in zip(assignments, expected, strict=True):
+            if actual.nodeids != members or actual.estimated_cost != len(members):
+                raise ShardPlanError("assignment disagrees with deterministic vector partition")
+        groups = list(parent.items())
     _validate_relations(
         eligible=rosters["eligible"],
         selected=rosters["selected"],
@@ -1500,6 +1594,7 @@ def _load_shard_plan_verified(
         exclusions=tuple(exclusions),
         groups=groups,
         num_shards=len(assignments),
+        vector_files=vector_files,
     )
 
     if testcases_root is not None:
@@ -1531,6 +1626,9 @@ def _load_shard_plan_verified(
         admitted=rosters["admitted"],
         exclusions=tuple(exclusions),
         shards=tuple(assignments),
+        vector_files=vector_files,
+        vector_algorithm=vector_algorithm,
+        observed_flags=observed_flags,
     )
 
 

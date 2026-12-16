@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pkcs11_check.core.cache_paths import secure_cache_dir
 
@@ -58,9 +58,6 @@ def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:
     return {k: v for k, v in raw.items() if isinstance(v, dict)}
 
 
-_XDG_DATA_DIR = Path.home() / ".local" / "share" / "pkcs11-check" / "data"
-
-
 def _find_project_root() -> Path | None:
     """Walk up to find pyproject.toml (project root marker)."""
     p = Path(__file__).resolve().parent
@@ -99,16 +96,24 @@ def resolve_data_dir() -> Path:
     if repo_dir is not None:
         return repo_dir
 
-    return _XDG_DATA_DIR
+    return Path.home() / ".local" / "share" / "pkcs11-check" / "data"
 
 
-# Resolved vendor data directory
-_VENDOR_DIR = resolve_data_dir()
+def vendor_directories(root: Path) -> dict[str, Path]:
+    """Project the same layout for collection digests and freshly imported loaders."""
+    return {
+        "wycheproof": root / "wycheproof" / "testvectors_v1",
+        "acvp": root / "acvp" / "gen-val" / "json-files",
+        "cctv": root / "cctv",
+        "x509-limbo": root / "x509-limbo",
+    }
 
-WYCHEPROOF_DIR = _VENDOR_DIR / "wycheproof" / "testvectors_v1"
-CCTV_DIR = _VENDOR_DIR / "cctv"
-ACVP_DIR = _VENDOR_DIR / "acvp" / "gen-val" / "json-files"
-X509_LIMBO_DIR = _VENDOR_DIR / "x509-limbo"
+
+_VENDOR_DIRS = vendor_directories(resolve_data_dir())
+WYCHEPROOF_DIR = _VENDOR_DIRS["wycheproof"]
+CCTV_DIR = _VENDOR_DIRS["cctv"]
+ACVP_DIR = _VENDOR_DIRS["acvp"]
+X509_LIMBO_DIR = _VENDOR_DIRS["x509-limbo"]
 
 # Cache for parsed vector JSON, keyed by a hash of the source bytes. The JSON
 # files stay the source of truth; the cache is a regenerable sidecar that
@@ -154,6 +159,28 @@ def _write_vector_cache(cache: Path, key: tuple[Any, ...], data: Any) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
+# Memory budget per active small-cache reader, not a workload estimate.
+# Preserve streaming on larger sidecars. Keep the original JSON until
+# after validation: a fallback must parse those exact source bytes.
+_VECTOR_CACHE_READ_LIMIT = 2 * 1024 * 1024
+
+
+def _load_vector_sidecar(source: BinaryIO) -> Any:
+    """Avoid a Python stream callback for every small marshalled field.
+
+    This is still only for a locally generated, owner-private cache,
+    never a shared artifact. For small entries the Python audit event
+    becomes marshal.loads (buffer argument) rather than marshal.load.
+    """
+    size = os.fstat(source.fileno()).st_size
+    if 0 <= size <= _VECTOR_CACHE_READ_LIMIT:
+        raw = source.read(size)
+        if len(raw) != size:
+            raise EOFError("short vector cache read")
+        return marshal.loads(raw)  # noqa: S302 - private regenerable cache only
+    return marshal.load(source)  # noqa: S302 - same, bounded extra memory
+
+
 def load_json_cached(path: str | Path) -> Any:
     """``json.load`` a vector file, backed by a marshal cache keyed by content.
 
@@ -171,7 +198,7 @@ def load_json_cached(path: str | Path) -> Any:
     if cache is not None:
         try:
             with cache.open("rb") as f:
-                stored_key, data = marshal.load(f)  # noqa: S302 - basic types only, no code exec
+                stored_key, data = _load_vector_sidecar(f)
             if stored_key == key:
                 return data
         except (OSError, EOFError, ValueError, TypeError):

@@ -8,12 +8,10 @@ directories back into one combined result set. See docs/server-pool-design-*.md.
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import math
 import os
-import re
 import shlex
 import tempfile
 from collections.abc import Mapping
@@ -24,8 +22,8 @@ import typer
 from rich.console import Console
 
 from pkcs11_check import __version__ as _package_version
-from pkcs11_check.cli._choices import InterfaceChoice
-from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._selection import _build_list_selection_args
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core.collection_identity import (
     NORECURSEDIRS_RESET,
@@ -36,13 +34,18 @@ from pkcs11_check.core.collection_identity import (
     isolation_policy_sha256,
     safety_reason,
 )
-from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
+from pkcs11_check.core.corpus_witness import missing_corpus_witnesses
+from pkcs11_check.core.disabled_baseline import (
+    disabled_content_digest as _disabled_content_digest,
+)
+from pkcs11_check.core.disabled_baseline import (
+    resolve_disabled_nodeids,
+)
 from pkcs11_check.core.merge import (
     PlannedMergeRefusedError,
     merge_planned_shard_dirs,
     merge_shard_dirs,
 )
-from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import (
     capability_identity_v1,
     run_preflight_subprocess,
@@ -55,14 +58,13 @@ from pkcs11_check.core.shard_plan import (
     build_shard_plan,
     load_shard_plan,
 )
-from pkcs11_check.core.sharding import plan_shards
+from pkcs11_check.core.sharding import place_whole_files, plan_shards
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
-    estimate_unit_weight,
     get_testcases_root,
 )
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
-from pkcs11_check.testcases.data import SOURCES_TOML, include_selection_hash, resolve_data_dir
+from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console()
 
@@ -165,7 +167,15 @@ def shard_units_command(
         raise typer.Exit(code=2)
 
 
-def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path) -> None:
+def _merge_planned_command(
+    shard_dirs: list[Path],
+    output: Path,
+    plan_path: Path,
+    *,
+    project_vector_costs: Path | None = None,
+    require_vectors: str | None = None,
+    expect_receipts: Path | None = None,
+) -> None:
     """Strict planned merge (CI5): precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
     (1) > clean (0)."""
@@ -182,6 +192,9 @@ def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path
             output,
             plan=expected_plan,
             plan_dir=plan_dir,
+            project_vector_costs=project_vector_costs,
+            require_vectors=require_vectors,
+            expect_receipts=expect_receipts,
         )
     except (
         PlannedMergeRefusedError,
@@ -216,9 +229,36 @@ def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path
         f"crash_limited={summary.get('crash_limited', 0)} "
         f"incomplete={summary.get('incomplete', False)}"
     )
+    vector_block = plan_block.get("vector_coverage") if isinstance(plan_block, dict) else None
+    if isinstance(vector_block, dict):
+        console.print(
+            f"vectors: {vector_block['status']} planned={vector_block['planned']} "
+            f"attempted={vector_block['attempted']} checked={vector_block['checked']} "
+            f"positive={vector_block['positive_checks']} "
+            f"unsupported={vector_block['states'].get('unsupported', 0)} "
+            f"skipped-teardowns={vector_block['skipped_teardowns']}"
+        )
+    requirement = plan_block.get("vector_requirement") if isinstance(plan_block, dict) else None
+    satisfied = True
+    if isinstance(requirement, dict):
+        satisfied = requirement["satisfied"] is True
+        console.print(
+            f"vector-requirement: {requirement['policy']} satisfied={satisfied} "
+            f"files-without-checks={len(requirement['without_checks'])}"
+        )
+    projection = plan_block.get("vector_cost_projection") if isinstance(plan_block, dict) else None
+    if isinstance(projection, dict):
+        detail = (
+            projection["reason"]
+            if projection["status"] == "ignored"
+            else "prior peak vector call sum (us)="
+            + str(projection["peak_vector_call_us"] or "unknown")
+            + "; not wall time"
+        )
+        console.print(f"vector-costs: {projection['status']} {detail}")
     if worker_diagnostic:
         raise typer.Exit(code=2)
-    if missing_ids or _merge_exit_code(summary):
+    if missing_ids or _merge_exit_code(summary) or not satisfied:
         raise typer.Exit(code=1)
 
 
@@ -232,12 +272,47 @@ def merge_shards_command(
         "--plan",
         help="Expected shard plan (plan.json); strict planned merge (CI5)",
     ),
+    expect_receipts: Path | None = typer.Option(
+        None,
+        "--expect-receipts",
+        help="Require issued attempts and receipt hashes from a trusted index; needs --plan.",
+    ),
+    require_vectors: str | None = typer.Option(
+        None,
+        "--require-vectors",
+        help=(
+            "Require a positive check per declared file plus only typed absences "
+            "(applicable), or a positive check for every declared case (all). "
+            "Requires --plan."
+        ),
+    ),
+    project_vector_costs: Path | None = typer.Option(
+        None,
+        "--project-vector-costs",
+        help="Project observed vector call times onto a compatible proposed plan; requires --plan.",
+    ),
 ) -> None:
     """Merge N shard artifact directories into one combined result set."""
     shard_dirs = list(shard_dirs or [])
     if plan is not None:
-        _merge_planned_command(shard_dirs, output, plan)
+        _merge_planned_command(
+            shard_dirs,
+            output,
+            plan,
+            project_vector_costs=project_vector_costs,
+            require_vectors=require_vectors,
+            expect_receipts=expect_receipts,
+        )
         return
+    if expect_receipts is not None:
+        console.print("[red]Error:[/red] --expect-receipts requires --plan")
+        raise typer.Exit(code=2)
+    if require_vectors is not None:
+        console.print("[red]Error:[/red] --require-vectors requires --plan")
+        raise typer.Exit(code=2)
+    if project_vector_costs is not None:
+        console.print("[red]Error:[/red] --project-vector-costs requires --plan")
+        raise typer.Exit(code=2)
     existing = [
         d
         for d in shard_dirs
@@ -440,15 +515,6 @@ def _read_duration_history(
     )
 
 
-def _disabled_content_digest(disabled: set[str]) -> str:
-    """Root-independent baseline digest (sorted normalized ids, canonical rows)."""
-    hasher = hashlib.sha256()
-    for nodeid in sorted(disabled):
-        hasher.update(normalize_nodeid(nodeid).encode("utf-8"))
-        hasher.update(b"\n")
-    return hasher.hexdigest()
-
-
 def _pin_manifest() -> dict[str, dict[str, object]]:
     """Bundled sources.toml pins (seam for tests)."""
     import tomllib
@@ -458,13 +524,13 @@ def _pin_manifest() -> dict[str, dict[str, object]]:
     return loaded
 
 
-def _check_corpus_pins(data_dir: Path) -> None:
+def _check_corpus_pins(data_dir: Path, *, facts: dict[str, tuple[int, str]] | None = None) -> None:
     """Refuse stale/foreign corpus receipts (signed mismatch states).
 
     Every package entry recorded in versions.json must match its
-    sources.toml pin on commit, archive hash, and extraction-selection
-    hash -- the same comparison fetch uses for freshness, enforced as
-    planner admission here (match admits; mismatch/unknown refuses).
+    sources.toml pin by the same metadata check fetch uses for freshness.
+    For newly stamped data, compare extracted bytes using facts from
+    the exact corpus digest. Mismatch or unknown identity refuses.
     A pinned package DIRECTORY present on disk without a complete
     matching receipt is unknown identity and also refuses: presence
     on disk is not proof of fetch provenance. Packages with neither
@@ -474,14 +540,22 @@ def _check_corpus_pins(data_dir: Path) -> None:
     try:
         with (data_dir / "versions.json").open("rb") as handle:
             raw = handle.read(2 * 1024 * 1024 + 1)
-        parsed = json.loads(raw.decode("utf-8")) if len(raw) <= 2 * 1024 * 1024 else None
+        parsed = _strict_json_object(raw, "versions.json") if len(raw) <= 2 * 1024 * 1024 else None
     except (OSError, ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, dict):
         # Unreachable in the current call order (the corpus-receipt gate
         # already refused absent/error corpora); fail closed regardless.
         _planner_fail("corpus versions.json unparseable (mismatch)")
+    from pkcs11_check.core.corpus_snapshot import (
+        DIGEST_FIELD,
+        group_payloads,
+        matches_source_pin,
+        payload_digest,
+    )
+
     pins = _pin_manifest()
+    payloads = group_payloads(facts or {})
     for name, entry in sorted(parsed.items()):
         if name in pins and _fetched_receipt(entry) is None:
             _planner_fail(f"corpus package {name!r} receipt identity unknown (mismatch)")
@@ -493,15 +567,74 @@ def _check_corpus_pins(data_dir: Path) -> None:
         pin = pins.get(name)
         if pin is None:
             _planner_fail(f"corpus package {name!r} has no sources.toml pin (mismatch)")
-        if (
-            receipt.get("commit") != str(pin.get("commit", ""))
-            or receipt.get("archive_sha256") != str(pin.get("archive_sha256", ""))
-            or receipt.get("include_sha256", "") != include_selection_hash(pin)
-        ):
+        if not matches_source_pin(pin, entry):
             _planner_fail(f"corpus package {name!r} receipt does not match its pin (mismatch)")
+        if DIGEST_FIELD in entry and (
+            not payloads.get(name) or payload_digest(payloads[name]) != entry[DIGEST_FIELD]
+        ):
+            _planner_fail(f"corpus package {name!r} extracted payload mismatch")
     for name in sorted(pins):
         if (data_dir / name).is_dir() and name not in parsed:
             _planner_fail(f"corpus package {name!r} present on disk but unrecorded (mismatch)")
+
+
+def inspect_plan_command(
+    plan: Path = typer.Argument(..., help="Existing plan bundle directory"),
+    review: Path | None = typer.Option(
+        None, "--review", help="Optional plan-bound JSON annotations"
+    ),
+    review_above: int | None = typer.Option(
+        None, "--review-above", help="Require review above this many cases per file per shard"
+    ),
+    warn_above_ms: int | None = typer.Option(
+        None, "--warn-above-ms", help="Advisory elapsed_ms only; never alters exit code"
+    ),
+) -> None:
+    """Verify a plan and emit JSON. Exit 1 requests review; 2 means invalid input."""
+    from pkcs11_check.core.plan_shape import inspect_plan
+
+    try:
+        policy = None
+        if review is not None:
+            limit = 1024 * 1024
+            if not review.is_file():
+                raise ValueError("expected a review file")
+            with review.open("rb") as stream:
+                raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("review exceeds 1 MiB")
+            policy = _strict_json_object(raw, "review")
+        result = inspect_plan(
+            load_shard_plan(plan),
+            review=policy,
+            review_above=review_above,
+            warn_above_ms=warn_above_ms,
+        )
+        code = int(bool(result["review_required"]))
+    except (ValueError, OSError) as exc:
+        result = {"schema": 1, "status": "error", "errors": [str(exc)]}
+        code = 2
+    typer.echo(json.dumps(result, sort_keys=True, allow_nan=False))
+    if code:
+        raise typer.Exit(code=code)
+
+
+def _cold_file_advisory(placement: list[list[str]]) -> str | None:
+    """Compare file counts, not times. Keep all existing placements intact."""
+    if not placement:
+        return None
+    sizes = [len(files) for files in placement]
+    total = sum(sizes)
+    ceiling = (total + len(sizes) - 1) // len(sizes)
+    peak = max(sizes)
+    if peak <= ceiling:
+        return None
+    return (
+        f"Whole-file concentration: peak_files={peak}/{total}, "
+        f"equal-count ceiling={ceiling} (not a time estimate). "
+        "If tagged files are cheap or unsupported, idle workers cannot take "
+        "work from another fixed shard. Inspect the plan before dispatch."
+    )
 
 
 def plan_shards_command(
@@ -532,8 +665,21 @@ def plan_shards_command(
         "--runtime-equivalence-sha256",
         help="SHA-256 of the runtime-equivalence evidence for this plan",
     ),
+    vector_layout: str | None = typer.Option(
+        None,
+        "--vector-layout",
+        help=(
+            "Declared vectors: stripe (default), digital (rotate ranks), "
+            "wide (stripe all), pair (exactly two declared files only)."
+        ),
+    ),
+    whole_files: bool = typer.Option(
+        False, "--whole-files", help="Keep whole-file placement even for declared vector cases"
+    ),
     duration_history: Path | None = typer.Option(
-        None, "--duration-history", help="Optional duration history JSON"
+        None,
+        "--duration-history",
+        help="Optional complete, identity-bound file timing JSON; not results.json.",
     ),
     out: Path = typer.Option(
         ..., "--out", "--output", "-o", help="Plan bundle directory to create"
@@ -562,6 +708,8 @@ def plan_shards_command(
             ckr_strict=ckr_strict,
             runtime_equivalence_sha256=runtime_equivalence_sha256,
             duration_history=duration_history,
+            whole_files=whole_files,
+            vector_layout=vector_layout,
             out=out,
         )
     except ShardPlanError as exc:
@@ -588,12 +736,24 @@ def _plan_shards_inner(
     ckr_strict: bool,
     runtime_equivalence_sha256: str,
     duration_history: Path | None,
+    whole_files: bool = False,
+    vector_layout: str | None = None,
     out: Path,
 ) -> None:
+    from pkcs11_check.core.vector_partition import ALGORITHM, DIGITAL, PAIR, WIDE, partition_cases
+
+    layouts = {"stripe": ALGORITHM, "digital": DIGITAL, "pair": PAIR, "wide": WIDE}
+    if vector_layout is not None and (whole_files or vector_layout not in layouts):
+        _planner_fail(
+            "--vector-layout requires stripe, digital, wide or pair; excludes --whole-files"
+        )
+    vector_algorithm = layouts[vector_layout] if vector_layout is not None else None
     if isolation not in ("auto", "file", "test"):
         _planner_fail(f"planned mode isolation must be auto, file, or test (got {isolation!r})")
     if match and category:
         _planner_fail("--match and --category are mutually exclusive")
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        _planner_fail(conflict)
     if slot < 0:
         _planner_fail(f"slot must be >= 0 (got {slot})")
     # Closed pytest policy: ambient addopts/plugin injection is refused,
@@ -615,7 +775,8 @@ def _plan_shards_inner(
     history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
 
     data_dir = resolve_data_dir()
-    corpus = corpus_receipt_v1(data_dir)
+    file_facts: dict[str, tuple[int, str]] = {}
+    corpus = corpus_receipt_v1(data_dir, file_facts=file_facts)
     if corpus.state != "present" or corpus.sha256 is None:
         _planner_fail(
             f"corpus receipt not present (state={corpus.state}"
@@ -623,7 +784,8 @@ def _plan_shards_inner(
             + "); planned admission requires a resolvable corpus"
         )
 
-    _check_corpus_pins(data_dir)
+    _check_corpus_pins(data_dir, facts=file_facts)
+    del file_facts
 
     if not module.is_file():
         _planner_fail(f"module not found: {module}")
@@ -730,390 +892,16 @@ def _plan_shards_inner(
             selected_forms = eligible_forms
             selected = eligible
 
-        # Corpus-family witnesses keyed to the SELECTED files that
-        # actually consume corpus vectors whose loaders degrade to
-        # empty placeholders (or silent omission) when files are
-        # missing. Detection is by consumer signature in the selected
-        # file (loader call name, algorithm literal, or vendor-dir
-        # reference), never by directory prefix alone: a custom root
-        # must not strip or invent family membership. Every witness
-        # file also sits inside the hashed corpus tree, so post-check
-        # tampering fails the final digest comparison. Completeness
-        # against the fetched upstream archives is NOT planner-provable
-        # below directory level (a pre-plan partial deletion is
-        # indistinguishable from a smaller fetched corpus; neither the
-        # archive_sha256 pin nor the CI4 plan-digest comparison detects
-        # deletions). Whole named directories ARE witnessed below. The
-        # durable oracle is a fetch-time extracted-tree digest recorded
-        # by fetch-data (follow-up; spec04 calls for it).
-        _corpus_cache: dict[Path, object] = {}
-
-        def _corpus_json(path: Path) -> object:
-            # Memoized (limbo.json is tens of MB and read by several
-            # consumers) and bounded; oversize/unparseable = missing.
-            if path in _corpus_cache:
-                return _corpus_cache[path]
-            result: object = None
-            try:
-                with path.open("rb") as handle:
-                    raw = handle.read(128 * 1024 * 1024 + 1)
-                if len(raw) <= 128 * 1024 * 1024:
-                    result = json.loads(raw.decode("utf-8"))
-            except (OSError, ValueError, RecursionError, MemoryError):
-                result = None
-            _corpus_cache[path] = result
-            return result
-
-        def _projection_nonempty(path: Path, *, function: str | None = None) -> bool:
-            # Loaders iterate testGroups[].tests: metadata-only files
-            # ({"algorithm": ..., "testGroups": []}) yield zero vectors.
-            # ML-KEM encap/decap loaders additionally filter by function.
-            try:
-                return _projection_nonempty_inner(path, function=function)
-            except RecursionError:
-                return False
-
-        def _projection_nonempty_inner(path: Path, *, function: str | None = None) -> bool:
-            # Loaders consume a mapping (data.get("testGroups")); a
-            # top-level list shape is rejected by the loader itself.
-            parsed = _corpus_json(path)
-            if isinstance(parsed, dict):
-                groups = parsed.get("testGroups")
-                if isinstance(groups, list):
-                    return any(
-                        isinstance(group, dict)
-                        and (function is None or group.get("function") == function)
-                        and isinstance(group.get("tests"), list)
-                        and bool(group["tests"])
-                        for group in groups
-                    )
-            return False
-
-        def _dir_has_pairs(directory: Path) -> bool:
-            # load_acvp_vectors pairs prompt*.json with
-            # expectedResults*.json by suffix at the directory top;
-            # registration.json alone pairs nothing.
-            if not directory.is_dir():
-                return False
-            prompt_files = sorted(directory.glob("prompt*.json"))
-            prompts = {f.name.removeprefix("prompt") for f in prompt_files}
-            results = {
-                f.name.removeprefix("expectedResults")
-                for f in directory.glob("expectedResults*.json")
-            }
-            if not prompts or prompts != results:
-                return False
-            # Paired-but-empty prompt files still yield zero vectors:
-            # every prompt file must carry usable testGroups.
-            return all(_projection_nonempty(prompt_file) for prompt_file in prompt_files)
-
+        # Resolve only the inputs consumed by the selected files. Membership
+        # in a directory is not evidence that a specific corpus was used.
         selected_files = {n.partition("::")[0] for n in selected}
-        acvp_root = data_dir / "acvp" / "gen-val" / "json-files"
-        # Named algorithm dirs that are absent BY DESIGN (listed in
-        # source maps, never fetched; loaders skip them by design).
-        _optional_algorithm_dirs = frozenset({"SHA-1-1.0"})
-        # Loader-name -> internalProjection.json relpath (exact consumer
-        # files of the return-[] ACVP loaders).
-        _internal_projection_witnesses = {
-            "load_mlkem_keygen_vectors": "ML-KEM-keyGen-FIPS203/internalProjection.json",
-            "load_mlkem_encap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
-            "load_mlkem_decap_vectors": "ML-KEM-encapDecap-FIPS203/internalProjection.json",
-            "load_mldsa_keygen_vectors": "ML-DSA-keyGen-FIPS204/internalProjection.json",
-            "load_eddsa_keygen_vectors": "EDDSA-KeyGen-1.0/internalProjection.json",
-            "load_eddsa_siggen_vectors": "EDDSA-SigGen-1.0/internalProjection.json",
-        }
-        _rsa_siggen_dirs = ("RSA-SigGen-FIPS186-4", "RSA-SigGen-FIPS186-5")
-        _rsa_sigver_dirs = (
-            "RSA-SigVer-FIPS186-2",
-            "RSA-SigVer-FIPS186-4",
-            "RSA-SigVer-FIPS186-5",
+        missing_witnesses = missing_corpus_witnesses(
+            root=root, data_dir=data_dir, selected_files=selected_files
         )
-        missing_witnesses: list[str] = []
-        for file_rel in sorted(selected_files):
-            try:
-                text = (root / file_rel).read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                continue
-            basename = file_rel.rsplit("/", 1)[-1]
-            if "load_limbo_testcases" in text or "all_limbo_cases" in text:
-                limbo = _corpus_json(data_dir / "x509-limbo" / "limbo.json")
-                cases = limbo.get("testcases") if isinstance(limbo, dict) else None
-                if not (isinstance(cases, list) and cases):
-                    missing_witnesses.append(
-                        f"x509-limbo/limbo.json with testcases ({file_rel} consumes limbo)"
-                    )
-            for loader_name, relpath in _internal_projection_witnesses.items():
-                if loader_name not in text:
-                    continue
-                expected_function = {
-                    "load_mlkem_encap_vectors": "encapsulation",
-                    "load_mlkem_decap_vectors": "decapsulation",
-                }.get(loader_name)
-                if not _projection_nonempty(acvp_root / relpath, function=expected_function):
-                    missing_witnesses.append(f"acvp {relpath} ({file_rel} via {loader_name})")
-            # Loaders whose algorithm literals live in helper files the
-            # planner does not scan: trigger on the loader name the
-            # selected test actually calls.
-            # CTS delegating loader: variants are call-site literals
-            # ("1"/"2"/"3") forwarded into an f-string algorithm name
-            # in a helper the planner does not scan.
-            if re.search(r"\bload_cbc_cs_vectors\b", text):
-                cs_matches = re.findall(r"\bload_cbc_cs_vectors\(\s*[\"']([^\"']+)[\"']", text)
-                cs_versions = set(cs_matches)
-                cs_call_count = len(re.findall(r"(?<!def )\bload_cbc_cs_vectors\s*\(", text))
-                if not cs_versions or len(cs_matches) < cs_call_count:
-                    missing_witnesses.append(
-                        f"acvp CBC-CS variants unresolvable ({file_rel} calls load_cbc_cs_vectors)"
-                    )
-                for cs_version in sorted(cs_versions):
-                    algorithm_name = f"ACVP-AES-CBC-CS{cs_version}-1.0"
-                    if not _dir_has_pairs(acvp_root / algorithm_name):
-                        missing_witnesses.append(
-                            f"acvp {algorithm_name} prompt/expectedResults pairs ({file_rel})"
-                        )
-            if "SLH-DSA-sigGen-FIPS205" in text and not _projection_nonempty(
-                acvp_root / "SLH-DSA-sigGen-FIPS205" / "internalProjection.json"
-            ):
-                missing_witnesses.append(
-                    f"acvp SLH-DSA-sigGen-FIPS205/internalProjection.json "
-                    f"({file_rel} via SLH-DSA siggen)"
-                )
-            if "load_mldsa_siggen_vectors" in text and not _projection_nonempty(
-                acvp_root / "ML-DSA-sigGen-FIPS204" / "internalProjection.json"
-            ):
-                missing_witnesses.append(
-                    f"acvp ML-DSA-sigGen-FIPS204/internalProjection.json "
-                    f"({file_rel} via ML-DSA siggen)"
-                )
-            if "load_mldsa_sigver_vectors" in text and not _dir_has_pairs(
-                acvp_root / "ML-DSA-sigVer-FIPS204"
-            ):
-                missing_witnesses.append(
-                    f"acvp ML-DSA-sigVer-FIPS204/*.json ({file_rel} via ML-DSA sigver)"
-                )
-            if "load_eddsa_keyver_vectors" in text and not _dir_has_pairs(
-                acvp_root / "EDDSA-KeyVer-1.0"
-            ):
-                missing_witnesses.append(
-                    f"acvp EDDSA-KeyVer-1.0/*.json ({file_rel} via EdDSA keyver)"
-                )
-            if "load_eddsa_sigver_vectors" in text and not _dir_has_pairs(
-                acvp_root / "EDDSA-SigVer-1.0"
-            ):
-                missing_witnesses.append(
-                    f"acvp EDDSA-SigVer-1.0/*.json ({file_rel} via EdDSA sigver)"
-                )
-            if re.search(r"\bload_keygen_vectors\b", text):
-                for algorithm in ("RSA-KeyGen-FIPS186-4", "RSA-KeyGen-FIPS186-5"):
-                    relpath = f"{algorithm}/internalProjection.json"
-                    if not _projection_nonempty(acvp_root / relpath):
-                        missing_witnesses.append(f"acvp {relpath} ({file_rel} via RSA keygen)")
-            if "load_siggen_pkcs15_vectors" in text or "load_siggen_pss_vectors" in text:
-                for algorithm in _rsa_siggen_dirs:
-                    if not _dir_has_pairs(acvp_root / algorithm):
-                        missing_witnesses.append(
-                            f"acvp {algorithm}/*.json ({file_rel} via RSA siggen)"
-                        )
-            if "load_sigver_pkcs15_vectors" in text or "load_sigver_pss_vectors" in text:
-                for algorithm in _rsa_sigver_dirs:
-                    if not _dir_has_pairs(acvp_root / algorithm):
-                        missing_witnesses.append(
-                            f"acvp {algorithm}/*.json ({file_rel} via RSA sigver)"
-                        )
-            for algorithm in re.findall(r'load_acvp_vectors\("([^"]+)"\)', text):
-                if not _dir_has_pairs(acvp_root / algorithm):
-                    missing_witnesses.append(
-                        f"acvp {algorithm}/*.json ({file_rel} via load_acvp_vectors)"
-                    )
-            for algorithm in re.findall(r'_load_internal_vectors\("([^"]+)"\)', text):
-                relpath = f"{algorithm}/internalProjection.json"
-                if not _projection_nonempty(acvp_root / relpath):
-                    missing_witnesses.append(f"acvp {relpath} ({file_rel} via internal loader)")
-            # AST algorithm literals: delegating loaders forward a
-            # variable to load_acvp_vectors, so the literal lives at
-            # the call site (_load_vectors("ACVP-AES-CCM-1.0")), in map
-            # keys iterated into load_acvp_vectors(alg_name), or as an
-            # f-string prefix (XTS). Versioned-shape literals in acvp
-            # files are algorithm directory names by convention.
-            try:
-                tree_ast = ast.parse(text)
-            except (SyntaxError, ValueError, RecursionError, MemoryError):
-                tree_ast = None
-            if tree_ast is not None:
-                # Two classes: explicit load-call literals must have
-                # pair files; map-key/literal candidates must also have
-                # pair files unless explicitly optional (SHA-1-1.0 in
-                # the hash map is never fetched -- the live example).
-                algorithm_dirs: set[str] = set()
-                algorithm_candidates: set[str] = set()
-                algorithm_prefixes: set[str] = set()
-                for node in ast.walk(tree_ast):
-                    if isinstance(node, ast.Call) and node.args:
-                        func = node.func
-                        func_name = (
-                            func.id
-                            if isinstance(func, ast.Name)
-                            else func.attr
-                            if isinstance(func, ast.Attribute)
-                            else ""
-                        )
-                        first = node.args[0]
-                        if (
-                            func_name
-                            in {
-                                "load_acvp_vectors",
-                                "_load_vectors",
-                                "_load_simple_vectors",
-                            }
-                            and isinstance(first, ast.Constant)
-                            and isinstance(first.value, str)
-                        ):
-                            algorithm_dirs.add(first.value)
-                        elif (
-                            func_name == "_load_internal_vectors"
-                            and isinstance(first, ast.Constant)
-                            and isinstance(first.value, str)
-                        ):
-                            relpath = f"{first.value}/internalProjection.json"
-                            if not _projection_nonempty(acvp_root / relpath):
-                                missing_witnesses.append(
-                                    f"acvp {relpath} ({file_rel} via internal loader)"
-                                )
-                        elif func_name in {
-                            "_load_vectors",
-                            "_load_simple_vectors",
-                            "load_acvp_vectors",
-                        } and isinstance(first, ast.JoinedStr):
-                            # Leading constant only (up to the first
-                            # interpolation): joining later constants
-                            # fabricates names (CBC-CS "...-1.0" suffix).
-                            prefix_parts: list[str] = []
-                            for part in first.values:
-                                if isinstance(part, ast.Constant) and isinstance(part.value, str):
-                                    prefix_parts.append(part.value)
-                                else:
-                                    break
-                            prefix = "".join(prefix_parts)
-                            if prefix.endswith("-"):
-                                algorithm_prefixes.add(prefix)
-                    elif isinstance(node, ast.Dict) and "acvp" in file_rel.split("/"):
-                        for key_node in node.keys:
-                            if isinstance(key_node, ast.Constant) and isinstance(
-                                key_node.value, str
-                            ):
-                                candidate = key_node.value
-                                if re.fullmatch(
-                                    r"[A-Z][A-Za-z0-9]*(-[A-Za-z0-9._]+)+", candidate
-                                ) and (
-                                    "FIPS" in candidate
-                                    or re.search(r"-\d+\.\d+", candidate)
-                                    or candidate.startswith("ACVP-")
-                                ):
-                                    algorithm_candidates.add(candidate)
-                # XTS requests both 1.0 and 2.0 explicitly; a prefix
-                # witness accepting either alone would shrink silently.
-                if "ACVP-AES-XTS-" in algorithm_prefixes:
-                    xts_versions = {
-                        m for m in re.findall(r"\b_load_xts_vectors\(\s*[\"']([^\"']+)[\"']", text)
-                    }
-                    if not xts_versions:
-                        missing_witnesses.append(
-                            f"acvp AES-XTS variants unresolvable "
-                            f"({file_rel} calls _load_xts_vectors)"
-                        )
-                    for xts_version in sorted(xts_versions):
-                        algorithm_dirs.add(f"ACVP-AES-XTS-{xts_version}")
-                for algorithm in sorted(algorithm_dirs):
-                    if not _dir_has_pairs(acvp_root / algorithm):
-                        missing_witnesses.append(
-                            f"acvp {algorithm} prompt/expectedResults pairs ({file_rel})"
-                        )
-                for algorithm in sorted(algorithm_candidates):
-                    if algorithm in _optional_algorithm_dirs:
-                        continue
-                    if not _dir_has_pairs(acvp_root / algorithm):
-                        missing_witnesses.append(
-                            f"acvp {algorithm} prompt/expectedResults pairs ({file_rel})"
-                        )
-                for prefix in sorted(algorithm_prefixes):
-                    if (
-                        not any(
-                            _dir_has_pairs(sub)
-                            for sub in acvp_root.iterdir()
-                            if sub.is_dir() and sub.name.startswith(prefix)
-                        )
-                        if acvp_root.is_dir()
-                        else True
-                    ):
-                        missing_witnesses.append(
-                            f"acvp {prefix}*/ prompt/expectedResults pairs ({file_rel})"
-                        )
-            if "acvp" in file_rel.split("/"):
-                versioned = set(re.findall(r'"([A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9._]+)+)"', text))
-                for candidate in sorted(versioned):
-                    if candidate in _optional_algorithm_dirs:
-                        continue
-                    if (
-                        "FIPS" in candidate
-                        or re.search(r"-\d+\.\d+", candidate)
-                        or candidate.startswith("ACVP-")
-                    ) and not _dir_has_pairs(acvp_root / candidate):
-                        missing_witnesses.append(
-                            f"acvp {candidate} prompt/expectedResults pairs ({file_rel})"
-                        )
-            if "acvp" in file_rel.split("/") and not any(acvp_root.rglob("prompt*.json")):
-                missing_witnesses.append(
-                    f"acvp/gen-val/json-files/prompt*.json ({file_rel} consumes ACVP vectors)"
-                )
-            if basename == "test_cctv_ed25519.py":
-                vectors = _corpus_json(data_dir / "cctv" / "ed25519" / "ed25519vectors.json")
-                if not (isinstance(vectors, list) and vectors):
-                    missing_witnesses.append(
-                        f"cctv/ed25519/ed25519vectors.json ({file_rel} consumes it)"
-                    )
-            if basename == "test_cctv_mldsa.py":
-                for param in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
-                    witness = data_dir / "cctv" / "ML-DSA" / "benchmark" / f"{param}.json"
-                    benchmark = _corpus_json(witness)
-                    if not (isinstance(benchmark, list) and benchmark):
-                        missing_witnesses.append(
-                            f"cctv/ML-DSA/benchmark/{param}.json ({file_rel} consumes it)"
-                        )
-            if "WYCHEPROOF_DIR" in text:
-                wp_dir = data_dir / "wycheproof" / "testvectors_v1"
-                literals = sorted(set(re.findall(r"([A-Za-z0-9_]+_test\.json)", text)))
-                if basename == "test_wycheproof_hmac.py":
-                    # The HMAC loader explicitly skips its sha256 entry
-                    # (key_type/mechanism None); demanding that file
-                    # would invent a dependency the loader bypasses.
-                    literals = [lit for lit in literals if lit != "hmac_sha256_test.json"]
-                for literal in literals:
-                    if not _projection_nonempty(wp_dir / literal):
-                        missing_witnesses.append(
-                            f"wycheproof/testvectors_v1/{literal} with usable testGroups "
-                            f"({file_rel} consumes it)"
-                        )
-                if "rsa_pss_" in text and not any(
-                    candidate.name.startswith("rsa_pss_")
-                    and candidate.name.endswith("_test.json")
-                    and "shake" not in candidate.name
-                    and _projection_nonempty(candidate)
-                    for candidate in wp_dir.glob("rsa_pss_*_test.json")
-                ):
-                    missing_witnesses.append(
-                        f"wycheproof/testvectors_v1/rsa_pss_*_test.json ({file_rel} globs it)"
-                    )
-                if not literals and not any(
-                    candidate.name.rpartition(".")[0].strip(".")
-                    for candidate in wp_dir.glob("*.json")
-                ):
-                    missing_witnesses.append(
-                        f"wycheproof/testvectors_v1/*.json ({file_rel} consumes WYCHEPROOF_DIR)"
-                    )
         if missing_witnesses:
             _planner_fail(
                 "selected corpus families lack required corpus files: "
-                + "; ".join(sorted(set(missing_witnesses)))
+                + "; ".join(missing_witnesses)
             )
 
         # Admitted: disabled-baseline exclusions with typed reasons.
@@ -1144,6 +932,27 @@ def _plan_shards_inner(
             (file_path, tuple(members)) for file_path, members in sorted(by_file.items())
         )
         admitted_files = {file_path for file_path, _m in affinity_groups}
+        from pkcs11_check.core.vector_dispatch import vector_declarations
+
+        # A family with no collected parameters can produce a NOTSET
+        # placeholder. It cannot grant an independent work unit, but
+        # must not veto an unrelated selection either. For each file in
+        # scope still validate ALL eligible siblings, even those hidden
+        # by selectors, before accepting a file-wide declaration.
+        declared = (
+            set()
+            if whole_files
+            else vector_declarations(
+                [row for row in eligible_forms if row[0].partition("::")[0] in selected_files]
+                if has_selectors
+                else eligible_forms
+            )
+        )
+        if not whole_files and vector_declarations(selected_forms) != declared:
+            _planner_fail("independent vector declaration drift in selection")
+        vector_files = tuple(sorted(declared & admitted_files))
+        if not vector_files and vector_algorithm is not None:
+            _planner_fail("--vector-layout requires admitted vector files")
 
         selection = SelectionIdentity(
             match=match,
@@ -1163,7 +972,7 @@ def _plan_shards_inner(
         # Canonical JSONL framing (same as roster sidecars): portable
         # ids may contain literal newlines, so plain joining is ambiguous.
         roster_sha256 = _node_digest(admitted)
-        if history.status == "accepted" and history_identity_sha != _history_workload_sha256(
+        workload_sha256 = _history_workload_sha256(
             identity_early.payload_sha256(),
             selection,
             capability.digest(),
@@ -1171,7 +980,8 @@ def _plan_shards_inner(
             corpus_sha256=corpus.sha256 or "",
             runtime_sha256=runtime_sha,
             roster_sha256=roster_sha256,
-        ):
+        )
+        if history.status == "accepted" and history_identity_sha != workload_sha256:
             history = DurationHistory(
                 status="ignored",
                 receipt_sha256=history.receipt_sha256,
@@ -1194,19 +1004,29 @@ def _plan_shards_inner(
         # targets under the same selection and prove exact recomposition
         # BEFORE anything is published.
         if admitted:
-            if shards > len(by_file):
-                _planner_fail(
-                    f"shard count {shards} exceeds nonempty affinity groups "
-                    f"{len(by_file)}; planned mode does not create empty shards"
+            if vector_files:
+                if history.status == "accepted":
+                    history = DurationHistory(
+                        status="ignored",
+                        receipt_sha256=history.receipt_sha256,
+                        ignored_reason="file history is not a vector cost model",
+                    )
+                    estimated_costs = None
+                slots = partition_cases(by_file, vector_files, shards, algorithm=vector_algorithm)
+                placement = [sorted({n.partition("::")[0] for n in group}) for group in slots]
+            else:
+                if shards > len(by_file):
+                    _planner_fail(
+                        f"shard count {shards} exceeds nonempty affinity groups "
+                        f"{len(by_file)}; planned mode does not create empty shards"
+                    )
+                placement, _ = place_whole_files(
+                    sorted(by_file), shards, duration_by_unit=estimated_costs
                 )
-            weights = {
-                file_path: estimate_unit_weight(
-                    file_path,
-                    duration_by_unit=dict(estimated_costs) if estimated_costs else None,
-                )
-                for file_path in sorted(by_file)
-            }
-            placement = plan_shards(sorted(by_file), shards, duration_by_unit=weights)
+                if history.status != "accepted":
+                    advisory = _cold_file_advisory(placement)
+                    if advisory is not None:
+                        _err.print(advisory, soft_wrap=True)
             sel_args = selection_args(
                 match=match,
                 marker=marker,
@@ -1224,6 +1044,8 @@ def _plan_shards_inner(
                 # Safety policy is re-derived from the SCOPED markers: a
                 # hook that gates a marker only for file-scoped collection
                 # must fail the proof, not slip past the stale exclusion set.
+                if not whole_files and vector_declarations(scoped) != declared & set(shard_files):
+                    _planner_fail("independent vector declaration drift in scoped collection")
                 scoped_ids = {p for p, _d, _c, _m in scoped}
                 scoped_safety = {
                     portable
@@ -1272,7 +1094,10 @@ def _plan_shards_inner(
                         f"{sorted(scoped_set)} != planned {sorted(expected)}"
                     )
 
-            for shard_files in placement:
+            # Identical parent scopes need the same proof, not another
+            # interpreter and a full data parse for each projection.
+            scopes = dict.fromkeys(tuple(sorted(files)) for files in placement)
+            for shard_files in scopes:
                 if not shard_files:
                     continue
                 _prove_scoped(list(shard_files))
@@ -1326,10 +1151,27 @@ def _plan_shards_inner(
             duration_history=history,
             planner_preflight_raw=preflight_raw,
             estimated_costs=estimated_costs,
+            vector_files=vector_files,
+            vector_algorithm=vector_algorithm,
         )
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
+        if plan.vector_files:
+            console.print(
+                f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
+                "case-count proxy; duration and applicability unknown"
+            )
+        else:
+            status = plan.duration_history.status
+            basis = "file-duration-history" if status == "accepted" else "basename-hints"
+            console.print(f"whole-files: weights={basis} history={status}")
+            console.print(f"selection_identity_sha256: {workload_sha256}", soft_wrap=True)
+        for assignment in plan.shards:
+            console.print(
+                f"shard {assignment.shard_id}: ids={len(assignment.nodeids)} "
+                f"files={len(assignment.files)}"
+            )
         console.print(
             f"eligible={len(plan.eligible)} admitted={len(plan.admitted)} "
             f"excluded={len(plan.exclusions)} shards={len(plan.shards)}"

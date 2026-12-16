@@ -8,9 +8,13 @@ Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from pkcs11_check._vector_effect import VectorCase
 
 from pkcs11_check.classification import set_mechanism, xfail_as
 from pkcs11_check.raw.recipes import (
@@ -113,14 +117,12 @@ _ALG_MAP: dict[str, tuple[int, int, str]] = {
 # Maximum vectors per algorithm (None = no limit)
 _MAX_PER_ALG: int | None = None
 
-_HMAC_KEY_SETUP_ERROR_CKRS = (
+# A recognized rejection permits trying the alternate key type. The code
+# alone cannot tell whether preparation or the operation failed.
+_HMAC_FALLBACK_REJECTIONS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-)
-
-_HMAC_KEY_USE_ERROR_CKRS = (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
@@ -137,12 +139,16 @@ def _hmac_key_type_candidates(key_type: int) -> tuple[int, ...]:
     return (int(key_type), int(CKK_GENERIC_SECRET))
 
 
-def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
+def _sign_hmac_with_key_fallback(
+    rs: Any, vec: dict[str, Any], *, on_first_attempt: Callable[[], None] | None = None
+) -> bytes:
     """Import an HMAC key, trying the typed key first and GENERIC_SECRET second."""
     key_setup_errors: list[str] = []
     key_use_errors: list[str] = []
+    operation_started = False
     for key_type in _hmac_key_type_candidates(vec["key_type"]):
         key = 0
+        errors = key_setup_errors
         try:
             key = import_secret_key_negotiated(
                 rs,
@@ -155,20 +161,27 @@ def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
                 },
                 purpose="ACVP HMAC key import",
             )
+            # A setup-only deviation has not exercised the operation. The
+            # typed and fallback attempts still belong to ONE logical ID.
+            if not operation_started and on_first_attempt is not None:
+                on_first_attempt()
+            operation_started = True
+            errors = key_use_errors
             return sign_single(rs.raw, rs.sh, key, vec["mechanism"], vec["msg"])
         except AssertionError as exc:
-            if is_known_error(exc, _HMAC_KEY_SETUP_ERROR_CKRS):
-                key_setup_errors.append(f"key_type=0x{key_type:x}: {exc}")
-                continue
-            if is_known_error(exc, _HMAC_KEY_USE_ERROR_CKRS):
-                key_use_errors.append(f"key_type=0x{key_type:x}: {exc}")
-                continue
-            raise
+            if not is_known_error(exc, _HMAC_FALLBACK_REJECTIONS):
+                raise
+            errors.append(f"key_type=0x{key_type:x}: {exc}")
         finally:
             if key:
                 destroy_quietly(rs.raw, rs.sh, key)
 
     if key_use_errors:
+        setup_detail = (
+            "; also failed during key setup: " + "; ".join(key_setup_errors)
+            if key_setup_errors
+            else ""
+        )
         xfail_as(
             "not_operational",
             kind="crypto",
@@ -176,6 +189,7 @@ def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
             summary=(
                 f"{vec['mech_display']} advertised but imported HMAC key was not accepted: "
                 + "; ".join(key_use_errors)
+                + setup_detail
             ),
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
@@ -183,7 +197,8 @@ def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
     xfail_as(
         "not_operational",
         kind="crypto",
-        label=f"{vec['mech_display']}:sign",
+        label=f"{vec['mech_display']}:import",
+        operation="C_CreateObject",
         summary=(
             f"{vec['mech_display']} advertised but HMAC key setup failed for typed and "
             f"generic key types: {'; '.join(key_setup_errors)}"
@@ -311,21 +326,27 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
 _ALL_HMAC_VECTORS = _load_hmac_vectors()
 
 
+# One independently imported input and one expected answer per node.
+# Keep the entire negotiated fallback sequence inside its owning case.
+@pytest.mark.independent_vector
 @pytest.mark.parametrize("vec_id,vec", _ALL_HMAC_VECTORS, ids=[v[0] for v in _ALL_HMAC_VECTORS])
-def test_acvp_hmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_acvp_hmac(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """HMAC generation from NIST ACVP vectors.
 
     Tests that the PKCS#11 module can correctly compute HMAC MACs using
     standard SHA-2 and SHA-3 algorithms with truncated output (macLen in bits).
     """
     rs = p11_module_session
-    skip_unless_create_object_supported(rs)
+    skip_unless_create_object_supported(rs, on_unsupported=p11_vector.unsupported_function)
     if not rs.has_mechanism(vec["mech_display"]):
-        pytest.skip(f"{vec['mech_display']} not supported by module")
+        p11_vector.unsupported_mechanism(vec["mech_display"], int(vec["mechanism"]))
 
     set_mechanism(vec["mech_display"], operation="C_Sign", expect_success=True)
 
-    mac = _sign_hmac_with_key_fallback(rs, vec)
+    p11_vector.prepare()
+    mac = _sign_hmac_with_key_fallback(rs, vec, on_first_attempt=p11_vector.begin)
 
     # Compare truncated to expected (macLen is in bits)
     mac_len_bytes = vec["mac_len_bits"] // 8
@@ -340,4 +361,5 @@ def test_acvp_hmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) ->
         mechanism=vec["mech_display"],
         source=vec.get("_source"),
         vector_id=vec.get("_vector_id"),
+        on_compared=p11_vector.checked,
     )

@@ -342,6 +342,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
 )
+from pkcs11_check.core._run_units import _report_counter_lines
 from pkcs11_check.core._run_units import (
     _state_summary as _state_summary,
 )
@@ -445,7 +446,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
-from pkcs11_check.core.nodeids import literal_pytest_target
+from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.recovery import (
     Liveness,
@@ -1923,6 +1924,19 @@ _SHARD_BINDING_CTX: contextvars.ContextVar[Any] = contextvars.ContextVar(
 )
 
 
+def _vector_parent_for_target(binding: Any, target: str) -> tuple[str, ...] | None:
+    """File units use native paths; per-test units use slash-canonical paths.
+
+    Compare only the owning file. The exact dispatch key (including the
+    entire parameter suffix) must still be present in the raw allowlist.
+    """
+    parents: tuple[tuple[str, tuple[str, ...]], ...] = getattr(binding, "vector_parents", ())
+    if not parents:
+        return None
+    owner = normalize_nodeid(target.partition("::")[0])
+    return next((ids for path, ids in parents if normalize_nodeid(path) == owner), None)
+
+
 def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -> None:
     """Point ``env`` at the allowlist scope file for one planned child.
 
@@ -1945,7 +1959,19 @@ def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -
     digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
     scope_path = Path(attempt_dir) / "shard-allowed" / f"shard-allowed-nodeids-{digest}.txt"
     scope_path.parent.mkdir(parents=True, exist_ok=True)
-    scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
+    parent = _vector_parent_for_target(binding, target)
+    if parent is not None:
+        from pkcs11_check.core.vector_dispatch import SUFFIX, write_scope
+
+        if "::" in target:
+            # Direct per-test dispatch already selects one exact item.
+            # Do not silently widen an unexpected retry to the parent.
+            scope = raw_map.get(target, ())
+            parent = scope
+        scope_path = scope_path.with_suffix(SUFFIX)
+        write_scope(scope_path, parent, scope)
+    else:
+        scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
     env[ALLOWED_NODEIDS_ENV] = str(scope_path)
 
 
@@ -2852,7 +2878,7 @@ def _exit_code_for_no_pending_units(
                 owner_aliases=owner_aliases,
             )
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases
+                output_state, merged_details, owner_aliases, console=console
             )
     else:
         inline_report_records_by_unit = {
@@ -2884,7 +2910,9 @@ def _exit_code_for_no_pending_units(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+        reports_incomplete = _payload_incomplete_for_details(
+            state, merged_details, owner_aliases, console=console
+        )
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     if reports_incomplete:
@@ -2904,6 +2932,8 @@ def _payload_incomplete_for_details(
     state: FileRunState,
     details: dict[str, dict[str, Any]],
     owner_aliases: _ReportOwnerAliases | None = None,
+    *,
+    console: Console | None = None,
 ) -> bool:
     """Whether units built from details would report incomplete (Task 3).
 
@@ -2915,6 +2945,20 @@ def _payload_incomplete_for_details(
         state, per_unit_details=details, owner_aliases=owner_aliases
     )
     summary = payload.get("summary")
+    if console is not None and isinstance(summary, Mapping):
+        for line in _report_counter_lines(state, details, summary):
+            try:
+                console.print(line, markup=False)
+            except (OSError, ValueError) as exc:
+                # A closed output stream must not change the computed verdict.
+                # Keep counter calculation outside this I/O-only handler.
+                if sys.stderr is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        sys.stderr.write(
+                            "Warning: could not display isolated report counters "
+                            f"({type(exc).__name__})\n"
+                        )
+                break
     return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
 
 
@@ -3126,7 +3170,7 @@ def _write_final_reports(
                 owner_aliases=owner_aliases,
             )
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases
+                output_state, merged_details, owner_aliases, console=console
             )
     else:
         # No report configured (rich): no files to read the flag from, so
@@ -3158,7 +3202,9 @@ def _write_final_reports(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+        reports_incomplete = _payload_incomplete_for_details(
+            state, merged_details, owner_aliases, console=console
+        )
     return merged_details, reports_incomplete
 
 
@@ -3534,7 +3580,12 @@ def _run_isolated_pytest_units_impl(
             console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {unit}")
 
             # -- Static mechanism skip --
-            if available_mechanisms is not None:
+            # A file-only synthetic skip cannot prove the disposition of
+            # every independently declared vector. Request real item reports.
+            if (
+                available_mechanisms is not None
+                and _vector_parent_for_target(_SHARD_BINDING_CTX.get(), unit) is None
+            ):
                 required = extract_required_mechanisms(unit.split("::", 1)[0])
                 if required is not None:
                     missing = [m for m in required if m not in available_mechanisms]

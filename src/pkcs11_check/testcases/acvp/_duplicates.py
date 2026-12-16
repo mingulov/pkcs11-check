@@ -26,9 +26,7 @@ def mark_duplicate_pkcs11_inputs(
 
 
 def skip_duplicate_pkcs11_input(vec: dict[str, Any], label: str) -> None:
-    """Skip duplicate ACVP vectors after capability checks have passed."""
+    """Report input equivalence, without assuming the representative ran."""
     duplicate_of = vec.get(_DUPLICATE_MARKER)
     if isinstance(duplicate_of, str):
-        pytest.skip(
-            f"Duplicate ACVP {label} input; provider-visible parameters covered by {duplicate_of}"
-        )
+        pytest.skip(f"Duplicate ACVP {label} input; representative: {duplicate_of}")

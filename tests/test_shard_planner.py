@@ -1146,6 +1146,84 @@ def _add_acvp_stub(tree: Path, body: str) -> None:
     (pkg / "test_acvp_stub.py").write_text(body, encoding="utf-8")
 
 
+@pytest.mark.parametrize("folder", ["local", "acvp"])
+def test_witness_follows_data_independent_source(
+    _planner_env: dict[str, Path], folder: str
+) -> None:
+    pkg = _planner_env["tree"] / folder
+    pkg.mkdir()
+    (pkg / "test_local.py").write_text(
+        'LABEL = {"ACVP-EXAMPLE-1.0": True}\ndef test_local():\n    assert 2 + 2 == 4\n',
+        encoding="utf-8",
+    )
+    out = _planner_env["root"] / "plan"
+    result = runner.invoke(app, _plan_args(_planner_env, out))
+    assert result.exit_code == 0, result.output
+    assert f"{folder}/test_local.py::test_local" in load_shard_plan(out).admitted
+
+
+def test_witness_wycheproof_only_inside_acvp(_planner_env: dict[str, Path]) -> None:
+    _add_acvp_stub(
+        _planner_env["tree"],
+        "from pkcs11_check.testcases.data import WYCHEPROOF_DIR\n"
+        'def test_only():\n    assert (WYCHEPROOF_DIR / "ecdh_secp256r1_test.json").exists()\n',
+    )
+    out = _planner_env["root"] / "plan"
+    missing = runner.invoke(app, _plan_args(_planner_env, out))
+    assert missing.exit_code == 2, missing.output
+    assert "ecdh_secp256r1_test.json" in missing.output
+    assert "prompt" not in missing.output
+    wp = _planner_env["corpus"] / "wycheproof" / "testvectors_v1"
+    wp.mkdir(parents=True)
+    (wp / "ecdh_secp256r1_test.json").write_text(
+        '{"testGroups":[{"tests":[{"tcId":1}]}]}', encoding="utf-8"
+    )
+    result = runner.invoke(app, _plan_args(_planner_env, out))
+    assert result.exit_code == 0, result.output
+    assert "acvp/test_acvp_stub.py::test_only" in load_shard_plan(out).admitted
+
+
+@pytest.mark.parametrize("folder", ["local", "acvp"])
+def test_witness_requires_mapped_algorithms_even_outside_acvp(
+    _planner_env: dict[str, Path], folder: str
+) -> None:
+    pkg = _planner_env["tree"] / folder
+    pkg.mkdir()
+    (pkg / "test_mapped.py").write_text(
+        "def load_acvp_vectors(name):\n    return []\n"
+        "ALGS = {'SHA2-224-1.0': 1, 'SHA2-256-1.0': 2}\n"
+        "def test_map():\n    for name, value in ALGS.items():\n        load_acvp_vectors(name)\n",
+        encoding="utf-8",
+    )
+    out = _planner_env["root"] / "plan"
+    result = runner.invoke(app, _plan_args(_planner_env, out))
+    assert result.exit_code == 2, result.output
+    assert "SHA2-224-1.0" in result.output and "SHA2-256-1.0" in result.output
+    assert not out.exists()
+
+
+def test_witness_unresolved_call_not_certified_by_unrelated_prompt(
+    _planner_env: dict[str, Path],
+) -> None:
+    _add_acvp_stub(
+        _planner_env["tree"],
+        "def load_acvp_vectors(name):\n    return []\n"
+        "def get_case_name():\n    return 'A' + 'LG'\n"
+        "def test_call():\n    load_acvp_vectors(get_case_name())\n",
+    )
+    other = _planner_env["corpus"] / "acvp" / "gen-val" / "json-files" / "OTHER"
+    other.mkdir(parents=True)
+    for name in ("prompt", "expectedResults"):
+        (other / f"{name}.json").write_text(
+            '{"testGroups":[{"tests":[{"tcId":1}]}]}', encoding="utf-8"
+        )
+    out = _planner_env["root"] / "plan"
+    result = runner.invoke(app, _plan_args(_planner_env, out))
+    assert result.exit_code == 2, result.output
+    assert "unresolvable" in result.output and "load_acvp_vectors" in result.output
+    assert not out.exists()
+
+
 def test_plan_shards_acvp_pair_witness_refuses_metadata_only(
     _planner_env: dict[str, Path],
 ) -> None:

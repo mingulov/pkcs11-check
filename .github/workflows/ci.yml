@@ -154,13 +154,16 @@ jobs:
           # probes (e.g. isize::MAX ulDataLen boundary) that surface real
           # provider defects and are
           # exercised in the full Docker matrix, not this per-push gate.
+          smoke="$(mktemp -d)/results.json"
           uv run pkcs11-check test \
             --module /usr/lib/softhsm/libsofthsm2.so \
             --pin 1234 \
             --timeout 60 \
             --isolation auto \
             --marker "not security" \
-            --match "test_encrypt or test_sign or test_digest"
+            --match "test_encrypt or test_sign or test_digest" \
+            --output json --output-file "$smoke" || exit $?
+          uv run python scripts/check_smoke_results.py "$smoke"
 
   smoke-nss-arm64:
     # TRIAL: native ARM64 execution against NSS softoken (apt-provided
@@ -230,13 +233,16 @@ jobs:
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
           EOF
+          smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
             --slot 1 \
             --timeout 60 \
             --isolation auto \
             --marker "not security" \
-            --match "test_encrypt or test_sign or test_digest"
+            --match "test_encrypt or test_sign or test_digest" \
+            --output json --output-file "$smoke" || exit $?
+          uv run python scripts/check_smoke_results.py "$smoke"
   windows-contracts:
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
@@ -302,9 +308,15 @@ jobs:
         run: |
           # Strict, like smoke-softhsm2: this clean functional subset passes on a
           # conformant provider, so any finding here is a real Windows issue to fix.
+          $smoke = Join-Path $env:RUNNER_TEMP ("smoke-" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $smoke -ErrorAction Stop | Out-Null
+          $smoke = Join-Path $smoke "results.json"
           uv run pkcs11-check test --module "$env:P11_MODULE" --pin 1234 `
             --timeout 120 --isolation auto --marker "not security" `
-            --match "test_encrypt or test_sign or test_digest"
+            --match "test_encrypt or test_sign or test_digest" `
+            --output json --output-file "$smoke"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run python scripts/check_smoke_results.py "$smoke"
 
   meta-macos:
     # macOS (arm64) portability proof: the framework meta-tests plus a real
@@ -342,6 +354,9 @@ jobs:
       - name: functional smoke (encrypt / sign / digest on macOS)
         run: |
           # Strict clean functional subset -- any finding here is a real macOS issue.
+          smoke="$(mktemp -d)/results.json"
           uv run pkcs11-check test --module "$P11_MODULE" --pin 1234 \
             --timeout 120 --isolation auto --marker "not security" \
-            --match "test_encrypt or test_sign or test_digest"
+            --match "test_encrypt or test_sign or test_digest" \
+            --output json --output-file "$smoke" || exit $?
+          uv run python scripts/check_smoke_results.py "$smoke"

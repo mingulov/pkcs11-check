@@ -143,6 +143,64 @@ def _absolute_nodeid(file_key: str, nodeid: str) -> str:
     return f"{file_key}::{test_part}" if sep else file_key
 
 
+def _report_counter_lines(
+    state: FileRunState,
+    details: Mapping[str, Mapping[str, Any]],
+    summary: Mapping[str, Any],
+) -> list[str]:
+    """Describe the assembled report, not a reconstruction from phases or attempts."""
+    if not state.results:
+        return []
+    # The report has already reconciled aliases, retries and diagnostics.
+    # Only use current per-target detail to identify the static-skip subset:
+    # grouping by file could conflate those with ordinary runtime skips.
+    targets = {result.target for result in state.results}
+    partial = bool(summary.get("incomplete")) or not targets.issuperset(state.units)
+    skipped = empty = unproved = 0
+    for target in targets:
+        detail = details.get(target)
+        if not detail:
+            partial = True
+            continue
+        if not detail.get("file_skip"):
+            continue
+        count = detail.get("counts", {}).get("skipped")
+        reasons = detail.get("skip_reasons")
+        if (
+            detail.get("incomplete")
+            or detail.get("harness_error")
+            or type(count) is not int
+            or count < 0
+            or not isinstance(reasons, Mapping)
+            or not reasons
+            or not all(type(n) is int and n >= 0 for n in reasons.values())
+            or sum(reasons.values()) != count
+        ):
+            unproved += 1
+        elif count:
+            skipped += count
+        else:
+            empty += 1
+
+    partial |= unproved > 0
+    counters = ", ".join(f"{summary[key]} {key}" for key in RESULT_OUTCOME_KEYS if summary.get(key))
+    if partial and not counters:
+        lines = ["Report counters: unavailable (incomplete detail)"]
+    else:
+        suffix = " (incomplete)" if partial else ""
+        lines = [f"Report counters{suffix}: {counters or '0 recorded outcomes'}"]
+    pre = []
+    if skipped:
+        pre.append(f"{skipped} skipped case{'s' if skipped != 1 else ''}")
+    if empty:
+        pre.append(f"{empty} proved-empty unit{'s' if empty != 1 else ''}")
+    if unproved:
+        pre.append(f"{unproved} unproved count{'s' if unproved != 1 else ''}")
+    if pre:
+        lines.append("Pre-execution: " + ", ".join(pre))
+    return lines
+
+
 def _state_summary(state: FileRunState) -> dict[str, int]:
     summary: dict[str, int] = {}
     for result in state.results:

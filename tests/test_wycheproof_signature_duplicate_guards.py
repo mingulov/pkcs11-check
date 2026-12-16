@@ -54,7 +54,7 @@ def test_duplicate_ecdsa_p1363_vector_is_skipped(monkeypatch: pytest.MonkeyPatch
         _SignatureSession(),
         vec_id,
         _find_ecdsa(vec_id),
-        match="Duplicate PKCS#11 ECDSA operation input",
+        match="Duplicate PKCS#11 ECDSA operation input; representative: .",
     )
 
 
@@ -68,7 +68,7 @@ def test_ecdsa_bitcoin_policy_duplicate_is_skipped(monkeypatch: pytest.MonkeyPat
         _SignatureSession(),
         vec_id,
         _find_ecdsa(vec_id),
-        match="Duplicate PKCS#11 ECDSA operation input",
+        match="Duplicate PKCS#11 ECDSA operation input; representative: .",
     )
 
 
@@ -115,7 +115,7 @@ def test_duplicate_dsa_p1363_vector_is_skipped(monkeypatch: pytest.MonkeyPatch) 
         _SignatureSession(),
         vec_id,
         _find_dsa(vec_id),
-        match="Duplicate PKCS#11 DSA operation input",
+        match="Duplicate PKCS#11 DSA operation input; representative: .",
     )
 
 
@@ -129,7 +129,7 @@ def test_dsa_der_metadata_duplicate_is_skipped(monkeypatch: pytest.MonkeyPatch) 
         _SignatureSession(),
         vec_id,
         _find_dsa(vec_id),
-        match="Duplicate PKCS#11 DSA operation input",
+        match="Duplicate PKCS#11 DSA operation input; representative: .",
     )
 
 
@@ -143,7 +143,7 @@ def test_duplicate_rsa_pss_params_vector_is_skipped(monkeypatch: pytest.MonkeyPa
         _SignatureSession(),
         vec_id,
         _find_rsa_pss(vec_id),
-        match="Duplicate PKCS#11 RSA-PSS operation input",
+        match="Duplicate PKCS#11 RSA-PSS operation input; representative: .",
     )
 
 
@@ -159,5 +159,5 @@ def test_duplicate_rsa_pkcs1_signature_vector_is_skipped(
         _SignatureSession(),
         vec_id,
         _find_rsa(vec_id),
-        match="Duplicate PKCS#11 RSA operation input",
+        match="Duplicate PKCS#11 RSA operation input; representative: .",
     )

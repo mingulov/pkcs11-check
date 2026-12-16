@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.classification import classify, fail_as, set_mechanism, xfail_as
 from pkcs11_check.raw.pack_mechanisms import mech_sign_context
 from pkcs11_check.raw.recipes import (
@@ -71,7 +72,7 @@ from pkcs11_check.testcases.conftest import (
 )
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
-pytestmark = [pytest.mark.pqc, pytest.mark.kat, pytest.mark.acvp]
+pytestmark = [pytest.mark.pqc, pytest.mark.kat, pytest.mark.acvp, pytest.mark.independent_vector]
 
 if not ACVP_AVAILABLE:
     pytest.skip(
@@ -628,7 +629,9 @@ _SIGGEN_VECTORS = _load_siggen_vectors()
 
 
 @pytest.mark.parametrize("vec_id,vec", _KEYGEN_VECTORS, ids=[v[0] for v in _KEYGEN_VECTORS])
-def test_slhdsa_keygen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_slhdsa_keygen(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """SLH-DSA key generation test from NIST ACVP vectors.
 
     Imports the expected private key and verifies it can be used for signing,
@@ -636,11 +639,13 @@ def test_slhdsa_keygen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     """
     rs = p11_module_session
     if not rs.has_mechanism("SLH_DSA"):
+        p11_vector.note_missing_mechanism("SLH_DSA", int(CKM_SLH_DSA))
         pytest.skip("SLH_DSA not supported")
     # Roundtrip below signs then verifies with CKM_SLH_DSA: declare C_Sign
     # only, one call -- C_Verify is backstopped by test_slhdsa_sigver.
     set_mechanism("SLH_DSA", operation="C_Sign", expect_success=True)
 
+    p11_vector.prepare()
     param_set: int = vec["param_set"]
     priv_key = 0
     pub_key = 0
@@ -675,12 +680,14 @@ def test_slhdsa_keygen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
         try:
             # Test sign/verify roundtrip to verify keypair consistency
             test_msg = b"SLH-DSA keygen test message"
+            p11_vector.begin()
             sig = sign_single(rs.raw, rs.sh, priv_key, CKM_SLH_DSA, test_msg)
             verified = verify_single(rs.raw, rs.sh, pub_key, CKM_SLH_DSA, test_msg, sig)
         except AssertionError as exc:
             _xfail_if_slhdsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip")
+        # The roundtrip has a decision, even if it is the wrong one.
+        p11_vector.checked()
         assert verified, f"{vec_id}: Sign/verify roundtrip failed for imported keypair"
-
     finally:
         if pub_key:
             destroy_quietly(rs.raw, rs.sh, pub_key)
@@ -689,13 +696,19 @@ def test_slhdsa_keygen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 
 
 @pytest.mark.parametrize("vec_id,vec", _SIGVER_VECTORS, ids=[v[0] for v in _SIGVER_VECTORS])
-def test_slhdsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_slhdsa_sigver(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """SLH-DSA signature verification from NIST ACVP vectors."""
     rs = p11_module_session
     if not rs.has_mechanism("SLH_DSA"):
+        p11_vector.note_missing_mechanism("SLH_DSA", int(CKM_SLH_DSA))
         pytest.skip("SLH_DSA not supported")
-    skip_unless_mechanism_flag(rs, CKM_SLH_DSA, int(CKF_VERIFY))
+    skip_unless_mechanism_flag(
+        rs, CKM_SLH_DSA, int(CKF_VERIFY), on_missing_flag=p11_vector.note_missing_flag
+    )
 
+    p11_vector.prepare()
     param_set: int = vec["param_set"]
 
     pub_key = 0
@@ -718,6 +731,7 @@ def test_slhdsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
             context = bytes.fromhex(context) if context else b""
         mech_param = mech_sign_context(CKM_SLH_DSA, context=context) if context else None
         try:
+            p11_vector.begin()
             verified = verify_single(
                 rs.raw,
                 rs.sh,
@@ -733,7 +747,9 @@ def test_slhdsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
             )
 
         expected = vec["expected_pass"]
-        if not expected and verified:
+        mismatch = bool(expected) != bool(verified)
+        p11_vector.checked()
+        if mismatch and not expected:
             # Module accepted an invalid signature - security concern
             fail_as(
                 "accepted_invalid",
@@ -743,7 +759,7 @@ def test_slhdsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-        if expected and not verified:
+        if mismatch and expected:
             # Module rejected a valid signature - crypto-correctness break
             fail_as(
                 "wrong_result",
@@ -759,7 +775,9 @@ def test_slhdsa_sigver(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
 
 
 @pytest.mark.parametrize("vec_id,vec", _SIGGEN_VECTORS, ids=[v[0] for v in _SIGGEN_VECTORS])
-def test_slhdsa_siggen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_slhdsa_siggen(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """SLH-DSA signature generation from NIST ACVP message vectors.
 
     PKCS#11 does not guarantee deterministic SLH-DSA output, so the
@@ -772,9 +790,11 @@ def test_slhdsa_siggen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
     """
     rs = p11_module_session
     if not rs.has_mechanism("SLH_DSA"):
+        p11_vector.note_missing_mechanism("SLH_DSA", int(CKM_SLH_DSA))
         pytest.skip("SLH_DSA not supported")
     set_mechanism("SLH_DSA", operation="C_Sign", expect_success=True)
 
+    p11_vector.prepare()
     param_set: int = vec["param_set"]
 
     priv_key = 0
@@ -798,6 +818,7 @@ def test_slhdsa_siggen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
             context = bytes.fromhex(context) if context else b""
         mech_param = mech_sign_context(CKM_SLH_DSA, context=context) if context else None
         try:
+            p11_vector.begin()
             sig = sign_single(
                 rs.raw, rs.sh, priv_key, CKM_SLH_DSA, vec["msg"], mech_param=mech_param
             )
@@ -856,6 +877,8 @@ def test_slhdsa_siggen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
             except AssertionError as exc:
                 verified = _slhdsa_verify_result_or_xfail(exc, vec_id, expected_pass=True)
             if not verified:
+                # A decisive mismatch. On success the second check is still required.
+                p11_vector.checked()
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -885,6 +908,7 @@ def test_slhdsa_siggen(p11_module_session: Any, vec_id: str, vec: dict[str, Any]
                 )
             except AssertionError as exc:
                 wrong_verified = _slhdsa_verify_result_or_xfail(exc, vec_id, expected_pass=False)
+            p11_vector.checked()
             if wrong_verified:
                 fail_as(
                     "accepted_invalid",

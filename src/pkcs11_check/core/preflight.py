@@ -910,6 +910,27 @@ def capability_identity_v1(manifest: CapabilityManifest) -> CapabilityIdentityV1
     )
 
 
+def observed_mechanism_flags(
+    capability: CapabilityIdentityV1, mechanism_info: object
+) -> tuple[tuple[int, int], ...]:
+    """Only observations, never a default zero synthesized by identity v1.
+
+    A vector worker also checks this projection against the transported
+    original preflight. Unknown or erroneous rows cannot prove absence.
+    """
+    if not isinstance(mechanism_info, dict):
+        return ()
+    result = []
+    for entry in capability.effective_catalog:
+        info = mechanism_info.get(entry.mechanism_name)
+        if entry.has_error or not isinstance(info, dict) or "error" in info:
+            continue
+        flags = info.get("flags")
+        if type(flags) is int and flags >= 0 and flags == entry.flags:
+            result.append((entry.mechanism_id, flags))
+    return tuple(result)
+
+
 def _snapshot_warning(label: str, stage: str, exc: Exception) -> None:
     """Warn that a retention stage failed, staying visible as errors (S129).
 

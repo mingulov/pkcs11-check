@@ -8,12 +8,16 @@ and call these helpers in unchanged order from pytest_runtest_makereport/teardow
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, cast
 
 import pytest
 
 from pkcs11_check._plugin_state import (
     _CLASSIFICATION_CURSOR as _CLASSIFICATION_CURSOR,
+)
+from pkcs11_check._plugin_state import (
+    _EARLY_TEARDOWN_NOTES as _EARLY_TEARDOWN_NOTES,
 )
 from pkcs11_check._plugin_state import (
     _LAST_RV_TRACE as _LAST_RV_TRACE,
@@ -284,18 +288,37 @@ def _append_missing_compliance_notes(
     user_properties.append(("pkcs11_compliance_notes", notes))
 
 
+def _take_compliance_notes(item: pytest.Item) -> list[dict[str, str]]:
+    from pkcs11_check.compliance import clear_notes, get_notes, serialize_notes
+
+    notes = get_notes()
+    clear_notes()
+    return serialize_notes(notes, nodeid=item_nodeid(item)) if notes else []
+
+
+def _park_early_teardown_notes(item: pytest.Item) -> None:
+    """Other teardown hooks can run either side of our pre-finalizer drain."""
+    notes = _take_compliance_notes(item)
+    stash = getattr(item, "stash", None)
+    if notes and stash is not None:
+        stash[_EARLY_TEARDOWN_NOTES] = notes
+
+
 def _attach_compliance_notes_to_report(item: pytest.Item, report: Any) -> None:
-    """Attach compliance notes to call reports before report-log serializes them."""
-    if not _is_testcase_item(item) or getattr(report, "when", None) != "call":
+    """Keep normal setup+call notes on call; drain every terminal phase."""
+    when = getattr(report, "when", None)
+    if when == "setup" and getattr(report, "outcome", None) == "passed":
         return
+    if when not in ("setup", "call", "teardown") or not _is_testcase_item(item):
+        return
+    notes: list[dict[str, str]] = []
+    if when == "teardown" and _EARLY_TEARDOWN_NOTES in item.stash:
+        notes = item.stash[_EARLY_TEARDOWN_NOTES]
+        del item.stash[_EARLY_TEARDOWN_NOTES]
+    notes.extend(_take_compliance_notes(item))
     user_properties = getattr(report, "user_properties", None)
-    if not isinstance(user_properties, list):
-        return
-
-    from pkcs11_check.compliance import get_notes, serialize_notes
-
-    notes = serialize_notes(get_notes(), nodeid=item_nodeid(item))
-    _append_missing_compliance_notes(user_properties, notes)
+    if isinstance(user_properties, list):
+        _append_missing_compliance_notes(user_properties, notes)
 
 
 def _report_is_fail_or_xfail(report: Any) -> bool:
@@ -499,7 +522,7 @@ def _convert_missing_function_to_skip(report: Any, call: pytest.CallInfo[Any]) -
     if excinfo is None or not issubclass(excinfo.type, AttributeError):
         return
     message = str(excinfo.value)
-    if not message.endswith("not available in this module"):
+    if re.fullmatch(r"C_[A-Za-z0-9_]+ not available in this module", message) is None:
         return
     report.outcome = "skipped"
     lineno = item_location[1] if (item_location := getattr(report, "location", None)) else 0

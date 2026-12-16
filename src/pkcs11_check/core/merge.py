@@ -45,7 +45,6 @@ from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
-from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.artifact_bundle import publish_bundle
 from pkcs11_check.core.counters_schema import (
     canonicalize_module_first,
@@ -67,7 +66,10 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
+from pkcs11_check.core.report_log import lifecycle_failed, logical_test_vote
 from pkcs11_check.core.report_log import map_report_record_outcome as _map_record_outcome
+from pkcs11_check.core.report_log import marker_attempt_scope as _promotion_attempt_scope
+from pkcs11_check.core.report_log import outcome_is_higher as _outcome_is_higher
 from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
@@ -80,10 +82,11 @@ from pkcs11_check.core.run_metrics import (
 )
 from pkcs11_check.core.shard_execution import (
     RECEIPT_FILENAME,
+    RESULTS_FILENAME,
     ShardAdmissionError,
     ShardReceiptV2,
     adapt_receipt,
-    load_shard_receipt,
+    load_shard_receipt_with_digest,
 )
 from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
@@ -196,21 +199,6 @@ def _stream_records(jsonl_path: Path) -> Iterator[dict[str, Any]]:
     every remaining record.
     """
     yield from _iter_report_log_records(jsonl_path)
-
-
-def _promotion_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
-    """Framing scope of an ``IsolatedUnitReport`` marker for segmentation.
-
-    Mirrors ``_report_records._marker_attempt_scope`` (kept local: the
-    merge must not import the report builder). Malformed fields degrade
-    to the shared degenerate scope, which splits from any proven scope.
-    """
-    target = record.get("target")
-    attempt = record.get("attempt")
-    return (
-        target if isinstance(target, str) else "",
-        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
-    )
 
 
 class _PromotionSegments:
@@ -1630,7 +1618,7 @@ class PlannedMergeRefusedError(ValueError):
 
 _PLANNED_ARTIFACT_FILES: tuple[tuple[str, str], ...] = (
     ("report", "report.jsonl"),
-    ("results", "results.json"),
+    ("results", RESULTS_FILENAME),
     ("outcomes", "outcomes.jsonl"),
     ("diagnostics", "diagnostics.jsonl"),
 )
@@ -1726,6 +1714,36 @@ def _validate_planned_artifacts(
         return False, str(exc)
 
 
+def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
+    """Distinct assigned winners with passing-call evidence, never bare test names.
+
+    Prefer exact portable IDs. A prefixed worker path can be attributed only
+    when one whole file suffix plus the entire parameter tail is unique.
+    An ambiguous suffix does not prove either assignment.
+    """
+    owners: set[str] = set()
+    for raw, outcome in winners.items():
+        if outcome != "passed":
+            continue
+        nodeid = normalize_nodeid(raw)
+        if nodeid in ledger:
+            owners.add(nodeid)
+            continue
+        head, sep, tail = nodeid.partition("::")
+        match: str | None = None
+        while "/" in head:
+            head = head.partition("/")[2]
+            candidate = head + sep + tail
+            if candidate in ledger:
+                if match is not None:
+                    match = None
+                    break
+                match = candidate
+        if match is not None:
+            owners.add(match)
+    return owners
+
+
 def _recompute_planned_shard(
     plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2
 ) -> bool:
@@ -1759,6 +1777,36 @@ def _recompute_planned_shard(
             f"shard {receipt.shard_id}: summary unusable in planned mode: {unusable}"
         )
     assert isinstance(summary, dict)
+    if receipt.state == "completed":
+        # The planned writer will not complete a receipt with an
+        # implicit total or a missing / non-literal completeness flag.
+        # Sparse legacy summaries and incomplete salvage are separate.
+        if "total" not in summary or summary.get("incomplete") is not False:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: completed summary requires total and incomplete=false"
+            )
+        for field, value in summary.items():
+            if field == "incomplete":
+                continue
+            if type(value) is not int or value < 0:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: invalid summary counter {field!r}"
+                )
+            if (
+                value
+                and field not in RESULT_OUTCOME_KEYS
+                and field not in {"total", "child_crash", "child_timeout"}
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: unknown nonzero summary counter {field!r}"
+                )
+        if "child_crash" in summary or "child_timeout" in summary:
+            child_counts = compute_child_subprocess_counts(units_value or [])
+            for field, observed in zip(("child_crash", "child_timeout"), child_counts, strict=True):
+                if field in summary and summary[field] != observed:
+                    raise PlannedMergeRefusedError(
+                        f"shard {receipt.shard_id}: summary {field} disagrees with retained units"
+                    )
     outcome_counts: dict[str, int] = {}
     _ledger_outcome_by_node: dict[str, str] = {}
     if "outcomes" in present:
@@ -1842,26 +1890,52 @@ def _recompute_planned_shard(
     # not count (tier-2 R20 I1).
     _winning: dict[str, str] = {}
     for row in _iter_report_log_records(present["report"]):
-        if row.get("$report_type") != "TestReport":
+        kind = row.get("$report_type")
+        if kind != "TestReport":
+            # Lifecycle diagnostics are not case outcomes. Like a
+            # failing test, however, they preclude a clean completion.
+            # Do not double count them as extra test IDs or alter salvage.
+            if (
+                receipt.state == "completed"
+                and receipt.worker_exit_code == 0
+                and lifecycle_failed(row)
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: clean receipt contradicts {kind} failure"
+                )
             continue
         nodeid_value = row.get("nodeid")
         if not isinstance(nodeid_value, str) or not nodeid_value:
             continue
         mapped = _map_record_outcome(row)
         when = row.get("when")
-        if when != "call" and mapped == "passed":
+        # A tolerant legacy mapper defaults a missing outcome to
+        # "passed". It cannot prove a positive planned observation.
+        if mapped == "passed" and row.get("outcome") != "passed":
             continue
-        effective = (
-            mapped
-            if when == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
-            else "error"
-        )
-        if effective not in _OUTCOME_VOCAB:
+        effective = logical_test_vote(when, mapped)
+        if effective is None or effective not in _OUTCOME_VOCAB:
             continue
         if _outcome_is_higher(effective, _winning.get(nodeid_value)):
             _winning[nodeid_value] = effective
     for outcome_name in _winning.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
+    if receipt.state == "completed" and summary.get("passed", 0):
+        # A skip may have no report; a crash may be followed by a
+        # passing confirmation. Neither a ledger entry alone nor a
+        # diagnostic can manufacture an ordinary passing call.
+        pass_owners = _assigned_pass_owners(_winning, _ledger_outcome_by_node)
+        for ledger_id, ledger_result in _ledger_outcome_by_node.items():
+            if ledger_result == "passed" and ledger_id not in pass_owners:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: ledger pass without a winning "
+                    f"passing call for {ledger_id!r:.120}"
+                )
+        if summary["passed"] > len(pass_owners):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: summary passed counter exceeds "
+                "distinct winning passing calls"
+            )
     # Ledger allowance (tier-2 R21 Critical, generalizing the static-
     # skip special case): a confirmed crash/timeout that PASSES on
     # confirmation leaves no record in the ledger outcome, and a
@@ -1909,10 +1983,16 @@ def _recompute_planned_shard(
             or any(diag_counts.get(k, 0) > 0 for k in failure_keys)
             or any(report_counts.get(k, 0) > 0 for k in failure_keys)
         )
-        if receipt.worker_exit_code == 1 and not has_failure:
+        # The worker derives completed exit 1 from accounted logical
+        # outcomes, not from a raw record or a diagnostic alone. The
+        # completed floor above then ensures the finding reaches the
+        # published summary that the CLI uses for its exit code.
+        if receipt.worker_exit_code == 1 and not any(
+            outcome_counts.get(k, 0) > 0 for k in failure_keys
+        ):
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: completed receipt claims worker "
-                "exit 1 without any failure evidence"
+                "exit 1 without a ledger finding"
             )
         if receipt.worker_exit_code == 0 and has_failure:
             raise PlannedMergeRefusedError(
@@ -1955,6 +2035,9 @@ def merge_planned_shard_dirs(
     plan: ShardPlan,
     testcases_root: Path | None = None,
     plan_dir: Path | None = None,
+    project_vector_costs: Path | None = None,
+    require_vectors: str | None = None,
+    expect_receipts: Path | None = None,
 ) -> dict[str, Any]:
     """Strict planned merge (CI5): validate receipts against ``plan``,
     recompute per-shard ledgers, publish the merged bundle atomically.
@@ -1963,13 +2046,30 @@ def merge_planned_shard_dirs(
     ambiguous input -- nothing is published in that case. Missing or
     nonterminal shards publish as an incomplete salvage bundle.
     """
+    if require_vectors is not None and (
+        require_vectors not in ("applicable", "all") or not plan.vector_files
+    ):
+        raise PlannedMergeRefusedError(
+            "--require-vectors needs a vector plan and policy 'applicable' or 'all'"
+        )
+    from pkcs11_check.core.receipt_index import receipt_set
+
     _reject_planned_output_alias(shard_dirs, output_dir)
+    if expect_receipts is not None:
+        _reject_planned_output_alias([expect_receipts], output_dir)
     if plan_dir is not None:
         _reject_planned_output_alias([plan_dir], output_dir)
+    if project_vector_costs is not None:
+        from pkcs11_check.core.shard_plan import PLAN_FILE
+
+        target = project_vector_costs
+        base = target.parent if target.name == PLAN_FILE and target.is_file() else target
+        _reject_planned_output_alias([base], output_dir)
     if output_dir.is_symlink():
         raise PlannedMergeRefusedError(f"refusing symlinked merge output: {output_dir}")
     if output_dir.exists() and not output_dir.is_dir():
         raise PlannedMergeRefusedError(f"merge output is not a directory: {output_dir}")
+    receipt_digests: dict[int, str] = {}
     by_shard: dict[int, tuple[Path, ShardReceiptV2]] = {}
     adapted: list[ShardReceipt] = []
     nonterminal_ids: list[int] = []
@@ -1981,7 +2081,7 @@ def merge_planned_shard_dirs(
                 f"planned shard dir {shard_dir} carries no {RECEIPT_FILENAME}"
             )
         try:
-            receipt = load_shard_receipt(receipt_path)
+            receipt, receipt_sha = load_shard_receipt_with_digest(receipt_path)
         except (ShardAdmissionError, OSError, ValueError) as exc:
             raise PlannedMergeRefusedError(
                 f"receipt in {shard_dir} does not strict-load: {exc}"
@@ -1997,6 +2097,7 @@ def merge_planned_shard_dirs(
                 f"duplicate resource {receipt.resource_id!r} across supplied receipts"
             )
         seen_resources.add(receipt.resource_id)
+        receipt_digests[receipt.shard_id] = receipt_sha
         converted, problem = adapt_receipt(plan, receipt)
         if problem is not None:
             if problem.kind == "nonterminal_receipt":
@@ -2009,6 +2110,10 @@ def merge_planned_shard_dirs(
         assert converted is not None
         by_shard[receipt.shard_id] = (shard_dir, receipt)
         adapted.append(converted)
+    try:
+        dispatch = receipt_set(plan, by_shard, receipt_digests, expect_receipts)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise PlannedMergeRefusedError(f"receipt index refused: {exc}") from exc
     reconciliation = validate_shard_receipts(plan, adapted)
     for problem in reconciliation.problems:
         if problem.kind in _INVALID_PROBLEM_KINDS:
@@ -2026,6 +2131,7 @@ def merge_planned_shard_dirs(
         disposition: dict[str, Any] = {
             "shard_id": shard_id,
             "state": receipt.state,
+            "receipt_sha256": receipt_digests[shard_id],
             "terminal_reason": receipt.terminal_reason,
             "public_exit_class": receipt.public_exit_class,
             "worker_exit_code": receipt.worker_exit_code,
@@ -2080,8 +2186,9 @@ def merge_planned_shard_dirs(
             raise PlannedMergeRefusedError(
                 f"hash-bound payload failed strict merge: {exc}"
             ) from exc
-        plan_block = {
+        plan_block: dict[str, Any] = {
             "plan_id": plan.plan_id,
+            "receipt_set": dispatch,
             "missing_shard_ids": missing_ids,
             "nonterminal_shard_ids": sorted(nonterminal_ids),
             "missing_nodeids": missing_nodeids,
@@ -2098,10 +2205,34 @@ def merge_planned_shard_dirs(
             merged["shards"] = shards_block
         shards_block["plan"] = plan_block
         incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+        if plan.vector_files:
+            from pkcs11_check.core.vector_receipts import vector_requirement, write_vector_coverage
+
+            try:
+                coverage = write_vector_coverage(staging, plan, by_shard, dispositions)
+            except (
+                ValueError,
+                OSError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RecursionError,
+            ) as exc:
+                raise PlannedMergeRefusedError(f"vector evidence refused: {exc}") from exc
+            plan_block["vector_coverage"] = coverage
+            if require_vectors is not None:
+                plan_block["vector_requirement"] = vector_requirement(coverage, require_vectors)
+            incomplete = incomplete or not coverage["accounting_complete"]
         if incomplete:
             summary = merged.get("summary")
             if isinstance(summary, dict):
                 summary["incomplete"] = True
+        if project_vector_costs is not None:
+            from pkcs11_check.core.vector_costs import project_vector_costs_v1
+
+            plan_block["vector_cost_projection"] = project_vector_costs_v1(
+                staging, plan, project_vector_costs, plan_block, merged.get("summary")
+            )
         (staging / "results.json").write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

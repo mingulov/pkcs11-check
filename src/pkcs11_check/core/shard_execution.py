@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.shard_plan import (
     ReconciliationProblem,
     ShardPlan,
@@ -37,6 +38,7 @@ from pkcs11_check.core.shard_plan import (
 ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
 ALLOWED_NODEIDS_ENV = "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS"
 RECEIPT_FILENAME = "shard-receipt.json"
+RESULTS_FILENAME = "results.json"
 
 _BOUNDED_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _TERMINAL_REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -83,6 +85,9 @@ class ShardBinding:
     #: (absolute file path or absolute canonical nodeid).
     attempt_dir: Path | None = None
     raw_nodeids_by_file: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: For declared files only: reprove the full admitted file before
+    #: projecting this worker. Never count sibling cases as disabled.
+    vector_parents: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -108,6 +113,21 @@ class ShardBinding:
             raise ShardAdmissionError("binding raw_nodeids_by_file must be (target, nodeids) pairs")
         if len({pair[0] for pair in self.raw_nodeids_by_file}) != len(self.raw_nodeids_by_file):
             raise ShardAdmissionError("binding raw_nodeids_by_file targets must be unique")
+        if type(self.vector_parents) is not tuple or not all(
+            type(pair) is tuple
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and pair[0]
+            and type(pair[1]) is tuple
+            and pair[1]
+            and all(isinstance(n, str) and n for n in pair[1])
+            for pair in self.vector_parents
+        ):
+            raise ShardAdmissionError("invalid vector parent binding")
+        if len({normalize_nodeid(path) for path, _ in self.vector_parents}) != len(
+            self.vector_parents
+        ):
+            raise ShardAdmissionError("duplicate vector parent binding")
 
     @property
     def assignment(self) -> Any:
@@ -453,6 +473,35 @@ def _canonical_receipt_bytes(payload: Mapping[str, Any]) -> bytes:
     )
 
 
+def publish_receipt_results(source: Path, expected: str) -> None:
+    """Materialize the receipt-bound name under the same attempt guard.
+
+    Only a custom --output-file needs a copy. Stage it as part of receipt
+    publication: a kill may leave a recognized, never-consumed receipt temp.
+    Never change the bytes a caller requested or guess a name at merge.
+    """
+    target = source.with_name(RESULTS_FILENAME)
+    if source == target:
+        return
+    fd, temporary = tempfile.mkstemp(
+        prefix=".shard-receipt-results-", suffix=".tmp", dir=target.parent
+    )
+    try:
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "wb") as output, source.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                output.write(chunk)
+            if digest.hexdigest() != expected:
+                raise ShardAdmissionError("results changed before receipt publication")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
     """Monotonic atomic receipt publication (temp + fsync + replace).
 
@@ -512,6 +561,11 @@ def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
 
 def load_shard_receipt(path: Path) -> ShardReceiptV2:
     """Strict closed-key receipt load."""
+    return load_shard_receipt_with_digest(path)[0]
+
+
+def load_shard_receipt_with_digest(path: Path) -> tuple[ShardReceiptV2, str]:
+    """Identify the exact bytes parsed, not an earlier or subsequent path read."""
     raw = path.read_bytes()
     try:
         payload = _strict_parse_json(raw, f"shard receipt {path}")
@@ -526,7 +580,7 @@ def load_shard_receipt(path: Path) -> ShardReceiptV2:
     if not isinstance(artifacts, dict) or set(artifacts) != set(_ARTIFACT_KEYS):
         raise ShardAdmissionError("receipt artifact_sha256 must have exactly the artifact keys")
     try:
-        return _receipt_from_payload(payload)
+        return _receipt_from_payload(payload), hashlib.sha256(raw).hexdigest()
     except (ShardPlanError, ValueError, RecursionError) as exc:
         raise ShardAdmissionError(str(exc)) from exc
 

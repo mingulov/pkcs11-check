@@ -8,16 +8,27 @@ One resolver, used by both, so they cannot drift again.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import (
     auto_discover_disabled_baseline,
     load_disabled_baseline,
 )
 
 NO_BASELINE_FINGERPRINT = "disabled-baseline:none"
+
+
+def disabled_content_digest(disabled: set[str]) -> str:
+    """Plan v1 sorts raw IDs, then normalizes each file path before hashing."""
+    hasher = hashlib.sha256()
+    for nodeid in sorted(disabled):
+        hasher.update(normalize_nodeid(nodeid).encode("utf-8"))
+        hasher.update(b"\n")
+    return hasher.hexdigest()
 
 
 def resolve_disabled_nodeids(

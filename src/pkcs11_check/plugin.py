@@ -65,6 +65,9 @@ from pkcs11_check._plugin_report_attach import (
     _nonempty_rv_trace_from_props as _nonempty_rv_trace_from_props,
 )
 from pkcs11_check._plugin_report_attach import (
+    _park_early_teardown_notes as _park_early_teardown_notes,
+)
+from pkcs11_check._plugin_report_attach import (
     _remember_module_session_call_outcome as _remember_module_session_call_outcome,
 )
 from pkcs11_check._plugin_report_attach import (
@@ -216,6 +219,10 @@ from pkcs11_check._plugin_state import (
 )
 from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
+)
+from pkcs11_check._vector_effect import p11_vector as p11_vector
+from pkcs11_check._vector_effect import (
+    pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
 )
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
@@ -864,6 +871,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             )
 
 
+@pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
+def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pytest.Item]) -> Any:
+    """Apply the exact projection only after ordinary filters and disabled items."""
+    yield
+    scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "")
+    if not scope_path.endswith(".vectors.json"):
+        return
+    from pkcs11_check.core.vector_dispatch import select_items
+
+    try:
+        kept, siblings = select_items(Path(scope_path), items, final=False)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise pytest.UsageError(f"invalid planned vector scope: {exc}") from exc
+    if siblings:
+        config.hook.pytest_deselected(items=siblings)
+        items[:] = kept
+
+
 def _enforce_shard_allowlist(items: Any) -> None:
     """CI4: refuse collection outside the planned shard scope.
 
@@ -875,6 +900,14 @@ def _enforce_shard_allowlist(items: Any) -> None:
     scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS")
     if not scope_path:
         return
+    if scope_path.endswith(".vectors.json"):
+        from pkcs11_check.core.vector_dispatch import select_items
+
+        try:
+            select_items(Path(scope_path), items, final=True)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid final vector scope: {exc}") from exc
+        return
     from pkcs11_check.core.nodeids import normalize_nodeid
 
     try:
@@ -883,18 +916,31 @@ def _enforce_shard_allowlist(items: Any) -> None:
         raise pytest.UsageError(
             f"planned shard allowlist unreadable ({scope_path}): {exc}"
         ) from exc
-    allowed = sorted({normalize_nodeid(line.strip()) for line in lines if line.strip()})
-    allowed_set = set(allowed)
-    offenders = [
-        str(getattr(item, "nodeid", ""))
-        for item in items
-        if normalize_nodeid(str(getattr(item, "nodeid", ""))) not in allowed_set
-    ]
+    allowed_set = {normalize_nodeid(line.strip()) for line in lines if line.strip()}
+    # A retry may collect just a subset, but the per-node ledger cannot
+    # represent two executions of the same ID in one collection.
+    seen: set[str] = set()
+    first_duplicate: str | None = None
+    offenders: list[str] = []
+    for item in items:
+        raw = str(getattr(item, "nodeid", ""))
+        nodeid = normalize_nodeid(raw)
+        if nodeid not in allowed_set:
+            offenders.append(raw)
+        elif nodeid in seen:
+            if first_duplicate is None:
+                first_duplicate = raw
+        else:
+            seen.add(nodeid)
     if offenders:
         raise pytest.UsageError(
             "planned shard allowlist violated by collected item(s): "
             + ", ".join(offenders[:5])
             + (f" (+{len(offenders) - 5} more)" if len(offenders) > 5 else "")
+        )
+    if first_duplicate is not None:
+        raise pytest.UsageError(
+            f"planned shard allowlist: duplicate collected item: {first_duplicate}"
         )
 
 
@@ -941,7 +987,10 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
     outcome = yield
     report = outcome.get_result()
-    _convert_missing_function_to_skip(report, call)
+    # The pytest11 entry point also sees unrelated projects. Never
+    # downgrade their setup or call failures to checker capability gaps.
+    if report.failed and _is_testcase_item(item):
+        _convert_missing_function_to_skip(report, call)
     _attach_rv_trace_to_report(item, report)
     _attach_compliance_notes_to_report(item, report)
     _attach_classification_to_report(item, report, call=call)
@@ -1011,9 +1060,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
     if _is_testcase_item(item):
         _drain_rv_trace(item)
 
-        from pkcs11_check.compliance import clear_notes
-
-        clear_notes()
+        _park_early_teardown_notes(item)
 
     # Provisioning events can originate from any test file; drain and clear unconditionally.
     from pkcs11_check.testcases._provisioning import (

@@ -19,8 +19,13 @@ from typing import Any
 from pkcs11_check.compliance import ComplianceNote, get_notes
 from pkcs11_check.core.report_log import (
     iter_report_log_records,
+    logical_test_vote,
     map_report_outcome,
     map_report_record_outcome,
+    marker_attempt_scope,
+)
+from pkcs11_check.core.report_log import (
+    outcome_is_higher as _trace_outcome_is_higher,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS as _OUTCOME_KEYS
 from pkcs11_check.core.run_metrics import run_is_incomplete, unit_is_evidence_only
@@ -1196,11 +1201,7 @@ def _phase_effective_outcome(record: Mapping[str, Any], mapped: str) -> str | No
     else:
         when = record.get("when")
         phase = when if isinstance(when, str) and when in ("setup", "call", "teardown") else ""
-    if phase != "call" and mapped == "passed":
-        return None
-    if phase == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
-        return mapped
-    return "error"
+    return logical_test_vote(phase, mapped)
 
 
 def _record_traced_functions(record: Mapping[str, Any]) -> set[str]:
@@ -2002,25 +2003,6 @@ def _rv_trace_from_user_properties(user_properties: Any) -> list[Mapping[str, An
     return []
 
 
-# Logical-outcome priority mirroring core._report_records._TEST_OUTCOME_PRIORITY
-# (higher wins): a testcase's logical outcome is the strongest phase outcome,
-# so a passing teardown can never outvote a skipped/failed call phase.
-_TRACE_OUTCOME_PRIORITY: dict[str, int] = {
-    outcome: priority
-    for priority, outcome in enumerate(
-        reversed(
-            ("timeout", "crashed", "error", "failed", "xpassed", "xfailed", "passed", "skipped")
-        )
-    )
-}
-
-
-def _trace_outcome_is_higher(candidate: str, current: str | None) -> bool:
-    return current is None or _TRACE_OUTCOME_PRIORITY.get(
-        candidate, 0
-    ) > _TRACE_OUTCOME_PRIORITY.get(current, 0)
-
-
 def _counts_from_report_jsonl(
     jsonl_path: Path,
     association: _ArtifactAssociation | None = None,
@@ -2091,17 +2073,8 @@ def _counts_from_report_jsonl(
             current_attempt = None
             continue
         if report_type == "IsolatedUnitReport":
-            target = record.get("target")
-            attempt = record.get("attempt")
-            if (
-                isinstance(target, str)
-                and target
-                and isinstance(attempt, int)
-                and not isinstance(attempt, bool)
-            ):
-                current_attempt = attempt
-            else:
-                current_attempt = None
+            target, attempt = marker_attempt_scope(record)
+            current_attempt = attempt if target else None
             continue
         if report_type != "TestReport":
             continue

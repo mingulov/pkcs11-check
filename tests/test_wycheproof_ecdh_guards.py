@@ -109,7 +109,7 @@ def test_duplicate_ecdh_container_vector_is_skipped(
         None,
         vec_id,
         vec,
-        match="Duplicate PKCS#11 ECDH operation input",
+        match="Duplicate PKCS#11 ECDH operation input; representative: .",
     )
 
 

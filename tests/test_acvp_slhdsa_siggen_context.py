@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from _pytest.outcomes import Failed, XFailed
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.rv import CkrAssertionError
@@ -246,7 +247,7 @@ def _run_siggen(monkeypatch: pytest.MonkeyPatch, vec: dict[str, Any]) -> dict[st
     monkeypatch.setattr(test_acvp_slhdsa, "sign_single", _capture)
     monkeypatch.setattr(test_acvp_slhdsa, "verify_single", _verify)
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
-    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec)
+    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec, VectorCase())
     return captured
 
 
@@ -304,7 +305,7 @@ def _run_siggen_with_verify(
     monkeypatch.setattr(test_acvp_slhdsa, "sign_single", _sign)
     monkeypatch.setattr(test_acvp_slhdsa, "verify_single", _verify)
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
-    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec)
+    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec, VectorCase())
     return calls
 
 
@@ -400,7 +401,7 @@ def _run_siggen_no_projection_pk(
     # stub is simply never consulted (the silent sign-only pass under test).
     monkeypatch.setattr(test_acvp_slhdsa, "read_attributes", _read_attributes, raising=False)
     monkeypatch.setattr(test_acvp_slhdsa, "destroy_quietly", lambda *_args: None)
-    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec)
+    test_acvp_slhdsa.test_slhdsa_siggen(_session(), "sigGen-pin-tc1", vec, VectorCase())
     return calls
 
 

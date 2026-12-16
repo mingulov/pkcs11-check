@@ -34,22 +34,23 @@ def load_only_raw(p11_config: Any) -> RawPKCS11:
     return _load_only_raw(p11_config)
 
 
+def _check_version(version: str) -> None:
+    assert isinstance(version, str)
+    assert version in ("2.40", "3.0", "3.1", "3.2"), f"Unexpected version: {version}"
+
+
 class TestInterfaceVersion:
     """Test interface_version property and negotiation."""
 
     def test_interface_version_is_string(self, p11_interface_version: str) -> None:
         """interface_version returns a recognized version string."""
-        assert isinstance(p11_interface_version, str)
-        assert p11_interface_version in (
-            "2.40",
-            "3.0",
-            "3.1",
-            "3.2",
-        ), f"Unexpected version: {p11_interface_version}"
+        _check_version(p11_interface_version)
 
     @pytest.mark.parametrize("name", tuple(metadata_std.FUNCTION_INDICES))
     def test_selected_function_table_entry(self, load_only_raw: RawPKCS11, name: str) -> None:
-        """Selected function-table entries must not contain NULL pointers."""
+        """Check pointer presence, not callability or operation support."""
+        if name not in load_only_raw.selected_function_list_names():
+            pytest.skip(f"Not applicable: {name} is outside the selected function table")
         missing = load_only_raw.missing_function_list_names()
         if name not in missing:
             return
@@ -62,43 +63,44 @@ class TestInterfaceVersion:
 
     @pytest.mark.destructive  # loads module independently
     def test_auto_negotiation(self, p11_config: Any) -> None:
-        """Auto negotiation picks the highest available version via raw API."""
-        from pkcs11_check.raw.api import RawPKCS11
-
+        """Check the actual auto-selected label and balance our own initialization."""
         module_path = p11_config.module
         if hasattr(module_path, "get_secret_value"):
             module_path = module_path.get_secret_value()
 
         raw = RawPKCS11.from_lib(str(module_path), interface="auto")
+        # A callable inventory cannot distinguish 3.0 from 3.1, and an
+        # auto fallback need not have chosen the highest possible table.
+        _check_version(raw.interface_version)
         rv = raw.C_Initialize(None)
         assert rv in (  # audit-ok: positive-op init idempotency
             CKR_OK,
             CKR_CRYPTOKI_ALREADY_INITIALIZED,
         ), f"C_Initialize: 0x{rv:08x}"
-        try:
-            fnames = raw.available_function_names()
-            # v2.40 functions are always present; v3.0+ have C_GetInterfaceList
-            has_v30 = "C_GetInterfaceList" in fnames
-            has_v32 = "C_EncapsulateKey" in fnames
-            if has_v32:
-                ver = "3.2"
-            elif has_v30:
-                ver = "3.0"
-            else:
-                ver = "2.40"
-            assert ver in ("2.40", "3.0", "3.1", "3.2")
-        finally:
-            raw.C_Finalize(None)
+        # The session-scoped module fixture may already own the initialization.
+        if rv == CKR_OK:
+            expect_rv(
+                raw.C_Finalize(None),
+                CKR_OK,
+                context="C_Finalize after auto negotiation",
+                operation="C_Finalize",
+            )
 
     @pytest.mark.destructive
     def test_v240_only_has_standard_functions(self, p11_raw_session: Any) -> None:
-        """v2.40 modules do not expose C_GetInterfaceList."""
-        rs = p11_raw_session
-        fnames = rs.raw.available_function_names()
-        if "C_GetInterfaceList" in fnames:
-            pytest.skip("Module exposes v3.0+ functions - not a v2.40-only module")
-        # v2.40 should have C_GetFunctionList but not C_GetInterfaceList
-        assert "C_GetFunctionList" not in fnames or True  # Always true for loaded modules
+        """Check the 2.40 slot layout, not pointer presence or optional exports."""
+        raw = p11_raw_session.raw
+        if raw.interface_version != "2.40":
+            pytest.skip("Not applicable: selected interface is not v2.40")
+        indices = metadata_std.FUNCTION_INDICES
+        expected = {
+            name for name, position in indices.items() if position < indices["C_GetInterfaceList"]
+        }
+        selected = raw.selected_function_list_names()
+        assert selected == expected, (
+            f"2.40 table: missing slots {sorted(expected - selected)}, "
+            f"unexpected slots {sorted(selected - expected)}"
+        )
 
     @pytest.mark.destructive  # loads module independently
     def test_module_functional_after_negotiation(self, p11_raw_session: Any) -> None:

@@ -33,14 +33,18 @@ from tests._readback_census import CensusDigest, census_tree
 
 _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases"
 
+# HMAC setup rejection now explicitly names C_CreateObject (non-readback).
+# The auto-negotiation cleanup check adds an unresolved external expect_rv
+# call with C_Finalize attribution. Both have fake-driven regression tests;
+# neither change suppresses a finding or changes the direct emitter counts.
 _PINNED = CensusDigest(
-    total=2470,
+    total=2471,
     candidate_total=1944,
     file_total=263,
     statuses=(
         ("explicit_mechanism_grouping", 782),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 526),
+        ("non_readback", 527),
         ("safe_mechanism_free_readback", 310),
         ("unresolved", 794),
         ("unsafe_inherited_readback", 0),
@@ -48,14 +52,14 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2102),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1721),
+        ("non_readback", 1722),
         ("safe_mechanism_free_readback", 3365),
         ("unresolved", 2539),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="b68c489cb48419b4dec0fa73f4e00b57216faa207015a13acf1c5057db79f249",
-    candidate_digest="063e2660c954e6171c4c2b4de2c9f027fb49e280ecce42528168dc8eb2349ab7",
+    digest="75e7436ece27784e37c8b449b7a1c2052eaaad40b055ccab09fe49de68dee013",
+    candidate_digest="a9eb9886bfbb1ea16e5277468136573778363109288b87d4e407e7a836c9d6f7",
     direct_emitter_census=(
         ("assert_correct", 283),
         ("classify", 599),

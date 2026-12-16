@@ -6,13 +6,17 @@ file); count and diagnostics go to stderr. Collection-only: no provider run.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
 from rich.console import Console
 
-from pkcs11_check.cli._choices import InterfaceChoice
-from pkcs11_check.cli.test_cmd import _TESTCASES_DIR, _combine_marker, _opt_arg
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._selection import (
+    _TESTCASES_DIR,
+    _build_list_selection_args,
+)
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
@@ -21,35 +25,6 @@ from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.test_selection import prepare_selection_matcher
 
 _err = Console(stderr=True)
-
-
-def _build_list_selection_args(
-    *,
-    match: str | None,
-    marker: str | None,
-    category: str | None,
-    skip_slow: bool,
-    only_slow: bool,
-    module: Path | None,
-    interface: str,
-    slot: int,
-) -> list[str]:
-    """Build the pytest args for the collection subprocess (module trio + -m/-k selection)."""
-    args: list[str] = []
-    if module is not None:
-        args += (
-            _opt_arg("--p11-module", str(module))
-            + _opt_arg("--p11-interface", interface)
-            + _opt_arg("--p11-slot", slot)
-        )
-    combined_marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
-    if combined_marker:
-        args += _opt_arg("-m", combined_marker)
-    if match:
-        args += _opt_arg("-k", match)
-    elif category:
-        args += _opt_arg("-k", category)
-    return args
 
 
 def enumerate_nodeids(
@@ -125,9 +100,19 @@ def enumerate_nodeids(
 
 
 def _emit_nodeids(nodeids: list[str]) -> None:
-    """Write node-ids to stdout, one per line, plain (pipeable)."""
-    if nodeids:
-        print("\n".join(nodeids))
+    """Write a redirected listing in the disabled-file reader's UTF-8 format."""
+    if not nodeids:
+        return
+    listing = "\n".join(nodeids) + "\n"
+    stream = sys.stdout
+    sink = getattr(stream, "buffer", None)
+    if sink is None or stream.isatty():
+        # Respect terminal settings and text-only capture in embedding applications.
+        stream.write(listing)
+    else:
+        # A pipe/file is data, not a localised display. Do not change global stream settings.
+        stream.flush()
+        sink.write(listing.encode("utf-8"))
 
 
 def list_tests_command(
@@ -156,8 +141,11 @@ def list_tests_command(
 
     For building disabled-tests files without repeated live runs (issue #6). Node-ids
     are forward-slash on every platform. Diagnostics go to stderr, so
-    ``list-tests --match X > disabled.txt`` yields a clean file.
+    ``list-tests --match X > disabled.txt`` yields a clean UTF-8 file.
     """
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        _err.print(f"[red]Error:[/red] {conflict}")
+        raise typer.Exit(code=2)
     try:
         nodeids = enumerate_nodeids(
             list(targets or []),

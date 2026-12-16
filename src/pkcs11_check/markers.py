@@ -34,6 +34,10 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("fuzz", "Fuzz or property-based test"),
     MarkerDef("hardware", "Safe for real hardware HSMs"),
     MarkerDef("hardware_only", "Requires real hardware or a hardware-specific feature"),
+    MarkerDef(
+        "independent_vector",
+        "One independent known answer per explicit vec_id; allow planned partitioning",
+    ),
     MarkerDef("interop", "Interoperability or malformed-input corpus test"),
     MarkerDef("kat", "Known-answer test vector"),
     MarkerDef("keymgmt", "Key management test"),

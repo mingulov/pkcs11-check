@@ -8,10 +8,11 @@ import os
 import re
 import statistics
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
@@ -21,6 +22,7 @@ from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
+from pkcs11_check.core.report_log import logical_test_vote
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_report_record_outcome,
 )
@@ -74,9 +76,38 @@ DEFAULT_HEAVY_BASENAMES: tuple[str, ...] = (
 _HEAVY_WEIGHT_SECONDS = 660.0
 
 
-def _fallback_duration(duration_by_unit: dict[str, float]) -> float:
+def _fallback_duration(duration_by_unit: Mapping[str, float]) -> float:
     known = [d for d in duration_by_unit.values() if d > 0]
     return statistics.median(known) if known else 1.0
+
+
+def estimate_unit_weights(
+    units: Iterable[str],
+    *,
+    duration_by_unit: Mapping[str, float] | None = None,
+    heavy_basenames: tuple[str, ...] | None = DEFAULT_HEAVY_BASENAMES,
+) -> dict[str, float]:
+    """Resolve the existing file policy once, not once per missing price.
+
+    Measured zero beats a basename hint. The median uses all supplied
+    positive values, not just names also present in this placement.
+    No duration is assumed evidence that a test is applicable.
+    """
+    durations = duration_by_unit or {}
+    heavy = set(heavy_basenames or ())
+    fallback = None
+    weights = {}
+    for unit in units:
+        if unit in durations:
+            weight = max(durations[unit], 0.0)
+        elif unit.rsplit("/", 1)[-1] in heavy:
+            weight = _HEAVY_WEIGHT_SECONDS
+        else:
+            if fallback is None:
+                fallback = _fallback_duration(durations)
+            weight = fallback
+        weights[unit] = weight
+    return weights
 
 
 def estimate_unit_weight(
@@ -86,12 +117,9 @@ def estimate_unit_weight(
     heavy_basenames: tuple[str, ...] | None = DEFAULT_HEAVY_BASENAMES,
 ) -> float:
     """Return the balancing weight for one test-file unit."""
-    durations = duration_by_unit or {}
-    if unit in durations:
-        return max(durations[unit], 0.0)
-    if unit.rsplit("/", 1)[-1] in set(heavy_basenames or ()):
-        return _HEAVY_WEIGHT_SECONDS
-    return _fallback_duration(durations)
+    return estimate_unit_weights(
+        (unit,), duration_by_unit=duration_by_unit, heavy_basenames=heavy_basenames
+    )[unit]
 
 
 def estimate_shard_load(
@@ -101,14 +129,11 @@ def estimate_shard_load(
     heavy_basenames: tuple[str, ...] | None = DEFAULT_HEAVY_BASENAMES,
 ) -> float:
     """Estimate a shard's total load using the same weights as ``plan_shards``."""
-    return sum(
-        estimate_unit_weight(
-            unit,
-            duration_by_unit=duration_by_unit,
-            heavy_basenames=heavy_basenames,
-        )
-        for unit in units
+    positions = tuple(units)
+    weights = estimate_unit_weights(
+        positions, duration_by_unit=duration_by_unit, heavy_basenames=heavy_basenames
     )
+    return sum(weights[unit] for unit in positions)
 
 
 @dataclass(frozen=True)
@@ -284,12 +309,24 @@ class DisabledMatcher:
     tail_index: frozenset[str]
     alias_entries: frozenset[str]
 
+    @cached_property
+    def _aliases_by_tail(self) -> dict[str, tuple[str, ...]]:
+        # The physical fallback first requires an exact suffix. Preserve
+        # iteration order within each bucket, including embedded '::' and
+        # literal backslashes in parameter IDs. Cache no filesystem facts.
+        buckets: dict[str, list[str]] = {}
+        for entry in self.alias_entries:
+            buckets.setdefault(entry.partition("::")[2], []).append(entry)
+        return {key: tuple(entries) for key, entries in buckets.items()}
+
     def matches(self, forms: Iterable[str], *, file_key: str, tail: str) -> bool:
         """True when the item's forms or proven identity hit the baseline."""
         form_list = list(forms)
         if _forms_match(form_list, self.disabled, self.tail_index):
             return True
-        return _disabled_set_matches_file(self.alias_entries, file_key, tail)
+        if not self.alias_entries:
+            return False
+        return _disabled_set_matches_file(self._aliases_by_tail.get(tail, ()), file_key, tail)
 
 
 def prepare_disabled_matcher(
@@ -502,13 +539,9 @@ def _collect_report_evidence(
             phases_by_file.setdefault(file_target, {}).setdefault(nodeid, set()).add(when)
         if when not in {"setup", "call", "teardown"}:
             continue
-        mapped = _map_report_record_outcome(record)
-        if when != "call":
-            if mapped == "passed":
-                continue
-            if mapped not in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}:
-                mapped = "error"
-        outcomes.setdefault(nodeid, set()).add(mapped)
+        vote = logical_test_vote(when, _map_report_record_outcome(record))
+        if vote is not None:
+            outcomes.setdefault(nodeid, set()).add(vote)
 
     return outcomes, phases_by_file
 
@@ -920,7 +953,7 @@ def _disabled_entry_matches_file(entry: str, item_file: str, item_tail: str) -> 
     return _resolve_candidate_file(head, expected, root) == expected
 
 
-def _disabled_set_matches_file(entries: AbstractSet[str], item_file: str, item_tail: str) -> bool:
+def _disabled_set_matches_file(entries: Iterable[str], item_file: str, item_tail: str) -> bool:
     """Whether any baseline entry names the item's proven identity."""
     return any(_disabled_entry_matches_file(entry, item_file, item_tail) for entry in entries)
 
@@ -1109,11 +1142,11 @@ def portable_nodeid(
         raise ValueError(f"malformed collected nodeid: {collected_nodeid!r}")
 
     root = (testcases_root or get_testcases_root()).resolve()
-    _validate_source_path(source, root)
-    expected_file = (root / source).resolve()
+    expected_file = _validate_source_path(source, root)
 
-    resolved = _resolve_candidate_file(head, expected_file, root)
-    if resolved != expected_file:
+    # A literal head names precisely the source we just validated for
+    # this row. Resolve alternate spellings; never cache across rows.
+    if head != source and _resolve_candidate_file(head, expected_file, root) != expected_file:
         raise ValueError(
             f"collected nodeid source {head!r} does not match manifest source {source!r} "
             f"(expected file: {expected_file})"

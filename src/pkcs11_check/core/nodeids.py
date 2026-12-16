@@ -194,9 +194,9 @@ def _needs_fan_out_or_refusal(pairs: list[tuple[str, str]]) -> bool:
     for nodeid, _file_path in pairs:
         if _is_degraded_head(nodeid.partition("::")[0]):
             return True
-    owners = _owners_by_key(pairs, "id")
-    if any(len(files) > 1 for files in owners.values()):
-        return True
+    # A full-id collision implies a head collision. This gate needs
+    # only a boolean; detailed refusal still checks exact owners first.
+    # Resolve each row, in order, even after an earlier collision.
     # Head ownership (tier-1 F4): the report owner index keys BY HEAD,
     # so same-head pairs from two files (even with distinct full ids)
     # must refuse here, not crash publication later.

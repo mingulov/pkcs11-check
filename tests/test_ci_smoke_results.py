@@ -1,0 +1,207 @@
+"""Positive smoke gates must observe a real passed call and honor the native exit."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from scripts.check_smoke_results import check_smoke
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/check_smoke_results.py"
+PASS = {
+    "$report_type": "TestReport",
+    "nodeid": "test_local.py::test_sum",
+    "when": "call",
+    "outcome": "passed",
+}
+
+
+def _write(
+    tmp_path: Path,
+    summary: dict[str, Any] | None = None,
+    rows: tuple[dict[str, Any], ...] | None = (PASS,),
+) -> Path:
+    path = tmp_path / "results.json"
+    if summary is not None:
+        path.write_text(json.dumps({"summary": summary}), encoding="utf-8")
+    if rows is not None:
+        (tmp_path / "report.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+    return path
+
+
+def _run(path: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
+
+
+def _summary(**changes: object) -> dict[str, Any]:
+    summary: dict[str, Any] = dict.fromkeys(RESULT_OUTCOME_KEYS, 0)
+    summary.update(total=1, passed=1, child_crash=0, child_timeout=0, incomplete=False)
+    summary.update(changes)
+    return summary
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"total": 0, "passed": 0},
+        {"passed": 0, "skipped": 1},
+        {"passed": 0, "xfailed": 1},
+        {"passed": 0, "xpassed": 1},
+        {"passed": True},
+        {"total": True},
+        {"passed": 1.0},
+        {"skipped": -1},
+        {"total": 2},
+        {"incomplete": True},
+        {"incomplete": 0},
+        {"total": 2, "error": 1},
+        {"total": 2, "failed": 1},
+        {"total": 2, "crashed": 1},
+        {"total": 2, "timeout": 1},
+        {"total": 2, "crash_limited": 1},
+        {"child_timeout": 1},
+    ],
+)
+def test_bad_smoke_summary(tmp_path: Path, changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        check_smoke(_write(tmp_path, _summary(**changes)))
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        None,
+        (),
+        ({**PASS, "when": "setup"},),
+        ({**PASS, "when": "teardown"},),
+        ({**PASS, "wasxfail": "pending"},),
+        ({**PASS, "outcome": "skipped"},),
+        ({**PASS, "nodeid": ""},),
+        ({**PASS, "$report_type": "CollectReport"},),
+    ],
+)
+def test_no_real_passing_call(tmp_path: Path, rows: tuple[dict[str, Any], ...] | None) -> None:
+    with pytest.raises((ValueError, FileNotFoundError)):
+        check_smoke(_write(tmp_path, _summary(), rows))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {**PASS, "when": "teardown", "outcome": "failed"},
+        {**PASS, "outcome": "skipped", "wasxfail": "known deviation"},
+        {**PASS, "outcome": "failed", "nodeid": "test_local.py::test_other"},
+        {**PASS, "when": "unknown"},
+        {"$report_type": "HarnessError", "error": "could not finish"},
+        {"$report_type": "CollectReport", "outcome": "failed"},
+        {"$report_type": "TeardownFinalize", "outcome": "error"},
+    ],
+)
+def test_positive_call_cannot_hide_a_contradictory_record(
+    tmp_path: Path, extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError):
+        check_smoke(_write(tmp_path, _summary(), (PASS, extra)))
+
+
+def test_one_passing_owner_cannot_prove_two_passes(tmp_path: Path) -> None:
+    rows = (PASS, PASS)
+    with pytest.raises(ValueError):
+        check_smoke(_write(tmp_path, _summary(total=2, passed=2), rows))
+    assert "1 passed" in check_smoke(_write(tmp_path, _summary(), rows))
+
+
+def test_clean_retries_and_not_applicable_cases_are_not_errors(tmp_path: Path) -> None:
+    # A setup skip can precede a successful retry. Another ID may have an
+    # expected deviation, and a static skip need not have a report at all.
+    rows = (
+        {**PASS, "when": "setup", "outcome": "skipped"},
+        PASS,
+        {**PASS, "nodeid": "test_local.py::test_other", "outcome": "skipped", "wasxfail": "x"},
+        {"$report_type": "TeardownFinalize", "outcome": "ok"},
+    )
+    summary = _summary(total=3, skipped=1, xfailed=1)
+    assert "1 passed, 3 total" in check_smoke(_write(tmp_path, summary, rows))
+
+
+def test_absent_then_duplicate_summary(tmp_path: Path) -> None:
+    missing = _run(_write(tmp_path))
+    assert missing.returncode != 0 and "Smoke gate refused" in missing.stderr
+    (tmp_path / "results.json").write_text(
+        '{"summary":{}, "summary":' + json.dumps(_summary()) + "}", encoding="utf-8"
+    )
+    duplicate = _run(_write(tmp_path))
+    assert duplicate.returncode != 0 and "duplicate JSON field" in duplicate.stderr
+
+
+def test_smoke_accepts_real_positive_mixed_with_skip(tmp_path: Path) -> None:
+    result = _run(
+        _write(
+            tmp_path,
+            _summary(total=2, skipped=1),
+            (PASS, {**PASS, "nodeid": "test_local.py::test_optional", "outcome": "skipped"}),
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 passed, 2 total" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "job", ["smoke-softhsm2", "smoke-nss-arm64", "smoke-windows", "meta-macos"]
+)
+def test_functional_smoke_policy_is_gating(job: str) -> None:
+    import yaml
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = [
+        s
+        for s in jobs[job]["steps"]
+        if "test_encrypt or test_sign or test_digest" in s.get("run", "")
+    ]
+    if job == "smoke-nss-arm64":
+        info, step = steps
+        assert info.get("continue-on-error") is True
+        assert "check_smoke_results.py" not in info["run"]
+    else:
+        (step,) = steps
+    assert not jobs[job].get("continue-on-error") and not step.get("continue-on-error")
+    assert "if" not in step
+    run = step["run"]
+    marker = '--marker "not security"'
+    if job == "smoke-windows":
+        markers = (
+            "[guid]::NewGuid()",
+            "uv run pkcs11-check test",
+            marker,
+            '--output json --output-file "$smoke"',
+            "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+            'uv run python scripts/check_smoke_results.py "$smoke"',
+        )
+    else:
+        markers = (
+            'smoke="$(mktemp -d)/results.json"',
+            "uv run pkcs11-check test",
+            marker,
+            '--output json --output-file "$smoke"',
+            "|| exit $?",
+            'uv run python scripts/check_smoke_results.py "$smoke"',
+        )
+    cursor = 0
+    for part in markers:
+        cursor = run.index(part, cursor) + len(part)
+    assert not run[cursor:].strip()

@@ -31,6 +31,12 @@ from rich.progress import (
 
 from pkcs11_check.cli._choices import StatusOutputChoice
 from pkcs11_check.core._run_guard import wait_lock_file
+from pkcs11_check.core.corpus_snapshot import (
+    DIGEST_FIELD,
+    matches_source_pin,
+    payload_digest,
+    selection_contains,
+)
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
     VERSIONS_FILE,
@@ -90,18 +96,7 @@ def _source_state(
     got = fetched.get(name, {})
     if not got.get("commit"):
         return "unrecorded"
-    if got.get("commit") != str(entry.get("commit", "")):
-        return "stale"
-    # A same-commit sources.toml change (recomputed archive hash) must
-    # refetch too; the checksum lives in the receipt already (CM4a).
-    if str(got.get("archive_sha256", "")) != str(entry.get("archive_sha256", "")):
-        return "stale"
-    # Same for the extraction selection: a widened `include` under an
-    # unchanged archive must reinstall, not keep the old subset (DX7).
-    # Receipts predating the key go stale once and restamp on refetch.
-    if str(got.get("include_sha256", "")) != include_selection_hash(entry):
-        return "stale"
-    return "current"
+    return "current" if matches_source_pin(entry, got) else "stale"
 
 
 def _remove_installed_path(dest: Path) -> None:
@@ -183,7 +178,13 @@ def _verify_sha256(path: Path, expected: str) -> bool:
     return h.hexdigest() == expected
 
 
-def _extract_filtered(zip_path: Path, dest: Path, include: list[str] | None) -> int:
+def _extract_filtered(
+    zip_path: Path,
+    dest: Path,
+    include: list[str] | None,
+    *,
+    facts: dict[str, tuple[int, str]] | None = None,
+) -> int:
     """Extract a zip, strip GitHub prefix dir, apply include filter.
 
     Returns count of extracted files.
@@ -204,9 +205,8 @@ def _extract_filtered(zip_path: Path, dest: Path, include: list[str] | None) -> 
             rel = info.filename[len(prefix) :]
             if not rel:
                 continue
-            if include:
-                if not any(rel.startswith(pat.rstrip("/")) for pat in include):
-                    continue
+            if not selection_contains(rel, include):
+                continue
             target = dest / rel
             try:
                 target.resolve().relative_to(dest.resolve())
@@ -215,7 +215,18 @@ def _extract_filtered(zip_path: Path, dest: Path, include: list[str] | None) -> 
                 raise ValueError(msg) from exc
             target.parent.mkdir(parents=True, exist_ok=True)
             with zf.open(info) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+                if facts is None:
+                    shutil.copyfileobj(src, dst)
+                else:
+                    if rel in facts:
+                        raise ValueError("duplicate selected archive member")
+                    h = hashlib.sha256()
+                    size = 0
+                    while chunk := src.read(1024 * 1024):
+                        dst.write(chunk)
+                        h.update(chunk)
+                        size += len(chunk)
+                    facts[rel] = (size, h.hexdigest())
             count += 1
     return count
 
@@ -366,7 +377,9 @@ def _invalidate_fetched_version(name: str, data_dir: Path) -> None:
     )
 
 
-def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path) -> None:
+def _record_fetched_version(
+    name: str, entry: dict[str, object], data_dir: Path, *, payload_sha256_v1: str | None = None
+) -> None:
     """Record the fetched pin for `name` in the data-dir version manifest."""
     versions = _read_fetched_versions(data_dir)
     versions[name] = {
@@ -377,6 +390,8 @@ def _record_fetched_version(name: str, entry: dict[str, object], data_dir: Path)
         "include_sha256": include_selection_hash(entry),
         "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if payload_sha256_v1 is not None:
+        versions[name][DIGEST_FIELD] = payload_sha256_v1
     _write_versions_json_atomic(
         data_dir / VERSIONS_FILE,
         json.dumps(versions, indent=2, sort_keys=True) + "\n",
@@ -507,7 +522,10 @@ def _fetch_one_locked(
             console.print("  [yellow]Checksum: PLACEHOLDER (skipping)[/yellow]")
 
         extract_dir = tmp / "extracted"
-        count = _extract_filtered(zip_path, extract_dir, include)
+        facts: dict[str, tuple[int, str]] | None = (
+            {} if sha256 and sha256 != "PLACEHOLDER" else None
+        )
+        count = _extract_filtered(zip_path, extract_dir, include, facts=facts)
 
         dest = data_dir / name
         # Receipt-FIRST (DX2): invalidate before the destructive steps so
@@ -525,7 +543,10 @@ def _fetch_one_locked(
             except OSError:
                 pass
             raise
-        _record_fetched_version(name, entry, data_dir)
+        if facts is None:
+            _record_fetched_version(name, entry, data_dir)
+        else:
+            _record_fetched_version(name, entry, data_dir, payload_sha256_v1=payload_digest(facts))
         console.print(f"  Installed {count} files to {dest}")
 
         for path in _locate_upstream_license_paths(dest, license_files):
@@ -607,8 +628,62 @@ def _print_checksums() -> None:
             console.print(f'  archive_sha256 = "{h}"\n')
 
 
+def _snapshot_status(
+    source: str,
+    *,
+    lookup_only: bool,
+    verify: bool,
+    expected: str | None,
+    data_dir: Path | None,
+    status: bool,
+    checksums: bool,
+    force: bool,
+    output: str,
+) -> None:
+    from pkcs11_check.core.corpus_snapshot import SnapshotMissError, lookup, verify_snapshot
+
+    result: dict[str, object]
+    try:
+        if (
+            lookup_only == verify
+            or source != "all"
+            or status
+            or checksums
+            or force
+            or output != "rich"
+            or (expected is not None and not verify)
+            or (verify and data_dir is None)
+        ):
+            raise ValueError("use a dedicated --data-dir when verifying")
+        sources = _load_manifest()
+        if verify and data_dir is not None:
+            result = verify_snapshot(
+                data_dir, sources, marker=_FETCH_LOCK_MARKER, expected=expected
+            )
+        else:
+            result = lookup(sources)
+    except SnapshotMissError as exc:
+        result = dict(schema=1, status="miss", reason=str(exc))
+    except (OSError, ValueError, TypeError, RecursionError):
+        # A bad flag or unpinned sources is an operator error. A corrupt
+        # restored receipt or unavailable directory is an ordinary miss.
+        result = dict(schema=1, status="invalid", reason="invalid snapshot flags or source pins")
+    typer.echo(json.dumps(result, sort_keys=True))
+    if result["status"] != "verified" and result["status"] != "lookup":
+        raise typer.Exit(code=1 if result["status"] == "miss" else 2)
+
+
 def fetch_data_command(
     source: str = typer.Argument("all", help="Source name or 'all'"),
+    snapshot_key: bool = typer.Option(
+        False, "--snapshot-key", help="Print a portable lookup key (JSON); never fetch"
+    ),
+    verify_snapshot: bool = typer.Option(
+        False, "--verify-snapshot", help="Check a dedicated --data-dir (JSON); never fetch"
+    ),
+    expect_receipt: str | None = typer.Option(
+        None, "--expect-receipt", help="Require this exact trusted v1 receipt digest"
+    ),
     status: bool = typer.Option(False, "--status", help="Show status of each source"),
     checksums: bool = typer.Option(
         False,
@@ -624,6 +699,19 @@ def fetch_data_command(
     ),
 ) -> None:
     """Download third-party test vectors."""
+    if snapshot_key or verify_snapshot or expect_receipt is not None:
+        _snapshot_status(
+            source,
+            lookup_only=snapshot_key,
+            verify=verify_snapshot,
+            expected=expect_receipt,
+            data_dir=data_dir,
+            status=status,
+            checksums=checksums,
+            force=force,
+            output=output,
+        )
+        return
     if output == "json" and not status:
         console.print("[red]Error:[/red] --output json requires --status")
         raise typer.Exit(code=2)

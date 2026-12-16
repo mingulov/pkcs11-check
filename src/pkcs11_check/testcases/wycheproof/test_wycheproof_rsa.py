@@ -224,7 +224,7 @@ def test_rsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, Any
         pytest.skip(f"{mech_display} not supported by module")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 RSA operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 RSA operation input; representative: {duplicate_of}")
 
     pk = group.get("publicKey", group.get("privateKey", {}))
     modulus_hex = pk.get("modulus", "")

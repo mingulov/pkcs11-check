@@ -27,7 +27,17 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._selection import (
+    _TESTCASES_DIR,
+    _build_list_selection_args,
+    _opt_arg,
+    effective_keyword,
+    pytest_filter_args,
+)
+from pkcs11_check.cli._selection import (
+    _combine_marker as _combine_marker,
+)
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import (
     find_ignored_settings,
@@ -87,6 +97,7 @@ from pkcs11_check.core.counters_schema import (
 )
 from pkcs11_check.core.disabled_baseline import (
     build_disabled_baseline_block,
+    disabled_content_digest,
     format_disabled_baseline_banner,
     format_disabled_baseline_zero_match_warning,
     resolve_disabled_nodeids,
@@ -152,8 +163,6 @@ from pkcs11_check.plugin import baseline_deselected_count, reset_baseline_desele
 from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console(stderr=True)
-
-_TESTCASES_DIR = str(Path(__file__).parent.parent / "testcases")
 
 # H-12: mirrors P11TestConfig.key_inject's Literal. Provisioning treats any
 # other value as unwrap, so the CLI rejects typos before anything runs.
@@ -249,7 +258,9 @@ def _print_run_totals(state_file: Path) -> None:
         for result in state.results:
             counts[result.status] = counts.get(result.status, 0) + 1
         parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
-        console.print(f"Totals: {parts} ({len(state.results)} total)", markup=False)
+        console.print(
+            f"Scheduler units | Totals: {parts} ({len(state.results)} total)", markup=False
+        )
     except Exception:  # noqa: BLE001  # M2: best-effort line must never mask the run exit
         return
 
@@ -1686,20 +1697,6 @@ def _fold_preflight_evidence(
         console.print(f"[yellow]Warning:[/yellow] preflight counters not refreshed: {exc}")
 
 
-def _combine_marker(marker: str | None, *, skip_slow: bool, only_slow: bool) -> str | None:
-    """Combine an explicit --marker expression with the --skip-slow/--only-slow flags."""
-    slow_expr: str | None = None
-    if only_slow:
-        slow_expr = "slow"
-    elif skip_slow:
-        slow_expr = "not slow"
-    if slow_expr is None:
-        return marker
-    if marker:
-        return f"({marker}) and ({slow_expr})"
-    return slow_expr
-
-
 def _effective_run_selection(
     *,
     marker: str | None,
@@ -1722,7 +1719,7 @@ def _effective_run_selection(
     effective_marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
     if effective_marker:
         selection["marker"] = effective_marker
-    keyword = match or category
+    keyword = effective_keyword(match=match, category=category)
     if keyword:
         selection["keyword"] = keyword
     if targets:
@@ -1874,21 +1871,6 @@ def _stamp_completed_run(
         return None
 
 
-def _opt_arg(option: str, value: object) -> list[str]:
-    """Render one option+value pair for a pytest child argv.
-
-    Values starting with ``-`` or ``@`` ride ATTACHED (``--opt=value``,
-    valid for short options too: argparse strips the ``=``) because a
-    separate option-looking value either errors (``--opt`` expects one
-    argument) or, for ``@``, expands as a response file. All other
-    values ride separate, byte-identical to before.
-    """
-    text = str(value)
-    if text.startswith(("-", "@")):
-        return [f"{option}={text}"]
-    return [option, text]
-
-
 def _build_pytest_args(
     *,
     module: Path,
@@ -1970,13 +1952,7 @@ def _build_pytest_args(
     if external_provision_cmd is not None:
         args.extend(_opt_arg("--p11-external-provision-cmd", external_provision_cmd))
 
-    if marker:
-        args.extend(_opt_arg("-m", marker))
-
-    if match:
-        args.extend(_opt_arg("-k", match))
-    elif category:
-        args.extend(_opt_arg("-k", category))
+    args.extend(pytest_filter_args(marker=marker, match=match, category=category))
 
     if verbose:
         args.append("-v")
@@ -2550,9 +2526,11 @@ def _run_planned_shard(
     )
     from pkcs11_check.core.shard_execution import (
         RECEIPT_FILENAME,
+        RESULTS_FILENAME,
         admit_attempt_dir,
         build_started_receipt,
         build_terminal_receipt,
+        publish_receipt_results,
         write_shard_receipt,
     )
     from pkcs11_check.core.shard_plan import ShardPlanError, _node_digest
@@ -2565,6 +2543,9 @@ def _run_planned_shard(
     try:
         attempt_dir.mkdir(parents=True, exist_ok=True)
         results_path = Path(output_file).resolve()
+        receipt_results = attempt_dir / RESULTS_FILENAME
+        if receipt_results.is_symlink():
+            raise ValueError("the canonical shard results path cannot be a symlink")
         state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
         receipt_path = attempt_dir / RECEIPT_FILENAME
         outcomes_path = attempt_dir / "outcomes.jsonl"
@@ -2575,6 +2556,7 @@ def _run_planned_shard(
         _preflight_evidence_path: Path | None = None
         guard_paths = _run_artifact_guard_paths(state_file, report_config) + [
             receipt_path,
+            receipt_results,
             outcomes_path,
             diagnostics_path,
             manifest_path,
@@ -2588,6 +2570,7 @@ def _run_planned_shard(
         artifact_names = (
             {
                 results_path.name,
+                RESULTS_FILENAME,
                 "report.jsonl",
                 "quality.json",
                 "coverage.json",
@@ -2646,6 +2629,9 @@ def _run_planned_shard(
                 public_exit_class=exit_class,
                 worker_exit_code=code,
             )
+            bound_results = artifacts.get("results")
+            if bound_results is not None:
+                publish_receipt_results(results_path, bound_results)
             write_shard_receipt(receipt_path, receipt)
             terminal_written = True
         except Exception as exc:  # noqa: BLE001 - publication failure is loud, never a pass
@@ -2863,6 +2849,7 @@ def _run_planned_shard(
             # publication replacing the guarded inode would break the
             # lock the run holds on the old inode.
             _owned_paths |= {guard_path_for(_owned) for _owned in list(_owned_paths)}
+            _owned_paths.add(guard_path_for(receipt_results))
             if results_path.resolve() in _owned_paths:
                 console.print(
                     "[red]Error:[/red] --output-file resolves to a shard attempt artifact"
@@ -2945,6 +2932,7 @@ def _run_planned_shard(
             from pkcs11_check.core.preflight import (
                 PreflightCounters,
                 capability_identity_v1,
+                observed_mechanism_flags,
                 preflight_evidence_path_for_state,
                 run_preflight_subprocess,
             )
@@ -2985,7 +2973,11 @@ def _run_planned_shard(
             if not preflight_ok:
                 return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
             assert manifest is not None
-            if capability_identity_v1(manifest) != plan.capability_identity:
+            if capability_identity_v1(manifest) != plan.capability_identity or (
+                plan.vector_files
+                and observed_mechanism_flags(plan.capability_identity, manifest.mechanism_info)
+                != plan.observed_flags
+            ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1
@@ -3002,8 +2994,6 @@ def _run_planned_shard(
             ):
                 return _pre_dispatch_terminal("drift", 2, "harness_or_config")
             # --- recollection (closed policy; roster must equal plan) ---
-            from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
-
             _cfg = P11TestConfig(module=module_resolved)
             disabled_set, baseline_fingerprint = resolve_disabled_nodeids(
                 disabled_tests_file=_cfg.disabled_tests_file,
@@ -3053,6 +3043,25 @@ def _run_planned_shard(
                 root=root,
             )
             roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
+            parents: dict[str, list[str]] = {}
+            if plan.vector_files:
+                from pkcs11_check.core.vector_dispatch import vector_declarations
+
+                scoped_files = set(assignment.files)
+                vector_files = set(plan.vector_files) & scoped_files
+                try:
+                    declarations = vector_declarations(forms)
+                except ValueError:
+                    return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+                expected = [n for n in plan.admitted if n.partition("::")[0] in scoped_files]
+                if roster != expected or declarations != vector_files:
+                    return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+                for portable, display, _canonical, _marks in forms:
+                    name = portable.partition("::")[0]
+                    if name in vector_files and portable not in exclusions:
+                        parents.setdefault(str(root / name), []).append(display)
+                projected = set(assigned)
+                roster = [n for n in roster if n in projected]
             if roster != sorted(assigned):
                 return _pre_dispatch_terminal("drift", 2, "harness_or_config")
             observed_count = len(roster)
@@ -3127,7 +3136,10 @@ def _run_planned_shard(
                             )
                         )
             binding2 = _dataclass_replace(
-                binding, attempt_dir=attempt_dir, raw_nodeids_by_file=raw_pairs
+                binding,
+                attempt_dir=attempt_dir,
+                raw_nodeids_by_file=raw_pairs,
+                vector_parents=tuple((f, tuple(sorted(n))) for f, n in sorted(parents.items())),
             )
             pytest_args = _build_pytest_args(
                 module=module_resolved,
@@ -4814,6 +4826,8 @@ def test_command(
 
         if shard_plan is None:
             _shard_refuse("--shard-index/--shard-attempt-id require --shard-plan")
+        if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+            _shard_refuse(conflict)
         if stop_on_failure:
             _shard_refuse("--stop-on-failure is rejected in planned shard mode")
         if selection_manifest is not None:
@@ -4871,9 +4885,7 @@ def test_command(
                 ignore=ignore_disabled_tests,
             )
             if _disabled_set:
-                from pkcs11_check.cli.shard_cmd import _disabled_content_digest
-
-                _disabled_digest = _disabled_content_digest(set(_disabled_set))
+                _disabled_digest = disabled_content_digest(set(_disabled_set))
         except (ValueError, OSError) as _cfg_exc:
             _shard_refuse(f"effective configuration invalid: {_cfg_exc}")
             raise
@@ -4932,7 +4944,7 @@ def test_command(
         # the state file, its derived siblings, report-record cache dir,
         # the allowlist dir, plus their guard-lock variants.
         from pkcs11_check.core._report_records import _report_record_cache_dir
-        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME
+        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME, RESULTS_FILENAME
 
         _alias_basenames = (
             {
@@ -4957,6 +4969,7 @@ def test_command(
             | {_report_record_cache_dir(Path(".pkcs11-check-isolation-state.json")).name}
         )
         _alias_basenames |= {f"{_name}.lock" for _name in list(_alias_basenames)}
+        _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
         _planned_code = _run_planned_shard(
@@ -5055,8 +5068,8 @@ def test_command(
         console.print(f"[red]Error:[/red] Unsupported isolation mode: {isolation}")
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
 
-    if skip_slow and only_slow:
-        console.print("[red]Error:[/red] --skip-slow and --only-slow are mutually exclusive")
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        console.print(f"[red]Error:[/red] {conflict}")
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 

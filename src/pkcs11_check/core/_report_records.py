@@ -109,6 +109,7 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
+from pkcs11_check.core.report_log import logical_test_vote, marker_attempt_scope, outcome_is_higher
 from pkcs11_check.core.report_log import (
     map_report_record_outcome as _map_record_outcome,
 )
@@ -258,19 +259,7 @@ def _build_report_owner_aliases(
     )
 
 
-def _marker_attempt_scope(record: Mapping[str, Any]) -> tuple[str, int | None]:
-    """Framing scope of an ``IsolatedUnitReport`` marker record.
-
-    Callers check the report type first. Malformed fields degrade to the
-    shared degenerate scope: post-marker rows dedup together but split from
-    the pre-marker scope (never framed on output).
-    """
-    target = record.get("target")
-    attempt = record.get("attempt")
-    return (
-        target if isinstance(target, str) else "",
-        attempt if isinstance(attempt, int) and not isinstance(attempt, bool) else None,
-    )
+_marker_attempt_scope = marker_attempt_scope
 
 
 def _isolated_unit_report(
@@ -2014,20 +2003,8 @@ def _compliance_notes_from_user_properties(
 _LOGICAL_TEST_OUTCOMES = "_logical_test_outcomes"
 _DIAGNOSTIC_COUNTS = "_diagnostic_counts"
 _LOGICAL_SKIP_REASONS = "_logical_skip_reasons"
-_TEST_OUTCOME_PRIORITY = {
-    outcome: priority
-    for priority, outcome in enumerate(
-        reversed(
-            ("timeout", "crashed", "error", "failed", "xpassed", "xfailed", "passed", "skipped")
-        )
-    )
-}
-
-
-def _outcome_is_higher(candidate: str, current: str | None) -> bool:
-    return current is None or _TEST_OUTCOME_PRIORITY.get(candidate, 0) > _TEST_OUTCOME_PRIORITY.get(
-        current, 0
-    )
+# Compatibility name for existing direct readers and the unit-detail facade.
+_outcome_is_higher = outcome_is_higher
 
 
 def _static_skip_from_markers(
@@ -2296,15 +2273,15 @@ def _build_detail_from_report_records(
                     if OCCURRENCE_ID_KEY not in observation:
                         observation[OCCURRENCE_ID_KEY] = f"{parent}#{slot}"
                     execution_observations.append(observation)
-        if when == "call":
-            for note in _compliance_notes_from_user_properties(
-                rec.get("user_properties"), nodeid=str(nodeid)
-            ):
-                key = tuple((field, note.get(field, "")) for field in _COMPLIANCE_NOTE_FIELDS)
-                if key in seen_compliance_notes:
-                    continue
-                seen_compliance_notes.add(key)
-                compliance_notes.append(note)
+        # Finalizers and terminal setups do not have a later call report.
+        for note in _compliance_notes_from_user_properties(
+            rec.get("user_properties"), nodeid=str(nodeid)
+        ):
+            key = tuple((field, note.get(field, "")) for field in _COMPLIANCE_NOTE_FIELDS)
+            if key in seen_compliance_notes:
+                continue
+            seen_compliance_notes.add(key)
+            compliance_notes.append(note)
 
         mapped = _map_record_outcome(rec)
         _current_damage_file[0] = str(nodeid).split("::", 1)[0] or "<collection>"
@@ -2331,13 +2308,9 @@ def _build_detail_from_report_records(
             # Absent sections default to [] above; an explicit null
             # (or any non-list) is malformed damage.
             _flag_damage()
-        if when != "call" and mapped == "passed":
+        effective_outcome = logical_test_vote(when, mapped)
+        if effective_outcome is None:
             continue
-        effective_outcome = (
-            mapped
-            if when == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
-            else "error"
-        )
         if not (isinstance(nodeid, str) and nodeid):
             # Malformed identity: keep counting this record (dropping a
             # failure could turn the run green) but declare the damage.

@@ -350,7 +350,7 @@ def _capability_digest_part(
 
 
 def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
-    """All files whose content can change what pytest collects: package source
+    """Inputs that can change what pytest collects: package source
     plus the resolved vendor vector data.
 
     `data_dir_override` is the child env's PKCS11_CHECK_DATA_DIR (see
@@ -366,25 +366,31 @@ def _iter_input_files(data_dir_override: str | None = None) -> list[Path]:
         files.extend(
             p for p in _rglob_follow_symlinked_dirs(packaged_data, "*.json") if p.is_file()
         )
-    if data_dir_override:
-        # Child resolves vendor data elsewhere: walk the effective tree (whole
-        # dir, layout-agnostic) so content changes there invalidate the cache.
-        override = Path(data_dir_override)
-        if override.exists():
-            files.extend(p for p in _rglob_follow_symlinked_dirs(override, "*") if p.is_file())
-        return files
-    # Deliberate lazy import of the test-vector data roots: the collection cache must know
-    # which data dirs affect collection to invalidate correctly (an inherent cache<->data
-    # coupling), and those roots belong in testcases.data. Importing at call time keeps it a
-    # localised seam and avoids a core<->testcases import cycle at module load.
-    from pkcs11_check.testcases.data import (
-        ACVP_DIR,
-        CCTV_DIR,
-        WYCHEPROOF_DIR,
-        X509_LIMBO_DIR,
-    )
+    # Resolve as a *fresh child* would. The parent may have imported the
+    # data module before a home change or a repository dataset appeared.
+    try:
+        from pkcs11_check.testcases.data import resolve_data_dir, vendor_directories
 
-    for data_dir in (WYCHEPROOF_DIR, ACVP_DIR, CCTV_DIR, X509_LIMBO_DIR):
+        root = Path(data_dir_override) if data_dir_override else resolve_data_dir()
+    except RuntimeError as exc:
+        # Path.home() could not determine the effective child layout.
+        raise OSError("cannot resolve the collection data directory") from exc
+    vendor = vendor_directories(root)
+    acvp = vendor["acvp"]
+    # ACVP_AVAILABLE is ACVP_DIR.exists(): even an empty directory exposes
+    # literal parameters. Include its stat identity, not just files below it.
+    # A missing path is a normal negative; an unreadable one bypasses caching.
+    try:
+        acvp.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        files.append(acvp)
+
+    # Keep walking the entire explicit override, including nonstandard vendor
+    # inputs. Implicit roots retain the four standard, narrower walks.
+    walks = (root,) if data_dir_override else tuple(vendor.values())
+    for data_dir in walks:
         if data_dir.exists():
             files.extend(p for p in _rglob_follow_symlinked_dirs(data_dir, "*") if p.is_file())
     return files
@@ -1868,6 +1874,11 @@ class _CollectionPlugin:
             else:
                 file_path = Path(item_path).resolve()
             markers = sorted({marker.name for marker in item.iter_markers()})
+            if "independent_vector" in markers:
+                from pkcs11_check.core.vector_dispatch import INVALID_VECTOR, valid_vector_item
+
+                if not valid_vector_item(item, item_nodeid(item)):
+                    markers.append(INVALID_VECTOR)
             self.items.append(
                 CollectedPytestItem(
                     nodeid=item_nodeid(item),

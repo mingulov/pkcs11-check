@@ -15,6 +15,7 @@ import sys
 import tempfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1046,16 +1047,23 @@ def test_mint_success_with_harmless_template(
     assert not os.path.exists(minted.token_dir)
 
 
+@pytest.fixture
+def _isolated_mint_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Only entries created under this per-case root are cleanup evidence."""
+    root = tmp_path / "mint"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    return root
+
+
 def test_mint_failure_raises_and_cleans_up(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
+    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
 ) -> None:
     _set_capability_env(monkeypatch, PKCS11_CHECK_TOKEN_MINT_CMD="exit 3")
     cap = throwaway.require_throwaway_capability()
-    before = set(os.listdir(tempfile.gettempdir()))
     with pytest.raises(throwaway.ThrowawayMintError, match="3"):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
-    after = set(os.listdir(tempfile.gettempdir()))
-    assert after - before == set()
+    assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
 
 
 def test_mint_without_conf_artifact_raises(
@@ -1108,18 +1116,16 @@ class _InterruptedMintProc(_HangingMintProc):
 
 
 def test_mint_timeout_raises_and_cleans_up(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
+    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
 ) -> None:
     _set_capability_env(monkeypatch)
     cap = throwaway.require_throwaway_capability()
 
     fake = _HangingMintProc()
     monkeypatch.setattr(subprocess, "Popen", fake)
-    before = set(os.listdir(tempfile.gettempdir()))
     with pytest.raises(throwaway.ThrowawayMintError, match="timed out"):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
-    after = set(os.listdir(tempfile.gettempdir()))
-    assert after - before == set()
+    assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
 
 
 def test_mint_timeout_kills_without_redrain(
@@ -1140,7 +1146,7 @@ def test_mint_timeout_kills_without_redrain(
 
 
 def test_mint_keyboard_interrupt_kills_child_and_cleans_up(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
+    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
 ) -> None:
     """R19-5: Ctrl-C kills the mint child (run() parity) and removes the dir."""
     _set_capability_env(monkeypatch)
@@ -1148,31 +1154,27 @@ def test_mint_keyboard_interrupt_kills_child_and_cleans_up(
 
     fake = _InterruptedMintProc()
     monkeypatch.setattr(subprocess, "Popen", fake)
-    before = set(os.listdir(tempfile.gettempdir()))
     with pytest.raises(KeyboardInterrupt):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_")
-    after = set(os.listdir(tempfile.gettempdir()))
-    assert after - before == set()
+    assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
     assert fake.killed is True
     assert fake.waited is True
 
 
 @needs_posix
 def test_mint_hanging_command_times_out_for_real(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
+    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
 ) -> None:
     _set_capability_env(monkeypatch, PKCS11_CHECK_TOKEN_MINT_CMD="sleep 30")
     cap = throwaway.require_throwaway_capability()
-    before = set(os.listdir(tempfile.gettempdir()))
     with pytest.raises(throwaway.ThrowawayMintError, match="timed out"):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_", timeout=2)
-    after = set(os.listdir(tempfile.gettempdir()))
-    assert after - before == set()
+    assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
 
 
 @needs_posix
 def test_mint_grandchild_holding_pipe_times_out_for_real(
-    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch
+    _clean_capability_env: None, monkeypatch: pytest.MonkeyPatch, _isolated_mint_temp: Path
 ) -> None:
     """R18-5: a surviving grandchild holding the pipe must not stall the
     timeout reap. CPython's run() re-drains unbounded after kill() on
@@ -1182,13 +1184,11 @@ def test_mint_grandchild_holding_pipe_times_out_for_real(
 
     _set_capability_env(monkeypatch, PKCS11_CHECK_TOKEN_MINT_CMD="sleep 30 & wait")
     cap = throwaway.require_throwaway_capability()
-    before = set(os.listdir(tempfile.gettempdir()))
     started = time.monotonic()
     with pytest.raises(throwaway.ThrowawayMintError, match="timed out"):
         throwaway.mint_throwaway_token(cap, prefix="pkcs11_check_qc11_test_", timeout=2)
     elapsed = time.monotonic() - started
-    after = set(os.listdir(tempfile.gettempdir()))
-    assert after - before == set()
+    assert sorted(p.name for p in _isolated_mint_temp.iterdir()) == []
     assert elapsed < 20, f"reap stalled on the grandchild-held pipe ({elapsed:.1f}s)"
 
 

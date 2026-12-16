@@ -92,15 +92,25 @@ uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
 ```
 
-Fetching skips a source that is already current: the check compares receipt
-identity -- extracted-directory presence plus the recorded commit, archive
-digest, and extraction-selection digest -- not directory contents, so pass
-`--force` to re-fetch. An older receipt without the selection key still reads
-current when the manifest has no selection (both read empty); note that an
-omitted `include` list and an explicit empty list both extract unfiltered, but
-the old keyless receipt is current only for the omitted shape. The fast path
-reads the receipt twice around the directory check without a lock; the locked
-path checks once.
+Fetching skips a source that is already current: the quick check compares
+directory presence, repository, commit, archive digest and extraction
+selection. New pinned fetches also record an extracted-payload stamp;
+the quick check verifies its format and the commit date, **not** payload
+bytes. Pass `--force` to re-fetch. An older receipt without the selection
+key still reads current when the manifest has no selection (both read
+empty); an omitted `include` and an explicit empty list both extract
+unfiltered, but the old keyless receipt is current only for the omitted
+shape. The fast path reads the receipt twice around the directory check
+without a lock; the locked path checks once.
+
+For a **dedicated** public-data directory, see [read-only snapshot
+verification](ci-sharding.md#data-only-lookup-and-verification).
+`fetch-data --snapshot-key` computes a portable lookup key from bundled
+pins. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
+bytes without a download. For a restore add `--expect-receipt HEX`
+from a trusted parent. An older unstamped directory can still be current
+for fetch yet not qualify for transfer. On a miss prepare into a new empty
+directory before planning. Never re-fetch on a worker of an existing plan.
 
 ## Disabled-tests file
 
@@ -135,14 +145,16 @@ crashing suite, use `list-tests`:
 
 ```bash
 # statically-parametrized tests (vectors) enumerate with no module:
-uv run pkcs11-check list-tests --match "tc249-invalid and rsa_signature" > disabled-tests.txt
+uv run pkcs11-check list-tests --match "tc249-invalid and rsa_signature" > proposed-static.txt
 
 # add --module to also enumerate mechanism-driven variants (matches a real run):
-uv run pkcs11-check list-tests --marker "not slow" --module ./module.so > disabled-tests.txt
+uv run pkcs11-check list-tests --marker "not slow" --module ./module.so > proposed-live.txt
 ```
 
-`list-tests` prints one node-id per line to stdout (forward slashes on every platform), so
-the redirect yields a ready-to-use disabled-tests file; the match count goes to stderr. It
+`list-tests` writes one node-id per line (forward slashes on every platform). Pipes and
+redirected files use UTF-8 so the disabled-file reader sees the same IDs regardless of
+locale. The match count goes to stderr. Write to a new file, not the active baseline:
+the shell truncates a redirected file before starting the command. `list-tests`
 accepts the same `--match`/`--marker`/`--category`/`--skip-slow`/`--only-slow` selection as
 `test`. An optional positional path scopes collection to a subset (e.g. one test file or
 directory). Read the list as selected IDs: it proves no test ran and no capability is
@@ -199,7 +211,9 @@ previously-exercised target, an increase in the failure or crash/timeout count, 
 unrecognized unit status) - use it for release sign-off and before trusting a refactor.
 `--output json` reports the same verdict as machine-readable JSON on stdout (schema, exit
 codes, and error envelope: [integration-contract.md](integration-contract.md), "Results
-comparison"); `--verbose` affects text only.
+comparison"); `--verbose` affects text only. Each side's verdict, tool version and
+incompleteness come from one read of the corresponding file. Publish finished artifacts
+before comparing: reading two paths is not a transaction.
 
 For a worked end-to-end example - build two SoftHSM2 versions in Docker and diff them with
 `compare-results` and `compare-coverage` - see [docker-examples.md](docker-examples.md).
@@ -227,7 +241,14 @@ Validation is strict: duplicate provider names or report paths, incomplete or ma
 invalid minima, zero comparable nodes, and a disconnected provider graph are errors. The
 artifact provenance in `results.json` must match across providers. `--allow-unverified-provenance`
 is a visible, unsafe escape hatch that warns while skipping only provenance verification.
-Exit 1 means a disagreement; exit 2 means invalid evidence.
+It permits a missing sibling but not an unreadable or incomplete one. A present sibling's
+summary and unit completion evidence are checked even under this override. Keep the report
+and its sibling together in a finished, immutable artifact directory.
+Exit 1 means a disagreement; exit 2 means invalid evidence. Even when the recorded calls
+agree, failed or skipped teardown, failed finalization, and interrupted sessions are invalid
+evidence, not a verdict on either provider. A session must finish with pytest status 0 or 1,
+or status 5 (no tests collected) without test reports in that session. An empty session can
+accompany other isolated units but cannot supply a vote.
 
 ## Per-provider classification report
 

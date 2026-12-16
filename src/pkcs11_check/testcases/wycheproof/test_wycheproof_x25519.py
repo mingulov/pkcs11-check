@@ -234,7 +234,7 @@ def test_xdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[st
         pytest.skip("ECDH1_DERIVE not supported")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 XDH operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 XDH operation input; representative: {duplicate_of}")
 
     oid = vec["_oid"]
     key_size = vec["_key_size"]

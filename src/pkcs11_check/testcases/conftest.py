@@ -242,7 +242,9 @@ CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
 )
 
 
-def skip_unless_create_object_supported(rs: Any) -> None:
+def skip_unless_create_object_supported(
+    rs: Any, *, on_unsupported: Callable[[str, str], None] | None = None
+) -> None:
     """Skip unless the module implements ``C_CreateObject``.
 
     Cloud-KMS-class modules and other read-only modules do not implement
@@ -262,6 +264,8 @@ def skip_unless_create_object_supported(rs: Any) -> None:
     # the function at all return CKR_FUNCTION_NOT_SUPPORTED. Only the FNS case skips.
     rv = rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle))
     if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
+        if on_unsupported is not None:
+            on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
         pytest.skip("Module does not implement C_CreateObject")
 
 
@@ -380,7 +384,13 @@ def skip_unless_mechanism(rs: Any, name: str) -> None:
         pytest.skip(f"{name} not supported")
 
 
-def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None:
+def skip_unless_mechanism_flag(
+    rs: Any,
+    mechanism: str | int,
+    flag: int,
+    *,
+    on_missing_flag: Callable[[str, int, int], None] | None = None,
+) -> None:
     """Skip the test unless *mechanism* advertises *flag* in C_GetMechanismInfo.
 
     A missing operation flag is the module declaring it does not expose that
@@ -414,6 +424,8 @@ def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None
         int(CKF_WRAP): "CKF_WRAP",
         int(CKF_UNWRAP): "CKF_UNWRAP",
     }
+    if on_missing_flag is not None and isinstance(mechanism, int):
+        on_missing_flag(name, int(mechanism), flag)
     pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
 
 
@@ -1644,6 +1656,7 @@ def assert_correct(
     vector_id: str | None = None,
     kind: str = "crypto",
     inherit_mechanism: bool = True,
+    on_compared: Callable[[], None] | None = None,
 ) -> None:
     """KAT correctness check: equal values pass; a mismatch is wrong_result.
 
@@ -1653,11 +1666,15 @@ def assert_correct(
     outputs; pass ``"metadata"`` for a non-crypto attribute-value verdict).
     Pass ``inherit_mechanism=False`` for mechanism-free readbacks so the
     record cannot inherit a stale mechanism from the calling test.
-    On match, returns normally with no side effects.
+    When supplied, notify the caller once an equality decision exists,
+    including a mismatch. A comparison that raises is not a decision.
     """
     from pkcs11_check import classification as C
 
-    if actual == expected:
+    matches = bool(actual == expected)
+    if on_compared is not None:
+        on_compared()
+    if matches:
         return
     C.classify(
         "wrong_result",

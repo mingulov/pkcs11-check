@@ -251,6 +251,8 @@ def classify_skip_reason(reason: str | None) -> SkipReasonCategory:
             "no pin configured",
             "another user already logged in",
             "no token-present slots",
+            "outside the selected function table",
+            "not applicable: selected interface is not v2.40",
             "cts variant detection failed",
             "detection reporter is retained by the selected cts item",
             "skipping cs",
