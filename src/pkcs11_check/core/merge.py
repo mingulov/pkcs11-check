@@ -34,6 +34,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -44,6 +45,8 @@ from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
+from pkcs11_check.core._report_records import _outcome_is_higher
+from pkcs11_check.core.artifact_bundle import publish_bundle
 from pkcs11_check.core.counters_schema import (
     canonicalize_module_first,
     merge_module_first,
@@ -64,6 +67,7 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
+from pkcs11_check.core.report_log import map_report_record_outcome as _map_record_outcome
 from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
@@ -74,6 +78,14 @@ from pkcs11_check.core.run_metrics import (
     run_is_incomplete,
     unit_is_evidence_only,
 )
+from pkcs11_check.core.shard_execution import (
+    RECEIPT_FILENAME,
+    ShardAdmissionError,
+    ShardReceiptV2,
+    adapt_receipt,
+    load_shard_receipt,
+)
+from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 
@@ -1156,6 +1168,7 @@ def _load_shard_payload(
     warnings: list[str],
     *,
     testcases_root: Path | None = None,
+    ignore_selection_sidecar: bool = False,
 ) -> dict[str, Any] | None:
     """Load a shard's ``results.json``, salvaging it from ``report.jsonl`` if needed.
 
@@ -1185,7 +1198,10 @@ def _load_shard_payload(
     selection_path = shard_dir / "selection.json"
 
     sidecar_selection: CaseSelection | None = None
-    if selection_path.exists():
+    if selection_path.exists() and not ignore_selection_sidecar:
+        # Planned mode ignores the unhashed sidecar entirely (CI5
+        # tier-1): a byte-foreign selection.json must neither veto
+        # hash-bound shards nor mint batch membership.
         sidecar_selection = load_case_selection(selection_path, testcases_root=testcases_root)
 
     if results_path.exists():
@@ -1405,25 +1421,63 @@ def _reject_output_alias(shard_dirs: list[Path], output_dir: Path) -> None:
             )
 
 
+def _lexists(path: Path) -> bool:
+    """lstat-based existence (a broken symlink still counts)."""
+    try:
+        path.lstat()
+    except OSError:
+        return False
+    return True
+
+
 def merge_shard_dirs(
     shard_dirs: list[Path],
     output_dir: Path,
     *,
     testcases_root: Path | None = None,
+    expected_plan: ShardPlan | None = None,
+    _allow_receipt_dirs: bool = False,
+    _ignore_selection_sidecar: bool = False,
 ) -> dict[str, Any]:
     """Merge the artifact directories of N shard runs into ``output_dir``.
 
     Each shard dir is expected to contain ``results.json`` and ``report.jsonl``
     (as produced by ``pkcs11-check test --output json``). Returns the merged
     ``results.json`` payload.
+
+    With ``expected_plan`` the strict planned path runs instead (CI5):
+    receipts are validated against the plan roster and the bundle is
+    published atomically. Without it, receipt-bearing planned dirs are
+    refused -- they must go through the planned path, never silently
+    merge as legacy shards.
     """
+    if expected_plan is not None:
+        return merge_planned_shard_dirs(
+            shard_dirs,
+            output_dir,
+            plan=expected_plan,
+            testcases_root=testcases_root,
+        )
     _reject_output_alias(shard_dirs, output_dir)
+    if not _allow_receipt_dirs:
+        for shard_dir in shard_dirs:
+            if _lexists(shard_dir / RECEIPT_FILENAME):
+                raise ValueError(
+                    f"shard dir {shard_dir} carries a planned-shard receipt "
+                    f"({RECEIPT_FILENAME}); legacy merge refuses it -- "
+                    "use merge-shards --plan instead"
+                )
     payloads: list[dict[str, Any]] = []
     payload_dirs: list[Path] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
     for d in shard_dirs:
-        payload = _load_shard_payload(d, warnings, testcases_root=testcases_root)
+        payload = _load_shard_payload(
+            d,
+            warnings,
+            testcases_root=testcases_root,
+            ignore_selection_sidecar=_ignore_selection_sidecar,
+        )
         if payload is None:
             files_per_shard.append(0)
             continue
@@ -1554,4 +1608,505 @@ def merge_shard_dirs(
         report_log_records=records,
         quality_report_evidence=quality_report_evidence,
     )
+    return merged
+
+
+# --- strict planned merge (CI5) ---------------------------------------------
+#
+# Planned mode never trusts a shard directory's say-so: every supplied
+# dir must carry a schema-2 receipt that binds to the expected plan,
+# its hashed artifacts must match byte-for-byte, and its node ledger
+# (outcomes.jsonl) plus diagnostics must recompute against the plan
+# roster. Anything foreign, overlapping, tampered, or ambiguous is a
+# PlannedMergeRefusedError (CLI exit 2, nothing published). A shard that
+# never terminated (started receipt) or was never supplied is a
+# missing shard: the supplied remainder still publishes as an
+# incomplete salvage bundle naming the missing IDs.
+
+
+class PlannedMergeRefusedError(ValueError):
+    """Planned-merge input is foreign/tampered/ambiguous: publish nothing."""
+
+
+_PLANNED_ARTIFACT_FILES: tuple[tuple[str, str], ...] = (
+    ("report", "report.jsonl"),
+    ("results", "results.json"),
+    ("outcomes", "outcomes.jsonl"),
+    ("diagnostics", "diagnostics.jsonl"),
+)
+_OUTCOME_VOCAB = frozenset(RESULT_OUTCOME_KEYS)
+_DIAG_KINDS = frozenset({"collection", "lifecycle", "harness"})
+_INVALID_PROBLEM_KINDS = frozenset(
+    {
+        "foreign_receipt",
+        "duplicate_shard",
+        "duplicate_resource",
+        "accounting_mismatch",
+        "exit_mismatch",
+    }
+)
+
+
+def _reject_planned_output_alias(shard_dirs: list[Path], output_dir: Path) -> None:
+    """Refuse an output that is, contains, or sits inside an input dir."""
+    resolved = output_dir.resolve()
+    for shard_dir in shard_dirs:
+        base = shard_dir.resolve()
+        if resolved == base or resolved in base.parents or base in resolved.parents:
+            raise PlannedMergeRefusedError(
+                f"merge output {output_dir} aliases shard dir {shard_dir}: "
+                "refusing to overwrite raw evidence"
+            )
+
+
+def _planned_shard_rows(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PlannedMergeRefusedError(f"cannot read {path}: {exc}") from exc
+    rows: list[dict[str, Any]] = []
+    for line in lines:
+        if not line.strip():
+            raise PlannedMergeRefusedError(f"blank row in {path}")
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError) as exc:
+            raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
+        if not isinstance(row, dict):
+            raise PlannedMergeRefusedError(f"non-object row in {path}")
+        rows.append(row)
+    return rows
+
+
+def _validate_planned_artifacts(
+    plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2
+) -> tuple[bool, str | None]:
+    """Hash-bind and recompute one accepted shard.
+
+    Returns ``(included, exclusion_reason)``: hash mismatches always
+    refuse; recomputation failures refuse for completed receipts and
+    exclude-and-name for incomplete/worker-2-3 receipts (tier-2 R19
+    I1); any None-bound artifact makes the shard disposition-only."""
+    hashes = receipt.artifact_sha256
+    present: dict[str, Path] = {}
+    for key, filename in _PLANNED_ARTIFACT_FILES:
+        expected = hashes.get(key)
+        if expected is None:
+            continue
+        candidate = shard_dir / filename
+        if not candidate.is_file():
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: receipt-bound artifact {filename} is missing"
+            )
+        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        if digest != expected:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: artifact {filename} hash mismatch "
+                "(tampered after receipt)"
+            )
+        present[key] = candidate
+    if len(present) != len(_PLANNED_ARTIFACT_FILES):
+        # Any None-bound artifact (pre-dispatch terminal, resume-stale
+        # files): the shard is disposition-only -- NONE of its files
+        # may enter the merged payloads, including report.jsonl which
+        # the legacy inner merge would otherwise concat unbound
+        # (tier-1 CI5 critical 2).
+        return False, "unbound-artifact"
+    try:
+        return _recompute_planned_shard(plan, present, receipt), None
+    except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
+        if receipt.state == "completed":
+            # Completed inconsistencies refuse -- as the planned invalid
+            # arm, never as an escaping traceback class (tier-2 R20 I1).
+            if isinstance(exc, PlannedMergeRefusedError):
+                raise
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: recomputation failed: {exc}"
+            ) from exc
+        return False, str(exc)
+
+
+def _recompute_planned_shard(
+    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2
+) -> bool:
+    """Strict recomputation for one hash-bound shard (tier-2 R19).
+
+    Completed receipts refuse on any inconsistency; incomplete and
+    worker-exit-2/3 receipts exclude-and-name instead (the caller
+    converts the refusal then), so degraded shards salvage rather
+    than block publication of every other shard's findings.
+    """
+    assignment = plan.shards[receipt.shard_id]
+    try:
+        payload = json.loads(present["results"].read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
+        raise PlannedMergeRefusedError(
+            f"shard {receipt.shard_id}: results.json is not strict JSON: {exc}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise PlannedMergeRefusedError(f"shard {receipt.shard_id}: results.json is not an object")
+    units_value = payload.get("units")
+    if units_value is not None and (
+        not isinstance(units_value, list) or any(not isinstance(u, dict) for u in units_value)
+    ):
+        raise PlannedMergeRefusedError(
+            f"shard {receipt.shard_id}: results.json units is not a list of objects"
+        )
+    summary = payload.get("summary")
+    unusable = _unusable_summary_reason(summary, payload.get("units"))
+    if unusable is not None:
+        raise PlannedMergeRefusedError(
+            f"shard {receipt.shard_id}: summary unusable in planned mode: {unusable}"
+        )
+    assert isinstance(summary, dict)
+    outcome_counts: dict[str, int] = {}
+    _ledger_outcome_by_node: dict[str, str] = {}
+    if "outcomes" in present:
+        rows = _planned_shard_rows(present["outcomes"])
+        seen: set[str] = set()
+        for row in rows:
+            nodeid = row.get("nodeid")
+            outcome = row.get("outcome")
+            if (
+                not isinstance(nodeid, str)
+                or not isinstance(outcome, str)
+                or outcome not in _OUTCOME_VOCAB
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: malformed outcome row {row!r:.120}"
+                )
+            if nodeid in seen:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: duplicate outcome row for {nodeid}"
+                )
+            seen.add(nodeid)
+            _ledger_outcome_by_node[nodeid] = outcome
+            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+        expected_accounted = set(assignment.nodeids) - set(receipt.unaccounted_nodeids)
+        if seen != expected_accounted or len(rows) != receipt.outcome_count:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: outcomes ledger does not recompute "
+                "against the receipt partition"
+            )
+    diag_counts: dict[str, int] = {}
+    if "diagnostics" in present:
+        for row in _planned_shard_rows(present["diagnostics"]):
+            kind = row.get("kind")
+            outcome = row.get("outcome")
+            count = row.get("count")
+            nodeid = row.get("nodeid")
+            if (
+                not isinstance(kind, str)
+                or kind not in _DIAG_KINDS
+                or not isinstance(outcome, str)
+                or outcome not in _OUTCOME_VOCAB
+                or type(count) is not int
+                or count < 1
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: malformed diagnostic row {row!r:.120}"
+                )
+            if kind != "lifecycle" and nodeid is not None:
+                if not isinstance(nodeid, str) or not _diag_nodeid_allowed(nodeid, assignment):
+                    raise PlannedMergeRefusedError(
+                        f"shard {receipt.shard_id}: diagnostic row references "
+                        f"foreign node {nodeid!r:.120}"
+                    )
+            diag_counts[outcome] = diag_counts.get(outcome, 0) + count
+    # Lower floor (tier-1 CI5 critical 1 + delta-2 + tier-2 R19 I3):
+    # the published summary is a RECORD projection. Segv units
+    # legitimately emit complete-claiming summaries whose projection
+    # diverges from ledger+diagnostics, and those shards are
+    # incomplete receipts (cleanup evidence cannot verify after a
+    # destructor death). The floor therefore binds completed receipts
+    # unconditionally -- a completed receipt whose summary hides a
+    # ledger failure behind incomplete=true refuses (hidden failure).
+    if receipt.state == "completed":
+        for outcome_name in set(outcome_counts) | set(diag_counts):
+            proved = outcome_counts.get(outcome_name, 0) + diag_counts.get(outcome_name, 0)
+            if int(summary.get(outcome_name, 0)) < proved:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: summary {outcome_name} counter "
+                    "is below the recomputed ledger+diagnostics floor"
+                )
+    # Upper bound (tier-1 CI5 important 4): no counter may exceed
+    # ledger + diagnostics + raw TestReport records in the bound
+    # report stream -- gross overcount (passed=99 for 2 nodes) refuses.
+    report_counts: dict[str, int] = {}
+    # Winning outcome per node, builder-faithful (tier-2 R20/R21):
+    # records are MAPPED through the builder outcome mapping
+    # (xfail/xpass, crash classification -> crashed; non-call passed
+    # records dropped; other non-call failures become error), then one
+    # winning outcome per nodeid by builder precedence. Tolerant
+    # iteration: torn tails / deep nesting / bad UTF-8 lines simply do
+    # not count (tier-2 R20 I1).
+    _winning: dict[str, str] = {}
+    for row in _iter_report_log_records(present["report"]):
+        if row.get("$report_type") != "TestReport":
+            continue
+        nodeid_value = row.get("nodeid")
+        if not isinstance(nodeid_value, str) or not nodeid_value:
+            continue
+        mapped = _map_record_outcome(row)
+        when = row.get("when")
+        if when != "call" and mapped == "passed":
+            continue
+        effective = (
+            mapped
+            if when == "call" or mapped in {"skipped", "xfailed", "xpassed", "crashed", "timeout"}
+            else "error"
+        )
+        if effective not in _OUTCOME_VOCAB:
+            continue
+        if _outcome_is_higher(effective, _winning.get(nodeid_value)):
+            _winning[nodeid_value] = effective
+    for outcome_name in _winning.values():
+        report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
+    # Ledger allowance (tier-2 R21 Critical, generalizing the static-
+    # skip special case): a confirmed crash/timeout that PASSES on
+    # confirmation leaves no record in the ledger outcome, and a
+    # static skip leaves no record at all -- yet the worker summary
+    # counts both. Ledger nodes whose winning record outcome (or
+    # absence) differs from their ledger outcome allow one count each
+    # in their ledger outcome.
+    _allowance: dict[str, int] = {}
+    for row_nodeid in assignment.nodeids:
+        ledger_outcome = _ledger_outcome_by_node.get(row_nodeid)
+        if ledger_outcome is not None and _winning.get(row_nodeid) != ledger_outcome:
+            _allowance[ledger_outcome] = _allowance.get(ledger_outcome, 0) + 1
+    for outcome_name in RESULT_OUTCOME_KEYS:
+        if outcome_name not in summary:
+            continue
+        if receipt.state == "completed":
+            # Tight bound for verified shards (tier-2 R19 I4 + R20 +
+            # R21): projection <= winning records + diagnostics +
+            # ledger allowance.
+            bound = (
+                report_counts.get(outcome_name, 0)
+                + diag_counts.get(outcome_name, 0)
+                + _allowance.get(outcome_name, 0)
+            )
+        else:
+            bound = (
+                outcome_counts.get(outcome_name, 0)
+                + diag_counts.get(outcome_name, 0)
+                + report_counts.get(outcome_name, 0)
+            )
+        if int(summary[outcome_name]) > bound:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: summary {outcome_name} counter "
+                "exceeds the recomputed records bound"
+            )
+    # Completed worker exit codes must agree with the evidence in
+    # BOTH directions (tier-1 CI5 important 3 + tier-2 R19 I3): exit 1
+    # without any failure is inconsistent, and exit 0/clean hiding a
+    # ledger/diagnostic/summary failure is a false green.
+    if receipt.state == "completed":
+        failure_keys = ("failed", "error", "crashed", "timeout", "crash_limited")
+        has_failure = (
+            any(int(summary.get(k, 0)) > 0 for k in failure_keys)
+            or any(outcome_counts.get(k, 0) > 0 for k in failure_keys)
+            or any(diag_counts.get(k, 0) > 0 for k in failure_keys)
+            or any(report_counts.get(k, 0) > 0 for k in failure_keys)
+        )
+        if receipt.worker_exit_code == 1 and not has_failure:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: completed receipt claims worker "
+                "exit 1 without any failure evidence"
+            )
+        if receipt.worker_exit_code == 0 and has_failure:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: completed receipt claims worker "
+                "exit 0/clean while failures are present"
+            )
+    return True
+
+
+def _diag_nodeid_allowed(nodeid: str, assignment: Any) -> bool:
+    if nodeid in assignment.nodeids or nodeid == "<collection>":
+        return True
+    # Unit targets are worker-local paths (Windows separators on
+    # Windows shards); directory-level collection ids name a parent
+    # of an assigned file (tier-2 R19 I6).
+    file_part = nodeid.split("::", 1)[0].replace("\\", "/").rstrip("/")
+    for f in assignment.files:
+        normalized = f.replace("\\", "/")
+        if file_part == normalized or file_part.endswith("/" + normalized):
+            return True
+        # Directory-level ids: whole-component prefix of an assigned
+        # file path (worker paths may be absolute or root-relative);
+        # empty components never match (tier-2 R21 Minor2).
+        file_parts = normalized.split("/")
+        id_parts = file_part.split("/")
+        if (
+            id_parts
+            and all(id_parts)
+            and len(id_parts) <= len(file_parts)
+            and all(part == id_part for part, id_part in zip(file_parts, id_parts))
+        ):
+            return True
+    return False
+
+
+def merge_planned_shard_dirs(
+    shard_dirs: list[Path],
+    output_dir: Path,
+    *,
+    plan: ShardPlan,
+    testcases_root: Path | None = None,
+    plan_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Strict planned merge (CI5): validate receipts against ``plan``,
+    recompute per-shard ledgers, publish the merged bundle atomically.
+
+    Raises :class:`PlannedMergeRefusedError` for foreign/overlap/tamper/
+    ambiguous input -- nothing is published in that case. Missing or
+    nonterminal shards publish as an incomplete salvage bundle.
+    """
+    _reject_planned_output_alias(shard_dirs, output_dir)
+    if plan_dir is not None:
+        _reject_planned_output_alias([plan_dir], output_dir)
+    if output_dir.is_symlink():
+        raise PlannedMergeRefusedError(f"refusing symlinked merge output: {output_dir}")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise PlannedMergeRefusedError(f"merge output is not a directory: {output_dir}")
+    by_shard: dict[int, tuple[Path, ShardReceiptV2]] = {}
+    adapted: list[ShardReceipt] = []
+    nonterminal_ids: list[int] = []
+    seen_resources: set[str] = set()
+    for shard_dir in shard_dirs:
+        receipt_path = shard_dir / RECEIPT_FILENAME
+        if not _lexists(receipt_path):
+            raise PlannedMergeRefusedError(
+                f"planned shard dir {shard_dir} carries no {RECEIPT_FILENAME}"
+            )
+        try:
+            receipt = load_shard_receipt(receipt_path)
+        except (ShardAdmissionError, OSError, ValueError) as exc:
+            raise PlannedMergeRefusedError(
+                f"receipt in {shard_dir} does not strict-load: {exc}"
+            ) from exc
+        if receipt.shard_id in by_shard:
+            raise PlannedMergeRefusedError(f"duplicate receipts for shard {receipt.shard_id}")
+        # Resource uniqueness spans started receipts too (tier-2 R19
+        # M1): the CI2 validator only sees adapted terminal receipts,
+        # so a started+terminal pair sharing a resource would
+        # otherwise publish.
+        if receipt.resource_id in seen_resources:
+            raise PlannedMergeRefusedError(
+                f"duplicate resource {receipt.resource_id!r} across supplied receipts"
+            )
+        seen_resources.add(receipt.resource_id)
+        converted, problem = adapt_receipt(plan, receipt)
+        if problem is not None:
+            if problem.kind == "nonterminal_receipt":
+                nonterminal_ids.append(receipt.shard_id)
+                by_shard[receipt.shard_id] = (shard_dir, receipt)
+                continue
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: {problem.kind}: {problem.detail}"
+            )
+        assert converted is not None
+        by_shard[receipt.shard_id] = (shard_dir, receipt)
+        adapted.append(converted)
+    reconciliation = validate_shard_receipts(plan, adapted)
+    for problem in reconciliation.problems:
+        if problem.kind in _INVALID_PROBLEM_KINDS:
+            raise PlannedMergeRefusedError(f"{problem.kind}: {problem.detail}")
+        if problem.kind == "nonterminal_receipt":
+            if problem.shard_id is not None and problem.shard_id not in nonterminal_ids:
+                nonterminal_ids.append(problem.shard_id)
+    accepted_ids = set(reconciliation.accepted_shard_ids)
+    expected_ids = {a.shard_id for a in plan.shards}
+    missing_ids = sorted(expected_ids - accepted_ids)
+    included_dirs: list[Path] = []
+    dispositions: list[dict[str, Any]] = []
+    for shard_id in sorted(by_shard):
+        shard_dir, receipt = by_shard[shard_id]
+        disposition: dict[str, Any] = {
+            "shard_id": shard_id,
+            "state": receipt.state,
+            "terminal_reason": receipt.terminal_reason,
+            "public_exit_class": receipt.public_exit_class,
+            "worker_exit_code": receipt.worker_exit_code,
+            "outcome_count": receipt.outcome_count,
+            "unaccounted_count": receipt.unaccounted_count,
+            # Truncated-prefix nodes named in the bundle (tier-2 R19
+            # I2), not just counted.
+            "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
+        }
+        if shard_id in accepted_ids:
+            included, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
+            disposition["included"] = included
+            if not included:
+                disposition["exclusion_reason"] = reason
+            else:
+                included_dirs.append(shard_dir)
+        else:
+            disposition["included"] = False
+        dispositions.append(disposition)
+    missing_nodeids = sorted(
+        nodeid for shard_id in missing_ids for nodeid in plan.shards[shard_id].nodeids
+    )
+    excluded_ids = sorted(
+        d["shard_id"] for d in dispositions if not d["included"] and d["state"] != "started"
+    )
+    excluded_nodeids = sorted(
+        nodeid for shard_id in excluded_ids for nodeid in plan.shards[shard_id].nodeids
+    )
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{output_dir.name}.staging-", dir=output_dir.parent))
+    staging.chmod(0o755)
+    try:
+        try:
+            merged = merge_shard_dirs(
+                included_dirs,
+                staging,
+                testcases_root=testcases_root,
+                _allow_receipt_dirs=True,
+                _ignore_selection_sidecar=True,
+            )
+        except (
+            ValueError,
+            OSError,
+            TypeError,
+            AttributeError,
+            KeyError,
+            IndexError,
+            RecursionError,
+        ) as exc:
+            # Malformed hash-bound payloads must surface as the planned
+            # invalid arm, never as a traceback (tier-1 CI5 important 6).
+            raise PlannedMergeRefusedError(
+                f"hash-bound payload failed strict merge: {exc}"
+            ) from exc
+        plan_block = {
+            "plan_id": plan.plan_id,
+            "missing_shard_ids": missing_ids,
+            "nonterminal_shard_ids": sorted(nonterminal_ids),
+            "missing_nodeids": missing_nodeids,
+            "excluded_shard_ids": excluded_ids,
+            "excluded_nodeids": excluded_nodeids,
+            "unaccounted_nodeids": sorted(
+                nodeid for d in dispositions for nodeid in d["unaccounted_nodeids"]
+            ),
+            "shards": dispositions,
+        }
+        shards_block = merged.get("shards")
+        if not isinstance(shards_block, dict):
+            shards_block = {}
+            merged["shards"] = shards_block
+        shards_block["plan"] = plan_block
+        incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+        if incomplete:
+            summary = merged.get("summary")
+            if isinstance(summary, dict):
+                summary["incomplete"] = True
+        (staging / "results.json").write_text(
+            json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        publish_bundle(staging, output_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return merged

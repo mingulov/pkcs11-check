@@ -37,7 +37,11 @@ from pkcs11_check.core.collection_identity import (
     safety_reason,
 )
 from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
-from pkcs11_check.core.merge import merge_shard_dirs
+from pkcs11_check.core.merge import (
+    PlannedMergeRefusedError,
+    merge_planned_shard_dirs,
+    merge_shard_dirs,
+)
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import (
     capability_identity_v1,
@@ -49,6 +53,7 @@ from pkcs11_check.core.shard_plan import (
     ShardPlanError,
     _node_digest,
     build_shard_plan,
+    load_shard_plan,
 )
 from pkcs11_check.core.sharding import plan_shards
 from pkcs11_check.core.test_selection import (
@@ -160,13 +165,79 @@ def shard_units_command(
         raise typer.Exit(code=2)
 
 
+def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path) -> None:
+    """Strict planned merge (CI5): precedence invalid(2, no publication)
+    > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
+    (1) > clean (0)."""
+    try:
+        expected_plan = load_shard_plan(plan_path)
+    except (ShardPlanError, OSError, ValueError) as exc:
+        console.print(f"[red]Error:[/red] plan does not strict-load: {exc}")
+        raise typer.Exit(code=2) from exc
+    resolved_plan = plan_path.resolve()
+    plan_dir = resolved_plan if resolved_plan.is_dir() else resolved_plan.parent
+    try:
+        merged = merge_planned_shard_dirs(
+            shard_dirs,
+            output,
+            plan=expected_plan,
+            plan_dir=plan_dir,
+        )
+    except (
+        PlannedMergeRefusedError,
+        ValueError,
+        OSError,
+        TypeError,
+        AttributeError,
+        KeyError,
+        IndexError,
+        RecursionError,
+    ) as exc:
+        console.print(f"[red]Error:[/red] planned merge refused: {exc}")
+        raise typer.Exit(code=2) from exc
+    summary = merged.get("summary", {})
+    if not isinstance(summary, dict):
+        summary = {}
+    shards_block = merged.get("shards") if isinstance(merged.get("shards"), dict) else {}
+    plan_block = shards_block.get("plan") if isinstance(shards_block, dict) else None
+    dispositions = plan_block.get("shards", []) if isinstance(plan_block, dict) else []
+    worker_diagnostic = any(
+        isinstance(d, dict) and d.get("worker_exit_code") in (2, 3) for d in dispositions
+    )
+    missing_ids = plan_block.get("missing_shard_ids", []) if isinstance(plan_block, dict) else []
+    console.print(
+        f"[green]Merged[/green] planned {len(dispositions)} shard(s) "
+        f"(missing={missing_ids}) -> {output}  "
+        f"total={summary.get('total', 0)} "
+        f"passed={summary.get('passed', 0)} failed={summary.get('failed', 0)} "
+        f"crashed={summary.get('crashed', 0)} timeout={summary.get('timeout', 0)} "
+        f"xfailed={summary.get('xfailed', 0)} xpassed={summary.get('xpassed', 0)} "
+        f"skipped={summary.get('skipped', 0)} error={summary.get('error', 0)} "
+        f"crash_limited={summary.get('crash_limited', 0)} "
+        f"incomplete={summary.get('incomplete', False)}"
+    )
+    if worker_diagnostic:
+        raise typer.Exit(code=2)
+    if missing_ids or _merge_exit_code(summary):
+        raise typer.Exit(code=1)
+
+
 def merge_shards_command(
-    shard_dirs: list[Path] = typer.Argument(
-        ..., help="Shard artifact directories (each with results.json + report.jsonl)"
+    shard_dirs: list[Path] | None = typer.Argument(
+        None, help="Shard artifact directories (each with results.json + report.jsonl)"
     ),
     output: Path = typer.Option(..., "--output", "-o", help="Combined output directory"),
+    plan: Path | None = typer.Option(
+        None,
+        "--plan",
+        help="Expected shard plan (plan.json); strict planned merge (CI5)",
+    ),
 ) -> None:
     """Merge N shard artifact directories into one combined result set."""
+    shard_dirs = list(shard_dirs or [])
+    if plan is not None:
+        _merge_planned_command(shard_dirs, output, plan)
+        return
     existing = [
         d
         for d in shard_dirs
@@ -183,7 +254,11 @@ def merge_shards_command(
     # F-014: pass every requested dir through to validation. Pre-filtering here
     # silently dropped mistyped paths with a clean exit; the merge layer warns
     # per skipped dir and marks the summary incomplete instead.
-    merged = merge_shard_dirs(shard_dirs, output)
+    try:
+        merged = merge_shard_dirs(shard_dirs, output)
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] merge refused: {exc}")
+        raise typer.Exit(code=2) from exc
     summary = merged.get("summary", {})
     skipped = len(shard_dirs) - len(existing)
     scope = (
