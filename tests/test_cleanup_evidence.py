@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
@@ -399,3 +403,32 @@ def test_probe_teardown_generic_exceptions_record_and_raise(tmp_path: Path, monk
     state = read_cleanup_evidence(sidecar)
     assert state.outcomes.get(KIND_SESSION_CLOSE) == "error"
     assert "RuntimeError" in state.details[KIND_SESSION_CLOSE].get("error", "")
+
+
+def test_probe_retains_sidecar_on_read_fault(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unreadable cleanup evidence is retained, never unlinked unread.
+
+    Regression (tier-2 finding on the PR #175 delta): run_probe's
+    finally kept the sidecar in the removal list when the retention
+    read raised, deleting exactly the irregular evidence FW2 exists
+    to preserve. The reconciliation read above it is guarded the
+    same way (reads as contradictory).
+    """
+    from pkcs11_check.testcases._probes import runner as runner_mod
+
+    removed: list[str] = []
+    real_unlink = os.unlink
+
+    def _spy(path: Any, *args: Any, **kwargs: Any) -> None:
+        removed.append(str(path))
+        real_unlink(path, *args, **kwargs)
+
+    def _boom(_path: Path) -> None:
+        raise OSError("injected read fault")
+
+    monkeypatch.setattr(os, "unlink", _spy)
+    monkeypatch.setattr(runner_mod, "read_cleanup_evidence", _boom)
+    result = runner_mod.run_probe("_echo", {"module_path": "/nonexistent.so"}, timeout=30)
+    assert result.cleanup_state == "contradictory"
+    assert removed, "finally cleanup still ran for the other temp files"
+    assert not any(p.endswith(".cleanup.jsonl") for p in removed)
