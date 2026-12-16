@@ -69,6 +69,9 @@ from pkcs11_check.core.report_log import (
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
 from pkcs11_check.core.report_log import map_report_record_outcome as _map_record_outcome
 from pkcs11_check.core.report_log import (
+    map_teardown_finalize_outcome as _map_teardown_finalize_outcome,
+)
+from pkcs11_check.core.report_log import (
     parse_report_log_line as _parse_report_log_line,
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
@@ -1726,6 +1729,36 @@ def _validate_planned_artifacts(
         return False, str(exc)
 
 
+def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
+    """Distinct assigned winners with passing-call evidence, never bare test names.
+
+    Prefer exact portable IDs. A prefixed worker path can be attributed only
+    when one whole file suffix plus the entire parameter tail is unique.
+    An ambiguous suffix does not prove either assignment.
+    """
+    owners: set[str] = set()
+    for raw, outcome in winners.items():
+        if outcome != "passed":
+            continue
+        nodeid = normalize_nodeid(raw)
+        if nodeid in ledger:
+            owners.add(nodeid)
+            continue
+        head, sep, tail = nodeid.partition("::")
+        match: str | None = None
+        while "/" in head:
+            head = head.partition("/")[2]
+            candidate = head + sep + tail
+            if candidate in ledger:
+                if match is not None:
+                    match = None
+                    break
+                match = candidate
+        if match is not None:
+            owners.add(match)
+    return owners
+
+
 def _recompute_planned_shard(
     plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2
 ) -> bool:
@@ -1759,6 +1792,36 @@ def _recompute_planned_shard(
             f"shard {receipt.shard_id}: summary unusable in planned mode: {unusable}"
         )
     assert isinstance(summary, dict)
+    if receipt.state == "completed":
+        # The planned writer will not complete a receipt with an
+        # implicit total or a missing / non-literal completeness flag.
+        # Sparse legacy summaries and incomplete salvage are separate.
+        if "total" not in summary or summary.get("incomplete") is not False:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: completed summary requires total and incomplete=false"
+            )
+        for field, value in summary.items():
+            if field == "incomplete":
+                continue
+            if type(value) is not int or value < 0:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: invalid summary counter {field!r}"
+                )
+            if (
+                value
+                and field not in RESULT_OUTCOME_KEYS
+                and field not in {"total", "child_crash", "child_timeout"}
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: unknown nonzero summary counter {field!r}"
+                )
+        if "child_crash" in summary or "child_timeout" in summary:
+            child_counts = compute_child_subprocess_counts(units_value or [])
+            for field, observed in zip(("child_crash", "child_timeout"), child_counts, strict=True):
+                if field in summary and summary[field] != observed:
+                    raise PlannedMergeRefusedError(
+                        f"shard {receipt.shard_id}: summary {field} disagrees with retained units"
+                    )
     outcome_counts: dict[str, int] = {}
     _ledger_outcome_by_node: dict[str, str] = {}
     if "outcomes" in present:
@@ -1842,14 +1905,32 @@ def _recompute_planned_shard(
     # not count (tier-2 R20 I1).
     _winning: dict[str, str] = {}
     for row in _iter_report_log_records(present["report"]):
-        if row.get("$report_type") != "TestReport":
+        kind = row.get("$report_type")
+        if kind != "TestReport":
+            # Lifecycle diagnostics are not case outcomes. Like a
+            # failing test, however, they preclude a clean completion.
+            # Do not double count them as extra test IDs or alter salvage.
+            if receipt.state == "completed" and receipt.worker_exit_code == 0:
+                if (
+                    kind == "HarnessError"
+                    or (kind == "CollectReport" and row.get("outcome") == "failed")
+                    or (
+                        kind == "TeardownFinalize"
+                        and _map_teardown_finalize_outcome(row) is not None
+                    )
+                ):
+                    raise PlannedMergeRefusedError(
+                        f"shard {receipt.shard_id}: clean receipt contradicts {kind} failure"
+                    )
             continue
         nodeid_value = row.get("nodeid")
         if not isinstance(nodeid_value, str) or not nodeid_value:
             continue
         mapped = _map_record_outcome(row)
         when = row.get("when")
-        if when != "call" and mapped == "passed":
+        # A tolerant legacy mapper defaults a missing outcome to
+        # "passed". It cannot prove a positive planned observation.
+        if mapped == "passed" and (when != "call" or row.get("outcome") != "passed"):
             continue
         effective = (
             mapped
@@ -1862,6 +1943,22 @@ def _recompute_planned_shard(
             _winning[nodeid_value] = effective
     for outcome_name in _winning.values():
         report_counts[outcome_name] = report_counts.get(outcome_name, 0) + 1
+    if receipt.state == "completed" and summary.get("passed", 0):
+        # A skip may have no report; a crash may be followed by a
+        # passing confirmation. Neither a ledger entry alone nor a
+        # diagnostic can manufacture an ordinary passing call.
+        pass_owners = _assigned_pass_owners(_winning, _ledger_outcome_by_node)
+        for ledger_id, ledger_result in _ledger_outcome_by_node.items():
+            if ledger_result == "passed" and ledger_id not in pass_owners:
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: ledger pass without a winning "
+                    f"passing call for {ledger_id!r:.120}"
+                )
+        if summary["passed"] > len(pass_owners):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: summary passed counter exceeds "
+                "distinct winning passing calls"
+            )
     # Ledger allowance (tier-2 R21 Critical, generalizing the static-
     # skip special case): a confirmed crash/timeout that PASSES on
     # confirmation leaves no record in the ledger outcome, and a
@@ -1909,10 +2006,16 @@ def _recompute_planned_shard(
             or any(diag_counts.get(k, 0) > 0 for k in failure_keys)
             or any(report_counts.get(k, 0) > 0 for k in failure_keys)
         )
-        if receipt.worker_exit_code == 1 and not has_failure:
+        # The worker derives completed exit 1 from accounted logical
+        # outcomes, not from a raw record or a diagnostic alone. The
+        # completed floor above then ensures the finding reaches the
+        # published summary that the CLI uses for its exit code.
+        if receipt.worker_exit_code == 1 and not any(
+            outcome_counts.get(k, 0) > 0 for k in failure_keys
+        ):
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: completed receipt claims worker "
-                "exit 1 without any failure evidence"
+                "exit 1 without a ledger finding"
             )
         if receipt.worker_exit_code == 0 and has_failure:
             raise PlannedMergeRefusedError(

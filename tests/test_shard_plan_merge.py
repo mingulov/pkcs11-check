@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pkcs11_check.core import shard_execution as se
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_shard_execution import _plan
@@ -677,3 +679,51 @@ def test_shard_plan_merge_crash_confirmed_completed(tmp_path: Path) -> None:
     assert result.exit_code == 1, result.output
     merged = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert merged["summary"]["crashed"] == 1
+
+
+@pytest.mark.parametrize("when", ["call", "setup", "teardown"])
+def test_completed_exit1_needs_a_ledger_finding(tmp_path: Path, when: str) -> None:
+    """A raw failure cannot justify exit 1 beside a clean ledger and summary."""
+    plan, plan_file = _plan_file(tmp_path)
+    a, b = plan.shards[0].nodeids
+    rows = [_report(a, "call", "passed")]
+    if when == "teardown":
+        rows.append(_report(b, "call", "passed"))
+    rows.append(_report(b, when, "failed"))
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        report_rows=rows,
+        public_exit_class="finding_or_incomplete",
+        worker_exit_code=1,
+    )
+    s1 = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    out.mkdir()
+    prior = out / "results.json"
+    prior.write_bytes(b'{"prior":true}\n')
+    result = _merge_cli(["--plan", str(plan_file), str(s0), str(s1), "--output", str(out)])
+    assert result.exit_code == 2, result.output
+    assert prior.read_bytes() == b'{"prior":true}\n'
+    assert list(out.iterdir()) == [prior]
+
+
+def test_completed_exit1_with_real_ledger_failure_still_publishes(tmp_path: Path) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    a, b = plan.shards[0].nodeids
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes={a: "passed", b: "failed"},
+        public_exit_class="finding_or_incomplete",
+        worker_exit_code=1,
+    )
+    s1 = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(plan_file), str(s0), str(s1), "--output", str(out)])
+    assert result.exit_code == 1, result.output
+    merged = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert merged["summary"]["failed"] == 1
+    assert merged["summary"]["incomplete"] is False
