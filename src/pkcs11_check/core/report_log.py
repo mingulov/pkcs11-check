@@ -125,8 +125,8 @@ def iter_report_log_records(
     """Yield parseable JSON-object records from a JSONL report log, line by line.
 
     Blank/whitespace-only lines, lines that are not valid JSON, and JSON values that are not
-    objects are skipped. A missing/unreadable file yields nothing (never raises) so callers
-    can treat an absent log as "no records".
+    objects are skipped. A failed open yields no records by default. Errors reading
+    an already open stream propagate; a prefix alone is not a complete log.
 
     ``on_bytes`` sees every raw read chunk (blank lines included) in stream
     order, so a consumer can hash the exact consumed bytes in the same pass

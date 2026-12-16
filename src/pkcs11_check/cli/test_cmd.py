@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -2531,6 +2530,7 @@ def _run_planned_shard(
         build_started_receipt,
         build_terminal_receipt,
         publish_receipt_results,
+        shard_file_sha256,
         write_shard_receipt,
     )
     from pkcs11_check.core.shard_plan import ShardPlanError, _node_digest
@@ -2594,7 +2594,7 @@ def _run_planned_shard(
 
     def _sha256_file(path: Path) -> str | None:
         try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
+            return shard_file_sha256(path)
         except OSError:
             return None
 
@@ -2872,7 +2872,7 @@ def _run_planned_shard(
             if not module_path.is_file():
                 return _pre_dispatch_terminal("module_missing", 3, "module_unloadable")
             module_resolved = module_path.resolve()
-            observed_module_sha256 = hashlib.sha256(module_resolved.read_bytes()).hexdigest()
+            observed_module_sha256 = shard_file_sha256(module_resolved)
             if observed_module_sha256 != plan.module_sha256:
                 return _pre_dispatch_terminal("module_mismatch", 2, "harness_or_config")
             if resume:

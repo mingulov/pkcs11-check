@@ -1453,7 +1453,8 @@ def extract_quality_report_evidence_from_jsonl(
     modules' single merged ``report.jsonl`` path, though a single-element list is exactly
     that common case. A path that does not exist on disk counts as a missing source and
     contributes to a ``"partial"`` status with lower-bound counts; this function never
-    raises for a missing or unreadable source.
+    raises for a missing source or a failed open. An I/O error while consuming
+    an open stream propagates rather than returning an apparently complete prefix.
 
     This reads the immutable, unmodified raw stream directly (via
     :func:`iter_classification_occurrences` over :func:`iter_report_log_records`), entirely
@@ -1490,8 +1491,12 @@ def extract_quality_report_evidence_from_jsonl(
         malformed_entries += 1
 
     expected_sources = len(jsonl_paths)
-    readable_sources = 0
     missing_sources = 0
+    failed_opens = 0
+
+    def _on_open_error(_exc: OSError) -> None:
+        nonlocal failed_opens
+        failed_opens += 1
 
     occurrences_total = 0
     canonical_nodeids: set[str] = set()
@@ -1508,21 +1513,12 @@ def extract_quality_report_evidence_from_jsonl(
         if not path.is_file():
             missing_sources += 1
             continue
-        # A source that exists but cannot actually be opened (permissions, a race
-        # where it disappears between is_file() and open(), ...) must not inflate
-        # readable_sources -- that would overstate how much evidence was actually
-        # inspected. Probe the open here so the count reflects success/failure
-        # precisely; _iter_report_log_records's own on_invalid callback (invoked
-        # below for the identical open failure) keeps malformed-record accounting
-        # unchanged.
-        try:
-            _probe_fh = path.open("rb")
-        except OSError:
-            _on_invalid()
-            continue
-        _probe_fh.close()
-        readable_sources += 1
-        raw_records = _iter_report_log_records(path, on_invalid=_on_invalid)
+        # Account for the stream we actually consume, not a separate probe
+        # that could succeed before the real open fails. Open errors also
+        # trigger on_invalid once; an empty but readable source is valid.
+        raw_records = _iter_report_log_records(
+            path, on_invalid=_on_invalid, on_open_error=_on_open_error
+        )
         for occurrence in _iter_classification_occurrences(
             raw_records,
             source_index=source_index,
@@ -1558,6 +1554,7 @@ def extract_quality_report_evidence_from_jsonl(
         malformed_records + malformed_markers + malformed_properties + malformed_entries
     )
 
+    readable_sources = expected_sources - missing_sources - failed_opens
     if readable_sources == 0:
         status_reasons = (
             ("no declared raw source was inspectable",)

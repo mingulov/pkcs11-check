@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -87,8 +87,14 @@ from pkcs11_check.core.shard_execution import (
     ShardReceiptV2,
     adapt_receipt,
     load_shard_receipt_with_digest,
+    shard_file_sha256,
 )
-from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
+from pkcs11_check.core.shard_plan import (
+    ShardAssignment,
+    ShardPlan,
+    ShardReceipt,
+    validate_shard_receipts,
+)
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 
@@ -1156,7 +1162,7 @@ def _load_shard_payload(
     warnings: list[str],
     *,
     testcases_root: Path | None = None,
-    ignore_selection_sidecar: bool = False,
+    planned_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Load a shard's ``results.json``, salvaging it from ``report.jsonl`` if needed.
 
@@ -1186,15 +1192,21 @@ def _load_shard_payload(
     selection_path = shard_dir / "selection.json"
 
     sidecar_selection: CaseSelection | None = None
-    if selection_path.exists() and not ignore_selection_sidecar:
+    if planned_payload is None and selection_path.exists():
         # Planned mode ignores the unhashed sidecar entirely (CI5
         # tier-1): a byte-foreign selection.json must neither veto
         # hash-bound shards nor mint batch membership.
         sidecar_selection = load_case_selection(selection_path, testcases_root=testcases_root)
 
-    if results_path.exists():
+    if planned_payload is not None or results_path.exists():
         try:
-            data = json.loads(results_path.read_text(encoding="utf-8"))
+            # In planned mode, hash, reconciliation and aggregation must
+            # refer to the same snapshot. Legacy imports still read here.
+            data = (
+                planned_payload
+                if planned_payload is not None
+                else json.loads(results_path.read_text(encoding="utf-8"))
+            )
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
             warnings.append(
                 f"{shard_dir.name}: results.json unreadable ({exc.__class__.__name__}); "
@@ -1424,8 +1436,6 @@ def merge_shard_dirs(
     *,
     testcases_root: Path | None = None,
     expected_plan: ShardPlan | None = None,
-    _allow_receipt_dirs: bool = False,
-    _ignore_selection_sidecar: bool = False,
 ) -> dict[str, Any]:
     """Merge the artifact directories of N shard runs into ``output_dir``.
 
@@ -1446,8 +1456,21 @@ def merge_shard_dirs(
             plan=expected_plan,
             testcases_root=testcases_root,
         )
+    return _merge_shard_bundle(
+        shard_dirs, output_dir, testcases_root=testcases_root, planned_payloads=None
+    )
+
+
+def _merge_shard_bundle(
+    shard_dirs: list[Path],
+    output_dir: Path,
+    *,
+    testcases_root: Path | None,
+    planned_payloads: Mapping[Path, dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
     _reject_output_alias(shard_dirs, output_dir)
-    if not _allow_receipt_dirs:
+    if planned_payloads is None:
         for shard_dir in shard_dirs:
             if _lexists(shard_dir / RECEIPT_FILENAME):
                 raise ValueError(
@@ -1464,7 +1487,7 @@ def merge_shard_dirs(
             d,
             warnings,
             testcases_root=testcases_root,
-            ignore_selection_sidecar=_ignore_selection_sidecar,
+            planned_payload=None if planned_payloads is None else planned_payloads[d],
         )
         if payload is None:
             files_per_shard.append(0)
@@ -1647,36 +1670,144 @@ def _reject_planned_output_alias(shard_dirs: list[Path], output_dir: Path) -> No
             )
 
 
-def _planned_shard_rows(path: Path) -> list[dict[str, Any]]:
+def _parse_ledger_row(path: Path, line: str) -> dict[str, Any]:
+    if not line.strip():
+        raise PlannedMergeRefusedError(f"blank row in {path}")
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
+        row = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
+    if not isinstance(row, dict):
+        raise PlannedMergeRefusedError(f"non-object row in {path}")
+    return row
+
+
+def _planned_lines(path: Path) -> Iterator[str]:
+    """Preserve splitlines semantics and absolute byte offsets, including CRLF."""
+    offset = 0
+    try:
+        with path.open("rb") as stream:
+            for raw in stream:
+                try:
+                    physical = raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    bad = raw[exc.start : exc.end].hex()
+                    raise PlannedMergeRefusedError(
+                        f"cannot read {path}: invalid UTF-8 at byte {offset + exc.start} "
+                        f"(0x{bad}): {exc.reason}"
+                    ) from exc
+                offset += len(raw)
+                yield from physical.splitlines()
+    except OSError as exc:
         raise PlannedMergeRefusedError(f"cannot read {path}: {exc}") from exc
-    rows: list[dict[str, Any]] = []
-    for line in lines:
-        if not line.strip():
-            raise PlannedMergeRefusedError(f"blank row in {path}")
+
+
+def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) -> None:
+    """Visit one strict ledger without retaining its text, lines and every row.
+
+    Preserve the old error precedence: reading/decoding the file, parsing
+    all the JSON objects, then interpreting them in order. Even after a
+    semantic error, a malformed tail must not disappear behind it.
+    """
+    parse_error: str | None = None
+    content_error: str | None = None
+    for line in _planned_lines(path):
+        if parse_error is not None:
+            continue  # Still detect a later I/O or UTF-8 failure.
         try:
-            row = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
-        if not isinstance(row, dict):
-            raise PlannedMergeRefusedError(f"non-object row in {path}")
-        rows.append(row)
-    return rows
+            row = _parse_ledger_row(path, line)
+        except PlannedMergeRefusedError as exc:
+            parse_error = str(exc)
+            continue
+        if content_error is None:
+            try:
+                accept(row)
+            except PlannedMergeRefusedError as exc:
+                content_error = str(exc)
+    if reason := parse_error or content_error:
+        raise PlannedMergeRefusedError(reason)
+
+
+def _planned_outcomes(
+    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+) -> tuple[dict[str, str], dict[str, int]]:
+    by_node: dict[str, str] = {}
+    outcome_counts: dict[str, int] = {}
+
+    def record(row: dict[str, Any]) -> None:
+        nodeid = row.get("nodeid")
+        outcome = row.get("outcome")
+        if (
+            not isinstance(nodeid, str)
+            or not isinstance(outcome, str)
+            or outcome not in _OUTCOME_VOCAB
+        ):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: malformed outcome row {row!r:.120}"
+            )
+        if nodeid in by_node:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: duplicate outcome row for {nodeid}"
+            )
+        by_node[nodeid] = outcome
+        outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+
+    _consume_planned_rows(path, record)
+    expected = set(assignment.nodeids)
+    expected.difference_update(receipt.unaccounted_nodeids)
+    if by_node.keys() != expected or len(by_node) != receipt.outcome_count:
+        raise PlannedMergeRefusedError(
+            f"shard {receipt.shard_id}: outcomes ledger does not recompute "
+            "against the receipt partition"
+        )
+    return by_node, outcome_counts
+
+
+def _planned_diagnostics(
+    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+) -> dict[str, int]:
+    diag_counts: dict[str, int] = {}
+
+    def record(row: dict[str, Any]) -> None:
+        kind = row.get("kind")
+        outcome = row.get("outcome")
+        count = row.get("count")
+        nodeid = row.get("nodeid")
+        if (
+            not isinstance(kind, str)
+            or kind not in _DIAG_KINDS
+            or not isinstance(outcome, str)
+            or outcome not in _OUTCOME_VOCAB
+            or type(count) is not int
+            or count < 1
+        ):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: malformed diagnostic row {row!r:.120}"
+            )
+        if kind != "lifecycle" and nodeid is not None:
+            if not isinstance(nodeid, str) or not _diag_nodeid_allowed(nodeid, assignment):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: diagnostic row references "
+                    f"foreign node {nodeid!r:.120}"
+                )
+        diag_counts[outcome] = diag_counts.get(outcome, 0) + count
+
+    _consume_planned_rows(path, record)
+    return diag_counts
 
 
 def _validate_planned_artifacts(
     plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2
-) -> tuple[bool, str | None]:
+) -> tuple[dict[str, Any] | None, str | None]:
     """Hash-bind and recompute one accepted shard.
 
-    Returns ``(included, exclusion_reason)``: hash mismatches always
+    Returns ``(payload, exclusion_reason)``: hash mismatches always
     refuse; recomputation failures refuse for completed receipts and
     exclude-and-name for incomplete/worker-2-3 receipts (tier-2 R19
     I1); any None-bound artifact makes the shard disposition-only."""
     hashes = receipt.artifact_sha256
     present: dict[str, Path] = {}
+    results: bytes | None = None
     for key, filename in _PLANNED_ARTIFACT_FILES:
         expected = hashes.get(key)
         if expected is None:
@@ -1686,22 +1817,33 @@ def _validate_planned_artifacts(
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: receipt-bound artifact {filename} is missing"
             )
-        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        try:
+            if key == "results":
+                results = candidate.read_bytes()
+                digest = hashlib.sha256(results).hexdigest()
+            else:
+                # A raw report can be far larger than the parsed results.
+                # Hash streams in bounded chunks, including blank lines.
+                digest = shard_file_sha256(candidate)
+        except OSError as exc:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: cannot read {filename}: {exc}"
+            ) from exc
         if digest != expected:
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: artifact {filename} hash mismatch "
                 "(tampered after receipt)"
             )
         present[key] = candidate
-    if len(present) != len(_PLANNED_ARTIFACT_FILES):
+    if results is None or len(present) != len(_PLANNED_ARTIFACT_FILES):
         # Any None-bound artifact (pre-dispatch terminal, resume-stale
         # files): the shard is disposition-only -- NONE of its files
         # may enter the merged payloads, including report.jsonl which
         # the legacy inner merge would otherwise concat unbound
         # (tier-1 CI5 critical 2).
-        return False, "unbound-artifact"
+        return None, "unbound-artifact"
     try:
-        return _recompute_planned_shard(plan, present, receipt), None
+        return _recompute_planned_shard(plan, present, receipt, results), None
     except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
         if receipt.state == "completed":
             # Completed inconsistencies refuse -- as the planned invalid
@@ -1711,7 +1853,7 @@ def _validate_planned_artifacts(
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: recomputation failed: {exc}"
             ) from exc
-        return False, str(exc)
+        return None, str(exc)
 
 
 def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
@@ -1745,8 +1887,8 @@ def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str])
 
 
 def _recompute_planned_shard(
-    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2
-) -> bool:
+    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2, results: bytes
+) -> dict[str, Any]:
     """Strict recomputation for one hash-bound shard (tier-2 R19).
 
     Completed receipts refuse on any inconsistency; incomplete and
@@ -1756,8 +1898,8 @@ def _recompute_planned_shard(
     """
     assignment = plan.shards[receipt.shard_id]
     try:
-        payload = json.loads(present["results"].read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
+        payload = json.loads(results.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise PlannedMergeRefusedError(
             f"shard {receipt.shard_id}: results.json is not strict JSON: {exc}"
         ) from exc
@@ -1807,60 +1949,10 @@ def _recompute_planned_shard(
                     raise PlannedMergeRefusedError(
                         f"shard {receipt.shard_id}: summary {field} disagrees with retained units"
                     )
-    outcome_counts: dict[str, int] = {}
-    _ledger_outcome_by_node: dict[str, str] = {}
-    if "outcomes" in present:
-        rows = _planned_shard_rows(present["outcomes"])
-        seen: set[str] = set()
-        for row in rows:
-            nodeid = row.get("nodeid")
-            outcome = row.get("outcome")
-            if (
-                not isinstance(nodeid, str)
-                or not isinstance(outcome, str)
-                or outcome not in _OUTCOME_VOCAB
-            ):
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: malformed outcome row {row!r:.120}"
-                )
-            if nodeid in seen:
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: duplicate outcome row for {nodeid}"
-                )
-            seen.add(nodeid)
-            _ledger_outcome_by_node[nodeid] = outcome
-            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
-        expected_accounted = set(assignment.nodeids) - set(receipt.unaccounted_nodeids)
-        if seen != expected_accounted or len(rows) != receipt.outcome_count:
-            raise PlannedMergeRefusedError(
-                f"shard {receipt.shard_id}: outcomes ledger does not recompute "
-                "against the receipt partition"
-            )
-    diag_counts: dict[str, int] = {}
-    if "diagnostics" in present:
-        for row in _planned_shard_rows(present["diagnostics"]):
-            kind = row.get("kind")
-            outcome = row.get("outcome")
-            count = row.get("count")
-            nodeid = row.get("nodeid")
-            if (
-                not isinstance(kind, str)
-                or kind not in _DIAG_KINDS
-                or not isinstance(outcome, str)
-                or outcome not in _OUTCOME_VOCAB
-                or type(count) is not int
-                or count < 1
-            ):
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: malformed diagnostic row {row!r:.120}"
-                )
-            if kind != "lifecycle" and nodeid is not None:
-                if not isinstance(nodeid, str) or not _diag_nodeid_allowed(nodeid, assignment):
-                    raise PlannedMergeRefusedError(
-                        f"shard {receipt.shard_id}: diagnostic row references "
-                        f"foreign node {nodeid!r:.120}"
-                    )
-            diag_counts[outcome] = diag_counts.get(outcome, 0) + count
+    _ledger_outcome_by_node, outcome_counts = _planned_outcomes(
+        present["outcomes"], receipt, assignment
+    )
+    diag_counts = _planned_diagnostics(present["diagnostics"], receipt, assignment)
     # Lower floor (tier-1 CI5 critical 1 + delta-2 + tier-2 R19 I3):
     # the published summary is a RECORD projection. Segv units
     # legitimately emit complete-claiming summaries whose projection
@@ -1999,7 +2091,7 @@ def _recompute_planned_shard(
                 f"shard {receipt.shard_id}: completed receipt claims worker "
                 "exit 0/clean while failures are present"
             )
-    return True
+    return payload
 
 
 def _diag_nodeid_allowed(nodeid: str, assignment: Any) -> bool:
@@ -2124,7 +2216,7 @@ def merge_planned_shard_dirs(
     accepted_ids = set(reconciliation.accepted_shard_ids)
     expected_ids = {a.shard_id for a in plan.shards}
     missing_ids = sorted(expected_ids - accepted_ids)
-    included_dirs: list[Path] = []
+    included_payloads: dict[Path, dict[str, Any]] = {}
     dispositions: list[dict[str, Any]] = []
     for shard_id in sorted(by_shard):
         shard_dir, receipt = by_shard[shard_id]
@@ -2142,12 +2234,12 @@ def merge_planned_shard_dirs(
             "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
         }
         if shard_id in accepted_ids:
-            included, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
-            disposition["included"] = included
-            if not included:
+            payload, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
+            disposition["included"] = payload is not None
+            if payload is None:
                 disposition["exclusion_reason"] = reason
             else:
-                included_dirs.append(shard_dir)
+                included_payloads[shard_dir] = payload
         else:
             disposition["included"] = False
         dispositions.append(disposition)
@@ -2165,12 +2257,11 @@ def merge_planned_shard_dirs(
     staging.chmod(0o755)
     try:
         try:
-            merged = merge_shard_dirs(
-                included_dirs,
+            merged = _merge_shard_bundle(
+                list(included_payloads),
                 staging,
                 testcases_root=testcases_root,
-                _allow_receipt_dirs=True,
-                _ignore_selection_sidecar=True,
+                planned_payloads=included_payloads,
             )
         except (
             ValueError,

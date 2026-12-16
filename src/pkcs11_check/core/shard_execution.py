@@ -473,6 +473,16 @@ def _canonical_receipt_bytes(payload: Mapping[str, Any]) -> bytes:
     )
 
 
+def shard_file_sha256(path: Path) -> str:
+    """Hash exact file bytes without holding a full module or report in memory.
+
+    Callers decide whether an unreadable input is fatal or an explicitly
+    missing digest during salvage.
+    """
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def publish_receipt_results(source: Path, expected: str) -> None:
     """Materialize the receipt-bound name under the same attempt guard.
 

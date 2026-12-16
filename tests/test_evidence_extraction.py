@@ -494,6 +494,43 @@ def test_evidence_per_file_and_target_counts(tmp_path: Path) -> None:
     assert evidence.unclassified.attempt_counts == {0: 2}
 
 
+@pytest.mark.parametrize(("populated", "mixed"), [(False, False), (True, False), (True, True)])
+def test_evidence_counts_the_stream_that_was_actually_inspected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, populated: bool, mixed: bool
+) -> None:
+    """An earlier successful probe must not stand in for actually reading a source."""
+    path = tmp_path / "report.jsonl"
+    denied = tmp_path / "denied.jsonl"
+    missing = tmp_path / "missing.jsonl"
+    record = _test_report("t.py::test_a", "call", classifications=[_unclassified()])
+    _write_jsonl(path, [record] if populated else [])
+    _write_jsonl(denied, [record])
+    paths = [missing, denied, path] if mixed else [path]
+    original = Path.open
+    opens: list[Path] = []
+
+    def open_once(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self in paths:
+            opens.append(self)
+            if self == denied or opens.count(self) > 1:
+                raise PermissionError("report unavailable on reopen")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_once)
+    evidence = extract_quality_report_evidence_from_jsonl(paths)
+    assert evidence.status == ("partial" if mixed else "complete")
+    assert evidence.expected_sources == len(paths)
+    assert evidence.readable_sources == 1
+    assert evidence.missing_sources == int(mixed)
+    assert evidence.malformed_records == int(mixed)
+    assert evidence.unclassified is not None
+    assert evidence.unclassified.lower_bound is mixed
+    assert evidence.unclassified.occurrences == int(populated)
+    if populated:
+        assert evidence.unclassified.samples[0].source_index == len(paths) - 1
+    assert opens == ([denied, path] if mixed else [path])
+
+
 def test_evidence_unreadable_existing_source_does_not_inflate_readable_count(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

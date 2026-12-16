@@ -45,6 +45,8 @@ def _planned_shard(
     report_rows: list[dict[str, Any]] | None = None,
     resource_id: str | None = None,
     report_tail_bytes: bytes = b"",
+    raw_outcomes: bytes | None = None,
+    raw_diagnostics: bytes | None = None,
 ) -> Path:
     """Write one hash-bound planned attempt dir; return its path."""
     assignment = plan.shards[shard_id]
@@ -71,6 +73,10 @@ def _planned_shard(
         "".join(json.dumps(row, sort_keys=True) + "\n" for row in diag_rows),
         encoding="utf-8",
     )
+    if raw_outcomes is not None:
+        (shard_dir / "outcomes.jsonl").write_bytes(raw_outcomes)
+    if raw_diagnostics is not None:
+        (shard_dir / "diagnostics.jsonl").write_bytes(raw_diagnostics)
     if report_rows is not None:
         report_lines = [json.dumps({"$report_type": "SessionStart"})]
         report_lines += [json.dumps(r) for r in report_rows]
@@ -175,6 +181,145 @@ def test_shard_plan_merge_healthy_exit0(tmp_path: Path) -> None:
     assert merged["summary"]["passed"] == 4
     assert merged["summary"]["incomplete"] is False
     assert merged["shards"]["plan"]["missing_shard_ids"] == []
+
+
+@pytest.mark.parametrize("given", [1, 2])
+def test_planned_merge_hashes_validates_and_publishes_one_results_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: int
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    dirs = [_planned_shard(tmp_path, plan, i) for i in range(given)]
+    reads = {d / "results.json": 0 for d in dirs}
+    actual_open = Path.open
+
+    def counted(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if path in reads:
+            assert mode in {"r", "rb"}
+            reads[path] += 1
+        return actual_open(path, mode, *args, **kwargs)
+
+    out = tmp_path / "merged"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", counted)
+        result = _merge_cli(["--plan", str(plan_file), *map(str, dirs), "--output", str(out)])
+    assert result.exit_code == (0 if given == 2 else 1), result.output
+    merged = json.loads((out / "results.json").read_bytes())
+    assert merged["summary"]["passed"] == sum(len(plan.shards[i].nodeids) for i in range(given))
+    assert merged["summary"]["incomplete"] is (given == 1)
+    assert merged["shards"]["plan"]["missing_shard_ids"] == list(range(given, 2))
+    assert reads == {d / "results.json": 1 for d in dirs}
+
+
+def test_planned_merge_does_not_materialize_jsonl_sources_for_hashing_or_ledgers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    dirs = [_planned_shard(tmp_path, plan, i) for i in range(2)]
+    actual_read = Path.read_bytes
+    whole: list[str] = []
+
+    def counted(path: Path) -> bytes:
+        if path.parent in dirs and path.suffix == ".jsonl":
+            whole.append(path.name)
+        return actual_read(path)
+
+    actual_text = Path.read_text
+
+    def counted_text(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.parent in dirs and path.name in {"outcomes.jsonl", "diagnostics.jsonl"}:
+            whole.append(path.name)
+        return actual_text(path, *args, **kwargs)
+
+    out = tmp_path / "merged"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", counted)
+        patch.setattr(Path, "read_text", counted_text)
+        result = _merge_cli(["--plan", str(plan_file), *map(str, dirs), "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    assert (out / "report.jsonl").read_bytes() == b"".join(
+        (d / "report.jsonl").read_bytes() for d in dirs
+    )
+    assert whole == []
+
+
+@pytest.mark.parametrize(
+    ("case", "diagnostic"),
+    [
+        ("duplicate", "duplicate outcome row"),
+        ("missing", "outcomes ledger does not recompute"),
+        ("blank", "blank row"),
+        ("tail", "malformed row"),
+        ("duplicate_and_tail", "malformed row"),
+        ("non_object", "non-object row"),
+        ("truncated_utf8", "cannot read"),
+        ("malformed_diagnostic", "malformed diagnostic row"),
+        ("foreign_diagnostic", "diagnostic row references foreign node"),
+    ],
+)
+def test_planned_merge_ledger_error_precedence(tmp_path: Path, case: str, diagnostic: str) -> None:
+    """Bind the actual fixture bytes: this exercises parsing, not a hash mismatch."""
+    from pkcs11_check.core.merge import PlannedMergeRefusedError, merge_planned_shard_dirs
+
+    plan, plan_file = _plan_file(tmp_path)
+    rows = [
+        json.dumps({"nodeid": n, "outcome": "passed"}).encode() + b"\n"
+        for n in plan.shards[0].nodeids
+    ]
+    assert len(rows) == 2
+    valid = b"".join(rows)
+    outcomes = {
+        "duplicate": rows[0] * 2,
+        "missing": rows[0],
+        "blank": valid + b"\n",
+        "tail": valid + b"{",
+        "duplicate_and_tail": rows[0] * 2 + b"{",
+        "non_object": valid + b"[]\n",
+        "truncated_utf8": valid + b"\xc3",
+    }
+    diagnostics = {
+        "malformed_diagnostic": b'{"count":false}\n',
+        "foreign_diagnostic": (
+            b'{"kind":"harness","outcome":"error","count":1,"nodeid":"absent.py"}\n'
+        ),
+    }
+    s0 = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        raw_outcomes=outcomes.get(case),
+        raw_diagnostics=diagnostics.get(case),
+    )
+    s1 = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    with pytest.raises(PlannedMergeRefusedError, match=diagnostic):
+        merge_planned_shard_dirs([s0, s1], out, plan=plan, plan_dir=plan_file.parent)
+    assert not out.exists()
+
+
+def test_planned_merge_decode_error_keeps_absolute_byte_location(tmp_path: Path) -> None:
+    """A later decode failure outranks an earlier non-object, even across buffers."""
+    from pkcs11_check.core.merge import PlannedMergeRefusedError, merge_planned_shard_dirs
+
+    plan, plan_file = _plan_file(tmp_path)
+    prefix = b"[]\n" + b"{} \r\n" * 2000
+    s0 = _planned_shard(tmp_path, plan, 0, raw_outcomes=prefix + b"\xc3")
+    out = tmp_path / "merged"
+    with pytest.raises(PlannedMergeRefusedError, match=rf"cannot read .*{len(prefix)}"):
+        merge_planned_shard_dirs([s0], out, plan=plan, plan_dir=plan_file.parent)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("separator", [b"\r\n", b"\n", b"\r", "\u2028".encode()])
+def test_planned_merge_ledger_record_boundaries(tmp_path: Path, separator: bytes) -> None:
+    """Keep earlier splitlines semantics, including no final delimiter."""
+    plan, plan_file = _plan_file(tmp_path)
+    rows = [json.dumps({"nodeid": n, "outcome": "passed"}).encode() for n in plan.shards[0].nodeids]
+    s0 = _planned_shard(tmp_path, plan, 0, raw_outcomes=separator.join(rows))
+    s1 = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(plan_file), str(s0), str(s1), "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    assert json.loads((out / "results.json").read_bytes())["summary"]["passed"] == 4
 
 
 def test_shard_plan_merge_missing_shard_salvage(tmp_path: Path) -> None:

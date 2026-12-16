@@ -269,6 +269,48 @@ def run_panel(
     return rows
 
 
+def test_plan_and_worker_digest_streams_without_materializing_their_inputs(
+    arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = arithmetic["root"] / "attempt-0"
+    module = arithmetic["module"].resolve()
+    artifacts = {
+        "report": "report.jsonl",
+        "results": "results.json",
+        "outcomes": "outcomes.jsonl",
+        "diagnostics": "diagnostics.jsonl",
+    }
+    inputs = {attempt / name for name in artifacts.values()}
+    whole: list[str] = []
+    read = Path.read_bytes
+    invoke = CLI.invoke
+
+    def observe(command: Any, args: list[str]) -> Any:
+        def read_bytes(path: Path) -> bytes:
+            # Rollback probes absent outputs before this fresh run. Count
+            # only actual materialization, not FileNotFoundError.
+            data = read(path)
+            if (args[0] == "plan-shards" and path == module) or (
+                args[0] == "test" and path in inputs
+            ):
+                whole.append(path.name)
+            return data
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "read_bytes", read_bytes)
+            return invoke(command, args)
+
+    monkeypatch.setattr(CLI, "invoke", observe)
+    run_panel(arithmetic, monkeypatch, k=1)
+    receipt = json.loads((attempt / "shard-receipt.json").read_bytes())
+    for key, name in artifacts.items():
+        assert (
+            receipt["artifact_sha256"][key]
+            == hashlib.sha256((attempt / name).read_bytes()).hexdigest()
+        )
+    assert whole == []
+
+
 def test_custom_result_is_bound_to_the_canonical_bundle(
     arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
