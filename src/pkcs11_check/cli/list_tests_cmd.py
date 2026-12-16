@@ -6,6 +6,7 @@ file); count and diagnostics go to stderr. Collection-only: no provider run.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -99,9 +100,19 @@ def enumerate_nodeids(
 
 
 def _emit_nodeids(nodeids: list[str]) -> None:
-    """Write node-ids to stdout, one per line, plain (pipeable)."""
-    if nodeids:
-        print("\n".join(nodeids))
+    """Write a redirected listing in the disabled-file reader's UTF-8 format."""
+    if not nodeids:
+        return
+    listing = "\n".join(nodeids) + "\n"
+    stream = sys.stdout
+    sink = getattr(stream, "buffer", None)
+    if sink is None or stream.isatty():
+        # Respect terminal settings and text-only capture in embedding applications.
+        stream.write(listing)
+    else:
+        # A pipe/file is data, not a localised display. Do not change global stream settings.
+        stream.flush()
+        sink.write(listing.encode("utf-8"))
 
 
 def list_tests_command(
@@ -130,7 +141,7 @@ def list_tests_command(
 
     For building disabled-tests files without repeated live runs (issue #6). Node-ids
     are forward-slash on every platform. Diagnostics go to stderr, so
-    ``list-tests --match X > disabled.txt`` yields a clean file.
+    ``list-tests --match X > disabled.txt`` yields a clean UTF-8 file.
     """
     if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
         _err.print(f"[red]Error:[/red] {conflict}")

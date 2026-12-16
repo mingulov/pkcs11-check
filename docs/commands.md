@@ -145,14 +145,16 @@ crashing suite, use `list-tests`:
 
 ```bash
 # statically-parametrized tests (vectors) enumerate with no module:
-uv run pkcs11-check list-tests --match "tc249-invalid and rsa_signature" > disabled-tests.txt
+uv run pkcs11-check list-tests --match "tc249-invalid and rsa_signature" > proposed-static.txt
 
 # add --module to also enumerate mechanism-driven variants (matches a real run):
-uv run pkcs11-check list-tests --marker "not slow" --module ./module.so > disabled-tests.txt
+uv run pkcs11-check list-tests --marker "not slow" --module ./module.so > proposed-live.txt
 ```
 
-`list-tests` prints one node-id per line to stdout (forward slashes on every platform), so
-the redirect yields a ready-to-use disabled-tests file; the match count goes to stderr. It
+`list-tests` writes one node-id per line (forward slashes on every platform). Pipes and
+redirected files use UTF-8 so the disabled-file reader sees the same IDs regardless of
+locale. The match count goes to stderr. Write to a new file, not the active baseline:
+the shell truncates a redirected file before starting the command. `list-tests`
 accepts the same `--match`/`--marker`/`--category`/`--skip-slow`/`--only-slow` selection as
 `test`. An optional positional path scopes collection to a subset (e.g. one test file or
 directory). Read the list as selected IDs: it proves no test ran and no capability is

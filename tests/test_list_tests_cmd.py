@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest
 
 from pkcs11_check.cli import list_tests_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
 from tests._plain_cli_runner import PlainCliRunner
 
 # Strips ANSI so assertions on message content hold regardless of the caller's
@@ -124,6 +127,29 @@ def test_emit_nodeids_to_stdout_only(capsys) -> None:
     cap = capsys.readouterr()
     assert cap.out == "a.py::t1\nb.py::t2\n"
     assert cap.err == ""
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "latin-1", "utf-8", "utf-8-sig"])
+def test_redirected_nodeids_round_trip_through_disabled_file(tmp_path: Path, encoding: str) -> None:
+    nodeids = ["test_numbers.py::test_hyv\u00e4", "test_numbers.py::test_square[one]"]
+    sink = io.BytesIO()
+    path = tmp_path / "disabled.txt"
+    with io.TextIOWrapper(sink, encoding=encoding, newline="\n") as stream:
+        with redirect_stdout(stream):
+            list_tests_cmd._emit_nodeids(nodeids)
+        stream.flush()
+        assert stream.encoding == encoding
+        path.write_bytes(sink.getvalue())
+
+    assert path.read_bytes() == ("\n".join(nodeids) + "\n").encode("utf-8")
+    disabled, _ = resolve_disabled_nodeids(disabled_tests_file=path)
+    assert disabled == set(nodeids)
+
+
+def test_emit_nodeids_supports_text_only_capture() -> None:
+    with redirect_stdout(io.StringIO()) as capture:
+        list_tests_cmd._emit_nodeids(["test_numbers.py::test_hyv\u00e4"])
+    assert capture.getvalue() == "test_numbers.py::test_hyv\u00e4\n"
 
 
 def test_command_prints_nodeids_and_exits_zero(monkeypatch) -> None:
