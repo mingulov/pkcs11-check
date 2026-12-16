@@ -100,7 +100,12 @@ token from scratch, run the suite, and read the results.
 ### Saving a report
 
 By default `pkcs11-check test` prints a human-readable summary and keeps **no**
-report file.
+report file. In isolated runs, **Scheduler units** count files or individual
+targets completed by the runner. A unit can finish successfully even if all
+its cases were skipped. **Report counters** use the same outcome counts as
+the report, including any harness or recovery diagnostics. **Pre-execution**
+explains a subset of those skips, not extra cases. A proved-empty unit adds no
+skips; missing or incomplete evidence is not a zero.
 
 To save a machine-readable report, add `--output json` and `--output-file`. The
 files are written next to the path you give:

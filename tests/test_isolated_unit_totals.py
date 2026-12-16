@@ -1,0 +1,161 @@
+"""Report counters are not isolated scheduler outcomes."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from pkcs11_check.cli import test_cmd
+from pkcs11_check.core import file_runner as runner
+from pkcs11_check.core._report_records import _isolated_unit_report
+from pkcs11_check.core._run_units import FileRunResult, FileRunState
+
+
+def _example() -> FileRunState:
+    # Multiple recorded calls for the same ID still count only once.
+    active, static, empty = "test_one.py", "test_two.py", "test_three.py"
+    rows = [_isolated_unit_report(active, 0)]
+    for name, verdict in [("a", "passed"), ("b", "passed"), ("c", "skipped"), ("b", "passed")]:
+        for phase in ("setup", "call", "teardown"):
+            rows.append(
+                {
+                    "$report_type": "TestReport",
+                    "nodeid": f"{active}::test_{name}",
+                    "when": phase,
+                    "outcome": verdict if phase == "call" else "passed",
+                }
+            )
+    units = [active, static, empty]
+    return FileRunState(
+        units,
+        "synthetic",
+        [FileRunResult(u, "passed", 0, 0.1) for u in units],
+        report_records_by_unit={
+            active: rows,
+            static: [_isolated_unit_report(static, 0, reason="unavailable", skipped=3)],
+            empty: [_isolated_unit_report(empty, 0, reason="unavailable", skipped=0)],
+        },
+    )
+
+
+def _display(state: FileRunState, tmp_path: Path, *, resumed: bool = False) -> tuple[str, int]:
+    buf = io.StringIO()
+    console = Console(file=buf, width=160, force_terminal=False)
+    args: dict[str, Any] = dict(
+        state=state,
+        state_file=tmp_path / "state.json",
+        report_config=None,
+        collected_items=None,
+        resume=resumed,
+        console=console,
+        provenance=None,
+        parent_provenance_record={},
+    )
+    if resumed:
+        code = runner._exit_code_for_no_pending_units(
+            **args, units=state.units, collection_failure_present=False
+        )
+    else:
+        details, incomplete = runner._write_final_reports(
+            **args, per_unit_details={}, executed_units=set(state.units)
+        )
+        code = runner._final_state_exit_code(state, 0, details, incomplete)
+    return buf.getvalue(), code
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_report_counts_explain_static_skips_without_counting_phases(
+    tmp_path: Path,
+    resumed: bool,
+) -> None:
+    text, code = _display(_example(), tmp_path, resumed=resumed)
+    assert code == 0
+    assert "Report counters: 2 passed, 4 skipped" in text
+    assert "Pre-execution: 3 skipped cases, 1 proved-empty unit" in text
+    assert "3 passed" not in text
+
+
+def test_scheduler_totals_identify_the_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _example()
+    monkeypatch.setattr(test_cmd, "load_run_state", lambda path: state)
+    buf = io.StringIO()
+    monkeypatch.setattr(test_cmd, "console", Console(file=buf, width=160, force_terminal=False))
+    test_cmd._print_run_totals(tmp_path / "state")
+    assert "Scheduler units | Totals: 3 passed (3 total)" in buf.getvalue()
+
+
+def test_unknown_skip_is_incomplete_not_a_skipped_case(tmp_path: Path) -> None:
+    state = _example()
+    static = state.units[1]
+    state.results[1] = FileRunResult(static, "failed", 1, 0)
+    state.report_records_by_unit[static] = [
+        _isolated_unit_report(static, 0, reason="unprovable-unavailable", skipped=0)
+    ]
+    text, code = _display(state, tmp_path)
+    assert code != 0
+    assert "Report counters (incomplete): 2 passed, 1 skipped, 1 error" in text
+    assert "1 unproved count" in text
+    assert "1 proved-empty unit" in text
+
+
+def test_missing_detail_does_not_invent_cases(tmp_path: Path) -> None:
+    state = _example()
+    state.report_records_by_unit.clear()
+    text, code = _display(state, tmp_path)
+    assert code == 0  # Best-effort rendering is not a new verdict gate.
+    assert "Report counters: unavailable" in text
+    assert "0 skipped" not in text and "passed" not in text
+
+
+def test_pre_execution_skips_do_not_absorb_runtime_skips_in_the_same_file(tmp_path: Path) -> None:
+    a, b = "test_one.py::test_a", "test_one.py::test_b"
+    state = FileRunState(
+        [a, b],
+        "synthetic",
+        [FileRunResult(k, "passed", 0, 0) for k in (a, b)],
+        report_records_by_unit={
+            a: [_isolated_unit_report(a, 0, reason="unavailable", skipped=1)],
+            b: [
+                _isolated_unit_report(b, 0),
+                {"$report_type": "TestReport", "nodeid": b, "when": "call", "outcome": "skipped"},
+            ],
+        },
+    )
+    text, code = _display(state, tmp_path)
+    assert code == 0
+    assert "Report counters: 2 skipped" in text
+    assert "Pre-execution: 1 skipped case\n" in text
+
+
+def test_proved_empty_records_zero_not_an_invented_skip(tmp_path: Path) -> None:
+    target = "test_empty.py"
+    state = FileRunState(
+        [target],
+        "synthetic",
+        [FileRunResult(target, "passed", 0, 0)],
+        report_records_by_unit={
+            target: [_isolated_unit_report(target, 0, reason="unavailable", skipped=0)]
+        },
+    )
+    text, code = _display(state, tmp_path)
+    assert code == 0
+    assert "Report counters: 0 recorded outcomes" in text
+    assert "Pre-execution: 1 proved-empty unit" in text
+    assert "skipped" not in text
+
+
+def test_display_failure_cannot_change_report_completeness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise OSError("closed console")
+
+    monkeypatch.setattr(Console, "print", broken)
+    _, code = _display(_example(), tmp_path)
+    assert code == 0

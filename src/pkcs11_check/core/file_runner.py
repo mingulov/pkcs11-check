@@ -342,6 +342,7 @@ from pkcs11_check.core._run_units import (
 from pkcs11_check.core._run_units import (
     _flatten_longrepr as _flatten_longrepr,
 )
+from pkcs11_check.core._run_units import _report_counter_lines
 from pkcs11_check.core._run_units import (
     _state_summary as _state_summary,
 )
@@ -2866,7 +2867,7 @@ def _exit_code_for_no_pending_units(
                 owner_aliases=owner_aliases,
             )
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases
+                output_state, merged_details, owner_aliases, console=console
             )
     else:
         inline_report_records_by_unit = {
@@ -2898,7 +2899,9 @@ def _exit_code_for_no_pending_units(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+        reports_incomplete = _payload_incomplete_for_details(
+            state, merged_details, owner_aliases, console=console
+        )
     if reports_incomplete and resume_exit_code == 0 and report_config is None:
         console.print("[red]INCOMPLETE[/red] isolated pytest run: reported units are incomplete")
     if reports_incomplete:
@@ -2918,6 +2921,8 @@ def _payload_incomplete_for_details(
     state: FileRunState,
     details: dict[str, dict[str, Any]],
     owner_aliases: _ReportOwnerAliases | None = None,
+    *,
+    console: Console | None = None,
 ) -> bool:
     """Whether units built from details would report incomplete (Task 3).
 
@@ -2929,6 +2934,12 @@ def _payload_incomplete_for_details(
         state, per_unit_details=details, owner_aliases=owner_aliases
     )
     summary = payload.get("summary")
+    if console is not None and isinstance(summary, Mapping):
+        try:
+            for line in _report_counter_lines(state, details, summary):
+                console.print(line, markup=False)
+        except Exception:  # noqa: BLE001  # Rendering must not change the report verdict.
+            pass
     return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
 
 
@@ -3140,7 +3151,7 @@ def _write_final_reports(
                 owner_aliases=owner_aliases,
             )
             reports_incomplete = _payload_incomplete_for_details(
-                output_state, merged_details, owner_aliases
+                output_state, merged_details, owner_aliases, console=console
             )
     else:
         # No report configured (rich): no files to read the flag from, so
@@ -3172,7 +3183,9 @@ def _write_final_reports(
             ),
             collected_items or (),
         )
-        reports_incomplete = _payload_incomplete_for_details(state, merged_details, owner_aliases)
+        reports_incomplete = _payload_incomplete_for_details(
+            state, merged_details, owner_aliases, console=console
+        )
     return merged_details, reports_incomplete
 
 

@@ -258,7 +258,9 @@ def _print_run_totals(state_file: Path) -> None:
         for result in state.results:
             counts[result.status] = counts.get(result.status, 0) + 1
         parts = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
-        console.print(f"Totals: {parts} ({len(state.results)} total)", markup=False)
+        console.print(
+            f"Scheduler units | Totals: {parts} ({len(state.results)} total)", markup=False
+        )
     except Exception:  # noqa: BLE001  # M2: best-effort line must never mask the run exit
         return
 
