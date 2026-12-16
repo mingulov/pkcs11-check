@@ -360,5 +360,5 @@ def test_acvp_hmac(
         mechanism=vec["mech_display"],
         source=vec.get("_source"),
         vector_id=vec.get("_vector_id"),
+        on_compared=p11_vector.checked,
     )
-    p11_vector.checked()

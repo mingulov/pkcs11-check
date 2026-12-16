@@ -36,7 +36,11 @@ class VectorCase:
         self._advance("preparing" if self.stage == "preparing" else "idle", "attempted")
 
     def checked(self) -> None:
-        """Only after comparing the actual answer with the expected one."""
+        """One terminal comparison decision, before emitting any mismatch.
+
+        A match on an intermediate step is not yet a complete decision.
+        This observation does not set the verdict or give positive credit.
+        """
         self._advance("attempted", "checked")
 
     def unavailable(self) -> NoReturn:

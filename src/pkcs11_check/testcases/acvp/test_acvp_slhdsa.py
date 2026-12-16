@@ -685,9 +685,9 @@ def test_slhdsa_keygen(
             verified = verify_single(rs.raw, rs.sh, pub_key, CKM_SLH_DSA, test_msg, sig)
         except AssertionError as exc:
             _xfail_if_slhdsa_runtime_reject(exc, f"{vec_id}: keygen roundtrip")
-        assert verified, f"{vec_id}: Sign/verify roundtrip failed for imported keypair"
-
+        # The roundtrip has a decision, even if it is the wrong one.
         p11_vector.checked()
+        assert verified, f"{vec_id}: Sign/verify roundtrip failed for imported keypair"
     finally:
         if pub_key:
             destroy_quietly(rs.raw, rs.sh, pub_key)
@@ -747,7 +747,9 @@ def test_slhdsa_sigver(
             )
 
         expected = vec["expected_pass"]
-        if not expected and verified:
+        mismatch = bool(expected) != bool(verified)
+        p11_vector.checked()
+        if mismatch and not expected:
             # Module accepted an invalid signature - security concern
             fail_as(
                 "accepted_invalid",
@@ -757,7 +759,7 @@ def test_slhdsa_sigver(
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-        if expected and not verified:
+        if mismatch and expected:
             # Module rejected a valid signature - crypto-correctness break
             fail_as(
                 "wrong_result",
@@ -767,7 +769,6 @@ def test_slhdsa_sigver(
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
             )
-        p11_vector.checked()
     finally:
         if pub_key:
             destroy_quietly(rs.raw, rs.sh, pub_key)
@@ -876,6 +877,8 @@ def test_slhdsa_siggen(
             except AssertionError as exc:
                 verified = _slhdsa_verify_result_or_xfail(exc, vec_id, expected_pass=True)
             if not verified:
+                # A decisive mismatch. On success the second check is still required.
+                p11_vector.checked()
                 fail_as(
                     "wrong_result",
                     kind="crypto",
@@ -905,6 +908,7 @@ def test_slhdsa_siggen(
                 )
             except AssertionError as exc:
                 wrong_verified = _slhdsa_verify_result_or_xfail(exc, vec_id, expected_pass=False)
+            p11_vector.checked()
             if wrong_verified:
                 fail_as(
                     "accepted_invalid",
@@ -915,7 +919,6 @@ def test_slhdsa_siggen(
                     source=vec.get("_source"),
                     vector_id=vec.get("_vector_id"),
                 )
-            p11_vector.checked()
         finally:
             if pub_key:
                 destroy_quietly(rs.raw, rs.sh, pub_key)

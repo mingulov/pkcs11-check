@@ -1656,6 +1656,7 @@ def assert_correct(
     vector_id: str | None = None,
     kind: str = "crypto",
     inherit_mechanism: bool = True,
+    on_compared: Callable[[], None] | None = None,
 ) -> None:
     """KAT correctness check: equal values pass; a mismatch is wrong_result.
 
@@ -1665,11 +1666,15 @@ def assert_correct(
     outputs; pass ``"metadata"`` for a non-crypto attribute-value verdict).
     Pass ``inherit_mechanism=False`` for mechanism-free readbacks so the
     record cannot inherit a stale mechanism from the calling test.
-    On match, returns normally with no side effects.
+    When supplied, notify the caller once an equality decision exists,
+    including a mismatch. A comparison that raises is not a decision.
     """
     from pkcs11_check import classification as C
 
-    if actual == expected:
+    matches = bool(actual == expected)
+    if on_compared is not None:
+        on_compared()
+    if matches:
         return
     C.classify(
         "wrong_result",

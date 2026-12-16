@@ -64,11 +64,27 @@ def test_declaration_preserves_one_opaque_case_per_id() -> None:
             (r.lineno, ast.unparse(r.func)) for r in ast.walk(item) if isinstance(r, ast.Call)
         )
         observed = [(n, q) for n, q in calls if q.startswith("p11_vector.")]
+        terminal_calls = ["p11_vector.checked"]
+        if name == "test_slhdsa_siggen":
+            # An early mismatch is terminal. A first match is not: only
+            # the other path can reach the final comparison marker.
+            (early,) = [
+                node
+                for node in ast.walk(item)
+                if isinstance(node, ast.If) and ast.unparse(node.test) == "not verified"
+            ]
+            assert len(early.body) == 2 and not early.orelse
+            assert [
+                ast.unparse(stmt.value.func)
+                for stmt in early.body
+                if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            ] == ["p11_vector.checked", "fail_as"]
+            terminal_calls.append("p11_vector.checked")
         assert [q for n, q in observed] == [
             "p11_vector.note_missing_mechanism",
             "p11_vector.prepare",
             "p11_vector.begin",
-            "p11_vector.checked",
+            *terminal_calls,
         ]
         assert not any(
             isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) for n in ast.walk(item)

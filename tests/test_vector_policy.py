@@ -131,6 +131,35 @@ def test_requirement_does_not_relabel_findings_or_expected_deviations(
     assert not result["shards"]["plan"]["vector_requirement"]["satisfied"]
 
 
+@pytest.mark.parametrize("policy", ["applicable", "all"])
+def test_failed_comparisons_cannot_grant_coverage_or_cost_credit(
+    tmp_path: Path, policy: str
+) -> None:
+    plan = vector_plan(tmp_path / "plan", 1, 2)
+    raw = reports(plan, 0)
+    for row in raw:
+        if row["when"] == "call":
+            row["outcome"] = "failed"
+    worker = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        outcomes=dict.fromkeys(plan.admitted, "failed"),
+        report_rows=raw,
+        worker_exit_code=1,
+        public_exit_class="finding_or_incomplete",
+    )
+    result = invoke(tmp_path, worker, policy, code=1, project=True)
+    block = result["shards"]["plan"]
+    coverage = block["vector_coverage"]
+    assert coverage["attempted"] == coverage["checked"] == 2
+    assert coverage["positive_checks"] == 0 and coverage["without_checks"] == [FILE]
+    assert coverage["states"] == {"failed": 2} and coverage["status"] == "findings"
+    assert not coverage["fully_checked"] and not block["vector_requirement"]["satisfied"]
+    assert block["vector_cost_projection"]["status"] == "ignored"
+    assert result["summary"]["failed"] == 2
+
+
 @pytest.mark.parametrize("kind", ["whole", "without-plan", "unknown"])
 def test_requirements_refuse_unsupported_modes_without_publication(
     tmp_path: Path, kind: str

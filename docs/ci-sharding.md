@@ -172,10 +172,19 @@ An ACVP or Wycheproof duplicate-input skip names an input representative,
 not its outcome. It may be filtered, disabled, assigned to another batch
 or itself skipped. Look for its own comparison evidence before counting it.
 
-* `attempted` counts observations of reaching the tested operation;
-  `checked` counts comparisons. A comparison is not necessarily a clean
-  terminal result. `positive_checks` requires all three phases to pass.
-  A skipped teardown prevents complete accounting, even after a comparison.
+* `attempted` counts cases that reached the operation under test.
+  The `checked` boolean and total count **completed comparison decisions**
+  (match or mismatch), not individual calls, subchecks or successful cases.
+  An operation interrupted without a decision is attempted but not checked.
+  A wrong answer that fails comparison is checked and **failed**, not a
+  positive result. `positive_checks` counts only cases with state `checked`
+  and all three phases passed. A skipped teardown prevents complete
+  accounting even after a comparison.
+* These observations refer to the case's own assertion, not necessarily
+  the operation named by its source dataset. The SLH-DSA keyGen case
+  checks consistency of an imported pair, not generation from a seed.
+  Its sigGen sibling uses verification, not byte equality with a reference
+  signature. A successful intermediate check alone is not a decision.
 * `unsupported` needs a typed reason: unadvertised mechanism, an observed
   missing operation flag, or an explicit unsupported prerequisite return.
   An unavailable observation is not the same as an observed zero flag.
@@ -201,9 +210,9 @@ must carry `pytest.mark.independent_vector` with an explicit stable
 `vec_id` equal to its complete pytest parameter ID. The `p11_vector`
 fixture records typed prerequisite evidence, optional preparation,
 `begin()` immediately before the tested operation, and `checked()` only
-after comparing the result. Do not add a marker just to obtain more
-shards. In particular, keep stateful sequences and cleanup obligations
-inside their original semantic unit.
+after a terminal comparison and before reporting a mismatch. Do not add
+a marker just to obtain more shards. Keep stateful sequences and cleanup
+obligations inside their original semantic unit.
 
 ## Inspect assignment size before dispatch
 

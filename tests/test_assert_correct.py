@@ -23,6 +23,20 @@ def test_mismatch_is_wrong_result_crypto_fail() -> None:
     assert rec.reason == "wrong_result" and rec.kind == "crypto" and rec.severity == "CRITICAL"
 
 
+def test_no_comparison_credit_if_equality_raises() -> None:
+    class NoDecision:
+        def __eq__(self, _other: object) -> bool:
+            raise RuntimeError("comparison interrupted")
+
+    with pytest.raises(RuntimeError, match="comparison interrupted"):
+        assert_correct(
+            actual=NoDecision(),
+            expected=1,
+            label="arithmetic",
+            on_compared=lambda: pytest.fail("no decision yet"),
+        )
+
+
 def test_match_passes_silently() -> None:
     C.clear()
     assert_correct(actual=b"\x01", expected=b"\x01", label="KAT")
