@@ -38,6 +38,9 @@ def qe3_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
         [
             compiler,
             "-shared",
+            # mingw runtime DLLs are not findable from scrubbed child
+            # envs on Windows; link the fixture statically there.
+            *(["-static-libgcc", "-static-libstdc++"] if sys.platform == "win32" else []),
             "-fPIC",
             "-Wno-cast-function-type",
             f"-I{REPO / 'third_party' / 'pkcs11-headers' / '3.2'}",

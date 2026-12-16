@@ -251,6 +251,7 @@ def _journey_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
         [
             compiler,
             "-shared",
+            *(["-static-libgcc", "-static-libstdc++"] if sys.platform == "win32" else []),
             "-fPIC",
             "-Wno-cast-function-type",
             f"-I{_REPO_ROOT / 'third_party' / 'pkcs11-headers' / '3.2'}",
