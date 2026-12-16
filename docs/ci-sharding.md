@@ -14,8 +14,8 @@ GitLab CI.
    receipt), then `pkcs11-check plan-shards --module … 
    --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
    required) writes a plan directory (`plan.json` plus receipt).
-   Publish it as a CI artifact. Workers fetch the corpus too: the
-   worker corpus-drift gate compares against the plan receipt.
+   Publish both the plan and the exact prepared corpus. Workers
+   restore this snapshot; do not fetch the inputs independently.
 2. **Execute shards** (one disposable worker per shard):
    `pkcs11-check test --module … --shard-plan PLAN_DIR --shard-index N
    --shard-attempt-id ID --shard-resource-id RESOURCE
@@ -49,6 +49,33 @@ configuration); every worker must present the plan's digest, and
 the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
+
+## Transfer the prepared inputs
+
+On clean jobs, two successful fetches of the same pins can write
+different fetch times into `versions.json`. The planned corpus v1
+digest includes every regular file by relative path, length and
+bytes, not just the pins. Independent worker fetches can therefore
+fail with `drift` even when the vectors are identical.
+
+In the examples, `PKCS11_CHECK_DATA_DIR` points to a dedicated
+`ci-public-corpus/` under each job's working directory. Start with
+clean workspaces. Only let the planner populate that directory,
+using the packaged public pins. Preserve the full tree, including
+the original receipt and any lock files. Do not mix in provider
+state, credentials, reports, or a home cache. Review dataset
+licenses and artifact access before sharing even public inputs.
+Keep the worker's drift check enabled. It checks equality with
+the plan, not an independent proof of dataset completeness.
+
+GitHub workers download the named corpus artifact; merge downloads
+only the plan and separate attempts. GitLab carries the inputs
+beside the plan, so merge also restores them. Check retention,
+storage and compressed artifact limits, especially on reruns.
+A verified immutable snapshot from a trusted cache or object store
+also works: restore exactly the bytes used by this plan, not the
+latest pack matching a pin prefix. If the snapshot has expired,
+prepare a new plan rather than mixing attempts.
 
 ## Merge exit codes (precedence)
 

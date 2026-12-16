@@ -651,7 +651,10 @@ def test_ci_sharding_docs_and_examples_present(tmp_path, monkeypatch) -> None:
         # Required flag appears twice per file (plan + worker lines);
         # a single occurrence would let the plan line lose it again.
         assert text.count("--runtime-equivalence-sha256") >= 2
-        assert text.count("fetch-data") >= 2  # plan job + worker job(s)
+        assert text.count("pkcs11-check fetch-data all") == 1
+        assert text.count('export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"') == 2
+    assert "name: shard-corpus" in gh_text
+    assert "ci-public-corpus/" in gl_text
     # Merge consumes receipt-bearing dirs only: a worker killed
     # before its started receipt leaves guard locks, which strict
     # merge would otherwise refuse as foreign (exit 2).
@@ -669,6 +672,40 @@ def test_ci_sharding_docs_and_examples_present(tmp_path, monkeypatch) -> None:
     if yaml is not None:
         gh_doc = yaml.safe_load(gh_text)
         gl_doc = yaml.safe_load(gl_text)
+
+        # A second cold fetch can change versions.json even if the
+        # payload is identical. Bind both jobs to the one input snapshot.
+        def _artifacts(job: str, action: str) -> list[dict[str, Any]]:
+            return [
+                s["with"]
+                for s in gh_doc["jobs"][job]["steps"]
+                if action + "-artifact@" in s.get("uses", "")
+            ]
+
+        upload = [s for s in _artifacts("plan", "upload") if s.get("name") == "shard-corpus"]
+        assert len(upload) == 1 and upload[0]["path"] == "ci-public-corpus/"
+        assert upload[0]["include-hidden-files"] is True
+        assert upload[0]["if-no-files-found"] == "error"
+        restore = [s for s in _artifacts("shard", "download") if s.get("name") == "shard-corpus"]
+        assert len(restore) == 1 and restore[0]["path"] == "ci-public-corpus"
+        attempts = [s for s in _artifacts("merge", "download") if s.get("path") == "attempts"]
+        assert len(attempts) == 1 and attempts[0]["pattern"] == "shard-attempt-*"
+        assert not attempts[0].get("merge-multiple")
+        jobs = gh_doc["jobs"]
+        worker = jobs["shard"]["steps"]
+        restore_idx = next(
+            i for i, s in enumerate(worker) if s.get("with", {}).get("name") == "shard-corpus"
+        )
+        run_idx = next(i for i, s in enumerate(worker) if "pkcs11-check test" in s.get("run", ""))
+        assert restore_idx < run_idx
+        gl_job = gl_doc[".shard-job"]
+        assert "ci-public-corpus/" in gl_doc["plan"]["artifacts"]["paths"]
+        assert {"job": "plan", "artifacts": True} in gl_job["needs"]
+        assert gl_doc["shard"]["extends"] == ".shard-job"
+        for script in (worker[run_idx]["run"], "\n".join(gl_job["script"])):
+            assert "fetch-data" not in script
+            export = 'export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"'
+            assert script.index(export) < script.index("pkcs11-check test")
         # Parsed wiring (comments stripped): the plan job's commands
         # carry the required flag; the shard upload is unconditional.
         plan_runs = [
@@ -725,8 +762,7 @@ def test_ci_sharding_docs_and_examples_present(tmp_path, monkeypatch) -> None:
             "P11_SHARDS": "4",
             "P11CHECK_VERSION": "0.4.0",
         }
-        # Planner reads the default corpus dir in this harness;
-        # an ambient override would desync fetch/planner dirs.
+        # The commands themselves must set a fresh, explicit corpus dir.
         stub_env.pop("PKCS11_CHECK_DATA_DIR", None)
 
         def _run_stubbed(commands: list[str], *, pipefail: bool) -> list[dict[str, Any]]:
@@ -792,6 +828,10 @@ def test_ci_sharding_docs_and_examples_present(tmp_path, monkeypatch) -> None:
             ]
             assert len(planners) == 1, f"{label}: expected exactly one plan-shards call: {records}"
             planner_dir = _resolved(planners[0][1]["data_dir"], planners[0][1]["cwd"])
+            assert planner_dir == str(tmp_path.resolve() / "ci-public-corpus")
+            assert [r["argv"] for r in records if r["argv"][:1] == ["fetch-data"]] == [
+                ["fetch-data", "all"]
+            ]
             fetch_idx = next(
                 (
                     i

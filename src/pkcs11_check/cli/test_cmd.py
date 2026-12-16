@@ -3053,6 +3053,25 @@ def _run_planned_shard(
                 root=root,
             )
             roster = sorted(p for p, _d, _c, _m in forms if p not in exclusions)
+            parents: dict[str, list[str]] = {}
+            if plan.vector_files:
+                from pkcs11_check.core.vector_dispatch import vector_declarations
+
+                scoped_files = set(assignment.files)
+                vector_files = set(plan.vector_files) & scoped_files
+                try:
+                    declarations = vector_declarations(forms)
+                except ValueError:
+                    return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+                expected = [n for n in plan.admitted if n.partition("::")[0] in scoped_files]
+                if roster != expected or declarations != vector_files:
+                    return _pre_dispatch_terminal("drift", 2, "harness_or_config")
+                for portable, display, _canonical, _marks in forms:
+                    name = portable.partition("::")[0]
+                    if name in vector_files and portable not in exclusions:
+                        parents.setdefault(str(root / name), []).append(display)
+                projected = set(assigned)
+                roster = [n for n in roster if n in projected]
             if roster != sorted(assigned):
                 return _pre_dispatch_terminal("drift", 2, "harness_or_config")
             observed_count = len(roster)
@@ -3127,7 +3146,10 @@ def _run_planned_shard(
                             )
                         )
             binding2 = _dataclass_replace(
-                binding, attempt_dir=attempt_dir, raw_nodeids_by_file=raw_pairs
+                binding,
+                attempt_dir=attempt_dir,
+                raw_nodeids_by_file=raw_pairs,
+                vector_parents=tuple((f, tuple(sorted(n))) for f, n in sorted(parents.items())),
             )
             pytest_args = _build_pytest_args(
                 module=module_resolved,

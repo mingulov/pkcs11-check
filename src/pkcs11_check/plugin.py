@@ -220,6 +220,10 @@ from pkcs11_check._plugin_state import (
 from pkcs11_check._plugin_state import (
     _is_testcase_item as _is_testcase_item,
 )
+from pkcs11_check._vector_effect import p11_vector as p11_vector
+from pkcs11_check._vector_effect import (
+    pytest_runtest_makereport_vectors as pytest_runtest_makereport_vectors,
+)
 from pkcs11_check.core._run_units import _absolute_nodeid as _absolute_nodeid
 from pkcs11_check.core.nodeids import item_nodeid, normalize_nodeid
 from pkcs11_check.core.test_selection import (
@@ -867,6 +871,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             )
 
 
+@pytest.hookimpl(specname="pytest_collection_modifyitems", wrapper=True, tryfirst=True)
+def pytest_collection_modifyitems_vectors(config: pytest.Config, items: list[pytest.Item]) -> Any:
+    """Apply the exact projection only after ordinary filters and disabled items."""
+    yield
+    scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "")
+    if not scope_path.endswith(".vectors.json"):
+        return
+    from pkcs11_check.core.vector_dispatch import select_items
+
+    try:
+        kept, siblings = select_items(Path(scope_path), items, final=False)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise pytest.UsageError(f"invalid planned vector scope: {exc}") from exc
+    if siblings:
+        config.hook.pytest_deselected(items=siblings)
+        items[:] = kept
+
+
 def _enforce_shard_allowlist(items: Any) -> None:
     """CI4: refuse collection outside the planned shard scope.
 
@@ -877,6 +899,14 @@ def _enforce_shard_allowlist(items: Any) -> None:
     """
     scope_path = os.environ.get("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS")
     if not scope_path:
+        return
+    if scope_path.endswith(".vectors.json"):
+        from pkcs11_check.core.vector_dispatch import select_items
+
+        try:
+            select_items(Path(scope_path), items, final=True)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise pytest.UsageError(f"invalid final vector scope: {exc}") from exc
         return
     from pkcs11_check.core.nodeids import normalize_nodeid
 

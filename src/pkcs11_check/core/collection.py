@@ -1868,6 +1868,11 @@ class _CollectionPlugin:
             else:
                 file_path = Path(item_path).resolve()
             markers = sorted({marker.name for marker in item.iter_markers()})
+            if "independent_vector" in markers:
+                from pkcs11_check.core.vector_dispatch import INVALID_VECTOR, valid_vector_item
+
+                if not valid_vector_item(item, item_nodeid(item)):
+                    markers.append(INVALID_VECTOR)
             self.items.append(
                 CollectedPytestItem(
                     nodeid=item_nodeid(item),

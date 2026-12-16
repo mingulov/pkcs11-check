@@ -1945,7 +1945,21 @@ def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -
     digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
     scope_path = Path(attempt_dir) / "shard-allowed" / f"shard-allowed-nodeids-{digest}.txt"
     scope_path.parent.mkdir(parents=True, exist_ok=True)
-    scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
+    parents = dict(getattr(binding, "vector_parents", ()))
+    file, sep, _ = target.partition("::")
+    if file in parents:
+        from pkcs11_check.core.vector_dispatch import SUFFIX, write_scope
+
+        parent = parents[file]
+        if sep:
+            # Direct per-test dispatch already selects one exact item.
+            # Do not silently widen an unexpected retry to the parent.
+            scope = raw_map.get(target, ())
+            parent = scope
+        scope_path = scope_path.with_suffix(SUFFIX)
+        write_scope(scope_path, parent, scope)
+    else:
+        scope_path.write_text("".join(f"{nodeid}\n" for nodeid in scope), encoding="utf-8")
     env[ALLOWED_NODEIDS_ENV] = str(scope_path)
 
 
@@ -3534,7 +3548,10 @@ def _run_isolated_pytest_units_impl(
             console.print(f"[cyan][{index + 1}/{len(units)}][/cyan] {unit}")
 
             # -- Static mechanism skip --
-            if available_mechanisms is not None:
+            # A file-only synthetic skip cannot prove the disposition of
+            # every independently declared vector. Request real item reports.
+            vector_parents = dict(getattr(_SHARD_BINDING_CTX.get(), "vector_parents", ()))
+            if available_mechanisms is not None and unit.partition("::")[0] not in vector_parents:
                 required = extract_required_mechanisms(unit.split("::", 1)[0])
                 if required is not None:
                     missing = [m for m in required if m not in available_mechanisms]

@@ -83,6 +83,9 @@ class ShardBinding:
     #: (absolute file path or absolute canonical nodeid).
     attempt_dir: Path | None = None
     raw_nodeids_by_file: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: For declared files only: reprove the full admitted file before
+    #: projecting this worker. Never count sibling cases as disabled.
+    vector_parents: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     def __post_init__(self) -> None:
         _require_int(self.shard_index, "shard_index")
@@ -108,6 +111,19 @@ class ShardBinding:
             raise ShardAdmissionError("binding raw_nodeids_by_file must be (target, nodeids) pairs")
         if len({pair[0] for pair in self.raw_nodeids_by_file}) != len(self.raw_nodeids_by_file):
             raise ShardAdmissionError("binding raw_nodeids_by_file targets must be unique")
+        if type(self.vector_parents) is not tuple or not all(
+            type(pair) is tuple
+            and len(pair) == 2
+            and isinstance(pair[0], str)
+            and pair[0]
+            and type(pair[1]) is tuple
+            and pair[1]
+            and all(isinstance(n, str) and n for n in pair[1])
+            for pair in self.vector_parents
+        ):
+            raise ShardAdmissionError("invalid vector parent binding")
+        if len(dict(self.vector_parents)) != len(self.vector_parents):
+            raise ShardAdmissionError("duplicate vector parent binding")
 
     @property
     def assignment(self) -> Any:

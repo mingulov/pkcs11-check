@@ -216,6 +216,13 @@ def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path
         f"crash_limited={summary.get('crash_limited', 0)} "
         f"incomplete={summary.get('incomplete', False)}"
     )
+    vector_block = plan_block.get("vector_coverage") if isinstance(plan_block, dict) else None
+    if isinstance(vector_block, dict):
+        console.print(
+            f"vectors: {vector_block['status']} planned={vector_block['planned']} "
+            f"attempted={vector_block['attempted']} checked={vector_block['checked']} "
+            f"unsupported={vector_block['states'].get('unsupported', 0)}"
+        )
     if worker_diagnostic:
         raise typer.Exit(code=2)
     if missing_ids or _merge_exit_code(summary):
@@ -532,6 +539,9 @@ def plan_shards_command(
         "--runtime-equivalence-sha256",
         help="SHA-256 of the runtime-equivalence evidence for this plan",
     ),
+    whole_files: bool = typer.Option(
+        False, "--whole-files", help="Keep whole-file placement even for declared vector cases"
+    ),
     duration_history: Path | None = typer.Option(
         None, "--duration-history", help="Optional duration history JSON"
     ),
@@ -562,6 +572,7 @@ def plan_shards_command(
             ckr_strict=ckr_strict,
             runtime_equivalence_sha256=runtime_equivalence_sha256,
             duration_history=duration_history,
+            whole_files=whole_files,
             out=out,
         )
     except ShardPlanError as exc:
@@ -588,6 +599,7 @@ def _plan_shards_inner(
     ckr_strict: bool,
     runtime_equivalence_sha256: str,
     duration_history: Path | None,
+    whole_files: bool = False,
     out: Path,
 ) -> None:
     if isolation not in ("auto", "file", "test"):
@@ -1146,6 +1158,26 @@ def _plan_shards_inner(
             (file_path, tuple(members)) for file_path, members in sorted(by_file.items())
         )
         admitted_files = {file_path for file_path, _m in affinity_groups}
+        from pkcs11_check.core.vector_dispatch import vector_declarations
+        from pkcs11_check.core.vector_partition import partition_cases
+
+        # A family with no collected parameters can produce a NOTSET
+        # placeholder. It cannot grant an independent work unit, but
+        # must not veto an unrelated selection either. For each file in
+        # scope still validate ALL eligible siblings, even those hidden
+        # by selectors, before accepting a file-wide declaration.
+        declared = (
+            set()
+            if whole_files
+            else vector_declarations(
+                [row for row in eligible_forms if row[0].partition("::")[0] in selected_files]
+                if has_selectors
+                else eligible_forms
+            )
+        )
+        if not whole_files and vector_declarations(selected_forms) != declared:
+            _planner_fail("independent vector declaration drift in selection")
+        vector_files = tuple(sorted(declared & admitted_files))
 
         selection = SelectionIdentity(
             match=match,
@@ -1196,19 +1228,30 @@ def _plan_shards_inner(
         # targets under the same selection and prove exact recomposition
         # BEFORE anything is published.
         if admitted:
-            if shards > len(by_file):
-                _planner_fail(
-                    f"shard count {shards} exceeds nonempty affinity groups "
-                    f"{len(by_file)}; planned mode does not create empty shards"
-                )
-            weights = {
-                file_path: estimate_unit_weight(
-                    file_path,
-                    duration_by_unit=dict(estimated_costs) if estimated_costs else None,
-                )
-                for file_path in sorted(by_file)
-            }
-            placement = plan_shards(sorted(by_file), shards, duration_by_unit=weights)
+            if vector_files:
+                if history.status == "accepted":
+                    history = DurationHistory(
+                        status="ignored",
+                        receipt_sha256=history.receipt_sha256,
+                        ignored_reason="file history is not a vector cost model",
+                    )
+                    estimated_costs = None
+                slots = partition_cases(by_file, vector_files, shards)
+                placement = [sorted({n.partition("::")[0] for n in group}) for group in slots]
+            else:
+                if shards > len(by_file):
+                    _planner_fail(
+                        f"shard count {shards} exceeds nonempty affinity groups "
+                        f"{len(by_file)}; planned mode does not create empty shards"
+                    )
+                weights = {
+                    file_path: estimate_unit_weight(
+                        file_path,
+                        duration_by_unit=dict(estimated_costs) if estimated_costs else None,
+                    )
+                    for file_path in sorted(by_file)
+                }
+                placement = plan_shards(sorted(by_file), shards, duration_by_unit=weights)
             sel_args = selection_args(
                 match=match,
                 marker=marker,
@@ -1226,6 +1269,8 @@ def _plan_shards_inner(
                 # Safety policy is re-derived from the SCOPED markers: a
                 # hook that gates a marker only for file-scoped collection
                 # must fail the proof, not slip past the stale exclusion set.
+                if not whole_files and vector_declarations(scoped) != declared & set(shard_files):
+                    _planner_fail("independent vector declaration drift in scoped collection")
                 scoped_ids = {p for p, _d, _c, _m in scoped}
                 scoped_safety = {
                     portable
@@ -1274,7 +1319,10 @@ def _plan_shards_inner(
                         f"{sorted(scoped_set)} != planned {sorted(expected)}"
                     )
 
-            for shard_files in placement:
+            # Identical parent scopes need the same proof, not another
+            # interpreter and a full data parse for each projection.
+            scopes = dict.fromkeys(tuple(sorted(files)) for files in placement)
+            for shard_files in scopes:
                 if not shard_files:
                     continue
                 _prove_scoped(list(shard_files))
@@ -1328,10 +1376,20 @@ def _plan_shards_inner(
             duration_history=history,
             planner_preflight_raw=preflight_raw,
             estimated_costs=estimated_costs,
+            vector_files=vector_files,
         )
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
+        if plan.vector_files:
+            console.print(
+                f"spread-vectors-v1: {len(plan.vector_files)} declared file(s), "
+                "case-count proxy; duration and applicability unknown"
+            )
+            for part in plan.shards:
+                console.print(
+                    f"shard {part.shard_id}: {len(part.nodeids)} cases in {len(part.files)} files"
+                )
         console.print(
             f"eligible={len(plan.eligible)} admitted={len(plan.admitted)} "
             f"excluded={len(plan.exclusions)} shards={len(plan.shards)}"

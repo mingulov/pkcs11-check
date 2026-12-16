@@ -28,16 +28,23 @@ variables:
 plan:
   stage: plan
   script:
+    # Fresh directory for public inputs only, not a local user's cache.
+    - export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
+    - test ! -e "$PKCS11_CHECK_DATA_DIR"
+    - test ! -L "$PKCS11_CHECK_DATA_DIR"
     - pkcs11-check fetch-data all
     - pkcs11-check plan-shards --module "$P11_MODULE" --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" --shards "$P11_SHARDS" --output plan-bundle
   artifacts:
-    paths: [plan-bundle/]
+    paths: [plan-bundle/, ci-public-corpus/]
     expire_in: 1 day
 
 .shard-job:
   stage: shard
+  needs:
+    - job: plan
+      artifacts: true
   script:
-    - pkcs11-check fetch-data all
+    - export PKCS11_CHECK_DATA_DIR="$PWD/ci-public-corpus"
     - pkcs11-check test --module "$P11_MODULE" --shard-plan plan-bundle --shard-index "$CI_NODE_INDEX" --shard-attempt-id "ci-${CI_PIPELINE_ID}-${CI_NODE_INDEX}" --shard-resource-id "runner-${CI_NODE_INDEX}" --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" --isolation file --output json --output-file "attempt-${CI_NODE_INDEX}/results.json"
   artifacts:
     paths: ["attempt-${CI_NODE_INDEX}/"]

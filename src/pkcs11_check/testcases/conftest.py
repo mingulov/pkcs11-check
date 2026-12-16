@@ -242,7 +242,9 @@ CKO_DATA_NOT_SUPPORTED_RVS: tuple[int, ...] = (
 )
 
 
-def skip_unless_create_object_supported(rs: Any) -> None:
+def skip_unless_create_object_supported(
+    rs: Any, *, on_unsupported: Callable[[str, str], None] | None = None
+) -> None:
     """Skip unless the module implements ``C_CreateObject``.
 
     Cloud-KMS-class modules and other read-only modules do not implement
@@ -262,6 +264,8 @@ def skip_unless_create_object_supported(rs: Any) -> None:
     # the function at all return CKR_FUNCTION_NOT_SUPPORTED. Only the FNS case skips.
     rv = rs.raw.C_CreateObject(rs.sh, None, 0, byref(handle))
     if rv == int(CKR_FUNCTION_NOT_SUPPORTED):
+        if on_unsupported is not None:
+            on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
         pytest.skip("Module does not implement C_CreateObject")
 
 

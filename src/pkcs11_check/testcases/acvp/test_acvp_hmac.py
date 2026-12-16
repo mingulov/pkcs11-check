@@ -8,9 +8,13 @@ Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import pytest
+
+if TYPE_CHECKING:
+    from pkcs11_check._vector_effect import VectorCase
 
 from pkcs11_check.classification import set_mechanism, xfail_as
 from pkcs11_check.raw.recipes import (
@@ -137,7 +141,9 @@ def _hmac_key_type_candidates(key_type: int) -> tuple[int, ...]:
     return (int(key_type), int(CKK_GENERIC_SECRET))
 
 
-def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
+def _sign_hmac_with_key_fallback(
+    rs: Any, vec: dict[str, Any], *, on_first_attempt: Callable[[], None] | None = None
+) -> bytes:
     """Import an HMAC key, trying the typed key first and GENERIC_SECRET second."""
     key_setup_errors: list[str] = []
     key_use_errors: list[str] = []
@@ -155,6 +161,11 @@ def _sign_hmac_with_key_fallback(rs: Any, vec: dict[str, Any]) -> bytes:
                 },
                 purpose="ACVP HMAC key import",
             )
+            # A setup-only deviation has not exercised the operation. The
+            # typed and fallback attempts still belong to ONE logical ID.
+            if on_first_attempt is not None:
+                on_first_attempt()
+                on_first_attempt = None
             return sign_single(rs.raw, rs.sh, key, vec["mechanism"], vec["msg"])
         except AssertionError as exc:
             if is_known_error(exc, _HMAC_KEY_SETUP_ERROR_CKRS):
@@ -311,21 +322,27 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
 _ALL_HMAC_VECTORS = _load_hmac_vectors()
 
 
+# One independently imported input and one expected answer per node.
+# Keep the entire negotiated fallback sequence inside its owning case.
+@pytest.mark.independent_vector
 @pytest.mark.parametrize("vec_id,vec", _ALL_HMAC_VECTORS, ids=[v[0] for v in _ALL_HMAC_VECTORS])
-def test_acvp_hmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_acvp_hmac(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """HMAC generation from NIST ACVP vectors.
 
     Tests that the PKCS#11 module can correctly compute HMAC MACs using
     standard SHA-2 and SHA-3 algorithms with truncated output (macLen in bits).
     """
     rs = p11_module_session
-    skip_unless_create_object_supported(rs)
+    skip_unless_create_object_supported(rs, on_unsupported=p11_vector.unsupported_function)
     if not rs.has_mechanism(vec["mech_display"]):
-        pytest.skip(f"{vec['mech_display']} not supported by module")
+        p11_vector.unsupported_mechanism(vec["mech_display"], int(vec["mechanism"]))
 
     set_mechanism(vec["mech_display"], operation="C_Sign", expect_success=True)
 
-    mac = _sign_hmac_with_key_fallback(rs, vec)
+    p11_vector.prepare()
+    mac = _sign_hmac_with_key_fallback(rs, vec, on_first_attempt=p11_vector.begin)
 
     # Compare truncated to expected (macLen is in bits)
     mac_len_bytes = vec["mac_len_bits"] // 8
@@ -341,3 +358,4 @@ def test_acvp_hmac(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) ->
         source=vec.get("_source"),
         vector_id=vec.get("_vector_id"),
     )
+    p11_vector.checked()

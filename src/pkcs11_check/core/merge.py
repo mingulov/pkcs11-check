@@ -2183,7 +2183,7 @@ def merge_planned_shard_dirs(
             raise PlannedMergeRefusedError(
                 f"hash-bound payload failed strict merge: {exc}"
             ) from exc
-        plan_block = {
+        plan_block: dict[str, Any] = {
             "plan_id": plan.plan_id,
             "missing_shard_ids": missing_ids,
             "nonterminal_shard_ids": sorted(nonterminal_ids),
@@ -2201,6 +2201,22 @@ def merge_planned_shard_dirs(
             merged["shards"] = shards_block
         shards_block["plan"] = plan_block
         incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
+        if plan.vector_files:
+            from pkcs11_check.core.vector_receipts import write_vector_coverage
+
+            try:
+                coverage = write_vector_coverage(staging, plan, by_shard, dispositions)
+            except (
+                ValueError,
+                OSError,
+                TypeError,
+                KeyError,
+                AttributeError,
+                RecursionError,
+            ) as exc:
+                raise PlannedMergeRefusedError(f"vector evidence refused: {exc}") from exc
+            plan_block["vector_coverage"] = coverage
+            incomplete = incomplete or not coverage["accounting_complete"]
         if incomplete:
             summary = merged.get("summary")
             if isinstance(summary, dict):
