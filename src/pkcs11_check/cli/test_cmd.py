@@ -27,7 +27,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.config_layers import (
     find_ignored_settings,
@@ -4814,6 +4814,8 @@ def test_command(
 
         if shard_plan is None:
             _shard_refuse("--shard-index/--shard-attempt-id require --shard-plan")
+        if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+            _shard_refuse(conflict)
         if stop_on_failure:
             _shard_refuse("--stop-on-failure is rejected in planned shard mode")
         if selection_manifest is not None:
@@ -5055,8 +5057,8 @@ def test_command(
         console.print(f"[red]Error:[/red] Unsupported isolation mode: {isolation}")
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
 
-    if skip_slow and only_slow:
-        console.print("[red]Error:[/red] --skip-slow and --only-slow are mutually exclusive")
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        console.print(f"[red]Error:[/red] {conflict}")
         raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2)
     marker = _combine_marker(marker, skip_slow=skip_slow, only_slow=only_slow)
 

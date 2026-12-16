@@ -18,3 +18,10 @@ LogLevelChoice = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 # fetch-data --status output: human report vs machine-readable JSON.
 StatusOutputChoice = Literal["rich", "json"]
+
+
+def slow_selection_conflict(*, skip_slow: bool, only_slow: bool) -> str | None:
+    """Preserve each command's failure precedence, not conflicting slow filters."""
+    if skip_slow and only_slow:
+        return "--skip-slow and --only-slow are mutually exclusive"
+    return None

@@ -744,6 +744,38 @@ def _hook_session(nodeids):
     return _Session()
 
 
+def test_planned_child_rejects_duplicate_collected_nodes(tmp_path, monkeypatch) -> None:
+    from pkcs11_check.plugin import _enforce_shard_allowlist
+
+    first = "test_one.py::test_pair[left]"
+    second = "test_one.py::test_pair[right]"
+    allowed = tmp_path / "allowed.txt"
+    allowed.write_text(f"{first}\n{second}\n", encoding="utf-8")
+    monkeypatch.setenv("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", str(allowed))
+    with pytest.raises(pytest.UsageError, match="duplicate.*test_pair"):
+        _enforce_shard_allowlist(_hook_session([first, second, second]).items)
+
+
+def test_planned_child_can_retry_a_subset_in_a_new_collection(tmp_path, monkeypatch) -> None:
+    from pkcs11_check.plugin import _enforce_shard_allowlist
+
+    first = "test_one.py::test_pair[left]"
+    second = "test_one.py::test_pair[right]"
+    allowed = tmp_path / "allowed.txt"
+    allowed.write_text(f"{first}\n{second}\n", encoding="utf-8")
+    monkeypatch.setenv("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", str(allowed))
+    _enforce_shard_allowlist(_hook_session([first, second]).items)
+    _enforce_shard_allowlist(_hook_session([second]).items)
+
+
+def test_unplanned_collection_leaves_duplicates_to_pytest(monkeypatch) -> None:
+    from pkcs11_check.plugin import _enforce_shard_allowlist
+
+    monkeypatch.delenv("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", raising=False)
+    first = "test_one.py::test_pair[left]"
+    _enforce_shard_allowlist(_hook_session([first, first]).items)
+
+
 def test_allowlist_hook_accepts_exact_scope(tmp_path, monkeypatch) -> None:
     pytest.importorskip("pytest")
     from pkcs11_check import plugin

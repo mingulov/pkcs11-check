@@ -24,7 +24,7 @@ import typer
 from rich.console import Console
 
 from pkcs11_check import __version__ as _package_version
-from pkcs11_check.cli._choices import InterfaceChoice
+from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli.list_tests_cmd import _build_list_selection_args
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core.collection_identity import (
@@ -594,6 +594,8 @@ def _plan_shards_inner(
         _planner_fail(f"planned mode isolation must be auto, file, or test (got {isolation!r})")
     if match and category:
         _planner_fail("--match and --category are mutually exclusive")
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        _planner_fail(conflict)
     if slot < 0:
         _planner_fail(f"slot must be >= 0 (got {slot})")
     # Closed pytest policy: ambient addopts/plugin injection is refused,
