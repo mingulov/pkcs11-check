@@ -117,14 +117,12 @@ _ALG_MAP: dict[str, tuple[int, int, str]] = {
 # Maximum vectors per algorithm (None = no limit)
 _MAX_PER_ALG: int | None = None
 
-_HMAC_KEY_SETUP_ERROR_CKRS = (
+# A recognized rejection permits trying the alternate key type. The code
+# alone cannot tell whether preparation or the operation failed.
+_HMAC_FALLBACK_REJECTIONS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_KEY_SIZE_RANGE,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
-)
-
-_HMAC_KEY_USE_ERROR_CKRS = (
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_GENERAL_ERROR,
@@ -149,6 +147,7 @@ def _sign_hmac_with_key_fallback(
     key_use_errors: list[str] = []
     for key_type in _hmac_key_type_candidates(vec["key_type"]):
         key = 0
+        errors = key_setup_errors
         try:
             key = import_secret_key_negotiated(
                 rs,
@@ -166,20 +165,22 @@ def _sign_hmac_with_key_fallback(
             if on_first_attempt is not None:
                 on_first_attempt()
                 on_first_attempt = None
+            errors = key_use_errors
             return sign_single(rs.raw, rs.sh, key, vec["mechanism"], vec["msg"])
         except AssertionError as exc:
-            if is_known_error(exc, _HMAC_KEY_SETUP_ERROR_CKRS):
-                key_setup_errors.append(f"key_type=0x{key_type:x}: {exc}")
-                continue
-            if is_known_error(exc, _HMAC_KEY_USE_ERROR_CKRS):
-                key_use_errors.append(f"key_type=0x{key_type:x}: {exc}")
-                continue
-            raise
+            if not is_known_error(exc, _HMAC_FALLBACK_REJECTIONS):
+                raise
+            errors.append(f"key_type=0x{key_type:x}: {exc}")
         finally:
             if key:
                 destroy_quietly(rs.raw, rs.sh, key)
 
     if key_use_errors:
+        setup_detail = (
+            "; also failed during key setup: " + "; ".join(key_setup_errors)
+            if key_setup_errors
+            else ""
+        )
         xfail_as(
             "not_operational",
             kind="crypto",
@@ -187,6 +188,7 @@ def _sign_hmac_with_key_fallback(
             summary=(
                 f"{vec['mech_display']} advertised but imported HMAC key was not accepted: "
                 + "; ".join(key_use_errors)
+                + setup_detail
             ),
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
@@ -194,7 +196,8 @@ def _sign_hmac_with_key_fallback(
     xfail_as(
         "not_operational",
         kind="crypto",
-        label=f"{vec['mech_display']}:sign",
+        label=f"{vec['mech_display']}:import",
+        operation="C_CreateObject",
         summary=(
             f"{vec['mech_display']} advertised but HMAC key setup failed for typed and "
             f"generic key types: {'; '.join(key_setup_errors)}"
