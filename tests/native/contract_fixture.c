@@ -12,7 +12,11 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "pkcs11.h"
 
@@ -106,7 +110,13 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo) {
 CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication, CK_NOTIFY Notify, CK_SESSION_HANDLE_PTR phSession) {
     (void)slotID; (void)flags; (void)pApplication; (void)Notify;
     if (mode_is("abrupt")) raise(SIGSEGV);
-    if (mode_is("hang")) { for (;;) pause(); }
+    if (mode_is("hang")) {
+#ifdef _WIN32
+        for (;;) Sleep(60000);
+#else
+        for (;;) pause();
+#endif
+    }
     if (mode_is("returned-error")) return CKR_FUNCTION_FAILED;
     *phSession = 1;
     return CKR_OK;
