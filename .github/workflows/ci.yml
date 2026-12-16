@@ -213,10 +213,13 @@ jobs:
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES3_MAC_GENERAL]
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[DES_MAC_GENERAL]
           src/pkcs11_check/testcases/test_mech_flags.py::TestMechFlagBehavioralConformance::test_sign_flag_callable[SEED_MAC_GENERAL]
-          # ARM64-only per-test timeouts (DSA prehash roundtrips):
+          # ARM64-only per-test timeouts (DSA keygen-bound roundtrips):
           # keygen-bound on the shared runner (SHA224 then SHA1 timed
-          # out in consecutive runs; environmental slowness, not a
-          # provider hang); full matrix covers the function.
+          # out in consecutive runs; test_dsa_generate_and_sign tripped
+          # the 60s per-test timeout on 2026-12-16 while passing standalone
+          # in 24.9s; environmental slowness, not a provider hang);
+          # full matrix covers the function.
+          src/pkcs11_check/testcases/test_sign.py::TestDSASignature::test_dsa_generate_and_sign
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA1]
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA224]
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA256]
