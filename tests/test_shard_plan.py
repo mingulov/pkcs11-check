@@ -618,13 +618,18 @@ def test_plan_reader_windows_mutation_refused(
     """Windows mutation control: identity change between before/after reads."""
     _build(tmp_path / "plan")
     real_state = sp._windows_file_state
-    file_calls = {"n": 0}
+    # Per-rel counting: a global counter is consumed by directory
+    # checks (and by earlier files' after-states) before the target
+    # file's second read on some hosts/sizes, silently disarming
+    # the mutation. Mutating the SECOND sized read of the SAME rel
+    # deterministically hits that file's before/after pair.
+    file_calls: dict[str, int] = {}
 
     def mutating_state(kernel32: object, handle: int, rel: str) -> object:
         state = real_state(kernel32, handle, rel)
         if state.size > 0:
-            file_calls["n"] += 1
-            if file_calls["n"] >= 2:
+            file_calls[rel] = file_calls.get(rel, 0) + 1
+            if file_calls[rel] >= 2:
                 return replace(state, identity=(999999,))
         return state
 
