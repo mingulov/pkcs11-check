@@ -62,7 +62,7 @@ from pkcs11_check.core.test_selection import (
     get_testcases_root,
 )
 from pkcs11_check.provenance import _fetched_receipt, corpus_receipt_v1
-from pkcs11_check.testcases.data import SOURCES_TOML, include_selection_hash, resolve_data_dir
+from pkcs11_check.testcases.data import SOURCES_TOML, resolve_data_dir
 
 console = Console()
 
@@ -172,6 +172,7 @@ def _merge_planned_command(
     *,
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
+    expect_receipts: Path | None = None,
 ) -> None:
     """Strict planned merge (CI5): precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
@@ -191,6 +192,7 @@ def _merge_planned_command(
             plan_dir=plan_dir,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
+            expect_receipts=expect_receipts,
         )
     except (
         PlannedMergeRefusedError,
@@ -268,6 +270,11 @@ def merge_shards_command(
         "--plan",
         help="Expected shard plan (plan.json); strict planned merge (CI5)",
     ),
+    expect_receipts: Path | None = typer.Option(
+        None,
+        "--expect-receipts",
+        help="Require issued attempts and receipt hashes from a trusted index; needs --plan.",
+    ),
     require_vectors: str | None = typer.Option(
         None,
         "--require-vectors",
@@ -292,8 +299,12 @@ def merge_shards_command(
             plan,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
+            expect_receipts=expect_receipts,
         )
         return
+    if expect_receipts is not None:
+        console.print("[red]Error:[/red] --expect-receipts requires --plan")
+        raise typer.Exit(code=2)
     if require_vectors is not None:
         console.print("[red]Error:[/red] --require-vectors requires --plan")
         raise typer.Exit(code=2)
@@ -520,13 +531,13 @@ def _pin_manifest() -> dict[str, dict[str, object]]:
     return loaded
 
 
-def _check_corpus_pins(data_dir: Path) -> None:
+def _check_corpus_pins(data_dir: Path, *, facts: dict[str, tuple[int, str]] | None = None) -> None:
     """Refuse stale/foreign corpus receipts (signed mismatch states).
 
     Every package entry recorded in versions.json must match its
-    sources.toml pin on commit, archive hash, and extraction-selection
-    hash -- the same comparison fetch uses for freshness, enforced as
-    planner admission here (match admits; mismatch/unknown refuses).
+    sources.toml pin by the same metadata check fetch uses for freshness.
+    For newly stamped data, compare extracted bytes using facts from
+    the exact corpus digest. Mismatch or unknown identity refuses.
     A pinned package DIRECTORY present on disk without a complete
     matching receipt is unknown identity and also refuses: presence
     on disk is not proof of fetch provenance. Packages with neither
@@ -536,14 +547,22 @@ def _check_corpus_pins(data_dir: Path) -> None:
     try:
         with (data_dir / "versions.json").open("rb") as handle:
             raw = handle.read(2 * 1024 * 1024 + 1)
-        parsed = json.loads(raw.decode("utf-8")) if len(raw) <= 2 * 1024 * 1024 else None
+        parsed = _strict_json_object(raw, "versions.json") if len(raw) <= 2 * 1024 * 1024 else None
     except (OSError, ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, dict):
         # Unreachable in the current call order (the corpus-receipt gate
         # already refused absent/error corpora); fail closed regardless.
         _planner_fail("corpus versions.json unparseable (mismatch)")
+    from pkcs11_check.core.corpus_snapshot import (
+        DIGEST_FIELD,
+        group_payloads,
+        matches_source_pin,
+        payload_digest,
+    )
+
     pins = _pin_manifest()
+    payloads = group_payloads(facts or {})
     for name, entry in sorted(parsed.items()):
         if name in pins and _fetched_receipt(entry) is None:
             _planner_fail(f"corpus package {name!r} receipt identity unknown (mismatch)")
@@ -555,12 +574,12 @@ def _check_corpus_pins(data_dir: Path) -> None:
         pin = pins.get(name)
         if pin is None:
             _planner_fail(f"corpus package {name!r} has no sources.toml pin (mismatch)")
-        if (
-            receipt.get("commit") != str(pin.get("commit", ""))
-            or receipt.get("archive_sha256") != str(pin.get("archive_sha256", ""))
-            or receipt.get("include_sha256", "") != include_selection_hash(pin)
-        ):
+        if not matches_source_pin(pin, entry):
             _planner_fail(f"corpus package {name!r} receipt does not match its pin (mismatch)")
+        if DIGEST_FIELD in entry and (
+            not payloads.get(name) or payload_digest(payloads[name]) != entry[DIGEST_FIELD]
+        ):
+            _planner_fail(f"corpus package {name!r} extracted payload mismatch")
     for name in sorted(pins):
         if (data_dir / name).is_dir() and name not in parsed:
             _planner_fail(f"corpus package {name!r} present on disk but unrecorded (mismatch)")
@@ -743,7 +762,8 @@ def _plan_shards_inner(
     history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
 
     data_dir = resolve_data_dir()
-    corpus = corpus_receipt_v1(data_dir)
+    file_facts: dict[str, tuple[int, str]] = {}
+    corpus = corpus_receipt_v1(data_dir, file_facts=file_facts)
     if corpus.state != "present" or corpus.sha256 is None:
         _planner_fail(
             f"corpus receipt not present (state={corpus.state}"
@@ -751,7 +771,8 @@ def _plan_shards_inner(
             + "); planned admission requires a resolvable corpus"
         )
 
-    _check_corpus_pins(data_dir)
+    _check_corpus_pins(data_dir, facts=file_facts)
+    del file_facts
 
     if not module.is_file():
         _planner_fail(f"module not found: {module}")

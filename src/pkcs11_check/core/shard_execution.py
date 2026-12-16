@@ -528,6 +528,11 @@ def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
 
 def load_shard_receipt(path: Path) -> ShardReceiptV2:
     """Strict closed-key receipt load."""
+    return load_shard_receipt_with_digest(path)[0]
+
+
+def load_shard_receipt_with_digest(path: Path) -> tuple[ShardReceiptV2, str]:
+    """Identify the exact bytes parsed, not an earlier or subsequent path read."""
     raw = path.read_bytes()
     try:
         payload = _strict_parse_json(raw, f"shard receipt {path}")
@@ -542,7 +547,7 @@ def load_shard_receipt(path: Path) -> ShardReceiptV2:
     if not isinstance(artifacts, dict) or set(artifacts) != set(_ARTIFACT_KEYS):
         raise ShardAdmissionError("receipt artifact_sha256 must have exactly the artifact keys")
     try:
-        return _receipt_from_payload(payload)
+        return _receipt_from_payload(payload), hashlib.sha256(raw).hexdigest()
     except (ShardPlanError, ValueError, RecursionError) as exc:
         raise ShardAdmissionError(str(exc)) from exc
 

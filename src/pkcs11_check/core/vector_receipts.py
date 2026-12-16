@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from pkcs11_check.core.shard_execution import ShardReceiptV2, receipt_to_canonical_dict
+from pkcs11_check.core.shard_execution import ShardReceiptV2
 from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
 from pkcs11_check.core.vector_coverage import VectorAudit
 from pkcs11_check.core.vector_partition import vector_id
@@ -124,9 +124,6 @@ def write_vector_coverage(
                 disposition.update(
                     attempt_id=attempt,
                     resource_id=receipt.resource_id,
-                    receipt_sha256=hashlib.sha256(
-                        _encode(receipt_to_canonical_dict(receipt))
-                    ).hexdigest(),
                 )
                 if receipt.state == "completed" and not declared.isdisjoint(assignment.files):
                     if not disposition["included"]:

@@ -131,6 +131,106 @@ also works: restore exactly the bytes used by this plan, not the
 latest pack matching a pin prefix. If the snapshot has expired,
 prepare a new plan rather than mixing attempts.
 
+### Data-only lookup and verification
+
+```sh
+# Both commands are read-only and emit JSON.
+pkcs11-check fetch-data --snapshot-key
+pkcs11-check fetch-data --verify-snapshot --data-dir "$RESTORED" \
+  --expect-receipt "$TRUSTED_EXACT_SHA256"
+```
+
+1. **Look up** the dedicated full-data snapshot by `cache_key` from
+   the bundled public pins. It binds extraction schema, source names,
+   repositories, commits and dates, archive digests and include-selection
+   digests. It is not proof of contents. No prior timing or private provider
+   configuration is needed.
+2. **Restore** to an isolated, quiescent directory. Compare against
+   `corpus_receipt_sha256` obtained independently from the trusted
+   prepare step. Verification checks the closed source list, original
+   versions file and lock, normalized selected paths and per-file payload
+   hashes. It refuses missing or extra content, links, legacy unstamped
+   sources and mismatches. Do not repair or merge a questionable restore.
+   Metadata-only `fetch-data --status` cannot perform this check.
+3. **On a real miss before planning**, prepare once with
+   `pkcs11-check fetch-data all --data-dir "$EMPTY_NEW_DIR"` in a fresh
+   dedicated location. Check the command status, then use
+   `pkcs11-check fetch-data --verify-snapshot --data-dir "$EMPTY_NEW_DIR"`
+   to read the digest after a trusted fetch. Save the original exact tree
+   under an immutable name, and the expected digest in the parent record,
+   independently of a cache read. Never include local baselines, reports,
+   provider state or credentials. If offline and unavailable, stop.
+4. **Plan against that same unchanging directory.** Verify that its
+   trusted exact digest matches `pool.corpus_receipt_sha256` from
+   `inspect-plan` before dispatch. Later workers restore the same bytes,
+   never a new fetch. Keep all existing worker checks. A missed worker
+   transfer must retrieve the exact object or remain incomplete. A new
+   snapshot needs a new plan, not a combination of receipts.
+
+Success is exit 0. A missing, corrupt or incompatible restored directory
+is a miss (1). Invalid combinations or unpinned sources are errors (2).
+Without `--expect-receipt`, verification means `local-consistency`
+only: content and its own stamp can agree without establishing origin.
+With it, `expected-receipt` means equality, not proof the parent was
+trustworthy. Keep the directory immutable during reading and use.
+
+`payload_set_sha256` identifies the selected, stamped payloads and
+source metadata apart from validated fetch times and manifest encoding.
+It can compare two prepares but **cannot replace** the original v1
+receipt. Do not normalize line endings or rewrite the clock in transit.
+Raw payloads have no OS field. Use OS-specific transport or index keys
+where the representation requires them; a nonportable tree is a miss.
+Only share packaged public sources under suitable licenses and access
+controls. No cache service is necessary.
+
+### Bind a distributed run to issued attempts
+
+Typically the original strict merge is enough. An executor with an
+independent record of the issued tickets and received artifacts can add
+`--expect-receipts FILE` to `merge-shards --plan …`. The external controller
+must freeze that index from its own trusted records, **not** by enumerating
+whatever directories happened to be downloaded at merge time.
+
+JSON schema 1 (UTF-8, max 1 MiB) has exactly `schema`, `plan_id`,
+`transport_id` and `shards`. Include each planned index exactly once.
+For example, the following array illustrates three states. Replace
+placeholder digests with lowercase hexadecimal SHA-256 values:
+
+```json
+[
+  {"shard_id":0,"attempt_id":"a-1","resource_id":"r-1","receipt_sha256":"<hex>"},
+  {"shard_id":1,"attempt_id":"a-2","resource_id":"r-2","receipt_sha256":null},
+  {"shard_id":2,"attempt_id":null,"resource_id":null,"receipt_sha256":null}
+]
+```
+
+* First: the controller recorded the exact `shard-receipt.json` bytes.
+  Hash the original file, not reserialized JSON. The checker validates
+  these bytes and all normal evidence rules. A started-only receipt
+  still cannot count as completed.
+* Second: an attempt was issued but the controller has no committed
+  receipt. Third: nothing was issued. These are **missing work**,
+  never exemptions.
+* A supplied shard without a matching recorded attempt, resource and
+  digest refuses publication (2). If the controller recorded a receipt
+  but the input was lost, merge retains incomplete salvage (1, unless
+  a higher-priority error applies). Keep labels opaque, non-secret and
+  unique across issued attempts, even if a directory is missing.
+* In `results.json`, `shards.plan.receipt_set` reports index digest,
+  counts and `not_issued`, `no_receipt`, `not_supplied` IDs. Without
+  the index, issued/sealed counts are unknown, not zero. Each supplied
+  disposition records the digest of the original receipt bytes.
+  An index or a receipt hash alone is not proof of authenticity, cleanup
+  or full execution.
+
+This option is neutral to host, queue and CI system. It never schedules
+or chooses a retry. A controller can safely withdraw an undispatched
+reservation only when it can prevent a later handoff. A timeout after
+handoff is not proof that no work ran. Preserve ambiguous evidence for
+review, quarantine an uncertain resource and do not silently select the
+latest passing attempt. Never rename a shared resource to suggest two
+independent resources. Keep all normal attempt directories for audit.
+
 ## Merge exit codes (precedence)
 
 | Situation | Exit | Bundle |

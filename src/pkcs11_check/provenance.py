@@ -801,8 +801,25 @@ class CorpusReceiptV1:
         }
 
 
-def corpus_receipt_v1(data_dir: Path) -> CorpusReceiptV1:
-    """Compute the corpus receipt for ``data_dir`` (never raises on content)."""
+def corpus_receipt_v1(
+    data_dir: Path,
+    *,
+    file_facts: dict[str, tuple[int, str]] | None = None,
+    snapshot_member: Callable[[str], bool] | None = None,
+) -> CorpusReceiptV1:
+    """Compute the same exact v1 digest, optionally retaining successful file facts.
+
+    Snapshot transfer has a stricter input domain than legacy file identity:
+    ordinary, private files and no links or empty directories. The callback
+    defines its closed membership without introducing any cost or pin model.
+    """
+    if file_facts is not None:
+        file_facts.clear()
+    gathered: dict[str, tuple[int, str]] = {}
+    if snapshot_member is not None and (data_dir.is_symlink() or data_dir.is_junction()):
+        return CorpusReceiptV1(
+            schema=1, state="error", sha256=None, file_count=0, detail="linked snapshot root"
+        )
     if not data_dir.is_dir():
         return CorpusReceiptV1(schema=1, state="absent", sha256=None, file_count=0, detail=None)
     hasher = hashlib.sha256()
@@ -814,15 +831,26 @@ def corpus_receipt_v1(data_dir: Path) -> CorpusReceiptV1:
         # collection does; symlinked files bind by target content.
         try:
             children = sorted(directory.iterdir(), key=lambda p: p.name)
+            if snapshot_member is not None and not children:
+                return "empty snapshot directory"
         except OSError as exc:
             return str(exc)
         for child in children:
+            if snapshot_member is not None and (child.is_symlink() or child.is_junction()):
+                return "linked snapshot member"
             if child.is_dir():
                 detail = walk(child)
                 if detail is not None:
                     return detail
             elif child.is_file():
-                entries.append((child.relative_to(data_dir).as_posix(), child))
+                rel = child.relative_to(data_dir).as_posix()
+                if snapshot_member is not None:
+                    try:
+                        if child.stat().st_nlink != 1 or not snapshot_member(rel):
+                            return "unselected or shared snapshot member"
+                    except OSError as exc:
+                        return str(exc)
+                entries.append((rel, child))
             else:
                 return f"non-regular corpus entry: {child}"
         return None
@@ -887,13 +915,18 @@ def corpus_receipt_v1(data_dir: Path) -> CorpusReceiptV1:
                 while chunk := handle.read(1024 * 1024):
                     file_hasher.update(chunk)
                     size += len(chunk)
-            line = f"{relpath}\x00{size}\x00{file_hasher.hexdigest()}\n"
+            sha = file_hasher.hexdigest()
+            if file_facts is not None:
+                gathered[relpath] = (size, sha)
+            line = f"{relpath}\x00{size}\x00{sha}\n"
             hasher.update(line.encode("utf-8"))
             count += 1
     except OSError as exc:
         return CorpusReceiptV1(
             schema=1, state="error", sha256=None, file_count=count, detail=str(exc)
         )
+    if file_facts is not None:
+        file_facts.update(gathered)
     return CorpusReceiptV1(
         schema=1, state="present", sha256=hasher.hexdigest(), file_count=count, detail=None
     )

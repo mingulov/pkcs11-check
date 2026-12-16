@@ -86,7 +86,7 @@ from pkcs11_check.core.shard_execution import (
     ShardAdmissionError,
     ShardReceiptV2,
     adapt_receipt,
-    load_shard_receipt,
+    load_shard_receipt_with_digest,
 )
 from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
@@ -2060,6 +2060,7 @@ def merge_planned_shard_dirs(
     plan_dir: Path | None = None,
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
+    expect_receipts: Path | None = None,
 ) -> dict[str, Any]:
     """Strict planned merge (CI5): validate receipts against ``plan``,
     recompute per-shard ledgers, publish the merged bundle atomically.
@@ -2074,7 +2075,11 @@ def merge_planned_shard_dirs(
         raise PlannedMergeRefusedError(
             "--require-vectors needs a vector plan and policy 'applicable' or 'all'"
         )
+    from pkcs11_check.core.receipt_index import receipt_set
+
     _reject_planned_output_alias(shard_dirs, output_dir)
+    if expect_receipts is not None:
+        _reject_planned_output_alias([expect_receipts], output_dir)
     if plan_dir is not None:
         _reject_planned_output_alias([plan_dir], output_dir)
     if project_vector_costs is not None:
@@ -2087,6 +2092,7 @@ def merge_planned_shard_dirs(
         raise PlannedMergeRefusedError(f"refusing symlinked merge output: {output_dir}")
     if output_dir.exists() and not output_dir.is_dir():
         raise PlannedMergeRefusedError(f"merge output is not a directory: {output_dir}")
+    receipt_digests: dict[int, str] = {}
     by_shard: dict[int, tuple[Path, ShardReceiptV2]] = {}
     adapted: list[ShardReceipt] = []
     nonterminal_ids: list[int] = []
@@ -2098,7 +2104,7 @@ def merge_planned_shard_dirs(
                 f"planned shard dir {shard_dir} carries no {RECEIPT_FILENAME}"
             )
         try:
-            receipt = load_shard_receipt(receipt_path)
+            receipt, receipt_sha = load_shard_receipt_with_digest(receipt_path)
         except (ShardAdmissionError, OSError, ValueError) as exc:
             raise PlannedMergeRefusedError(
                 f"receipt in {shard_dir} does not strict-load: {exc}"
@@ -2114,6 +2120,7 @@ def merge_planned_shard_dirs(
                 f"duplicate resource {receipt.resource_id!r} across supplied receipts"
             )
         seen_resources.add(receipt.resource_id)
+        receipt_digests[receipt.shard_id] = receipt_sha
         converted, problem = adapt_receipt(plan, receipt)
         if problem is not None:
             if problem.kind == "nonterminal_receipt":
@@ -2126,6 +2133,10 @@ def merge_planned_shard_dirs(
         assert converted is not None
         by_shard[receipt.shard_id] = (shard_dir, receipt)
         adapted.append(converted)
+    try:
+        dispatch = receipt_set(plan, by_shard, receipt_digests, expect_receipts)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise PlannedMergeRefusedError(f"receipt index refused: {exc}") from exc
     reconciliation = validate_shard_receipts(plan, adapted)
     for problem in reconciliation.problems:
         if problem.kind in _INVALID_PROBLEM_KINDS:
@@ -2143,6 +2154,7 @@ def merge_planned_shard_dirs(
         disposition: dict[str, Any] = {
             "shard_id": shard_id,
             "state": receipt.state,
+            "receipt_sha256": receipt_digests[shard_id],
             "terminal_reason": receipt.terminal_reason,
             "public_exit_class": receipt.public_exit_class,
             "worker_exit_code": receipt.worker_exit_code,
@@ -2199,6 +2211,7 @@ def merge_planned_shard_dirs(
             ) from exc
         plan_block: dict[str, Any] = {
             "plan_id": plan.plan_id,
+            "receipt_set": dispatch,
             "missing_shard_ids": missing_ids,
             "nonterminal_shard_ids": sorted(nonterminal_ids),
             "missing_nodeids": missing_nodeids,

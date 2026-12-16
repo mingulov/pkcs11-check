@@ -92,15 +92,25 @@ uv run pkcs11-check fetch-data wycheproof    # fetch individual source
 uv run pkcs11-check fetch-disabled           # fetch disabled-tests baseline
 ```
 
-Fetching skips a source that is already current: the check compares receipt
-identity -- extracted-directory presence plus the recorded commit, archive
-digest, and extraction-selection digest -- not directory contents, so pass
-`--force` to re-fetch. An older receipt without the selection key still reads
-current when the manifest has no selection (both read empty); note that an
-omitted `include` list and an explicit empty list both extract unfiltered, but
-the old keyless receipt is current only for the omitted shape. The fast path
-reads the receipt twice around the directory check without a lock; the locked
-path checks once.
+Fetching skips a source that is already current: the quick check compares
+directory presence, repository, commit, archive digest and extraction
+selection. New pinned fetches also record an extracted-payload stamp;
+the quick check verifies its format and the commit date, **not** payload
+bytes. Pass `--force` to re-fetch. An older receipt without the selection
+key still reads current when the manifest has no selection (both read
+empty); an omitted `include` and an explicit empty list both extract
+unfiltered, but the old keyless receipt is current only for the omitted
+shape. The fast path reads the receipt twice around the directory check
+without a lock; the locked path checks once.
+
+For a **dedicated** public-data directory, see [read-only snapshot
+verification](ci-sharding.md#data-only-lookup-and-verification).
+`fetch-data --snapshot-key` computes a portable lookup key from bundled
+pins. `fetch-data --verify-snapshot --data-dir DIR` rechecks extracted
+bytes without a download. For a restore add `--expect-receipt HEX`
+from a trusted parent. An older unstamped directory can still be current
+for fetch yet not qualify for transfer. On a miss prepare into a new empty
+directory before planning. Never re-fetch on a worker of an existing plan.
 
 ## Disabled-tests file
 
