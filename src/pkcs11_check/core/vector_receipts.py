@@ -54,6 +54,7 @@ def _audit(plan: ShardPlan, path: Path, receipt: ShardReceiptV2) -> dict[str, di
         assigned=assignment.nodeids,
         vector_files=plan.vector_files,
         capability=plan.capability_identity,
+        observed_flags=plan.observed_flags,
     )
     ledger = {
         row["nodeid"]: row["outcome"]
@@ -72,6 +73,7 @@ def _unknown(nodeid: str, missing: bool) -> dict[str, Any]:
         "attempted": None,
         "checked": None,
         "reason": None,
+        "phase_outcomes": [None, None, None],
         "phase_us": [None, None, None],
     }
 
@@ -105,7 +107,8 @@ def write_vector_coverage(
     """
     digest = hashlib.sha256()
     counts: Counter[str] = Counter()
-    attempted = checked = 0
+    attempted = checked = positive_checks = skipped_teardowns = 0
+    positive_files: set[str] = set()
     declared = set(plan.vector_files)
     disposition_by_id = {d["shard_id"]: d for d in dispositions}
     with (staging / COVERAGE_FILE).open("wb") as stream:
@@ -136,6 +139,13 @@ def write_vector_coverage(
                 counts[row["state"]] += 1
                 attempted += int(row["attempted"] is True)
                 checked += int(row["checked"] is True)
+                # A non-call skip loses the ordinary precedence vote to
+                # a passing call. A completed comparison is not proof of
+                # completed teardown, even under an expected deviation.
+                skipped_teardowns += int(row["phase_outcomes"][2] in ("skipped", "xfailed"))
+                if row["state"] == "checked" and row["phase_outcomes"] == ["passed"] * 3:
+                    positive_checks += 1
+                    positive_files.add(nodeid.partition("::")[0])
                 data = _encode(dict(row, nodeid=nodeid, shard_id=index, attempt_id=attempt))
                 digest.update(data)
                 stream.write(data)
@@ -143,6 +153,8 @@ def write_vector_coverage(
     if not planned or counts.total() != planned:
         raise ValueError("vector coverage denominator mismatch")
     status = _status(counts, planned)
+    if skipped_teardowns:
+        status = "incomplete"
     return {
         "schema": 1,
         "path": COVERAGE_FILE,
@@ -156,8 +168,20 @@ def write_vector_coverage(
         "planned": planned,
         "attempted": attempted,
         "checked": checked,
+        "positive_checks": positive_checks,
+        "skipped_teardowns": skipped_teardowns,
+        "without_checks": sorted(declared - positive_files),
         "states": dict(sorted(counts.items())),
         "status": status,
         "accounting_complete": status != "incomplete",
         "fully_checked": status == "checked",
     }
+
+
+def vector_requirement(coverage: dict[str, Any], policy: str) -> dict[str, Any]:
+    """An operator's acceptance rule, never a rewrite of the measured outcomes."""
+    without = coverage["without_checks"]
+    ok = coverage["fully_checked"] or (
+        policy == "applicable" and coverage["status"] == "partial_applicability" and not without
+    )
+    return {"schema": 1, "policy": policy, "satisfied": ok, "without_checks": without}

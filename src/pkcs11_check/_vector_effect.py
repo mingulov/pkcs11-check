@@ -62,9 +62,23 @@ class VectorCase:
         No unexpected operation return, missing input, or untyped exception
         may be classified this way. Merge independently checks the plan.
         """
+        self.note_missing_mechanism(name, mechanism)
+        pytest.skip(f"{name} not supported by module")
+
+    def note_missing_mechanism(self, name: str, mechanism: int) -> None:
+        """Attach evidence before an existing unmodified skip."""
         self._advance("idle", "unsupported")
         self.reason = {"kind": "mechanism-not-advertised", "name": name, "id": mechanism}
-        pytest.skip(f"{name} not supported by module")
+
+    def note_missing_flag(self, name: str, mechanism: int, flag: int) -> None:
+        """One observed missing operation bit, corroborated at aggregate."""
+        self._advance("idle", "unsupported")
+        self.reason = {
+            "kind": "operation-not-advertised",
+            "name": name,
+            "id": mechanism,
+            "flag": flag,
+        }
 
 
 _CASE = pytest.StashKey[VectorCase]()

@@ -106,6 +106,7 @@ def run_panel(
     *,
     k: int = 3,
     source: str = SOURCE,
+    plan_options: tuple[str, ...] = (),
     overrides: dict[str, str] | None = None,
     status: str = "checked",
     exit_code: int = 0,
@@ -116,7 +117,7 @@ def run_panel(
     (tree / FILE).write_text(source, encoding="utf-8")
     root = env["root"]
     opts = ("--isolation", isolation, *selector)
-    result = make_plan(env, *opts, k=k)
+    result = make_plan(env, *opts, *plan_options, k=k)
     assert result.exit_code == 0, result.output
     assert "case-count" in result.output
     plan = load_shard_plan(root / "plan", testcases_root=tree)

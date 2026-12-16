@@ -40,6 +40,7 @@ from typing import Any
 from pkcs11_check.core.preflight import (
     CapabilityCatalogEntryV1,
     CapabilityIdentityV1,
+    observed_mechanism_flags,
 )
 from pkcs11_check.core.sharding import estimate_unit_weight, plan_shards
 
@@ -656,6 +657,19 @@ class ShardPlan:
     exclusions: tuple[tuple[str, str], ...]
     shards: tuple[ShardAssignment, ...]
     vector_files: tuple[str, ...] = ()
+    vector_algorithm: str | None = None
+    observed_flags: tuple[tuple[int, int], ...] = ()
+
+
+def _vector_flag_observations(
+    files: tuple[str, ...], capability: CapabilityIdentityV1, raw: bytes
+) -> tuple[tuple[int, int], ...]:
+    if not files:
+        return ()
+    evidence = _strict_parse_json(raw, "planner preflight")
+    if not isinstance(evidence, dict) or evidence.get("status") != "ok" or evidence.get("error"):
+        return ()
+    return observed_mechanism_flags(capability, evidence.get("mechanism_info"))
 
 
 def _validate_portable_nodeid(nodeid: Any, label: str) -> str:
@@ -764,11 +778,12 @@ def _vector_partition(
     groups: Mapping[str, Sequence[str]],
     files: tuple[str, ...],
     num_shards: int,
+    algorithm: str | None,
 ) -> tuple[tuple[str, ...], ...]:
     from pkcs11_check.core.vector_partition import partition_cases
 
     try:
-        return partition_cases(groups, files, num_shards)
+        return partition_cases(groups, files, num_shards, algorithm=algorithm)
     except ValueError as exc:
         raise ShardPlanError(f"invalid vector partition: {exc}") from exc
 
@@ -795,6 +810,7 @@ def build_shard_plan(
     planner_preflight_raw: bytes,
     estimated_costs: Mapping[str, float] | None = None,
     vector_files: tuple[str, ...] = (),
+    vector_algorithm: str | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
@@ -859,17 +875,26 @@ def build_shard_plan(
     if len(planner_preflight_raw) > MAX_PREFLIGHT_BYTES:
         raise ShardPlanError("planner preflight evidence exceeds size bound")
 
+    observed_flags = _vector_flag_observations(
+        vector_files, capability_identity, planner_preflight_raw
+    )
     members_by_file = dict(groups)
     assignments: list[ShardAssignment] = []
     shard_blobs: dict[str, bytes] = {}
     if type(vector_files) is not tuple:
         raise ShardPlanError("vector file declarations must be a tuple")
+    if vector_files and vector_algorithm is None:
+        from pkcs11_check.core.vector_partition import ALGORITHM
+
+        vector_algorithm = ALGORITHM
+    if not vector_files and vector_algorithm is not None:
+        raise ShardPlanError("a vector layout requires admitted vector files")
     schema = VECTOR_SCHEMA if vector_files else SCHEMA
     work: list[tuple[tuple[str, ...], tuple[str, ...], float]] = []
     if vector_files:
         if estimated_costs is not None or duration_history.status == "accepted":
             raise ShardPlanError("file durations cannot be used for a vector partition")
-        for nodes in _vector_partition(members_by_file, vector_files, num_shards):
+        for nodes in _vector_partition(members_by_file, vector_files, num_shards, vector_algorithm):
             heads = tuple(sorted({n.partition("::")[0] for n in nodes}))
             work.append((heads, nodes, float(len(nodes))))
     else:
@@ -958,10 +983,8 @@ def build_shard_plan(
         "runtime_equivalence_sha256": runtime_equivalence_sha256,
     }
     if vector_files:
-        from pkcs11_check.core.vector_partition import ALGORITHM
-
         semantic["assignment"]["partition"] = {
-            "algorithm": ALGORITHM,
+            "algorithm": vector_algorithm,
             "cost": "case-count",
             "files": list(vector_files),
         }
@@ -1067,6 +1090,8 @@ def build_shard_plan(
         exclusions=exclusions_t,
         shards=tuple(assignments),
         vector_files=vector_files,
+        vector_algorithm=vector_algorithm,
+        observed_flags=observed_flags,
     )
 
 
@@ -1440,14 +1465,15 @@ def _load_shard_plan_verified(
     keys = {"shards", "partition"} if schema == VECTOR_SCHEMA else {"shards"}
     assignment = _require_keys(plan_obj["assignment"], keys, "assignment")
     vector_files: tuple[str, ...] = ()
+    vector_algorithm: str | None = None
     if schema == VECTOR_SCHEMA:
-        from pkcs11_check.core.vector_partition import ALGORITHM
+        from pkcs11_check.core.vector_partition import PARTITIONS
 
         vector_policy = _require_keys(
             assignment["partition"], {"algorithm", "cost", "files"}, "partition"
         )
         if (
-            vector_policy["algorithm"] != ALGORITHM
+            vector_policy["algorithm"] not in PARTITIONS
             or vector_policy["cost"] != "case-count"
             or not isinstance(vector_policy["files"], list)
             or not vector_policy["files"]
@@ -1455,6 +1481,7 @@ def _load_shard_plan_verified(
         ):
             raise ShardPlanError("unsupported vector partition policy or file timing history")
         vector_files = tuple(vector_policy["files"])
+        vector_algorithm = vector_policy["algorithm"]
     shard_refs = assignment["shards"]
     if not isinstance(shard_refs, list) or not shard_refs:
         raise ShardPlanError("assignment.shards must be a non-empty list")
@@ -1546,9 +1573,11 @@ def _load_shard_plan_verified(
             f"missing={sorted(derived_entries - set(entries))}"
         )
 
-    # The retained raw preflight is transport-bound evidence; read (and
-    # digest-verify) it even though execution uses only its identity.
-    read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
+    # A defaulted identity field is not direct evidence of a zero flag
+    # mask. Read the bound original bytes before trusting such a claim.
+    observed_flags = _vector_flag_observations(
+        vector_files, capability, read(PREFLIGHT_REL, MAX_PREFLIGHT_BYTES)
+    )
 
     if vector_files:
         # Validate against the independently bound parent, not the claimed
@@ -1556,7 +1585,7 @@ def _load_shard_plan_verified(
         parent: dict[str, list[str]] = {}
         for nodeid in rosters["admitted"]:
             parent.setdefault(nodeid.partition("::")[0], []).append(nodeid)
-        expected = _vector_partition(parent, vector_files, len(assignments))
+        expected = _vector_partition(parent, vector_files, len(assignments), vector_algorithm)
         for actual, members in zip(assignments, expected, strict=True):
             if actual.nodeids != members or actual.estimated_cost != len(members):
                 raise ShardPlanError("assignment disagrees with deterministic vector partition")
@@ -1601,6 +1630,8 @@ def _load_shard_plan_verified(
         exclusions=tuple(exclusions),
         shards=tuple(assignments),
         vector_files=vector_files,
+        vector_algorithm=vector_algorithm,
+        observed_flags=observed_flags,
     )
 
 

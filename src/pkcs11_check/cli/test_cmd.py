@@ -2945,6 +2945,7 @@ def _run_planned_shard(
             from pkcs11_check.core.preflight import (
                 PreflightCounters,
                 capability_identity_v1,
+                observed_mechanism_flags,
                 preflight_evidence_path_for_state,
                 run_preflight_subprocess,
             )
@@ -2985,7 +2986,11 @@ def _run_planned_shard(
             if not preflight_ok:
                 return _pre_dispatch_terminal("preflight_failed", 2, "harness_or_config")
             assert manifest is not None
-            if capability_identity_v1(manifest) != plan.capability_identity:
+            if capability_identity_v1(manifest) != plan.capability_identity or (
+                plan.vector_files
+                and observed_mechanism_flags(plan.capability_identity, manifest.mechanism_info)
+                != plan.observed_flags
+            ):
                 return _pre_dispatch_terminal("capability_drift", 2, "harness_or_config")
             # --- tree / policy / corpus drift gates ---
             from pkcs11_check.provenance import corpus_receipt_v1

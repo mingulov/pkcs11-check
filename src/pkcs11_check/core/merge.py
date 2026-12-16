@@ -2058,6 +2058,8 @@ def merge_planned_shard_dirs(
     plan: ShardPlan,
     testcases_root: Path | None = None,
     plan_dir: Path | None = None,
+    project_vector_costs: Path | None = None,
+    require_vectors: str | None = None,
 ) -> dict[str, Any]:
     """Strict planned merge (CI5): validate receipts against ``plan``,
     recompute per-shard ledgers, publish the merged bundle atomically.
@@ -2066,9 +2068,21 @@ def merge_planned_shard_dirs(
     ambiguous input -- nothing is published in that case. Missing or
     nonterminal shards publish as an incomplete salvage bundle.
     """
+    if require_vectors is not None and (
+        require_vectors not in ("applicable", "all") or not plan.vector_files
+    ):
+        raise PlannedMergeRefusedError(
+            "--require-vectors needs a vector plan and policy 'applicable' or 'all'"
+        )
     _reject_planned_output_alias(shard_dirs, output_dir)
     if plan_dir is not None:
         _reject_planned_output_alias([plan_dir], output_dir)
+    if project_vector_costs is not None:
+        from pkcs11_check.core.shard_plan import PLAN_FILE
+
+        target = project_vector_costs
+        base = target.parent if target.name == PLAN_FILE and target.is_file() else target
+        _reject_planned_output_alias([base], output_dir)
     if output_dir.is_symlink():
         raise PlannedMergeRefusedError(f"refusing symlinked merge output: {output_dir}")
     if output_dir.exists() and not output_dir.is_dir():
@@ -2202,7 +2216,7 @@ def merge_planned_shard_dirs(
         shards_block["plan"] = plan_block
         incomplete = bool(missing_ids) or any(d["state"] == "incomplete" for d in dispositions)
         if plan.vector_files:
-            from pkcs11_check.core.vector_receipts import write_vector_coverage
+            from pkcs11_check.core.vector_receipts import vector_requirement, write_vector_coverage
 
             try:
                 coverage = write_vector_coverage(staging, plan, by_shard, dispositions)
@@ -2216,11 +2230,19 @@ def merge_planned_shard_dirs(
             ) as exc:
                 raise PlannedMergeRefusedError(f"vector evidence refused: {exc}") from exc
             plan_block["vector_coverage"] = coverage
+            if require_vectors is not None:
+                plan_block["vector_requirement"] = vector_requirement(coverage, require_vectors)
             incomplete = incomplete or not coverage["accounting_complete"]
         if incomplete:
             summary = merged.get("summary")
             if isinstance(summary, dict):
                 summary["incomplete"] = True
+        if project_vector_costs is not None:
+            from pkcs11_check.core.vector_costs import project_vector_costs_v1
+
+            plan_block["vector_cost_projection"] = project_vector_costs_v1(
+                staging, plan, project_vector_costs, plan_block, merged.get("summary")
+            )
         (staging / "results.json").write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )

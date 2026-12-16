@@ -20,6 +20,7 @@ from pkcs11_check.cli.info_cmd import info_command
 from pkcs11_check.cli.list_cmd import list_command
 from pkcs11_check.cli.list_tests_cmd import list_tests_command
 from pkcs11_check.cli.shard_cmd import (
+    inspect_plan_command,
     merge_shards_command,
     plan_shards_command,
     shard_units_command,
@@ -88,6 +89,7 @@ app.command("fetch-disabled")(fetch_disabled_command)
 app.command("shard-units")(shard_units_command)
 app.command("merge-shards")(merge_shards_command)
 app.command("plan-shards")(plan_shards_command)
+app.command("inspect-plan")(inspect_plan_command)
 app.command("crash-calls")(crash_calls_command)
 app.command("differential")(differential_command)
 app.command("evidence-export")(evidence_export_command)

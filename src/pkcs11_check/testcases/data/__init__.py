@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Mapping
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pkcs11_check.core.cache_paths import secure_cache_dir
 
@@ -154,6 +154,28 @@ def _write_vector_cache(cache: Path, key: tuple[Any, ...], data: Any) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
+# Memory budget per active small-cache reader, not a workload estimate.
+# Preserve streaming on larger sidecars. Keep the original JSON until
+# after validation: a fallback must parse those exact source bytes.
+_VECTOR_CACHE_READ_LIMIT = 2 * 1024 * 1024
+
+
+def _load_vector_sidecar(source: BinaryIO) -> Any:
+    """Avoid a Python stream callback for every small marshalled field.
+
+    This is still only for a locally generated, owner-private cache,
+    never a shared artifact. For small entries the Python audit event
+    becomes marshal.loads (buffer argument) rather than marshal.load.
+    """
+    size = os.fstat(source.fileno()).st_size
+    if 0 <= size <= _VECTOR_CACHE_READ_LIMIT:
+        raw = source.read(size)
+        if len(raw) != size:
+            raise EOFError("short vector cache read")
+        return marshal.loads(raw)  # noqa: S302 - private regenerable cache only
+    return marshal.load(source)  # noqa: S302 - same, bounded extra memory
+
+
 def load_json_cached(path: str | Path) -> Any:
     """``json.load`` a vector file, backed by a marshal cache keyed by content.
 
@@ -171,7 +193,7 @@ def load_json_cached(path: str | Path) -> Any:
     if cache is not None:
         try:
             with cache.open("rb") as f:
-                stored_key, data = marshal.load(f)  # noqa: S302 - basic types only, no code exec
+                stored_key, data = _load_vector_sidecar(f)
             if stored_key == key:
                 return data
         except (OSError, EOFError, ValueError, TypeError):

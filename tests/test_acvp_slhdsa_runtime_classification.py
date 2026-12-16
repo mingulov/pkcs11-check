@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -46,9 +47,7 @@ def test_slhdsa_valid_sigver_runtime_reject_has_valid_signature_xfail_reason(
 
     with pytest.raises(pytest.xfail.Exception, match="valid SLH-DSA signature"):
         test_acvp_slhdsa.test_slhdsa_sigver(
-            _session(),
-            "sigVer-SLH-DSA-SHA2-128f-tc2",
-            vec,
+            _session(), "sigVer-SLH-DSA-SHA2-128f-tc2", vec, VectorCase()
         )
 
 
@@ -65,9 +64,7 @@ def test_slhdsa_siggen_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(pytest.xfail.Exception, match="SLH-DSA.*operation"):
         test_acvp_slhdsa.test_slhdsa_siggen(
-            _session(),
-            "sigGen-SLH-DSA-SHA2-128f-tc1",
-            vec,
+            _session(), "sigGen-SLH-DSA-SHA2-128f-tc1", vec, VectorCase()
         )
 
 
@@ -113,7 +110,7 @@ def test_slhdsa_import_broad_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) ->
     try:
         with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
             test_acvp_slhdsa.test_slhdsa_keygen(
-                _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec()
+                _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec(), VectorCase()
             )
     except pytest.skip.Exception as exc:
         pytest.fail(f"skipped instead of xfailing: {exc}")
@@ -127,7 +124,7 @@ def test_slhdsa_import_function_failed_is_xfail(monkeypatch: pytest.MonkeyPatch)
     try:
         with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
             test_acvp_slhdsa.test_slhdsa_keygen(
-                _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec()
+                _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec(), VectorCase()
             )
     except pytest.skip.Exception as exc:
         pytest.fail(f"skipped instead of xfailing: {exc}")
@@ -144,5 +141,5 @@ def test_slhdsa_import_non_ckr_propagates(monkeypatch: pytest.MonkeyPatch) -> No
 
     with pytest.raises(AssertionError, match="ctypes packing bug"):
         test_acvp_slhdsa.test_slhdsa_keygen(
-            _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec()
+            _session(), "keyGen-SLH-DSA-SHA2-128f-tc1", _keygen_vec(), VectorCase()
         )

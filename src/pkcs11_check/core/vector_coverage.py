@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
 from pkcs11_check.core._report_records import _outcome_is_higher
 from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.preflight import CapabilityIdentityV1
-from pkcs11_check.core.report_log import map_report_record_outcome
+from pkcs11_check.core.report_log import iter_user_properties, map_report_record_outcome
 from pkcs11_check.core.vector_partition import vector_id
 
 EVIDENCE = "pkcs11_vector"
@@ -52,8 +53,57 @@ def function_absence(reason: object) -> bool:
     )
 
 
+def _flag_catalog(
+    capability: CapabilityIdentityV1, observed: tuple[tuple[int, int], ...]
+) -> dict[tuple[int, str], int]:
+    """Require one unambiguous advertised ID, name and observed flags."""
+    known = set(observed)
+    entries = capability.effective_catalog
+    names = {s.removeprefix("CKM_") for s in capability.advertised_mechanisms}
+    ids = Counter(e.mechanism_id for e in entries)
+    occurrences = Counter(e.mechanism_name.removeprefix("CKM_") for e in entries)
+    result = {}
+    for entry in entries:
+        name = entry.mechanism_name.removeprefix("CKM_")
+        number = entry.mechanism_id
+        if (
+            name in names
+            and ids[number] == occurrences[name] == 1
+            and not entry.has_error
+            and type(entry.flags) is int
+            and entry.flags >= 0
+            and (number, entry.flags) in known
+        ):
+            result[number, name] = entry.flags
+    return result
+
+
+def _flag_absence(reason: object, observed: dict[tuple[int, str], int]) -> bool:
+    if not isinstance(reason, dict) or set(reason) != {"kind", "name", "id", "flag"}:
+        return False
+    name, number, flag = reason["name"], reason["id"], reason["flag"]
+    if (
+        reason["kind"] != "operation-not-advertised"
+        or not isinstance(name, str)
+        or not re.fullmatch(r"[A-Z0-9_]+", name)
+        or type(number) is not int
+        or number < 0
+        or type(flag) is not int
+        or flag <= 0
+        or flag.bit_count() != 1
+    ):
+        return False
+    flags = observed.get((number, name.removeprefix("CKM_")))
+    return flags is not None and flags & flag == 0
+
+
 def _effect(
-    nodeid: str, props: Any, verdict: str, advertised: set[str], codes: set[int]
+    nodeid: str,
+    props: Any,
+    verdict: str,
+    advertised: set[str],
+    codes: set[int],
+    observed: dict[tuple[int, str], int],
 ) -> _Effect:
     if not isinstance(props, list):
         raise ValueError("missing vector properties")
@@ -77,7 +127,7 @@ def _effect(
     stage = proof["stage"]
     reason = proof["reason"]
     if stage == "unsupported":
-        if verdict == "skipped" and function_absence(reason):
+        if verdict == "skipped" and (function_absence(reason) or _flag_absence(reason, observed)):
             return stage, reason
         if (
             verdict != "skipped"
@@ -114,7 +164,9 @@ class VectorAudit:
         assigned: tuple[str, ...],
         vector_files: tuple[str, ...],
         capability: CapabilityIdentityV1,
+        observed_flags: tuple[tuple[int, int], ...] = (),
     ) -> None:
+        self.observed = _flag_catalog(capability, observed_flags)
         self.assigned = set(assigned)
         declared = set(vector_files)
         self.expected = {n for n in assigned if n.partition("::")[0] in declared}
@@ -141,6 +193,11 @@ class VectorAudit:
             or ("wasxfail" in row and not isinstance(row["wasxfail"], str))
         ):
             raise ValueError("invalid vector phase or outcome")
+        if phase != "call" and any(
+            isinstance(pair, (tuple, list)) and pair and pair[0] == EVIDENCE
+            for pair in iter_user_properties(row)
+        ):
+            raise ValueError("vector effect witness outside call")
         steps = self.steps.setdefault(nodeid, {})
         if phase in steps:
             raise ValueError(f"repeated {phase} for vector {nodeid}")
@@ -155,7 +212,12 @@ class VectorAudit:
         verdict = map_report_record_outcome(row)
         if phase == "call":
             self.effects[nodeid] = _effect(
-                nodeid, row.get("user_properties"), verdict, self.advertised, self.codes
+                nodeid,
+                row.get("user_properties"),
+                verdict,
+                self.advertised,
+                self.codes,
+                self.observed,
             )
         steps[phase] = (verdict, round(seconds * 1_000_000))
 
@@ -193,6 +255,7 @@ class VectorAudit:
                 "attempted": stage in ("attempted", "checked"),
                 "checked": stage == "checked",
                 "reason": reason,
+                "phase_outcomes": [steps[p][0] if p in steps else None for p in _PHASES],
                 "phase_us": [steps[p][1] if p in steps else None for p in _PHASES],
             }
         return result

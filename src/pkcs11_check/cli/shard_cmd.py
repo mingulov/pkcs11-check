@@ -165,7 +165,14 @@ def shard_units_command(
         raise typer.Exit(code=2)
 
 
-def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path) -> None:
+def _merge_planned_command(
+    shard_dirs: list[Path],
+    output: Path,
+    plan_path: Path,
+    *,
+    project_vector_costs: Path | None = None,
+    require_vectors: str | None = None,
+) -> None:
     """Strict planned merge (CI5): precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
     (1) > clean (0)."""
@@ -182,6 +189,8 @@ def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path
             output,
             plan=expected_plan,
             plan_dir=plan_dir,
+            project_vector_costs=project_vector_costs,
+            require_vectors=require_vectors,
         )
     except (
         PlannedMergeRefusedError,
@@ -221,11 +230,31 @@ def _merge_planned_command(shard_dirs: list[Path], output: Path, plan_path: Path
         console.print(
             f"vectors: {vector_block['status']} planned={vector_block['planned']} "
             f"attempted={vector_block['attempted']} checked={vector_block['checked']} "
-            f"unsupported={vector_block['states'].get('unsupported', 0)}"
+            f"positive={vector_block['positive_checks']} "
+            f"unsupported={vector_block['states'].get('unsupported', 0)} "
+            f"skipped-teardowns={vector_block['skipped_teardowns']}"
         )
+    requirement = plan_block.get("vector_requirement") if isinstance(plan_block, dict) else None
+    satisfied = True
+    if isinstance(requirement, dict):
+        satisfied = requirement["satisfied"] is True
+        console.print(
+            f"vector-requirement: {requirement['policy']} satisfied={satisfied} "
+            f"files-without-checks={len(requirement['without_checks'])}"
+        )
+    projection = plan_block.get("vector_cost_projection") if isinstance(plan_block, dict) else None
+    if isinstance(projection, dict):
+        detail = (
+            projection["reason"]
+            if projection["status"] == "ignored"
+            else "prior peak vector call sum (us)="
+            + str(projection["peak_vector_call_us"] or "unknown")
+            + "; not wall time"
+        )
+        console.print(f"vector-costs: {projection['status']} {detail}")
     if worker_diagnostic:
         raise typer.Exit(code=2)
-    if missing_ids or _merge_exit_code(summary):
+    if missing_ids or _merge_exit_code(summary) or not satisfied:
         raise typer.Exit(code=1)
 
 
@@ -239,12 +268,38 @@ def merge_shards_command(
         "--plan",
         help="Expected shard plan (plan.json); strict planned merge (CI5)",
     ),
+    require_vectors: str | None = typer.Option(
+        None,
+        "--require-vectors",
+        help=(
+            "Require a positive check per declared file plus only typed absences "
+            "(applicable), or a positive check for every declared case (all). "
+            "Requires --plan."
+        ),
+    ),
+    project_vector_costs: Path | None = typer.Option(
+        None,
+        "--project-vector-costs",
+        help="Project observed vector call times onto a compatible proposed plan; requires --plan.",
+    ),
 ) -> None:
     """Merge N shard artifact directories into one combined result set."""
     shard_dirs = list(shard_dirs or [])
     if plan is not None:
-        _merge_planned_command(shard_dirs, output, plan)
+        _merge_planned_command(
+            shard_dirs,
+            output,
+            plan,
+            project_vector_costs=project_vector_costs,
+            require_vectors=require_vectors,
+        )
         return
+    if require_vectors is not None:
+        console.print("[red]Error:[/red] --require-vectors requires --plan")
+        raise typer.Exit(code=2)
+    if project_vector_costs is not None:
+        console.print("[red]Error:[/red] --project-vector-costs requires --plan")
+        raise typer.Exit(code=2)
     existing = [
         d
         for d in shard_dirs
@@ -511,6 +566,47 @@ def _check_corpus_pins(data_dir: Path) -> None:
             _planner_fail(f"corpus package {name!r} present on disk but unrecorded (mismatch)")
 
 
+def inspect_plan_command(
+    plan: Path = typer.Argument(..., help="Existing plan bundle directory"),
+    review: Path | None = typer.Option(
+        None, "--review", help="Optional plan-bound JSON annotations"
+    ),
+    review_above: int | None = typer.Option(
+        None, "--review-above", help="Require review above this many cases per file per shard"
+    ),
+    warn_above_ms: int | None = typer.Option(
+        None, "--warn-above-ms", help="Advisory elapsed_ms only; never alters exit code"
+    ),
+) -> None:
+    """Verify a plan and emit JSON. Exit 1 requests review; 2 means invalid input."""
+    from pkcs11_check.core.plan_shape import inspect_plan
+
+    try:
+        policy = None
+        if review is not None:
+            limit = 1024 * 1024
+            if not review.is_file():
+                raise ValueError("expected a review file")
+            with review.open("rb") as stream:
+                raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError("review exceeds 1 MiB")
+            policy = _strict_json_object(raw, "review")
+        result = inspect_plan(
+            load_shard_plan(plan),
+            review=policy,
+            review_above=review_above,
+            warn_above_ms=warn_above_ms,
+        )
+        code = int(bool(result["review_required"]))
+    except (ValueError, OSError) as exc:
+        result = {"schema": 1, "status": "error", "errors": [str(exc)]}
+        code = 2
+    typer.echo(json.dumps(result, sort_keys=True, allow_nan=False))
+    if code:
+        raise typer.Exit(code=code)
+
+
 def plan_shards_command(
     shards: int = typer.Option(..., "--shards", min=1, help="Number of shards"),
     testcases: Path | None = typer.Option(
@@ -538,6 +634,14 @@ def plan_shards_command(
         ...,
         "--runtime-equivalence-sha256",
         help="SHA-256 of the runtime-equivalence evidence for this plan",
+    ),
+    vector_layout: str | None = typer.Option(
+        None,
+        "--vector-layout",
+        help=(
+            "Declared vectors: stripe (default), digital (rotate ranks), "
+            "wide (stripe all), pair (exactly two declared files only)."
+        ),
     ),
     whole_files: bool = typer.Option(
         False, "--whole-files", help="Keep whole-file placement even for declared vector cases"
@@ -573,6 +677,7 @@ def plan_shards_command(
             runtime_equivalence_sha256=runtime_equivalence_sha256,
             duration_history=duration_history,
             whole_files=whole_files,
+            vector_layout=vector_layout,
             out=out,
         )
     except ShardPlanError as exc:
@@ -600,8 +705,17 @@ def _plan_shards_inner(
     runtime_equivalence_sha256: str,
     duration_history: Path | None,
     whole_files: bool = False,
+    vector_layout: str | None = None,
     out: Path,
 ) -> None:
+    from pkcs11_check.core.vector_partition import ALGORITHM, DIGITAL, PAIR, WIDE, partition_cases
+
+    layouts = {"stripe": ALGORITHM, "digital": DIGITAL, "pair": PAIR, "wide": WIDE}
+    if vector_layout is not None and (whole_files or vector_layout not in layouts):
+        _planner_fail(
+            "--vector-layout requires stripe, digital, wide or pair; excludes --whole-files"
+        )
+    vector_algorithm = layouts[vector_layout] if vector_layout is not None else None
     if isolation not in ("auto", "file", "test"):
         _planner_fail(f"planned mode isolation must be auto, file, or test (got {isolation!r})")
     if match and category:
@@ -1159,7 +1273,6 @@ def _plan_shards_inner(
         )
         admitted_files = {file_path for file_path, _m in affinity_groups}
         from pkcs11_check.core.vector_dispatch import vector_declarations
-        from pkcs11_check.core.vector_partition import partition_cases
 
         # A family with no collected parameters can produce a NOTSET
         # placeholder. It cannot grant an independent work unit, but
@@ -1178,6 +1291,8 @@ def _plan_shards_inner(
         if not whole_files and vector_declarations(selected_forms) != declared:
             _planner_fail("independent vector declaration drift in selection")
         vector_files = tuple(sorted(declared & admitted_files))
+        if not vector_files and vector_algorithm is not None:
+            _planner_fail("--vector-layout requires admitted vector files")
 
         selection = SelectionIdentity(
             match=match,
@@ -1236,7 +1351,7 @@ def _plan_shards_inner(
                         ignored_reason="file history is not a vector cost model",
                     )
                     estimated_costs = None
-                slots = partition_cases(by_file, vector_files, shards)
+                slots = partition_cases(by_file, vector_files, shards, algorithm=vector_algorithm)
                 placement = [sorted({n.partition("::")[0] for n in group}) for group in slots]
             else:
                 if shards > len(by_file):
@@ -1377,13 +1492,14 @@ def _plan_shards_inner(
             planner_preflight_raw=preflight_raw,
             estimated_costs=estimated_costs,
             vector_files=vector_files,
+            vector_algorithm=vector_algorithm,
         )
         console.print(f"plan_id: {plan.plan_id}")
         console.print(f"transport_id: {plan.transport_id}")
         console.print(f"plan_dir: {out}")
         if plan.vector_files:
             console.print(
-                f"spread-vectors-v1: {len(plan.vector_files)} declared file(s), "
+                f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
                 "case-count proxy; duration and applicability unknown"
             )
             for part in plan.shards:

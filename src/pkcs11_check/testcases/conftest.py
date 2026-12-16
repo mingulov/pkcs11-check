@@ -384,7 +384,13 @@ def skip_unless_mechanism(rs: Any, name: str) -> None:
         pytest.skip(f"{name} not supported")
 
 
-def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None:
+def skip_unless_mechanism_flag(
+    rs: Any,
+    mechanism: str | int,
+    flag: int,
+    *,
+    on_missing_flag: Callable[[str, int, int], None] | None = None,
+) -> None:
     """Skip the test unless *mechanism* advertises *flag* in C_GetMechanismInfo.
 
     A missing operation flag is the module declaring it does not expose that
@@ -418,6 +424,8 @@ def skip_unless_mechanism_flag(rs: Any, mechanism: str | int, flag: int) -> None
         int(CKF_WRAP): "CKF_WRAP",
         int(CKF_UNWRAP): "CKF_UNWRAP",
     }
+    if on_missing_flag is not None and isinstance(mechanism, int):
+        on_missing_flag(name, int(mechanism), flag)
     pytest.skip(f"Mechanism {name} lacks required capability {flag_names.get(flag, hex(flag))}")
 
 

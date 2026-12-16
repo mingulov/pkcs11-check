@@ -50,6 +50,60 @@ the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
 
+## Inspect assignment size before dispatch
+
+```sh
+pkcs11-check inspect-plan PLAN_DIR > shape.json
+pkcs11-check inspect-plan PLAN_DIR --review-above 500 \
+  --review review.json --warn-above-ms 120000
+```
+
+This command verifies the existing bundle locally. It does not collect
+tests, contact a module, or change the plan. The JSON includes plan and
+transport IDs, the compatible pool description, job indices and roster
+digests, global counts, and per-file ownership. Dispatch **only** the
+indices in the verified plan to an operator-approved compatible pool.
+Keep the original bundle: the projection is not a plan, receipt or grant
+of permission. A separate target needs its own plan and full coverage.
+
+`eligible_nodes`, `selected_nodes`, `excluded_nodes` and `nodes` mean
+eligible, selected, explicitly excluded within selection, and admitted
+IDs, respectively. A filtered or wholly excluded file owns no jobs.
+`assigned_slots` counts file/worker openings in the assignment.
+`largest_bundle` counts the largest share of one file in a single
+job. A planned node counts once unless reported as a loop below.
+Neither a planning weight nor a count is a wall-time prediction.
+Applicability remains unknown until received evidence is validated.
+
+Review input is optional, UTF-8 JSON, at most 1 MiB. For example:
+
+```json
+{
+  "schema": 1,
+  "plan_id": "<use the exact ID from shape.json>",
+  "atomic": {"test_sequence.py": "Cases depend on prior state."},
+  "independent_cases": {"test_values.py::test_rows": 8000},
+  "elapsed_ms": {"test_sequence.py": 130000}
+}
+```
+
+The last three tables are optional. Use admitted files and exact
+admitted node IDs. Do not mix a file-level exemption and loop counts
+or override a declared independent vector file. A loop count replaces
+one node **only in this size diagnostic**. It does not certify that the
+loop can be split or add vector-level evidence. A review reason, not a
+duration, explains why a feedback chain must stay together. Treat
+review files and their reasons as operator inputs, not public logs.
+
+Without a threshold this is informational. A bundle strictly greater
+than `--review-above` requests review unless explicitly justified as
+atomic. Review the dependency or revise the assignment; do not enforce
+arbitrary source-file length or automatically divide unknown tests.
+`--warn-above-ms` flags supplied durations strictly above that number
+without changing status, placement or exit. Use comparable measurements
+only. Exit 0: no review requested; 1: review requested; 2: invalid input.
+These are not worker or merge exit codes.
+
 ## Transfer the prepared inputs
 
 On clean jobs, two successful fetches of the same pins can write
@@ -142,3 +196,74 @@ tail only.
   unconditional artifact upload, merge job that always runs.
 - `examples/ci/gitlab-ci.yml` -- the same shape with stages and
   `parallel:matrix`.
+
+## Optional measured vector-cost projection
+
+No history is needed to plan or execute a vector run. To ask how a
+*previously observed* set of calls would be distributed over another
+strict plan for the same workload:
+
+```sh
+pkcs11-check merge-shards --plan previous-plan previous-attempt-* \
+  --project-vector-costs proposed-plan --output replay
+```
+
+This is the normal strict merge with one optional advisory projection.
+Prepare the proposed plan independently. Supply exactly one selected
+attempt for each shard of the **previous** plan. Use a fresh output
+directory outside both plans and every attempt. No provider is needed
+for the merge. The proposal is never executed or edited; projection
+changes neither admission nor assignment, and never selects a retry.
+
+Read `shards.plan.vector_cost_projection` in the resulting
+`results.json`:
+
+- `status: projected`: one complete compatible prior observation.
+  Source and target plan/transport IDs and the source coverage digest
+  identify the exact inputs. The shard count and placement can differ;
+  the declared families, product tree, package, module, runtime,
+  capabilities, selected and admitted rosters, exclusions and policy
+  must match. In particular, include provider build, platform and
+  meaningful configuration in runtime-equivalence evidence. Never
+  combine one provider's execution history with another's coverage.
+- Each proposed shard reports past checked-call and unsupported-call
+  counts and known microseconds **separately**. A refusal measures
+  classification time, not operation throughput or future support.
+  Zero at microsecond resolution is unresolved. A null value never
+  stands for a free call. Ordinary cases have no vector timing.
+- The reported peak is a sum of past vector call envelopes on a
+  proposed shard, not a forecast of elapsed wall time. Prior setup and
+  teardown are reported separately: their ownership and frequency can
+  change. Startup, queue, fixture, I/O and contention are not imputed.
+  A subsequent run must still account for every selected case.
+- `status: ignored`: no usable comparison. Invalid, stale or
+  incompatible timing inputs, non-applicable contracts or a non-clean
+  source do not change the ordinary merge verdict. Overlapping inputs
+  and output are an error, as are invalid source receipts. A failure,
+  interrupted run or unrecognized skip cannot become timing credit.
+
+## Alternative deterministic interleave for periodic cases
+
+For files already safe to partition, `plan-shards --vector-layout digital`
+uses a different deterministic order. The default `stripe` uses rank
+modulo the requested slot count K. It can concentrate all slow cases
+at a fixed residue. The alternative uses the sum of base-K rank digits
+modulo K, up to a common relabeling so the final partial row goes to
+the least loaded slots. K=1 has only one choice. Both use the complete
+sorted admitted file roster and preserve the same whole-file boundaries
+and per-slot counts. No test becomes independent by choosing a layout.
+
+For example, K=3 and ranks 0…8 give owner labels 012 120 201 rather
+than 012 012 012. In each aligned K-block every owner occurs once.
+The digital version also balances each column of that grid, and the same
+holds at strides K², K³, etc. Rank is **lexical portable ID order**,
+not a promise about source row order, numeric suffixes or runtime.
+Other correlations can still defeat the layout, and it can lose on
+ordinary data. Keep the simpler default absent evidence of aliasing.
+
+Explicit layouts require admitted vector files and conflict with
+`--whole-files`. The chosen algorithm is part of the schema-2 plan,
+not a worker flag. Readers reject unknown algorithms and recompute
+all assignments. Changing even an equivalent one-slot layout produces
+a new plan identity: do not reuse attempts across plans. A projection
+may compare the two layouts only when the rest of the workload matches.
