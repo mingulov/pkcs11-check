@@ -27,7 +27,7 @@ from pkcs11_check.core.differential import (
     provenance_fingerprint,
     provenance_fingerprints_agree,
 )
-from pkcs11_check.core.report_log import SessionCompletionTracker
+from pkcs11_check.core.report_log import SessionCompletionTracker, lifecycle_failed
 
 console = Console()
 _err = Console(stderr=True)
@@ -60,6 +60,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
     """Yield records from one complete, structurally valid pytest report log."""
     seen_record = False
     session_active = False
+    session_has_tests = False
     completion = SessionCompletionTracker()
     try:
         with path.open(encoding="utf-8") as report:
@@ -93,7 +94,7 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                             f"malformed report log {path}:{line_number}: duplicate SessionStart"
                         )
                     session_active = True
-                    completion.observe(record)
+                    session_has_tests = False
                 elif report_type == "SessionFinish":
                     exitstatus = record.get("exitstatus")
                     if (
@@ -104,7 +105,13 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                         raise ValueError(
                             f"malformed report log {path}:{line_number}: invalid SessionFinish"
                         )
-                    completion.observe(record)
+                    # Pytest can still write a finish record on interruption.
+                    # A no-tests session (5) may accompany other isolated units,
+                    # but must not contradict a TestReport in this session.
+                    if exitstatus not in (0, 1) and not (exitstatus == 5 and not session_has_tests):
+                        raise ValueError(
+                            f"incomplete report log (exitstatus {exitstatus}): {path}:{line_number}"
+                        )
                     session_active = False
                 elif report_type == "TestReport":
                     nodeid = record.get("nodeid")
@@ -126,7 +133,11 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                         raise ValueError(
                             f"malformed report log {path}:{line_number}: invalid TestReport outcome"
                         )
-                    completion.observe(record)
+                    session_has_tests = True
+                    if when == "teardown" and outcome != "passed":
+                        raise ValueError(
+                            f"incomplete report log ({outcome} teardown): {path}:{line_number}"
+                        )
                 elif report_type == "CollectReport":
                     nodeid = record.get("nodeid")
                     outcome = record.get("outcome")
@@ -156,13 +167,11 @@ def _iter_report_records_strict(path: Path) -> Iterator[dict[str, Any]]:
                         raise ValueError(
                             f"malformed report log {path}:{line_number}: invalid CollectReport"
                         )
-                    completion.observe(record)
-                elif report_type == "HarnessError":
-                    raise ValueError(f"incomplete report log {path}:{line_number}: HarnessError")
-                else:
-                    # Coverage/selection/process records are global evidence and may occur
-                    # between complete pytest sessions.
-                    completion.observe(record)
+                elif lifecycle_failed(record):
+                    # Harness/finalization failures can follow SessionFinish.
+                    raise ValueError(f"incomplete report log ({report_type}): {path}:{line_number}")
+                # Global coverage/selection records can appear between sessions.
+                completion.observe(record)
                 seen_record = True
                 yield record
     except (OSError, UnicodeError) as exc:

@@ -239,7 +239,11 @@ Validation is strict: duplicate provider names or report paths, incomplete or ma
 invalid minima, zero comparable nodes, and a disconnected provider graph are errors. The
 artifact provenance in `results.json` must match across providers. `--allow-unverified-provenance`
 is a visible, unsafe escape hatch that warns while skipping only provenance verification.
-Exit 1 means a disagreement; exit 2 means invalid evidence.
+Exit 1 means a disagreement; exit 2 means invalid evidence. Even when the recorded calls
+agree, failed or skipped teardown, failed finalization, and interrupted sessions are invalid
+evidence, not a verdict on either provider. A session must finish with pytest status 0 or 1,
+or status 5 (no tests collected) without test reports in that session. An empty session can
+accompany other isolated units but cannot supply a vote.
 
 ## Per-provider classification report
 

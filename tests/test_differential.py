@@ -1168,6 +1168,71 @@ def test_differential_reports_comparable_node_count(tmp_path) -> None:
     assert "1 comparable deterministic KAT node-ids" in result.output
 
 
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize(
+    ("teardown", "finalize", "status", "reason"),
+    [
+        ("failed", "ok", 1, "failed teardown"),
+        ("skipped", "ok", 0, "skipped teardown"),
+        ("passed", "failed", 0, "TeardownFinalize"),
+        ("passed", "timeout", 0, "TeardownFinalize"),
+        ("passed", "crashed", 0, "TeardownFinalize"),
+        ("passed", None, 0, "TeardownFinalize"),
+        *(("passed", "ok", code, f"exitstatus {code}") for code in (-1, 2, 3, 4, 5, 6, 42)),
+    ],
+)
+def test_differential_refuses_broken_lifecycle_despite_agreeing_calls(
+    tmp_path: Path, override: bool, teardown: str, finalize: str | None, status: int, reason: str
+) -> None:
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    b = _write_artifact(tmp_path, "b", {_KAT_A: "passed"})
+    _write_records(
+        b,
+        [
+            {"$report_type": "SessionStart"},
+            _call(_KAT_A, "passed"),
+            {
+                "$report_type": "TestReport",
+                "nodeid": _KAT_A,
+                "when": "teardown",
+                "outcome": teardown,
+            },
+            {"$report_type": "SessionFinish", "exitstatus": status},
+            {"$report_type": "TeardownFinalize", "outcome": finalize},
+        ],
+    )
+    args = ["differential", f"a={a}", f"b={b}"]
+    if override:
+        args.append("--allow-unverified-provenance")
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert reason in " ".join(result.output.split())
+    assert "DISAGREE" not in result.output
+
+
+@pytest.mark.parametrize(("vote", "expected"), [("passed", 0), ("failed", 1)])
+def test_differential_allows_empty_session_beside_completed_test(
+    tmp_path: Path, vote: str, expected: int
+) -> None:
+    a = _write_artifact(tmp_path, "a", {_KAT_A: "passed"})
+    b = _write_artifact(tmp_path, "b", {_KAT_A: vote})
+    _write_records(
+        b,
+        [
+            {"$report_type": "SessionStart"},
+            _call(_KAT_A, vote),
+            {"$report_type": "SessionFinish", "exitstatus": expected},
+            {"$report_type": "SessionStart"},
+            {"$report_type": "CollectReport", "nodeid": "", "outcome": "passed"},
+            {"$report_type": "SessionFinish", "exitstatus": 5},
+            {"$report_type": "TeardownFinalize", "outcome": "ok"},
+        ],
+    )
+    result = runner.invoke(app, ["differential", f"a={a}", f"b={b}"])
+    assert result.exit_code == expected, result.output
+    assert ("DISAGREE" in result.output) == (expected == 1)
+
+
 def test_differential_accepts_nonzero_integer_exitstatus_and_summary_after_finish(
     tmp_path,
 ) -> None:
