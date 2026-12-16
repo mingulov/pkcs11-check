@@ -618,19 +618,23 @@ def test_plan_reader_windows_mutation_refused(
     """Windows mutation control: identity change between before/after reads."""
     _build(tmp_path / "plan")
     real_state = sp._windows_file_state
-    # Per-rel counting: a global counter is consumed by directory
-    # checks (and by earlier files' after-states) before the target
-    # file's second read on some hosts/sizes, silently disarming
-    # the mutation. Mutating the SECOND sized read of the SAME rel
-    # deterministically hits that file's before/after pair.
+    # Per-rel counting over non-directory states only: directory
+    # checks share the file's rel (closure) and a global counter is
+    # consumed by them before the target file's after-state on some
+    # hosts, silently disarming the mutation. Every file-state call
+    # after the first for a rel gets a fresh identity, so the first
+    # before/after pair always mismatches deterministically.
     file_calls: dict[str, int] = {}
+    _directory_bit = 0x10  # FILE_ATTRIBUTE_DIRECTORY
 
     def mutating_state(kernel32: object, handle: int, rel: str) -> object:
         state = real_state(kernel32, handle, rel)
-        if state.size > 0:
+        if not (state.attributes & _directory_bit):
             file_calls[rel] = file_calls.get(rel, 0) + 1
             if file_calls[rel] >= 2:
-                return replace(state, identity=(999999,))
+                # Unique per call: before/after can never collide even
+                # if a rel is fully read more than once per load.
+                return replace(state, identity=(999999, file_calls[rel]))
         return state
 
     monkeypatch.setattr(sp, "_windows_file_state", mutating_state)

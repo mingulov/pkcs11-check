@@ -67,6 +67,7 @@ def contract_fixture_so(tmp_path_factory: pytest.TempPathFactory) -> Path:
         [
             compiler,
             "-shared",
+            *(["-static-libgcc", "-static-libstdc++"] if sys.platform == "win32" else []),
             "-fPIC",
             "-Wall",
             "-Wextra",
