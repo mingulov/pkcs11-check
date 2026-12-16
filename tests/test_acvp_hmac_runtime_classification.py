@@ -169,6 +169,49 @@ def test_hmac_rejection_is_attributed_to_the_observed_phase(
         assert f"key_type=0x{kind:x}: {phase} rejection" in record.summary
 
 
+@pytest.mark.parametrize("rejected", ["setup", "sign", None])
+def test_successful_hmac_fallback_observes_first_operation_once(
+    monkeypatch: pytest.MonkeyPatch, hmac: ModuleType, rejected: str | None
+) -> None:
+    typed, generic = int(CKK_SHA256_HMAC), int(CKK_GENERIC_SECRET)
+    trace: list[tuple[str, int]] = []
+
+    def step(phase: str, kind: int) -> None:
+        trace.append((phase, kind))
+        if kind == typed and phase == rejected:
+            raise CkrAssertionError("synthetic rejection", int(CKR_KEY_SIZE_RANGE))
+
+    def prepare(_session: Any, kind: int, *_args: Any, **_kwargs: Any) -> int:
+        step("setup", kind)
+        return kind
+
+    def sign(_raw: Any, _sh: int, kind: int, *_args: Any) -> bytes:
+        step("sign", kind)
+        return b"answer"
+
+    monkeypatch.setattr(hmac, "import_secret_key_negotiated", prepare)
+    monkeypatch.setattr(hmac, "sign_single", sign)
+    monkeypatch.setattr(hmac, "destroy_quietly", lambda _raw, _sh, k: step("close", k))
+    answer = hmac._sign_hmac_with_key_fallback(
+        _HmacSession(), _hmac_vec(), on_first_attempt=lambda: step("first", 0)
+    )
+    assert answer == b"answer"
+    if rejected == "setup":
+        assert trace == [
+            ("setup", typed),
+            ("setup", generic),
+            ("first", 0),
+            ("sign", generic),
+            ("close", generic),
+        ]
+    else:
+        expected = [("setup", typed), ("first", 0), ("sign", typed), ("close", typed)]
+        if rejected == "sign":
+            expected.extend([("setup", generic), ("sign", generic), ("close", generic)])
+        assert trace == expected
+    assert not C.get_records()
+
+
 @pytest.mark.parametrize("where", ["setup", "sign"])
 def test_hmac_unexpected_error_is_never_an_expected_rejection(
     monkeypatch: pytest.MonkeyPatch, hmac: ModuleType, where: str

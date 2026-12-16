@@ -145,6 +145,7 @@ def _sign_hmac_with_key_fallback(
     """Import an HMAC key, trying the typed key first and GENERIC_SECRET second."""
     key_setup_errors: list[str] = []
     key_use_errors: list[str] = []
+    operation_started = False
     for key_type in _hmac_key_type_candidates(vec["key_type"]):
         key = 0
         errors = key_setup_errors
@@ -162,9 +163,9 @@ def _sign_hmac_with_key_fallback(
             )
             # A setup-only deviation has not exercised the operation. The
             # typed and fallback attempts still belong to ONE logical ID.
-            if on_first_attempt is not None:
+            if not operation_started and on_first_attempt is not None:
                 on_first_attempt()
-                on_first_attempt = None
+            operation_started = True
             errors = key_use_errors
             return sign_single(rs.raw, rs.sh, key, vec["mechanism"], vec["msg"])
         except AssertionError as exc:
