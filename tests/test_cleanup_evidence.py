@@ -416,19 +416,37 @@ def test_probe_retains_sidecar_on_read_fault(monkeypatch: pytest.MonkeyPatch) ->
     """
     from pkcs11_check.testcases._probes import runner as runner_mod
 
-    removed: list[str] = []
     real_unlink = os.unlink
+    real_read = read_cleanup_evidence
 
-    def _spy(path: Any, *args: Any, **kwargs: Any) -> None:
-        removed.append(str(path))
-        real_unlink(path, *args, **kwargs)
+    def _run_case(monkeypatch: pytest.MonkeyPatch, fail_first_only: bool) -> None:
+        removed: list[str] = []
+        read_paths: list[str] = []
+        calls = {"n": 0}
 
-    def _boom(_path: Path) -> None:
-        raise OSError("injected read fault")
+        def _spy(path: Any, *args: Any, **kwargs: Any) -> None:
+            removed.append(str(path))
+            real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(os, "unlink", _spy)
-    monkeypatch.setattr(runner_mod, "read_cleanup_evidence", _boom)
-    result = runner_mod.run_probe("_echo", {"module_path": "/nonexistent.so"}, timeout=30)
-    assert result.cleanup_state == "contradictory"
-    assert removed, "finally cleanup still ran for the other temp files"
-    assert not any(p.endswith(".cleanup.jsonl") for p in removed)
+        def _faulty(path: Path) -> Any:
+            read_paths.append(str(path))
+            calls["n"] += 1
+            if fail_first_only and calls["n"] > 1:
+                return real_read(path)
+            raise OSError("injected read fault")
+
+        monkeypatch.setattr(os, "unlink", _spy)
+        monkeypatch.setattr(runner_mod, "read_cleanup_evidence", _faulty)
+        result = runner_mod.run_probe("_echo", {"module_path": "/nonexistent.so"}, timeout=30)
+        assert result.cleanup_state == "contradictory"
+        assert removed, "finally cleanup still ran for the other temp files"
+        # The exact sidecar path the reader was asked about (named
+        # p11cleanup-*.jsonl) must survive every fault shape.
+        assert read_paths
+        assert all(p not in removed for p in read_paths)
+
+    # Persistent fault: every read raises.
+    _run_case(monkeypatch, fail_first_only=False)
+    # Transient fault: reconciliation raises, the finally reread
+    # succeeds clean -- the evidence was still unreadable once.
+    _run_case(monkeypatch, fail_first_only=True)

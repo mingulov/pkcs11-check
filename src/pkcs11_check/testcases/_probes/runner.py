@@ -1022,6 +1022,7 @@ def run_probe(
     err: str = ""
     timed_out = False
     _fw2_reconciled = False
+    _cleanup_read_fault = False
 
     try:
         with os.fdopen(params_fd, "w", encoding="utf-8") as fh:
@@ -1141,6 +1142,7 @@ def run_probe(
             _cleanup = read_cleanup_evidence(Path(cleanup_path))
         except Exception:  # noqa: BLE001 - unreadable evidence reads as contradictory
             cleanup_state = "contradictory"
+            _cleanup_read_fault = True
             _cleanup = CleanupEvidenceState(present=True, contradictory=True)
         else:
             if _cleanup.contradictory:
@@ -1196,8 +1198,12 @@ def run_probe(
         except Exception:  # noqa: BLE001 - retention check must not break finally
             to_remove = [p for p in to_remove if p != cleanup_path]
         else:
+            # A transient reconciliation fault (first read raised,
+            # this reread clean) still retains: the evidence was
+            # unreadable once, so it is not proven clean.
             if (
-                _fin_state.contradictory
+                _cleanup_read_fault
+                or _fin_state.contradictory
                 or _fin_state.dangling_kinds
                 or (_fin_state.failed_kinds and not _fw2_reconciled)
             ):
