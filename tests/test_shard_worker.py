@@ -906,6 +906,7 @@ def test_worker_nondefault_state_file_refused_statically(
         "shard-allowed",
         "..pkcs11-check-isolation-state.json.report-records",
         "report.jsonl.lock",
+        "results.json.lock",
     ),
 )
 def test_worker_output_file_alias_refused_statically(
@@ -1592,3 +1593,17 @@ def test_worker_output_symlink_to_custom_results_admitted(
         tc.get_testcases_root = original_root  # type: ignore[misc]
     assert result.exit_code == 0, result.output
     assert _receipt(attempt_dir).state == "completed"
+    assert (attempt_dir / "results.json").read_bytes() == link.read_bytes()
+    merged = PlainCliRunner().invoke(
+        app,
+        [
+            "merge-shards",
+            "--plan",
+            str(tmp_path / "plan"),
+            str(attempt_dir),
+            "-o",
+            str(tmp_path / "merged"),
+        ],
+    )
+    assert merged.exit_code == 0, merged.output
+    assert json.loads((tmp_path / "merged" / "results.json").read_bytes())["summary"]["passed"] == 2

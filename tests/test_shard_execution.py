@@ -19,6 +19,18 @@ N3 = "test_beta.py::test_beta_two"
 N4 = "test_gamma.py::test_gamma"
 
 
+def test_custom_result_must_match_before_replacing_receipt_artifact(tmp_path) -> None:
+    source = tmp_path / "chosen.json"
+    target = tmp_path / "results.json"
+    target.write_bytes(b"prior")
+    source.write_bytes(b"changed")
+    with pytest.raises(se.ShardAdmissionError, match="results changed"):
+        se.publish_receipt_results(source, HEX_A)
+    assert source.read_bytes() == b"changed"
+    assert target.read_bytes() == b"prior"
+    assert set(tmp_path.iterdir()) == {source, target}
+
+
 def _plan(tmp_path, *, selection_overrides=None):
     capability = CapabilityIdentityV1(
         schema=1,

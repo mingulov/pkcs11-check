@@ -2524,9 +2524,11 @@ def _run_planned_shard(
     )
     from pkcs11_check.core.shard_execution import (
         RECEIPT_FILENAME,
+        RESULTS_FILENAME,
         admit_attempt_dir,
         build_started_receipt,
         build_terminal_receipt,
+        publish_receipt_results,
         write_shard_receipt,
     )
     from pkcs11_check.core.shard_plan import ShardPlanError, _node_digest
@@ -2539,6 +2541,9 @@ def _run_planned_shard(
     try:
         attempt_dir.mkdir(parents=True, exist_ok=True)
         results_path = Path(output_file).resolve()
+        receipt_results = attempt_dir / RESULTS_FILENAME
+        if receipt_results.is_symlink():
+            raise ValueError("the canonical shard results path cannot be a symlink")
         state_file = attempt_dir / ".pkcs11-check-isolation-state.json"
         receipt_path = attempt_dir / RECEIPT_FILENAME
         outcomes_path = attempt_dir / "outcomes.jsonl"
@@ -2549,6 +2554,7 @@ def _run_planned_shard(
         _preflight_evidence_path: Path | None = None
         guard_paths = _run_artifact_guard_paths(state_file, report_config) + [
             receipt_path,
+            receipt_results,
             outcomes_path,
             diagnostics_path,
             manifest_path,
@@ -2562,6 +2568,7 @@ def _run_planned_shard(
         artifact_names = (
             {
                 results_path.name,
+                RESULTS_FILENAME,
                 "report.jsonl",
                 "quality.json",
                 "coverage.json",
@@ -2620,6 +2627,9 @@ def _run_planned_shard(
                 public_exit_class=exit_class,
                 worker_exit_code=code,
             )
+            bound_results = artifacts.get("results")
+            if bound_results is not None:
+                publish_receipt_results(results_path, bound_results)
             write_shard_receipt(receipt_path, receipt)
             terminal_written = True
         except Exception as exc:  # noqa: BLE001 - publication failure is loud, never a pass
@@ -2837,6 +2847,7 @@ def _run_planned_shard(
             # publication replacing the guarded inode would break the
             # lock the run holds on the old inode.
             _owned_paths |= {guard_path_for(_owned) for _owned in list(_owned_paths)}
+            _owned_paths.add(guard_path_for(receipt_results))
             if results_path.resolve() in _owned_paths:
                 console.print(
                     "[red]Error:[/red] --output-file resolves to a shard attempt artifact"
@@ -4931,7 +4942,7 @@ def test_command(
         # the state file, its derived siblings, report-record cache dir,
         # the allowlist dir, plus their guard-lock variants.
         from pkcs11_check.core._report_records import _report_record_cache_dir
-        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME
+        from pkcs11_check.core.shard_execution import RECEIPT_FILENAME, RESULTS_FILENAME
 
         _alias_basenames = (
             {
@@ -4956,6 +4967,7 @@ def test_command(
             | {_report_record_cache_dir(Path(".pkcs11-check-isolation-state.json")).name}
         )
         _alias_basenames |= {f"{_name}.lock" for _name in list(_alias_basenames)}
+        _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
         _planned_code = _run_planned_shard(

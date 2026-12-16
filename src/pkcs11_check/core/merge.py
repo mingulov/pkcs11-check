@@ -85,6 +85,7 @@ from pkcs11_check.core.run_metrics import (
 )
 from pkcs11_check.core.shard_execution import (
     RECEIPT_FILENAME,
+    RESULTS_FILENAME,
     ShardAdmissionError,
     ShardReceiptV2,
     adapt_receipt,
@@ -1620,7 +1621,7 @@ class PlannedMergeRefusedError(ValueError):
 
 _PLANNED_ARTIFACT_FILES: tuple[tuple[str, str], ...] = (
     ("report", "report.jsonl"),
-    ("results", "results.json"),
+    ("results", RESULTS_FILENAME),
     ("outcomes", "outcomes.jsonl"),
     ("diagnostics", "diagnostics.jsonl"),
 )

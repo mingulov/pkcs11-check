@@ -105,6 +105,7 @@ def run_panel(
     selector: tuple[str, ...] = (),
     *,
     k: int = 3,
+    results_name: str = "results.json",
     source: str = SOURCE,
     plan_options: tuple[str, ...] = (),
     overrides: dict[str, str] | None = None,
@@ -170,13 +171,17 @@ def run_panel(
             "--output",
             "json",
             "--output-file",
-            str(attempt / "results.json"),
+            str(attempt / results_name),
             *opts,
         ]
         result = CLI.invoke(app, run_args)
         errors = {"error", "failed", "crashed", "timeout"}
         expect_failure = any(overrides.get(n.split("[")[-1][:-1]) in errors for n in shard.nodeids)
         assert result.exit_code == int(expect_failure), (result.exception, result.output)
+        receipt = json.loads((attempt / "shard-receipt.json").read_bytes())
+        published = (attempt / results_name).read_bytes()
+        assert hashlib.sha256(published).hexdigest() == receipt["artifact_sha256"]["results"]
+        assert (attempt / "results.json").read_bytes() == published
         phases = [json.loads(line) for line in (attempt / "report.jsonl").read_bytes().splitlines()]
         actual = [
             p["nodeid"].rsplit("/", 1)[-1]
@@ -234,6 +239,22 @@ def run_panel(
     assert events.count("setup") == events.count("teardown") == cycles
     assert sorted(x for x in events if x.startswith("v")) == expected
     return rows
+
+
+def test_custom_result_is_bound_to_the_canonical_bundle(
+    arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_panel(arithmetic, monkeypatch, k=1, results_name="custom.json")
+    root = arithmetic["root"]
+    attempt = root / "attempt-0"
+    (attempt / "results.json").write_bytes(b"{}")
+    assert (attempt / "custom.json").read_bytes() != b"{}"
+    result = CLI.invoke(
+        app, ["merge-shards", "--plan", str(root / "plan"), str(attempt), "-o", str(root / "other")]
+    )
+    assert result.exit_code == 2, result.output
+    assert "results.json hash mismatch" in " ".join(result.output.split())
+    assert not (root / "other").exists()
 
 
 @pytest.mark.parametrize(

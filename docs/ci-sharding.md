@@ -21,6 +21,10 @@ GitLab CI.
    --shard-attempt-id ID --shard-resource-id RESOURCE
    --runtime-equivalence-sha256 HEX --isolation file --output json
    --output-file ATTEMPT_DIR/results.json`.
+   With a custom JSON basename, the worker keeps that file and also
+   publishes the same bytes as `results.json` before the terminal receipt.
+   Merge reads only the receipt-bound `results.json`. Use the default
+   name to avoid the extra copy.
    Each worker writes a self-contained attempt directory (receipt,
    results, report, outcomes, diagnostics, counters). **Upload the
    attempt directory unconditionally** (`if: always()` /

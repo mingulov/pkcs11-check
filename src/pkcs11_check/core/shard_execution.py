@@ -37,6 +37,7 @@ from pkcs11_check.core.shard_plan import (
 ATTEMPT_ID_ENV = "PKCS11_CHECK_ATTEMPT_ID"
 ALLOWED_NODEIDS_ENV = "PKCS11_CHECK_SHARD_ALLOWED_NODEIDS"
 RECEIPT_FILENAME = "shard-receipt.json"
+RESULTS_FILENAME = "results.json"
 
 _BOUNDED_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _TERMINAL_REASON_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -467,6 +468,35 @@ def _canonical_receipt_bytes(payload: Mapping[str, Any]) -> bytes:
         ).encode("utf-8")
         + b"\n"
     )
+
+
+def publish_receipt_results(source: Path, expected: str) -> None:
+    """Materialize the receipt-bound name under the same attempt guard.
+
+    Only a custom --output-file needs a copy. Stage it as part of receipt
+    publication: a kill may leave a recognized, never-consumed receipt temp.
+    Never change the bytes a caller requested or guess a name at merge.
+    """
+    target = source.with_name(RESULTS_FILENAME)
+    if source == target:
+        return
+    fd, temporary = tempfile.mkstemp(
+        prefix=".shard-receipt-results-", suffix=".tmp", dir=target.parent
+    )
+    try:
+        digest = hashlib.sha256()
+        with os.fdopen(fd, "wb") as output, source.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                output.write(chunk)
+            if digest.hexdigest() != expected:
+                raise ShardAdmissionError("results changed before receipt publication")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def write_shard_receipt(path: Path, receipt: ShardReceiptV2) -> None:
