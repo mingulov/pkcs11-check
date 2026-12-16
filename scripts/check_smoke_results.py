@@ -7,6 +7,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.report_log import (
+    lifecycle_failed,
+    logical_test_vote,
+    map_report_record_outcome,
+    outcome_is_higher,
+)
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 
@@ -15,6 +21,35 @@ def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(obj) != len(items):
         raise ValueError("duplicate JSON field")
     return obj
+
+
+def _passing_owners(path: Path) -> int:
+    """Require a winning passed call, not an earlier call later superseded."""
+    winners: dict[str, str] = {}
+    with path.open("rb") as stream:
+        for line in stream:
+            row = json.loads(line, object_pairs_hook=_unique)
+            if not isinstance(row, dict):
+                raise ValueError("malformed smoke report")
+            if row.get("$report_type") != "TestReport":
+                if lifecycle_failed(row):
+                    raise ValueError(f"smoke reports a {row['$report_type']} failure")
+                continue
+            node = row.get("nodeid")
+            phase = row.get("when")
+            if (
+                not isinstance(node, str)
+                or not node.strip()
+                or phase not in ("setup", "call", "teardown")
+                or row.get("outcome") not in ("passed", "failed", "skipped")
+            ):
+                raise ValueError("invalid smoke TestReport")
+            vote = logical_test_vote(phase, map_report_record_outcome(row))
+            if vote in ("error", "failed", "crashed"):
+                raise ValueError(f"smoke reports {vote} in {phase}")
+            if vote is not None and outcome_is_higher(vote, winners.get(node)):
+                winners[node] = vote
+    return sum(result == "passed" for result in winners.values())
 
 
 def check_smoke(path: Path) -> str:
@@ -42,27 +77,13 @@ def check_smoke(path: Path) -> str:
     if not summary["passed"]:
         raise ValueError("smoke requires at least one passing test")
 
-    passed = set()
-    with path.with_name("report.jsonl").open("rb") as stream:
-        for line in stream:
-            row = json.loads(line, object_pairs_hook=_unique)
-            if not isinstance(row, dict):
-                raise ValueError("malformed smoke report")
-            node = row.get("nodeid")
-            if (
-                row.get("$report_type") == "TestReport"
-                and row.get("when") == "call"
-                and row.get("outcome") == "passed"
-                and row.get("wasxfail") is None
-                and isinstance(node, str)
-                and node.strip()
-            ):
-                passed.add(node)
-    if not passed:
-        raise ValueError("no passing test call in the smoke report")
+    # Static skips need no call; every claimed pass needs its own winner.
+    passed = _passing_owners(path.with_name("report.jsonl"))
+    if summary["passed"] > passed:
+        raise ValueError("smoke summary exceeds the distinct winning passing calls")
     return (
         f"smoke: {summary['passed']} passed, {summary['total']} total, "
-        f"{len(passed)} distinct passing calls"
+        f"{passed} distinct passing calls"
     )
 
 

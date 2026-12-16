@@ -100,6 +100,45 @@ def test_no_real_passing_call(tmp_path: Path, rows: tuple[dict[str, Any], ...] |
         check_smoke(_write(tmp_path, _summary(), rows))
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {**PASS, "when": "teardown", "outcome": "failed"},
+        {**PASS, "outcome": "skipped", "wasxfail": "known deviation"},
+        {**PASS, "outcome": "failed", "nodeid": "test_local.py::test_other"},
+        {**PASS, "when": "unknown"},
+        {"$report_type": "HarnessError", "error": "could not finish"},
+        {"$report_type": "CollectReport", "outcome": "failed"},
+        {"$report_type": "TeardownFinalize", "outcome": "error"},
+    ],
+)
+def test_positive_call_cannot_hide_a_contradictory_record(
+    tmp_path: Path, extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError):
+        check_smoke(_write(tmp_path, _summary(), (PASS, extra)))
+
+
+def test_one_passing_owner_cannot_prove_two_passes(tmp_path: Path) -> None:
+    rows = (PASS, PASS)
+    with pytest.raises(ValueError):
+        check_smoke(_write(tmp_path, _summary(total=2, passed=2), rows))
+    assert "1 passed" in check_smoke(_write(tmp_path, _summary(), rows))
+
+
+def test_clean_retries_and_not_applicable_cases_are_not_errors(tmp_path: Path) -> None:
+    # A setup skip can precede a successful retry. Another ID may have an
+    # expected deviation, and a static skip need not have a report at all.
+    rows = (
+        {**PASS, "when": "setup", "outcome": "skipped"},
+        PASS,
+        {**PASS, "nodeid": "test_local.py::test_other", "outcome": "skipped", "wasxfail": "x"},
+        {"$report_type": "TeardownFinalize", "outcome": "ok"},
+    )
+    summary = _summary(total=3, skipped=1, xfailed=1)
+    assert "1 passed, 3 total" in check_smoke(_write(tmp_path, summary, rows))
+
+
 def test_absent_then_duplicate_summary(tmp_path: Path) -> None:
     missing = _run(_write(tmp_path))
     assert missing.returncode != 0 and "Smoke gate refused" in missing.stderr

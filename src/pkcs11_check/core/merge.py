@@ -66,11 +66,8 @@ from pkcs11_check.core.report_log import (
     iter_report_log_records as _iter_report_log_records,
 )
 from pkcs11_check.core.report_log import iter_user_properties as _iter_user_properties
-from pkcs11_check.core.report_log import logical_test_vote
+from pkcs11_check.core.report_log import lifecycle_failed, logical_test_vote
 from pkcs11_check.core.report_log import map_report_record_outcome as _map_record_outcome
-from pkcs11_check.core.report_log import (
-    map_teardown_finalize_outcome as _map_teardown_finalize_outcome,
-)
 from pkcs11_check.core.report_log import marker_attempt_scope as _promotion_attempt_scope
 from pkcs11_check.core.report_log import outcome_is_higher as _outcome_is_higher
 from pkcs11_check.core.report_log import (
@@ -1898,18 +1895,14 @@ def _recompute_planned_shard(
             # Lifecycle diagnostics are not case outcomes. Like a
             # failing test, however, they preclude a clean completion.
             # Do not double count them as extra test IDs or alter salvage.
-            if receipt.state == "completed" and receipt.worker_exit_code == 0:
-                if (
-                    kind == "HarnessError"
-                    or (kind == "CollectReport" and row.get("outcome") == "failed")
-                    or (
-                        kind == "TeardownFinalize"
-                        and _map_teardown_finalize_outcome(row) is not None
-                    )
-                ):
-                    raise PlannedMergeRefusedError(
-                        f"shard {receipt.shard_id}: clean receipt contradicts {kind} failure"
-                    )
+            if (
+                receipt.state == "completed"
+                and receipt.worker_exit_code == 0
+                and lifecycle_failed(row)
+            ):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: clean receipt contradicts {kind} failure"
+                )
             continue
         nodeid_value = row.get("nodeid")
         if not isinstance(nodeid_value, str) or not nodeid_value:

@@ -279,6 +279,16 @@ def map_teardown_finalize_outcome(record: Mapping[str, Any]) -> str | None:
     return "error"
 
 
+def lifecycle_failed(record: Mapping[str, Any]) -> bool:
+    """Non-test failure evidence that contradicts a clean completion."""
+    kind = record.get(REPORT_TYPE_KEY)
+    return (
+        kind == "HarnessError"
+        or (kind == "CollectReport" and record.get("outcome") == "failed")
+        or (kind == "TeardownFinalize" and map_teardown_finalize_outcome(record) is not None)
+    )
+
+
 def iter_user_properties(record: Mapping[str, Any]) -> Iterator[Any]:
     """Yield the raw ``user_properties`` entries of a record.
 
