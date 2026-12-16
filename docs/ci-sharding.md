@@ -123,6 +123,43 @@ Workers need the same package and data snapshot. No broker or shared
 live session is needed. A worker recollects the file and verifies the
 parent scope before narrowing it to its exact assignment.
 
+### Whole files: read the counts, not a predicted duration
+
+The planner prints each shard's admitted ID and file counts. With
+`weights=basename-hints`, a tagged file has weight 660 and an ordinary
+file 1. These are **not measured seconds**. If the peak exceeds
+`ceil(files / shards)`, the planner reports file concentration before
+publishing the plan. This compares counts only. Five tagged files plus
+264 ordinary ones give peaks of 54, 264 and 88 files on 5, 6 and 8
+workers respectively. Isolating slow work can help. If those five files
+are unsupported, a fixed plan cannot move the remaining 264 files to
+workers that finished early. Review `inspect-plan` before dispatch.
+The advisory changes neither the assignment nor the exit status.
+
+Most users need **no** duration history. Optional `--duration-history`
+takes a separate JSON document, **not** a previous `results.json`:
+
+```json
+{
+  "schema": 1,
+  "selection_identity_sha256": "<prior matching whole-file plan's printed digest>",
+  "files": {"test_one.py": 3.2, "sub/test_two.py": 0.9}
+}
+```
+
+Record the prior digest with its measurements. Use every admitted path
+exactly once and only comparable, finite, nonnegative file seconds.
+Missing evidence is not zero. Do not copy a fresh digest onto old data,
+mix providers or reuse times from failed, incomplete or inapplicable
+work. The digest covers the product and collection trees, module, corpus,
+runtime evidence, effective capabilities, selection and admitted roster.
+Operator-supplied runtime evidence must distinguish material changes in
+provider build, token, platform and configuration. An accepted history
+checks the binding and file set, not the truth of supplied numbers.
+An ignored history leaves a reason in `plan.json` and falls back to hints
+for whole files. An absent path supplied explicitly is an error.
+Vector plans use case counts, not a file-duration history.
+
 ### Interpreting evidence
 
 The strict merge writes `vector-coverage.jsonl` and binds its digest and

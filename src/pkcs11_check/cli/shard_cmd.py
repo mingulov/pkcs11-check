@@ -619,6 +619,24 @@ def inspect_plan_command(
         raise typer.Exit(code=code)
 
 
+def _cold_file_advisory(placement: list[list[str]]) -> str | None:
+    """Compare file counts, not times. Keep all existing placements intact."""
+    if not placement:
+        return None
+    sizes = [len(files) for files in placement]
+    total = sum(sizes)
+    ceiling = (total + len(sizes) - 1) // len(sizes)
+    peak = max(sizes)
+    if peak <= ceiling:
+        return None
+    return (
+        f"Whole-file concentration: peak_files={peak}/{total}, "
+        f"equal-count ceiling={ceiling} (not a time estimate). "
+        "If tagged files are cheap or unsupported, idle workers cannot take "
+        "work from another fixed shard. Inspect the plan before dispatch."
+    )
+
+
 def plan_shards_command(
     shards: int = typer.Option(..., "--shards", min=1, help="Number of shards"),
     testcases: Path | None = typer.Option(
@@ -659,7 +677,9 @@ def plan_shards_command(
         False, "--whole-files", help="Keep whole-file placement even for declared vector cases"
     ),
     duration_history: Path | None = typer.Option(
-        None, "--duration-history", help="Optional duration history JSON"
+        None,
+        "--duration-history",
+        help="Optional complete, identity-bound file timing JSON; not results.json.",
     ),
     out: Path = typer.Option(
         ..., "--out", "--output", "-o", help="Plan bundle directory to create"
@@ -952,7 +972,7 @@ def _plan_shards_inner(
         # Canonical JSONL framing (same as roster sidecars): portable
         # ids may contain literal newlines, so plain joining is ambiguous.
         roster_sha256 = _node_digest(admitted)
-        if history.status == "accepted" and history_identity_sha != _history_workload_sha256(
+        workload_sha256 = _history_workload_sha256(
             identity_early.payload_sha256(),
             selection,
             capability.digest(),
@@ -960,7 +980,8 @@ def _plan_shards_inner(
             corpus_sha256=corpus.sha256 or "",
             runtime_sha256=runtime_sha,
             roster_sha256=roster_sha256,
-        ):
+        )
+        if history.status == "accepted" and history_identity_sha != workload_sha256:
             history = DurationHistory(
                 status="ignored",
                 receipt_sha256=history.receipt_sha256,
@@ -1002,6 +1023,10 @@ def _plan_shards_inner(
                 placement, _ = place_whole_files(
                     sorted(by_file), shards, duration_by_unit=estimated_costs
                 )
+                if history.status != "accepted":
+                    advisory = _cold_file_advisory(placement)
+                    if advisory is not None:
+                        _err.print(advisory, soft_wrap=True)
             sel_args = selection_args(
                 match=match,
                 marker=marker,
@@ -1137,11 +1162,16 @@ def _plan_shards_inner(
                 f"{plan.vector_algorithm}: {len(plan.vector_files)} declared file(s), "
                 "case-count proxy; duration and applicability unknown"
             )
-            for assignment in plan.shards:
-                console.print(
-                    f"shard {assignment.shard_id}: {len(assignment.nodeids)} cases "
-                    f"in {len(assignment.files)} files"
-                )
+        else:
+            status = plan.duration_history.status
+            basis = "file-duration-history" if status == "accepted" else "basename-hints"
+            console.print(f"whole-files: weights={basis} history={status}")
+            console.print(f"selection_identity_sha256: {workload_sha256}", soft_wrap=True)
+        for assignment in plan.shards:
+            console.print(
+                f"shard {assignment.shard_id}: ids={len(assignment.nodeids)} "
+                f"files={len(assignment.files)}"
+            )
         console.print(
             f"eligible={len(plan.eligible)} admitted={len(plan.admitted)} "
             f"excluded={len(plan.exclusions)} shards={len(plan.shards)}"
