@@ -50,6 +50,7 @@ from pkcs11_check.core.preflight import (
     capability_identity_v1,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.shard_execution import shard_file_sha256
 from pkcs11_check.core.shard_plan import (
     DurationHistory,
     SelectionIdentity,
@@ -793,7 +794,7 @@ def _plan_shards_inner(
     # the dynamic loader searches its own paths, so hash and probe
     # could otherwise bind different libraries.
     module = module.resolve()
-    module_sha = hashlib.sha256(module.read_bytes()).hexdigest()
+    module_sha = shard_file_sha256(module)
 
     _plan_tmp = tempfile.TemporaryDirectory(prefix="pkcs11-check-plan-")
     tmp = _plan_tmp.__enter__()
@@ -1121,7 +1122,7 @@ def _plan_shards_inner(
             _planner_fail("corpus changed during planning; refusing to bind")
         corpus = corpus_final
         corpus_sha256_bound = corpus_final.sha256
-        module_sha_final = hashlib.sha256(module.read_bytes()).hexdigest()
+        module_sha_final = shard_file_sha256(module)
         if module_sha_final != module_sha:
             _planner_fail(
                 "module changed during planning; refusing to bind capabilities "

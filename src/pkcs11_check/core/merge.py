@@ -87,6 +87,7 @@ from pkcs11_check.core.shard_execution import (
     ShardReceiptV2,
     adapt_receipt,
     load_shard_receipt_with_digest,
+    shard_file_sha256,
 )
 from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
@@ -1711,8 +1712,7 @@ def _validate_planned_artifacts(
             else:
                 # A raw report can be far larger than the parsed results.
                 # Hash streams in bounded chunks, including blank lines.
-                with candidate.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest = shard_file_sha256(candidate)
         except OSError as exc:
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: cannot read {filename}: {exc}"
