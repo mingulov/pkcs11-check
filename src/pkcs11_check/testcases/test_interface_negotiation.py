@@ -49,7 +49,9 @@ class TestInterfaceVersion:
 
     @pytest.mark.parametrize("name", tuple(metadata_std.FUNCTION_INDICES))
     def test_selected_function_table_entry(self, load_only_raw: RawPKCS11, name: str) -> None:
-        """Selected function-table entries must not contain NULL pointers."""
+        """Check pointer presence, not callability or operation support."""
+        if name not in load_only_raw.selected_function_list_names():
+            pytest.skip(f"Not applicable: {name} is outside the selected function table")
         missing = load_only_raw.missing_function_list_names()
         if name not in missing:
             return

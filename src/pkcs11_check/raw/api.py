@@ -445,6 +445,15 @@ class RawPKCS11:
     def available_function_names(self) -> set[str]:
         return set(self._funcs)
 
+    def selected_function_list_names(self) -> set[str]:
+        """Names inspected in the selected table, including NULL slots.
+
+        Optional exports do not add table entries. An auto fallback through
+        C_GetFunctionList reads only the legacy prefix, even when the version
+        label alone would suggest a larger layout.
+        """
+        return set(self._selected_function_list_names)
+
     def missing_function_list_names(self) -> set[str]:
         """Return names whose pointer was NULL in a selected function table."""
         return set(getattr(self, "_missing_function_list_names", set()))
@@ -477,6 +486,7 @@ class RawPKCS11:
             else:
                 self._funcs.pop(name, None)
                 missing.add(name)
+            self._selected_function_list_names.add(name)
 
     def _load_optional_exported_functions(self) -> None:
         """Load draft/extension C_* exports without changing function-list ABI."""
@@ -494,6 +504,10 @@ class RawPKCS11:
             self._funcs[name] = func
 
     def _load_from_ptr(self, ptr: int) -> None:
+        # A base table starts a fresh observation. Only the extension slices
+        # actually read below can enlarge it; exports and stubs cannot.
+        self._selected_function_list_names: set[str] = set()
+        self._missing_function_list_names = set()
         self._interface_version = self._version_string(self._function_list_version(ptr))
         self._load_functions_from_ptr(ptr, _STANDARD_FUNCTION_NAMES)
 
