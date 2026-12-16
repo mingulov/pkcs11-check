@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.nodeids import normalize_nodeid
 from pkcs11_check.core.shard_plan import (
     ReconciliationProblem,
     ShardPlan,
@@ -123,7 +124,9 @@ class ShardBinding:
             for pair in self.vector_parents
         ):
             raise ShardAdmissionError("invalid vector parent binding")
-        if len(dict(self.vector_parents)) != len(self.vector_parents):
+        if len({normalize_nodeid(path) for path, _ in self.vector_parents}) != len(
+            self.vector_parents
+        ):
             raise ShardAdmissionError("duplicate vector parent binding")
 
     @property

@@ -446,7 +446,7 @@ from pkcs11_check.core.collection_errors import (
     collection_failure_sidecar_path,
     ensure_failed_collection_report,
 )
-from pkcs11_check.core.nodeids import literal_pytest_target
+from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
 from pkcs11_check.core.recovery import (
     Liveness,
@@ -1924,6 +1924,19 @@ _SHARD_BINDING_CTX: contextvars.ContextVar[Any] = contextvars.ContextVar(
 )
 
 
+def _vector_parent_for_target(binding: Any, target: str) -> tuple[str, ...] | None:
+    """File units use native paths; per-test units use slash-canonical paths.
+
+    Compare only the owning file. The exact dispatch key (including the
+    entire parameter suffix) must still be present in the raw allowlist.
+    """
+    parents: tuple[tuple[str, tuple[str, ...]], ...] = getattr(binding, "vector_parents", ())
+    if not parents:
+        return None
+    owner = normalize_nodeid(target.partition("::")[0])
+    return next((ids for path, ids in parents if normalize_nodeid(path) == owner), None)
+
+
 def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -> None:
     """Point ``env`` at the allowlist scope file for one planned child.
 
@@ -1946,13 +1959,11 @@ def _apply_shard_allowlist_env(env: dict[str, str], binding: Any, target: str) -
     digest = hashlib.sha256(target.encode("utf-8")).hexdigest()[:16]
     scope_path = Path(attempt_dir) / "shard-allowed" / f"shard-allowed-nodeids-{digest}.txt"
     scope_path.parent.mkdir(parents=True, exist_ok=True)
-    parents = dict(getattr(binding, "vector_parents", ()))
-    file, sep, _ = target.partition("::")
-    if file in parents:
+    parent = _vector_parent_for_target(binding, target)
+    if parent is not None:
         from pkcs11_check.core.vector_dispatch import SUFFIX, write_scope
 
-        parent = parents[file]
-        if sep:
+        if "::" in target:
             # Direct per-test dispatch already selects one exact item.
             # Do not silently widen an unexpected retry to the parent.
             scope = raw_map.get(target, ())
@@ -3571,8 +3582,10 @@ def _run_isolated_pytest_units_impl(
             # -- Static mechanism skip --
             # A file-only synthetic skip cannot prove the disposition of
             # every independently declared vector. Request real item reports.
-            vector_parents = dict(getattr(_SHARD_BINDING_CTX.get(), "vector_parents", ()))
-            if available_mechanisms is not None and unit.partition("::")[0] not in vector_parents:
+            if (
+                available_mechanisms is not None
+                and _vector_parent_for_target(_SHARD_BINDING_CTX.get(), unit) is None
+            ):
                 required = extract_required_mechanisms(unit.split("::", 1)[0])
                 if required is not None:
                     missing = [m for m in required if m not in available_mechanisms]
