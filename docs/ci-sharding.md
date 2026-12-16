@@ -10,7 +10,7 @@ GitLab CI.
 ## Shape
 
 1. **Plan once** (any job): fetch the corpus first
-   (`pkcs11-check fetch-data all` — planning refuses without a corpus
+   (`pkcs11-check fetch-data all` -- planning refuses without a corpus
    receipt), then `pkcs11-check plan-shards --module … 
    --runtime-equivalence-sha256 …` (the runtime-equivalence flag is
    required) writes a plan directory (`plan.json` plus receipt).
@@ -24,7 +24,7 @@ GitLab CI.
    Each worker writes a self-contained attempt directory (receipt,
    results, report, outcomes, diagnostics, counters). **Upload the
    attempt directory unconditionally** (`if: always()` /
-   `when: always`) — partial evidence is the point; a worker that
+   `when: always`) -- partial evidence is the point; a worker that
    dies mid-shard still leaves a started receipt. A worker killed
    before its started receipt leaves only guard lock files: the
    upload keeps that directory for troubleshooting, but merge
@@ -46,7 +46,7 @@ shards). The planner hashes the module file it was given
 `--runtime-equivalence-sha256` is a caller-supplied digest of the
 runtime evidence (module plus dependency, token, and daemon
 configuration); every worker must present the plan's digest, and
-the tool verifies digest equality only — asserting that the
+the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
 
@@ -75,7 +75,7 @@ without a receipt are foreign (exit 2), never silently dropped.
 
 Legacy `merge-shards` without `--plan` keeps working for legacy
 shard directories and refuses receipt-bearing planned directories
-with exit 2 — planned evidence must go through the strict path.
+with exit 2 -- planned evidence must go through the strict path.
 
 ## Counters
 
@@ -84,9 +84,9 @@ planned mode, including the counted preflight folded into merged
 evidence. `PKCS11_CHECK_COUNTERS_FLUSH_K` trades crash-tail
 exactness for speed only: on clean exits the aggregated counter
 totals (per bucket/function/return-value, plus completeness and
-lost-probe counts) are identical at any K — verified by the
+lost-probe counts) are identical at any K -- verified by the
 installed-journey K=1/K=N equivalence control in
-`tests/test_published_artifact.py` — while a crash can lose up to
+`tests/test_published_artifact.py` -- while a crash can lose up to
 K−1 unflushed tail units at K>1 (the shard is then marked
 incomplete). Per-round run ids differ between runs by
 construction. The knob governs snapshot producers (the preflight
@@ -111,7 +111,7 @@ tail only.
 
 ## Examples
 
-- `examples/ci/github-actions.yml` — plan job, matrix workers with
+- `examples/ci/github-actions.yml` -- plan job, matrix workers with
   unconditional artifact upload, merge job that always runs.
-- `examples/ci/gitlab-ci.yml` — the same shape with stages and
+- `examples/ci/gitlab-ci.yml` -- the same shape with stages and
   `parallel:matrix`.
