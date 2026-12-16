@@ -1,0 +1,77 @@
+# Planned-shard CI for pkcs11-check (GitLab CI).
+# Copy into .gitlab-ci.yml (or include) and adjust module/pin inputs.
+# Contract: docs/ci-sharding.md -- plan once, workers upload attempt
+# dirs unconditionally, merge runs even after worker failures.
+stages: [plan, shard, merge]
+
+image: python:3.12-slim
+
+before_script:
+  # One exact build in every job (product-tree drift gate);
+  # set P11CHECK_VERSION to the released sharding-capable version.
+  - pip install "pkcs11-check==$P11CHECK_VERSION"
+
+variables:
+  P11_SHARDS: "4"
+  P11_MODULE: "/path/to/provider.so"
+  # Caller-supplied SHA-256 of the runtime-equivalence evidence
+  # (module + dependency/token/daemon configuration). NOT the module
+  # hash alone: the planner hashes the module file separately.
+  P11_RUNTIME_EQUIVALENCE_SHA256: ""
+  # One exact build in every job (product-tree drift gate).
+  P11CHECK_VERSION: "0.4.0"
+  # Set masked CI variables P11TEST_PIN / P11TEST_SO_PIN in project
+  # settings; they reach worker jobs via the job environment.
+  # Receipts carry hashes only, but other artifacts may retain
+  # provider output: treat uploads as sensitive.
+
+plan:
+  stage: plan
+  script:
+    - pkcs11-check fetch-data all
+    - pkcs11-check plan-shards --module "$P11_MODULE" --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" --shards "$P11_SHARDS" --output plan-bundle
+  artifacts:
+    paths: [plan-bundle/]
+    expire_in: 1 day
+
+.shard-job:
+  stage: shard
+  script:
+    - pkcs11-check fetch-data all
+    - pkcs11-check test --module "$P11_MODULE" --shard-plan plan-bundle --shard-index "$CI_NODE_INDEX" --shard-attempt-id "ci-${CI_PIPELINE_ID}-${CI_NODE_INDEX}" --shard-resource-id "runner-${CI_NODE_INDEX}" --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" --isolation file --output json --output-file "attempt-${CI_NODE_INDEX}/results.json"
+  artifacts:
+    paths: ["attempt-${CI_NODE_INDEX}/"]
+    when: always
+    expire_in: 1 day
+
+# One job per shard index (GitLab parallel:matrix needs the list
+# inline; keep it in sync with P11_SHARDS above). Replace with a
+# dynamic-generated child pipeline if the shard count varies.
+# allow_failure: the merge job is the gate -- a failed shard still
+# uploads its attempt dir (when: always) and the merge exit code
+# (2 invalid/diagnostic, 1 salvage/findings) fails the pipeline.
+shard:
+  extends: .shard-job
+  allow_failure: true
+  parallel:
+    matrix:
+      - CI_NODE_INDEX: ["0", "1", "2", "3"]
+
+merge:
+  stage: merge
+  needs:
+    - job: plan
+      artifacts: true
+    - job: shard
+      artifacts: true
+  script:
+    - |
+      set --
+      for d in attempt-*/; do
+        if [ -f "$d/shard-receipt.json" ]; then set -- "$@" "$d"; fi
+      done
+      pkcs11-check merge-shards --plan plan-bundle/plan.json "$@" --output merged/
+  artifacts:
+    paths: [merged/]
+    when: always
+    expire_in: 1 day
