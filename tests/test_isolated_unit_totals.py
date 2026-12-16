@@ -150,12 +150,53 @@ def test_proved_empty_records_zero_not_an_invented_skip(tmp_path: Path) -> None:
     assert "skipped" not in text
 
 
+@pytest.mark.parametrize("error", [OSError, ValueError])
+@pytest.mark.parametrize("failed", [False, True])
 def test_display_failure_cannot_change_report_completeness(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: type[Exception],
+    failed: bool,
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise error("closed console")
+
+    state = _example()
+    if failed:
+        state.results[0] = FileRunResult(state.units[0], "failed", 1, 0)
+    _, expected = _display(state, tmp_path)
+    assert bool(expected) is failed
+    capsys.readouterr()
+    monkeypatch.setattr(Console, "print", broken)
+    _, code = _display(state, tmp_path)
+    assert code == expected
+    assert capsys.readouterr().err.splitlines() == [
+        f"Warning: could not display isolated report counters ({error.__name__})"
+    ]
+
+
+def test_closed_diagnostic_stream_preserves_the_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(*args: object, **kwargs: object) -> None:
         raise OSError("closed console")
 
-    monkeypatch.setattr(Console, "print", broken)
-    _, code = _display(_example(), tmp_path)
+    closed = io.StringIO()
+    closed.close()
+    with monkeypatch.context() as patch:
+        patch.setattr(Console, "print", broken)
+        patch.setattr(runner.sys, "stderr", closed)
+        _, code = _display(_example(), tmp_path)
     assert code == 0
+
+
+def test_counter_bug_is_not_treated_as_a_broken_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def invalid(*args: object, **kwargs: object) -> None:
+        raise ValueError("invalid accounting")
+
+    monkeypatch.setattr(runner, "_report_counter_lines", invalid)
+    with pytest.raises(ValueError, match="invalid accounting"):
+        _display(_example(), tmp_path)

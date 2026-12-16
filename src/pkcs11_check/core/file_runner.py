@@ -2935,11 +2935,19 @@ def _payload_incomplete_for_details(
     )
     summary = payload.get("summary")
     if console is not None and isinstance(summary, Mapping):
-        try:
-            for line in _report_counter_lines(state, details, summary):
+        for line in _report_counter_lines(state, details, summary):
+            try:
                 console.print(line, markup=False)
-        except Exception:  # noqa: BLE001  # Rendering must not change the report verdict.
-            pass
+            except (OSError, ValueError) as exc:
+                # A closed output stream must not change the computed verdict.
+                # Keep counter calculation outside this I/O-only handler.
+                if sys.stderr is not None:
+                    with contextlib.suppress(OSError, ValueError):
+                        sys.stderr.write(
+                            "Warning: could not display isolated report counters "
+                            f"({type(exc).__name__})\n"
+                        )
+                break
     return bool(isinstance(summary, Mapping) and summary.get("incomplete", False))
 
 
