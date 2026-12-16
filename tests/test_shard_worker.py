@@ -638,7 +638,18 @@ def test_worker_kill9_started_only_then_resume(tmp_path, qe3_so, monkeypatch) ->
     from pkcs11_check.core.shard_execution import load_shard_receipt
 
     assert load_shard_receipt(receipt_path).state == "started"
-    os.killpg(proc.pid, signal.SIGKILL)
+    # Portable group kill: POSIX children run in their own session
+    # (killpg), Windows has no process groups (taskkill /T) -- same
+    # rule as file_runner._kill_process_tree.
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    else:
+        os.killpg(proc.pid, signal.SIGKILL)
     proc.wait(timeout=30)
     assert load_shard_receipt(receipt_path).state == "started"
     # Resume completes the same attempt (unit 2 reruns its sleep).

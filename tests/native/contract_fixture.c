@@ -40,18 +40,48 @@ static int mode_is(const char *name) {
     return mode != NULL && strcmp(mode, name) == 0;
 }
 
+/* Real crash, both ABIs. raise(SIGSEGV) does NOT kill on Windows: the
+ * CRT dispatches to the C signal handler and returns, so CPython's
+ * faulthandler dumps "Fatal Python error" and the PKCS#11 call then
+ * completes normally (observed: abrupt child "1 passed", worker 0).
+ * A genuine null write raises EXCEPTION_ACCESS_VIOLATION instead. */
+static void crash_now(void) {
+#ifdef _WIN32
+    volatile int *p = (volatile int *)0;
+    *p = 0;
+#else
+    raise(SIGSEGV);
+#endif
+}
+
+#ifdef _WIN32
+/* segv-exit arm for DLLs: atexit/destructor ordering at DLL unload is
+ * not reliable, so the mode is also honored at process detach (the
+ * armed unit child never unloads mid-run; healthy children ignore). */
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
+    char buf[32];
+    (void)hinst; (void)reserved;
+    if (reason == DLL_PROCESS_DETACH
+        && GetEnvironmentVariableA("PKCS11_CONTRACT_FIXTURE_MODE", buf, sizeof buf) > 0
+        && strcmp(buf, "segv-exit") == 0) {
+        crash_now();
+    }
+    return TRUE;
+}
+#endif
+
 static CK_RV not_supported(void) { return CKR_FUNCTION_NOT_SUPPORTED; }
 
 /* B1 probe: segfault in a library destructor at process exit, i.e. after
  * C_Finalize already returned OK. Mode is read at exit time so a test can
  * arm it after preflight (preflight children must stay healthy). */
 __attribute__((destructor)) static void segv_at_exit(void) {
-    if (mode_is("segv-exit")) raise(SIGSEGV);
+    if (mode_is("segv-exit")) crash_now();
 }
 
 CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
-    if (mode_is("abrupt-init")) raise(SIGSEGV);
+    if (mode_is("abrupt-init")) crash_now();
     return CKR_OK;
 }
 
@@ -117,7 +147,7 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo) {
 
 CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication, CK_NOTIFY Notify, CK_SESSION_HANDLE_PTR phSession) {
     (void)slotID; (void)flags; (void)pApplication; (void)Notify;
-    if (mode_is("abrupt")) raise(SIGSEGV);
+    if (mode_is("abrupt")) crash_now();
     if (mode_is("hang")) {
 #ifdef _WIN32
         for (;;) Sleep(60000);
@@ -133,7 +163,7 @@ CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication,
 CK_RV C_CloseSession(CK_SESSION_HANDLE hSession) {
     (void)hSession;
     if (mode_is("exit0-close")) exit(0);
-    if (mode_is("segv-close")) raise(SIGSEGV);
+    if (mode_is("segv-close")) crash_now();
     return CKR_OK;
 }
 
