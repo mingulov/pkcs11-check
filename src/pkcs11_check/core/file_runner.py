@@ -656,10 +656,9 @@ def _attach_cleanup_evidence(
                 matched = True
                 break
     if _owns_state and matched:
-        try:
+        # Attach is best-effort; retention backstops a failed save.
+        with contextlib.suppress(Exception):
             save_run_state(state_file, _loaded)
-        except Exception:  # noqa: BLE001 - attach is best-effort; retention backstops
-            pass
     return cleanup_state
 
 

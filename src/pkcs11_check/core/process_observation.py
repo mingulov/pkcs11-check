@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import os
 import signal
@@ -154,10 +155,10 @@ def begin_recovery_episode() -> None:
 
 def mark_recovery_recorded(exc: BaseException) -> None:
     """Stamp ``exc`` as already recovery-recorded in the current episode."""
-    try:
+    # Marking is best-effort identity: a failed stamp reads back as
+    # unobserved downstream, never as a recording fault here.
+    with contextlib.suppress(Exception):
         object.__setattr__(exc, _RECOVERY_MARK, _RECOVERY_EPISODE)
-    except Exception:  # noqa: BLE001 - marking is best-effort identity
-        pass
 
 
 _RECOVERY_OBS_SEQ = "_p11c_recovery_obs_seq"
@@ -167,11 +168,11 @@ _RECOVERY_OBS_PID = "_p11c_recovery_obs_pid"
 def set_recovery_obs_id(exc: BaseException, obs_seq: object, pid: object) -> None:
     """Bind the recovery observation identity onto the exception so the
     classification built from it can name the exact observation."""
-    try:
+    # Identity binding is best-effort: an unbound observation reads
+    # back as (None, None) identity downstream.
+    with contextlib.suppress(Exception):
         object.__setattr__(exc, _RECOVERY_OBS_SEQ, obs_seq)
         object.__setattr__(exc, _RECOVERY_OBS_PID, pid)
-    except Exception:  # noqa: BLE001 - identity binding is best-effort
-        pass
 
 
 def recovery_obs_id(exc: BaseException) -> tuple[object, object] | None:
