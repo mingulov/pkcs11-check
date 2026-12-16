@@ -1,0 +1,116 @@
+# Planned-shard CI for pkcs11-check (GitHub Actions).
+# Copy into .github/workflows/ and adjust module/pin inputs.
+# Contract: docs/ci-sharding.md -- plan once, workers upload attempt
+# dirs unconditionally, merge runs even after worker failures.
+name: pkcs11-check planned shards
+on: [push, pull_request]
+
+env:
+  P11_MODULE: /path/to/provider.so
+  # Caller-supplied SHA-256 of the runtime-equivalence evidence
+  # (module + dependency/token/daemon configuration). NOT the module
+  # hash alone: the planner hashes the module file separately.
+  P11_RUNTIME_EQUIVALENCE_SHA256: ""
+  # One exact build in every job (product-tree drift gate).
+  P11CHECK_VERSION: "0.4.0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - run: pkcs11-check fetch-data all
+      - id: plan
+        run: |
+          pkcs11-check plan-shards --module "$P11_MODULE" \
+            --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" \
+            --shards 4 --output plan-bundle
+          python3 -c "
+          import json
+          d = json.load(open('plan-bundle/plan.json', encoding='utf-8'))
+          ids = [s['shard_id'] for s in d['assignment']['shards']]
+          print('matrix=' + json.dumps({'shard': ids}))
+          " >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-plan
+          path: plan-bundle/
+
+  shard:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - run: pkcs11-check fetch-data all
+      - uses: actions/download-artifact@v4
+        with:
+          name: shard-plan
+          path: plan-bundle
+      - name: Run shard ${{ matrix.shard }}
+        env:
+          # CI secrets only. Receipts carry hashes only, but other
+          # artifacts may retain provider output: treat uploads as
+          # sensitive. Remove when the token needs no PIN.
+          P11TEST_PIN: ${{ secrets.P11TEST_PIN }}
+          P11TEST_SO_PIN: ${{ secrets.P11TEST_SO_PIN }}
+        run: |
+          pkcs11-check test --module "$P11_MODULE" \
+            --shard-plan plan-bundle \
+            --shard-index ${{ matrix.shard }} \
+            --shard-attempt-id "ci-${{ github.run_id }}-${{ matrix.shard }}" \
+            --shard-resource-id "runner-${{ matrix.shard }}" \
+            --runtime-equivalence-sha256 "$P11_RUNTIME_EQUIVALENCE_SHA256" \
+            --isolation file --output json \
+            --output-file "attempt-${{ matrix.shard }}/results.json"
+      - name: Upload attempt (always -- partial evidence counts)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-attempt-${{ matrix.shard }}
+          path: attempt-${{ matrix.shard }}/
+
+  merge:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "pkcs11-check==$P11CHECK_VERSION"
+      - uses: actions/download-artifact@v4
+        with:
+          name: shard-plan
+          path: plan-bundle
+      - uses: actions/download-artifact@v4
+        with:
+          path: attempts
+      - name: Strict planned merge
+        run: |
+          # Receipt-bearing dirs only: a worker killed before its
+          # started receipt leaves guard locks, which strict merge
+          # would refuse as foreign. No dirs -> salvage exit 1.
+          args=()
+          for d in attempts/shard-attempt-*/; do
+            if [ -f "$d/shard-receipt.json" ]; then args+=("$d"); fi
+          done
+          pkcs11-check merge-shards --plan plan-bundle/plan.json "${args[@]}" --output merged/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merged-results
+          path: merged/

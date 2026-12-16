@@ -442,6 +442,17 @@ merge leaves a previous merged artifact set untouched. Merge warnings (lost or
 salvaged shards, and unproven sidecar-recovered batch membership) are printed
 to stderr and retained in `shards.warnings` of the merged `results.json`.
 
+Planned sharding is the strict form for CI fleets:
+`pkcs11-check plan-shards` writes a plan bundle; per-shard workers run
+`pkcs11-check test --shard-plan …` and upload attempt directories
+unconditionally; `pkcs11-check merge-shards --plan plan.json …`
+validates receipts against the plan roster, recomputes ledgers, and
+publishes by staged swap (refusals publish nothing and preserve any
+previous bundle). Exit precedence,
+salvage/diagnostic arms, and counters guarantees are specified in
+[ci-sharding.md](ci-sharding.md); copy-paste pipelines live in
+`examples/ci/`.
+
 ### Coverage comparison
 `pkcs11-check compare-coverage BASELINE CANDIDATE` compares mechanism coverage
 state buckets from artifact directories or coverage/results JSON files. Add
