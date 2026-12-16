@@ -58,9 +58,6 @@ def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:
     return {k: v for k, v in raw.items() if isinstance(v, dict)}
 
 
-_XDG_DATA_DIR = Path.home() / ".local" / "share" / "pkcs11-check" / "data"
-
-
 def _find_project_root() -> Path | None:
     """Walk up to find pyproject.toml (project root marker)."""
     p = Path(__file__).resolve().parent
@@ -99,16 +96,24 @@ def resolve_data_dir() -> Path:
     if repo_dir is not None:
         return repo_dir
 
-    return _XDG_DATA_DIR
+    return Path.home() / ".local" / "share" / "pkcs11-check" / "data"
 
 
-# Resolved vendor data directory
-_VENDOR_DIR = resolve_data_dir()
+def vendor_directories(root: Path) -> dict[str, Path]:
+    """Project the same layout for collection digests and freshly imported loaders."""
+    return {
+        "wycheproof": root / "wycheproof" / "testvectors_v1",
+        "acvp": root / "acvp" / "gen-val" / "json-files",
+        "cctv": root / "cctv",
+        "x509-limbo": root / "x509-limbo",
+    }
 
-WYCHEPROOF_DIR = _VENDOR_DIR / "wycheproof" / "testvectors_v1"
-CCTV_DIR = _VENDOR_DIR / "cctv"
-ACVP_DIR = _VENDOR_DIR / "acvp" / "gen-val" / "json-files"
-X509_LIMBO_DIR = _VENDOR_DIR / "x509-limbo"
+
+_VENDOR_DIRS = vendor_directories(resolve_data_dir())
+WYCHEPROOF_DIR = _VENDOR_DIRS["wycheproof"]
+CCTV_DIR = _VENDOR_DIRS["cctv"]
+ACVP_DIR = _VENDOR_DIRS["acvp"]
+X509_LIMBO_DIR = _VENDOR_DIRS["x509-limbo"]
 
 # Cache for parsed vector JSON, keyed by a hash of the source bytes. The JSON
 # files stay the source of truth; the cache is a regenerable sidecar that
