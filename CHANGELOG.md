@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.3.17] - 2026-12-16
+
+Sharding release. A test run can now be split across independent CI
+jobs and merged back strictly: one plan step, one disposable worker
+per shard, and a merge that validates every shard receipt against
+the plan before publishing anything. Crash and cleanup evidence is
+kept against exact process identities instead of being dropped, and
+a test whose module faults while closing now reports as a teardown
+error rather than a crash.
+
+### Added
+
+- Planned sharding: `pkcs11-check plan-shards` writes a plan
+  directory from a fetched vector corpus, `pkcs11-check test
+  --shard-plan ... --shard-index N` executes one admitted shard in
+  a disposable worker, and `pkcs11-check merge-shards --plan ...`
+  merges the attempt directories with receipt validation and
+  staged atomic publication -- a refused merge leaves any previous
+  merged bundle byte-identical. `docs/ci-sharding.md` is the
+  operator contract, and `examples/ci/` holds copy-paste pipelines
+  for GitHub Actions and GitLab CI.
+- Crash and cleanup evidence is now retained against exact
+  identities: recovery observations carry the exact identity of
+  the crashed process, fixture-cleanup evidence is written to a
+  durable sidecar the parent reconciles, and orphaned processes
+  are detected and reported instead of being silently dropped.
+
+### Fixed
+
+- A test whose module faults while closing now reports as an error
+  (a teardown failure, like other setup and teardown faults)
+  instead of a crash verdict.
+
+### Known limitations
+
+- No complete provider round has been run for this release; results
+  against your module may differ from the SoftHSM2-based testing.
+
 ## [0.3.16] - 2026-12-15
 
 Hardening release. Reports with damaged records degrade honestly
