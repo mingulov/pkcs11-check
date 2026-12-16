@@ -60,9 +60,24 @@ The planner needs **no calibration run**. If the admitted roster contains
 a file declared independent, it writes a schema-2 plan. The vector unit
 is one complete pytest case. It keeps its portable file, function and
 parameter ID; the same file may appear on several shards, never the same
-case. The HMAC and SLH-DSA ACVP declarations use this contract. The
-planner does not split a test's internal loop, a Monte Carlo sequence,
-a dependent operation, or an ordinary undeclared file.
+case. The HMAC and SLH-DSA ACVP declarations use this contract, as do
+AES-CFB8, AES-CFB128 and AES-OFB when all four parameter families
+are populated. A file with an empty family keeps whole-file scheduling:
+pytest's empty parameter placeholder is not a vector. The planner does
+not split a test's internal loop, a Monte Carlo sequence, a dependent
+operation, or an ordinary undeclared file.
+
+One AES feedback case owns its complete ordered block array. Each
+1,000-step chain, multipart attempt, scalar fallback and cleanup stays
+inside that node. Only the last match or a terminal mismatch counts as
+a checked case. An interruption following an earlier successful block
+is not a complete comparison. The first import may establish explicit
+non-support; a later skipped import cannot undo earlier work. Use
+separate disposable stores: a unique worker ID does not isolate a
+shared token. For a focused chain run, select the multiblock tests. In
+a mixed plan, compare `--vector-layout wide` if a small number of chains
+dominate. One short case and one chain are both one case, not equal
+durations.
 
 For a first run with the prepared data and compatible disposable workers:
 

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.classification import classify, set_mechanism
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import (
@@ -90,6 +91,7 @@ def _import_aes_key(
     decrypt: bool = True,
     wrap: bool = False,
     unwrap: bool = False,
+    observe_import: VectorCase | None = None,
 ) -> int:
     """Import a raw AES key into the session as a session object."""
     attrs: dict[Any, bool] = {
@@ -104,7 +106,13 @@ def _import_aes_key(
         attrs[CKA_WRAP] = True
     if unwrap:
         attrs[CKA_UNWRAP] = True
-    return import_secret_key_negotiated(rs, int(CKK_AES), key_bytes, attrs=attrs)
+    return import_secret_key_negotiated(
+        rs,
+        int(CKK_AES),
+        key_bytes,
+        attrs=attrs,
+        on_unsupported=observe_import.unsupported_function if observe_import is not None else None,
+    )
 
 
 def run_simple_encrypt_test(
@@ -114,6 +122,8 @@ def run_simple_encrypt_test(
     mech_name: str,
     mech_constant: CKM,
     mech_param_func: Callable[[], Any] | None = None,
+    *,
+    case: VectorCase | None = None,
 ) -> None:
     """Run a simple encrypt test for CFB/OFB modes.
 
@@ -127,29 +137,35 @@ def run_simple_encrypt_test(
     """
     rs = p11_module_session
     if not rs.has_mechanism(mech_name):
+        if case is not None:
+            case.note_missing_mechanism(mech_name, int(mech_constant))
         pytest.skip(f"{mech_name} not supported by module")
 
     set_mechanism(mech_name, operation="C_Encrypt", expect_success=True)
 
     key = 0
     try:
-        key = _import_aes_key(rs, vec["key"], encrypt=True, decrypt=False)
+        key = _import_aes_key(rs, vec["key"], encrypt=True, decrypt=False, observe_import=case)
         try:
             if mech_param_func:
                 mech = mech_param_func()
             else:
                 mech = mech_bytes(mech_constant, vec["iv"])
+            data = vec["pt"]
+            output_size = len(data)
+            if case is not None:
+                case.begin()
             ct = encrypt_single(
                 rs.raw,
                 rs.sh,
                 key,
                 mech_constant,
-                vec["pt"],
+                data,
                 mech_param=mech,
                 # CFB/OFB: ciphertext length == plaintext length, so skip the
                 # NULL-buffer size query (one fewer round-trip per op on
                 # transport-bound modules). retry recovers if a module disagrees.
-                output_size_hint=len(vec["pt"]),
+                output_size_hint=output_size,
                 retry_on_buffer_too_small=True,
             )
         except AssertionError as exc:
@@ -178,6 +194,7 @@ def run_simple_encrypt_test(
             mechanism=mech_name,
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
+            on_compared=case.checked if case is not None else None,
         )
     finally:
         if key:
@@ -191,6 +208,8 @@ def run_simple_decrypt_test(
     mech_name: str,
     mech_constant: CKM,
     mech_param_func: Callable[[], Any] | None = None,
+    *,
+    case: VectorCase | None = None,
 ) -> None:
     """Run a simple decrypt test for CFB/OFB modes.
 
@@ -204,27 +223,33 @@ def run_simple_decrypt_test(
     """
     rs = p11_module_session
     if not rs.has_mechanism(mech_name):
+        if case is not None:
+            case.note_missing_mechanism(mech_name, int(mech_constant))
         pytest.skip(f"{mech_name} not supported by module")
 
     set_mechanism(mech_name, operation="C_Decrypt", expect_success=True)
 
     key = 0
     try:
-        key = _import_aes_key(rs, vec["key"], encrypt=False, decrypt=True)
+        key = _import_aes_key(rs, vec["key"], encrypt=False, decrypt=True, observe_import=case)
         try:
             if mech_param_func:
                 mech = mech_param_func()
             else:
                 mech = mech_bytes(mech_constant, vec["iv"])
+            data = vec["ct"]
+            output_size = len(data)
+            if case is not None:
+                case.begin()
             pt = decrypt_single(
                 rs.raw,
                 rs.sh,
                 key,
                 mech_constant,
-                vec["ct"],
+                data,
                 mech_param=mech,
                 # CFB/OFB: plaintext length == ciphertext length (see encrypt).
-                output_size_hint=len(vec["ct"]),
+                output_size_hint=output_size,
                 retry_on_buffer_too_small=True,
             )
         except AssertionError as exc:
@@ -253,6 +278,7 @@ def run_simple_decrypt_test(
             mechanism=mech_name,
             source=vec.get("_source"),
             vector_id=vec.get("_vector_id"),
+            on_compared=case.checked if case is not None else None,
         )
     finally:
         if key:
@@ -361,6 +387,12 @@ def _mct_finish(
     return out_len.value == 0
 
 
+def _begin_chain(case: VectorCase | None) -> None:
+    """One case can start several streams and fall back to scalar calls."""
+    if case is not None and case.stage != "attempted":
+        case.begin()
+
+
 def _run_mct_multipart_stream(
     rs: Any,
     key_handle: int,
@@ -373,6 +405,7 @@ def _run_mct_multipart_stream(
     final_fn: str,
     cancel_flag: int,
     next_input_func: Callable[[CKM, int, bytes, list[bytes]], bytes],
+    case: VectorCase | None = None,
 ) -> bytes | None:
     """Run one CFB/OFB MCT block as a single multipart stream when supported."""
     mech = mech_bytes(mech_constant, initial_iv)
@@ -381,7 +414,9 @@ def _run_mct_multipart_stream(
     except AttributeError:
         return None
 
-    rv = init(rs.sh, mech.byref(), key_handle)
+    param = mech.byref()
+    _begin_chain(case)
+    rv = init(rs.sh, param, key_handle)
     expect_rv(rv, CKR_OK)
     try:
         chunk = first_input
@@ -410,6 +445,8 @@ def run_multiblock_encrypt_test(
     mech_name: str,
     mech_constant: CKM,
     mech_param_func: Callable[[], Any] | None = None,
+    *,
+    case: VectorCase | None = None,
 ) -> None:
     """Run ACVP MCT encryption test (1000 iterations per block).
 
@@ -419,6 +456,8 @@ def run_multiblock_encrypt_test(
     """
     rs = p11_module_session
     if not rs.has_mechanism(mech_name):
+        if case is not None:
+            case.note_missing_mechanism(mech_name, int(mech_constant))
         pytest.skip(f"{mech_name} not supported by module")
 
     set_mechanism(mech_name, operation="C_Encrypt", expect_success=True)
@@ -426,12 +465,15 @@ def run_multiblock_encrypt_test(
     blocks = vec.get("blocks", [])
     assert blocks, f"{vec_id}: No blocks found in multi-block test"
 
-    for block in blocks:
+    for position, block in enumerate(blocks):
         key_handle = 0
         try:
             key_handle = _import_aes_key(
                 rs,
                 block["key"],
+                # A later refusal cannot establish absence for an
+                # already attempted chain.
+                observe_import=case if position == 0 else None,
                 encrypt=True,
                 decrypt=False,
             )
@@ -454,6 +496,7 @@ def run_multiblock_encrypt_test(
                         final_fn="C_EncryptFinal",
                         cancel_flag=int(CKF_ENCRYPT),
                         next_input_func=_mct_enc_next_input,
+                        case=case,
                     )
                 except AssertionError as exc:
                     if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
@@ -475,6 +518,8 @@ def run_multiblock_encrypt_test(
                         mech = mech_param_func()
                     else:
                         mech = mech_bytes(mech_constant, iv)
+                    if j == 0:
+                        _begin_chain(case)
                     try:
                         ct = encrypt_single(
                             rs.raw,
@@ -525,6 +570,8 @@ def run_multiblock_encrypt_test(
                 mechanism=mech_name,
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
+                on_compared=case.checked if case is not None else None,
+                final_comparison=position + 1 == len(blocks),
             )
         finally:
             if key_handle:
@@ -538,6 +585,8 @@ def run_multiblock_decrypt_test(
     mech_name: str,
     mech_constant: CKM,
     mech_param_func: Callable[[], Any] | None = None,
+    *,
+    case: VectorCase | None = None,
 ) -> None:
     """Run ACVP MCT decryption test (1000 iterations per block).
 
@@ -547,6 +596,8 @@ def run_multiblock_decrypt_test(
     """
     rs = p11_module_session
     if not rs.has_mechanism(mech_name):
+        if case is not None:
+            case.note_missing_mechanism(mech_name, int(mech_constant))
         pytest.skip(f"{mech_name} not supported by module")
 
     set_mechanism(mech_name, operation="C_Decrypt", expect_success=True)
@@ -554,12 +605,15 @@ def run_multiblock_decrypt_test(
     blocks = vec.get("blocks", [])
     assert blocks, f"{vec_id}: No blocks found in multi-block test"
 
-    for block in blocks:
+    for position, block in enumerate(blocks):
         key_handle = 0
         try:
             key_handle = _import_aes_key(
                 rs,
                 block["key"],
+                # A later refusal cannot establish absence for an
+                # already attempted chain.
+                observe_import=case if position == 0 else None,
                 encrypt=False,
                 decrypt=True,
             )
@@ -582,6 +636,7 @@ def run_multiblock_decrypt_test(
                         final_fn="C_DecryptFinal",
                         cancel_flag=int(CKF_DECRYPT),
                         next_input_func=_mct_dec_next_input,
+                        case=case,
                     )
                 except AssertionError as exc:
                     if is_known_error(exc, _AES_RUNTIME_REJECT_RVS):
@@ -603,6 +658,8 @@ def run_multiblock_decrypt_test(
                         mech = mech_param_func()
                     else:
                         mech = mech_bytes(mech_constant, iv)
+                    if j == 0:
+                        _begin_chain(case)
                     try:
                         pt = decrypt_single(
                             rs.raw,
@@ -652,6 +709,8 @@ def run_multiblock_decrypt_test(
                 mechanism=mech_name,
                 source=vec.get("_source"),
                 vector_id=vec.get("_vector_id"),
+                on_compared=case.checked if case is not None else None,
+                final_comparison=position + 1 == len(blocks),
             )
         finally:
             if key_handle:
