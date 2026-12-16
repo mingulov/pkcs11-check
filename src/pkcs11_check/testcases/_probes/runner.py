@@ -20,6 +20,7 @@ probes.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -1182,7 +1183,9 @@ def run_probe(
         )
         # FW2: retain irregular cleanup evidence on disk even when a
         # persistence error bypassed reconciliation above.
-        try:
+        # The retention check must not break the finally path: on any
+        # read fault the cleanup evidence simply stays retained.
+        with contextlib.suppress(Exception):
             _fin_state = read_cleanup_evidence(Path(cleanup_path))
             if (
                 _fin_state.contradictory
@@ -1190,8 +1193,6 @@ def run_probe(
                 or (_fin_state.failed_kinds and not _fw2_reconciled)
             ):
                 to_remove = [p for p in to_remove if p != cleanup_path]
-        except Exception:  # noqa: BLE001 - retention check must not break finally
-            pass
         for p in to_remove:
             try:
                 os.unlink(p)
