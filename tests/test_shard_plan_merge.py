@@ -177,6 +177,57 @@ def test_shard_plan_merge_healthy_exit0(tmp_path: Path) -> None:
     assert merged["shards"]["plan"]["missing_shard_ids"] == []
 
 
+@pytest.mark.parametrize("given", [1, 2])
+def test_planned_merge_hashes_validates_and_publishes_one_results_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: int
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    dirs = [_planned_shard(tmp_path, plan, i) for i in range(given)]
+    reads = {d / "results.json": 0 for d in dirs}
+    actual_open = Path.open
+
+    def counted(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if path in reads:
+            assert mode in {"r", "rb"}
+            reads[path] += 1
+        return actual_open(path, mode, *args, **kwargs)
+
+    out = tmp_path / "merged"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", counted)
+        result = _merge_cli(["--plan", str(plan_file), *map(str, dirs), "--output", str(out)])
+    assert result.exit_code == (0 if given == 2 else 1), result.output
+    merged = json.loads((out / "results.json").read_bytes())
+    assert merged["summary"]["passed"] == sum(len(plan.shards[i].nodeids) for i in range(given))
+    assert merged["summary"]["incomplete"] is (given == 1)
+    assert merged["shards"]["plan"]["missing_shard_ids"] == list(range(given, 2))
+    assert reads == {d / "results.json": 1 for d in dirs}
+
+
+def test_planned_merge_does_not_materialize_jsonl_sources_for_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, plan_file = _plan_file(tmp_path)
+    dirs = [_planned_shard(tmp_path, plan, i) for i in range(2)]
+    actual_read = Path.read_bytes
+    whole: list[str] = []
+
+    def counted(path: Path) -> bytes:
+        if path.parent in dirs and path.suffix == ".jsonl":
+            whole.append(path.name)
+        return actual_read(path)
+
+    out = tmp_path / "merged"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", counted)
+        result = _merge_cli(["--plan", str(plan_file), *map(str, dirs), "--output", str(out)])
+    assert result.exit_code == 0, result.output
+    assert (out / "report.jsonl").read_bytes() == b"".join(
+        (d / "report.jsonl").read_bytes() for d in dirs
+    )
+    assert whole == []
+
+
 def test_shard_plan_merge_missing_shard_salvage(tmp_path: Path) -> None:
     """E1: one supplied of two planned shards -> salvage bundle exit 1,
     missing shard ID + its nodes named, no fabricated outcomes."""

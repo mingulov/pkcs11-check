@@ -1156,7 +1156,7 @@ def _load_shard_payload(
     warnings: list[str],
     *,
     testcases_root: Path | None = None,
-    ignore_selection_sidecar: bool = False,
+    planned_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Load a shard's ``results.json``, salvaging it from ``report.jsonl`` if needed.
 
@@ -1186,15 +1186,21 @@ def _load_shard_payload(
     selection_path = shard_dir / "selection.json"
 
     sidecar_selection: CaseSelection | None = None
-    if selection_path.exists() and not ignore_selection_sidecar:
+    if planned_payload is None and selection_path.exists():
         # Planned mode ignores the unhashed sidecar entirely (CI5
         # tier-1): a byte-foreign selection.json must neither veto
         # hash-bound shards nor mint batch membership.
         sidecar_selection = load_case_selection(selection_path, testcases_root=testcases_root)
 
-    if results_path.exists():
+    if planned_payload is not None or results_path.exists():
         try:
-            data = json.loads(results_path.read_text(encoding="utf-8"))
+            # In planned mode, hash, reconciliation and aggregation must
+            # refer to the same snapshot. Legacy imports still read here.
+            data = (
+                planned_payload
+                if planned_payload is not None
+                else json.loads(results_path.read_text(encoding="utf-8"))
+            )
         except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
             warnings.append(
                 f"{shard_dir.name}: results.json unreadable ({exc.__class__.__name__}); "
@@ -1424,8 +1430,6 @@ def merge_shard_dirs(
     *,
     testcases_root: Path | None = None,
     expected_plan: ShardPlan | None = None,
-    _allow_receipt_dirs: bool = False,
-    _ignore_selection_sidecar: bool = False,
 ) -> dict[str, Any]:
     """Merge the artifact directories of N shard runs into ``output_dir``.
 
@@ -1446,8 +1450,21 @@ def merge_shard_dirs(
             plan=expected_plan,
             testcases_root=testcases_root,
         )
+    return _merge_shard_bundle(
+        shard_dirs, output_dir, testcases_root=testcases_root, planned_payloads=None
+    )
+
+
+def _merge_shard_bundle(
+    shard_dirs: list[Path],
+    output_dir: Path,
+    *,
+    testcases_root: Path | None,
+    planned_payloads: Mapping[Path, dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
     _reject_output_alias(shard_dirs, output_dir)
-    if not _allow_receipt_dirs:
+    if planned_payloads is None:
         for shard_dir in shard_dirs:
             if _lexists(shard_dir / RECEIPT_FILENAME):
                 raise ValueError(
@@ -1464,7 +1481,7 @@ def merge_shard_dirs(
             d,
             warnings,
             testcases_root=testcases_root,
-            ignore_selection_sidecar=_ignore_selection_sidecar,
+            planned_payload=None if planned_payloads is None else planned_payloads[d],
         )
         if payload is None:
             files_per_shard.append(0)
@@ -1668,15 +1685,16 @@ def _planned_shard_rows(path: Path) -> list[dict[str, Any]]:
 
 def _validate_planned_artifacts(
     plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2
-) -> tuple[bool, str | None]:
+) -> tuple[dict[str, Any] | None, str | None]:
     """Hash-bind and recompute one accepted shard.
 
-    Returns ``(included, exclusion_reason)``: hash mismatches always
+    Returns ``(payload, exclusion_reason)``: hash mismatches always
     refuse; recomputation failures refuse for completed receipts and
     exclude-and-name for incomplete/worker-2-3 receipts (tier-2 R19
     I1); any None-bound artifact makes the shard disposition-only."""
     hashes = receipt.artifact_sha256
     present: dict[str, Path] = {}
+    results: bytes | None = None
     for key, filename in _PLANNED_ARTIFACT_FILES:
         expected = hashes.get(key)
         if expected is None:
@@ -1686,22 +1704,34 @@ def _validate_planned_artifacts(
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: receipt-bound artifact {filename} is missing"
             )
-        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        try:
+            if key == "results":
+                results = candidate.read_bytes()
+                digest = hashlib.sha256(results).hexdigest()
+            else:
+                # A raw report can be far larger than the parsed results.
+                # Hash streams in bounded chunks, including blank lines.
+                with candidate.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError as exc:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: cannot read {filename}: {exc}"
+            ) from exc
         if digest != expected:
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: artifact {filename} hash mismatch "
                 "(tampered after receipt)"
             )
         present[key] = candidate
-    if len(present) != len(_PLANNED_ARTIFACT_FILES):
+    if results is None or len(present) != len(_PLANNED_ARTIFACT_FILES):
         # Any None-bound artifact (pre-dispatch terminal, resume-stale
         # files): the shard is disposition-only -- NONE of its files
         # may enter the merged payloads, including report.jsonl which
         # the legacy inner merge would otherwise concat unbound
         # (tier-1 CI5 critical 2).
-        return False, "unbound-artifact"
+        return None, "unbound-artifact"
     try:
-        return _recompute_planned_shard(plan, present, receipt), None
+        return _recompute_planned_shard(plan, present, receipt, results), None
     except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
         if receipt.state == "completed":
             # Completed inconsistencies refuse -- as the planned invalid
@@ -1711,7 +1741,7 @@ def _validate_planned_artifacts(
             raise PlannedMergeRefusedError(
                 f"shard {receipt.shard_id}: recomputation failed: {exc}"
             ) from exc
-        return False, str(exc)
+        return None, str(exc)
 
 
 def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str]) -> set[str]:
@@ -1745,8 +1775,8 @@ def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str])
 
 
 def _recompute_planned_shard(
-    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2
-) -> bool:
+    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2, results: bytes
+) -> dict[str, Any]:
     """Strict recomputation for one hash-bound shard (tier-2 R19).
 
     Completed receipts refuse on any inconsistency; incomplete and
@@ -1756,8 +1786,8 @@ def _recompute_planned_shard(
     """
     assignment = plan.shards[receipt.shard_id]
     try:
-        payload = json.loads(present["results"].read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
+        payload = json.loads(results.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
         raise PlannedMergeRefusedError(
             f"shard {receipt.shard_id}: results.json is not strict JSON: {exc}"
         ) from exc
@@ -1999,7 +2029,7 @@ def _recompute_planned_shard(
                 f"shard {receipt.shard_id}: completed receipt claims worker "
                 "exit 0/clean while failures are present"
             )
-    return True
+    return payload
 
 
 def _diag_nodeid_allowed(nodeid: str, assignment: Any) -> bool:
@@ -2124,7 +2154,7 @@ def merge_planned_shard_dirs(
     accepted_ids = set(reconciliation.accepted_shard_ids)
     expected_ids = {a.shard_id for a in plan.shards}
     missing_ids = sorted(expected_ids - accepted_ids)
-    included_dirs: list[Path] = []
+    included_payloads: dict[Path, dict[str, Any]] = {}
     dispositions: list[dict[str, Any]] = []
     for shard_id in sorted(by_shard):
         shard_dir, receipt = by_shard[shard_id]
@@ -2142,12 +2172,12 @@ def merge_planned_shard_dirs(
             "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
         }
         if shard_id in accepted_ids:
-            included, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
-            disposition["included"] = included
-            if not included:
+            payload, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
+            disposition["included"] = payload is not None
+            if payload is None:
                 disposition["exclusion_reason"] = reason
             else:
-                included_dirs.append(shard_dir)
+                included_payloads[shard_dir] = payload
         else:
             disposition["included"] = False
         dispositions.append(disposition)
@@ -2165,12 +2195,11 @@ def merge_planned_shard_dirs(
     staging.chmod(0o755)
     try:
         try:
-            merged = merge_shard_dirs(
-                included_dirs,
+            merged = _merge_shard_bundle(
+                list(included_payloads),
                 staging,
                 testcases_root=testcases_root,
-                _allow_receipt_dirs=True,
-                _ignore_selection_sidecar=True,
+                planned_payloads=included_payloads,
             )
         except (
             ValueError,
