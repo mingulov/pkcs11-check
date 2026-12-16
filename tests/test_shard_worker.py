@@ -90,6 +90,35 @@ def _build_plan(
     manifest = run_preflight_subprocess(
         module, interface="auto", slot=0, timeout=60, output_path=manifest_path
     )
+    if manifest.status != "ok":
+        # Failure-path diagnostic (Windows census-crash hunt): a raw
+        # captured load+init probe pinpoints the crashing stage.
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import ctypes,sys\n"
+                "lib=ctypes.CDLL(sys.argv[1]);print('LOADED',flush=True)\n"
+                "fl=ctypes.c_void_p()\n"
+                "print('GFL',lib.C_GetFunctionList(ctypes.byref(fl)),flush=True)\n"
+                "print('INIT',lib.C_Initialize(None),flush=True)\n"
+                "n=ctypes.c_ulong(0)\n"
+                "print('GSL1',lib.C_GetSlotList(1,None,ctypes.byref(n)),n.value,flush=True)\n"
+                "buf=(ctypes.c_ulong*4)()\n"
+                "print('GSL2',lib.C_GetSlotList(1,buf,ctypes.byref(n)),flush=True)\n"
+                "print('FIN',lib.C_Finalize(None),flush=True)\n",
+                str(module),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        raise AssertionError(
+            f"manifest {manifest.status} error={manifest.error!r} "
+            f"probe_rc={probe.returncode} probe_out={probe.stdout!r} "
+            f"probe_err={probe.stderr[-2000:]!r}"
+        )
     assert manifest.status == "ok", manifest.status
     capability = capability_identity_v1(manifest)
     import hashlib
