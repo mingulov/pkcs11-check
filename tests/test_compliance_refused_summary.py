@@ -36,6 +36,17 @@ def _preflight(module: Path, **kw: Any) -> CapabilityManifest:
 
 
 def _worker(cmd: list[str], **_kw: Any) -> tuple[int, str, str]:
+    # FW2: the parent sets PKCS11_CHECK_CLEANUP_EVIDENCE for isolated
+    # children and unverifies completion without a valid sidecar; a
+    # real child writes intent+outcome at teardown finalize.
+    _env = _kw.get("env") or {}
+    _cleanup = _env.get("PKCS11_CHECK_CLEANUP_EVIDENCE") if isinstance(_env, dict) else None
+    if _cleanup:
+        Path(_cleanup).write_text(
+            '{"schema":1,"kind":"module_finalize","phase":"intent","seq":1,"pid":4242}\n'
+            '{"schema":1,"kind":"module_finalize","phase":"outcome","outcome":"ok","rv":0,"seq":2,"pid":4242}\n',
+            encoding="utf-8",
+        )
     report = {"$report_type": "TestReport", "nodeid": _NODE, "duration": 0.001, "outcome": "passed"}
     rows = [
         {"$report_type": "SessionStart"},

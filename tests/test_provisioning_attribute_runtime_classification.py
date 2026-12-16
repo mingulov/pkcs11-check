@@ -736,6 +736,10 @@ def test_next_item_is_clean():
     assert crashes[0]["detail"] == {
         "windows_status": 0xC0000005,
         "signal": "EXCEPTION_ACCESS_VIOLATION",
+        # IN12: current producers always carry the recovery identity
+        # keys (None = never recovery-recorded); absence means legacy.
+        "recovery_obs_seq": None,
+        "recovery_pid": None,
     }
     assert any(r["reason"] == "oracle" and r["operation"] == "C_DestroyObject" for r in records)
     assert all(r["reason"] != "unclassified" for r in records)
