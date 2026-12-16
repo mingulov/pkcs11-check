@@ -40,15 +40,27 @@ static int mode_is(const char *name) {
     return mode != NULL && strcmp(mode, name) == 0;
 }
 
-/* Real crash, both ABIs. raise(SIGSEGV) does NOT kill on Windows: the
- * CRT dispatches to the C signal handler and returns, so CPython's
- * faulthandler dumps "Fatal Python error" and the PKCS#11 call then
- * completes normally (observed: abrupt child "1 passed", worker 0).
- * A genuine null write raises EXCEPTION_ACCESS_VIOLATION instead. */
+/* Fault OUTSIDE any C_* call (destructor/exit paths): a null write is
+ * fatal on both ABIs. Inside a C_* call this is NOT fatal on Windows
+ * (ctypes wraps foreign calls in SEH and converts the AV to a catchable
+ * OSError) -- in-call sites must use die_in_call() below. */
 static void crash_now(void) {
 #ifdef _WIN32
     volatile int *p = (volatile int *)0;
     *p = 0;
+#else
+    raise(SIGSEGV);
+#endif
+}
+
+/* Fault inside a C_* call: must END the process on both ABIs. On Windows
+ * ctypes wraps foreign calls in SEH and turns an access violation into
+ * OSError, so a null write here is survivable (observed: 20s reconnect
+ * retry, then a failed TestReport and worker completed/1). Exit with the
+ * status an unhandled AV would leave. */
+static void die_in_call(void) {
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 0xC0000005u);
 #else
     raise(SIGSEGV);
 #endif
@@ -81,7 +93,7 @@ __attribute__((destructor)) static void segv_at_exit(void) {
 
 CK_RV C_Initialize(CK_VOID_PTR pInitArgs) {
     (void)pInitArgs;
-    if (mode_is("abrupt-init")) crash_now();
+    if (mode_is("abrupt-init")) die_in_call();
     return CKR_OK;
 }
 
@@ -147,7 +159,7 @@ CK_RV C_GetTokenInfo(CK_SLOT_ID slotID, CK_TOKEN_INFO_PTR pInfo) {
 
 CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication, CK_NOTIFY Notify, CK_SESSION_HANDLE_PTR phSession) {
     (void)slotID; (void)flags; (void)pApplication; (void)Notify;
-    if (mode_is("abrupt")) crash_now();
+    if (mode_is("abrupt")) die_in_call();
     if (mode_is("hang")) {
 #ifdef _WIN32
         for (;;) Sleep(60000);
@@ -163,7 +175,11 @@ CK_RV C_OpenSession(CK_SLOT_ID slotID, CK_FLAGS flags, CK_VOID_PTR pApplication,
 CK_RV C_CloseSession(CK_SESSION_HANDLE hSession) {
     (void)hSession;
     if (mode_is("exit0-close")) exit(0);
-    if (mode_is("segv-close")) crash_now();
+    if (mode_is("segv-close")) die_in_call();
+    /* Caught-fault shape (Windows-only behavior): the AV is converted
+     * to OSError by ctypes SEH, the process survives and reports a
+     * failed TestReport. On POSIX this kills like segv-close. */
+    if (mode_is("av-close")) crash_now();
     return CKR_OK;
 }
 

@@ -364,6 +364,40 @@ def test_worker_segv_close_teardown_not_invalid_evidence(tmp_path, qe3_so, monke
     assert _outcomes_map(attempt_dir).get("test_ok.py::test_ok") == "passed"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="caught-SEH shape is Windows-only")
+@pytest.mark.timeout(180)
+def test_worker_av_close_caught_fault_completed(tmp_path, qe3_so, monkeypatch) -> None:
+    """Caught-fault shape: an AV inside C_CloseSession is converted to
+    OSError by the ctypes SEH wrapper, so the process survives, reports
+    a failed TestReport classified crashed, and the worker completes
+    exit 1 with verified cleanup (never incomplete, never invalid)."""
+    monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "test_sess.py").write_text(
+        "def test_sess(p11_raw_session):\n    assert p11_raw_session is not None\n",
+        encoding="utf-8",
+    )
+    (root / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    _build_plan(
+        tmp_path,
+        qe3_so,
+        root,
+        nodes=("test_sess.py::test_sess", "test_ok.py::test_ok"),
+        affinity_groups=(
+            ("test_sess.py", ("test_sess.py::test_sess",)),
+            ("test_ok.py", ("test_ok.py::test_ok",)),
+        ),
+    )
+    result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="av-close")
+    assert result.exit_code == 1, result.output
+    receipt = _receipt(attempt_dir)
+    assert receipt.state == "completed", _receipt_diag(attempt_dir)
+    assert receipt.cleanup_evidence == "verified"
+    assert _outcomes_map(attempt_dir).get("test_sess.py::test_sess") == "crashed"
+    assert _outcomes_map(attempt_dir).get("test_ok.py::test_ok") == "passed"
+
+
 @pytest.mark.timeout(180)
 def test_worker_segv_close_auto_retry_not_invalid(tmp_path, qe3_so, monkeypatch) -> None:
     """Auto-retry multi-segment shape: two teardown-segv nodes in one
