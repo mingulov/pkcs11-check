@@ -275,6 +275,20 @@ def _receipt(attempt_dir: Path):
     return load_shard_receipt(attempt_dir / "shard-receipt.json")
 
 
+def _receipt_diag(attempt_dir: Path) -> str:
+    """One-line receipt + outcomes summary for assertion messages."""
+    receipt = _receipt(attempt_dir)
+    try:
+        outcomes = _outcomes_map(attempt_dir)
+    except OSError:
+        outcomes = {}
+    return (
+        f"state={receipt.state} reason={receipt.terminal_reason} "
+        f"exit_class={receipt.public_exit_class} worker_rc={receipt.worker_exit_code} "
+        f"unaccounted={receipt.unaccounted_nodeids} outcomes={outcomes}"
+    )
+
+
 @pytest.mark.timeout(180)
 def test_worker_happy_path_completed(tmp_path, tiny_root, qe3_so, monkeypatch) -> None:
     monkeypatch.setenv("PKCS11_CONTRACT_FIXTURE_MODE", "healthy")
@@ -344,7 +358,7 @@ def test_worker_segv_close_teardown_not_invalid_evidence(tmp_path, qe3_so, monke
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="segv-close")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason != "invalid_evidence"
     assert _outcomes_map(attempt_dir).get("test_sess.py::test_sess") == "crashed"
     assert _outcomes_map(attempt_dir).get("test_ok.py::test_ok") == "passed"
@@ -381,7 +395,7 @@ def test_worker_segv_close_auto_retry_not_invalid(tmp_path, qe3_so, monkeypatch)
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="segv-close", isolation="auto")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason != "invalid_evidence"
     # Every death-bearing segment attributes its culprit (tier-2
     # R7 C1): segment 1 kills sess_a in teardown, the deselect
@@ -425,7 +439,7 @@ def test_worker_abrupt_escalation_children_not_invalid(tmp_path, qe3_so, monkeyp
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="abrupt", isolation="auto")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason != "invalid_evidence"
     assert _outcomes_map(attempt_dir) == {}
     assert set(receipt.unaccounted_nodeids) == {
@@ -518,7 +532,7 @@ def test_worker_preflight_crash_leaves_started_and_terminal(tmp_path, tiny_root,
     result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so, mode="abrupt-init")
     assert result.exit_code == 2, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "preflight_failed"
     assert receipt.outcome_count == 0 and receipt.unaccounted_count == 2
 
@@ -530,7 +544,7 @@ def test_worker_missing_module_exit3_receipted(tmp_path, tiny_root, qe3_so, monk
     result, attempt_dir = _invoke(tmp_path, tiny_root, tmp_path / "missing.so")
     assert result.exit_code == 3, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.public_exit_class == "module_unloadable"
 
 
@@ -545,7 +559,7 @@ def test_worker_module_mismatch_exit2_receipted(tmp_path, tiny_root, qe3_so, mon
     result, attempt_dir = _invoke(tmp_path, tiny_root, other)
     assert result.exit_code == 2, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "module_mismatch"
 
 
@@ -562,7 +576,7 @@ def test_worker_drift_refused_without_dispatch(tmp_path, tiny_root, qe3_so, monk
     result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so)
     assert result.exit_code == 2, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "drift"
     assert not (attempt_dir / "results.json").exists()
 
@@ -793,7 +807,7 @@ def test_worker_corpus_drift_refused_without_dispatch(
     result, attempt_dir = _invoke(tmp_path, tiny_root, qe3_so)
     assert result.exit_code == 2, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "drift"
     assert not (attempt_dir / "results.json").exists()
 
@@ -935,7 +949,7 @@ def test_worker_abrupt_session_crashed_outcome(tmp_path, qe3_so, monkeypatch) ->
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="abrupt")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason != "invalid_evidence"
     # Tier-2 R3 B1 compromise: the segfault hit during setup before any
     # phase record, so the node is unstarted -> unaccounted behind one
@@ -999,7 +1013,7 @@ def test_worker_segv_at_exit_not_completed_clean(tmp_path, qe3_so, monkeypatch) 
     result, attempt_dir = _invoke(tmp_path, root, qe3_so)
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.public_exit_class == "finding_or_incomplete"
     assert receipt.worker_exit_code == 1
 
@@ -1182,7 +1196,7 @@ def test_worker_exit0_close_file_terminalizes(tmp_path, qe3_so, monkeypatch) -> 
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="exit0-close")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason != "invalid_evidence"
     # Teardown death supersedes the passing call verdict for the culprit.
     assert _outcomes_map(attempt_dir).get("test_sess.py::test_sess") == "crashed"
@@ -1248,7 +1262,7 @@ def test_worker_exit0_close_with_failure_not_completed(tmp_path, qe3_so, monkeyp
     summary = json.loads((attempt_dir / "results.json").read_text(encoding="utf-8"))["summary"]
     assert summary["incomplete"] is True
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
 
 
 @pytest.mark.timeout(180)
@@ -1274,7 +1288,7 @@ def test_worker_malformed_child_crash_summary_invalid(
     assert published["summary"]["child_crash"] == "x"
     assert result.exit_code == 2, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert receipt.terminal_reason == "invalid_evidence"
 
 
@@ -1304,7 +1318,7 @@ def test_worker_file_crash_unstarted_remainder_unaccounted(tmp_path, qe3_so, mon
     result, attempt_dir = _invoke(tmp_path, root, qe3_so, mode="exit0-close")
     assert result.exit_code == 1, result.output
     receipt = _receipt(attempt_dir)
-    assert receipt.state == "incomplete"
+    assert receipt.state == "incomplete", _receipt_diag(attempt_dir)
     assert "test_pair.py::test_after" in receipt.unaccounted_nodeids
     outcomes = _outcomes_map(attempt_dir)
     assert outcomes.get("test_pair.py::test_sess") in {"passed", "crashed"}
