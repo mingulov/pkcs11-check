@@ -46,10 +46,12 @@ def _vector_referencing_files() -> list[str]:
     return files
 
 
-# Outer budget matches the inner subprocess budget: the fenced collection run below
-# legitimately takes ~50s even idle, so the suite-wide 60s default kills it on
-# loaded runners (observed: timeout on macOS/ascii CI lanes and a Windows abort).
-@pytest.mark.timeout(180)
+# Outer budget exceeds the inner subprocess budget: the fenced child run
+# below legitimately takes ~130s on fast POSIX hosts (each matched file
+# runs real collection passes) and slower on Windows, so the suite-wide
+# 60s default and a matched 180s inner budget both kill it there
+# (observed: timeout on macOS/ascii CI lanes, repeated Windows aborts).
+@pytest.mark.timeout(380)
 def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> None:
     files = _vector_referencing_files()
     assert files, "expected to discover vector-referencing meta-test files"
@@ -82,7 +84,7 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
         env=env,
         capture_output=True,
         text=True,
-        timeout=180,
+        timeout=360,
         encoding="utf-8",
     )
 
