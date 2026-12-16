@@ -37,7 +37,7 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +89,12 @@ from pkcs11_check.core.shard_execution import (
     load_shard_receipt_with_digest,
     shard_file_sha256,
 )
-from pkcs11_check.core.shard_plan import ShardPlan, ShardReceipt, validate_shard_receipts
+from pkcs11_check.core.shard_plan import (
+    ShardAssignment,
+    ShardPlan,
+    ShardReceipt,
+    validate_shard_receipts,
+)
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
 from pkcs11_check.core.test_selection import CaseSelection, load_case_selection
 
@@ -1665,23 +1670,130 @@ def _reject_planned_output_alias(shard_dirs: list[Path], output_dir: Path) -> No
             )
 
 
-def _planned_shard_rows(path: Path) -> list[dict[str, Any]]:
+def _parse_ledger_row(path: Path, line: str) -> dict[str, Any]:
+    if not line.strip():
+        raise PlannedMergeRefusedError(f"blank row in {path}")
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
+        row = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
+    if not isinstance(row, dict):
+        raise PlannedMergeRefusedError(f"non-object row in {path}")
+    return row
+
+
+def _planned_lines(path: Path) -> Iterator[str]:
+    """Preserve splitlines semantics and absolute byte offsets, including CRLF."""
+    offset = 0
+    try:
+        with path.open("rb") as stream:
+            for raw in stream:
+                try:
+                    physical = raw.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    bad = raw[exc.start : exc.end].hex()
+                    raise PlannedMergeRefusedError(
+                        f"cannot read {path}: invalid UTF-8 at byte {offset + exc.start} "
+                        f"(0x{bad}): {exc.reason}"
+                    ) from exc
+                offset += len(raw)
+                yield from physical.splitlines()
+    except OSError as exc:
         raise PlannedMergeRefusedError(f"cannot read {path}: {exc}") from exc
-    rows: list[dict[str, Any]] = []
-    for line in lines:
-        if not line.strip():
-            raise PlannedMergeRefusedError(f"blank row in {path}")
+
+
+def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) -> None:
+    """Visit one strict ledger without retaining its text, lines and every row.
+
+    Preserve the old error precedence: reading/decoding the file, parsing
+    all the JSON objects, then interpreting them in order. Even after a
+    semantic error, a malformed tail must not disappear behind it.
+    """
+    parse_error: str | None = None
+    content_error: str | None = None
+    for line in _planned_lines(path):
+        if parse_error is not None:
+            continue  # Still detect a later I/O or UTF-8 failure.
         try:
-            row = json.loads(line)
-        except (ValueError, RecursionError) as exc:
-            raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
-        if not isinstance(row, dict):
-            raise PlannedMergeRefusedError(f"non-object row in {path}")
-        rows.append(row)
-    return rows
+            row = _parse_ledger_row(path, line)
+        except PlannedMergeRefusedError as exc:
+            parse_error = str(exc)
+            continue
+        if content_error is None:
+            try:
+                accept(row)
+            except PlannedMergeRefusedError as exc:
+                content_error = str(exc)
+    if reason := parse_error or content_error:
+        raise PlannedMergeRefusedError(reason)
+
+
+def _planned_outcomes(
+    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+) -> tuple[dict[str, str], dict[str, int]]:
+    by_node: dict[str, str] = {}
+    outcome_counts: dict[str, int] = {}
+
+    def record(row: dict[str, Any]) -> None:
+        nodeid = row.get("nodeid")
+        outcome = row.get("outcome")
+        if (
+            not isinstance(nodeid, str)
+            or not isinstance(outcome, str)
+            or outcome not in _OUTCOME_VOCAB
+        ):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: malformed outcome row {row!r:.120}"
+            )
+        if nodeid in by_node:
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: duplicate outcome row for {nodeid}"
+            )
+        by_node[nodeid] = outcome
+        outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+
+    _consume_planned_rows(path, record)
+    expected = set(assignment.nodeids)
+    expected.difference_update(receipt.unaccounted_nodeids)
+    if by_node.keys() != expected or len(by_node) != receipt.outcome_count:
+        raise PlannedMergeRefusedError(
+            f"shard {receipt.shard_id}: outcomes ledger does not recompute "
+            "against the receipt partition"
+        )
+    return by_node, outcome_counts
+
+
+def _planned_diagnostics(
+    path: Path, receipt: ShardReceiptV2, assignment: ShardAssignment
+) -> dict[str, int]:
+    diag_counts: dict[str, int] = {}
+
+    def record(row: dict[str, Any]) -> None:
+        kind = row.get("kind")
+        outcome = row.get("outcome")
+        count = row.get("count")
+        nodeid = row.get("nodeid")
+        if (
+            not isinstance(kind, str)
+            or kind not in _DIAG_KINDS
+            or not isinstance(outcome, str)
+            or outcome not in _OUTCOME_VOCAB
+            or type(count) is not int
+            or count < 1
+        ):
+            raise PlannedMergeRefusedError(
+                f"shard {receipt.shard_id}: malformed diagnostic row {row!r:.120}"
+            )
+        if kind != "lifecycle" and nodeid is not None:
+            if not isinstance(nodeid, str) or not _diag_nodeid_allowed(nodeid, assignment):
+                raise PlannedMergeRefusedError(
+                    f"shard {receipt.shard_id}: diagnostic row references "
+                    f"foreign node {nodeid!r:.120}"
+                )
+        diag_counts[outcome] = diag_counts.get(outcome, 0) + count
+
+    _consume_planned_rows(path, record)
+    return diag_counts
 
 
 def _validate_planned_artifacts(
@@ -1837,60 +1949,10 @@ def _recompute_planned_shard(
                     raise PlannedMergeRefusedError(
                         f"shard {receipt.shard_id}: summary {field} disagrees with retained units"
                     )
-    outcome_counts: dict[str, int] = {}
-    _ledger_outcome_by_node: dict[str, str] = {}
-    if "outcomes" in present:
-        rows = _planned_shard_rows(present["outcomes"])
-        seen: set[str] = set()
-        for row in rows:
-            nodeid = row.get("nodeid")
-            outcome = row.get("outcome")
-            if (
-                not isinstance(nodeid, str)
-                or not isinstance(outcome, str)
-                or outcome not in _OUTCOME_VOCAB
-            ):
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: malformed outcome row {row!r:.120}"
-                )
-            if nodeid in seen:
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: duplicate outcome row for {nodeid}"
-                )
-            seen.add(nodeid)
-            _ledger_outcome_by_node[nodeid] = outcome
-            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
-        expected_accounted = set(assignment.nodeids) - set(receipt.unaccounted_nodeids)
-        if seen != expected_accounted or len(rows) != receipt.outcome_count:
-            raise PlannedMergeRefusedError(
-                f"shard {receipt.shard_id}: outcomes ledger does not recompute "
-                "against the receipt partition"
-            )
-    diag_counts: dict[str, int] = {}
-    if "diagnostics" in present:
-        for row in _planned_shard_rows(present["diagnostics"]):
-            kind = row.get("kind")
-            outcome = row.get("outcome")
-            count = row.get("count")
-            nodeid = row.get("nodeid")
-            if (
-                not isinstance(kind, str)
-                or kind not in _DIAG_KINDS
-                or not isinstance(outcome, str)
-                or outcome not in _OUTCOME_VOCAB
-                or type(count) is not int
-                or count < 1
-            ):
-                raise PlannedMergeRefusedError(
-                    f"shard {receipt.shard_id}: malformed diagnostic row {row!r:.120}"
-                )
-            if kind != "lifecycle" and nodeid is not None:
-                if not isinstance(nodeid, str) or not _diag_nodeid_allowed(nodeid, assignment):
-                    raise PlannedMergeRefusedError(
-                        f"shard {receipt.shard_id}: diagnostic row references "
-                        f"foreign node {nodeid!r:.120}"
-                    )
-            diag_counts[outcome] = diag_counts.get(outcome, 0) + count
+    _ledger_outcome_by_node, outcome_counts = _planned_outcomes(
+        present["outcomes"], receipt, assignment
+    )
+    diag_counts = _planned_diagnostics(present["diagnostics"], receipt, assignment)
     # Lower floor (tier-1 CI5 critical 1 + delta-2 + tier-2 R19 I3):
     # the published summary is a RECORD projection. Segv units
     # legitimately emit complete-claiming summaries whose projection
