@@ -258,7 +258,7 @@ def test_ecdh(p11_module_session: Any, p11_config: Any, vec_id: str, vec: dict[s
         pytest.skip("ECDH1_DERIVE not supported")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 ECDH operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 ECDH operation input; representative: {duplicate_of}")
 
     curve = vec["_curve"]
     set_params({"curve": curve})

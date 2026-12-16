@@ -189,7 +189,7 @@ def test_dsa(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
         pytest.skip(f"{name} not supported")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 DSA operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 DSA operation input; representative: {duplicate_of}")
 
     msg = bytes.fromhex(vec["msg"])
     result = vec["result"]

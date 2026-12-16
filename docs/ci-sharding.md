@@ -168,6 +168,10 @@ admitted vector has one row with its full node ID, owner, accepted
 attempt (if present), verdict, effect, reason and phase observations.
 The case ID alone is not globally unique.
 
+An ACVP or Wycheproof duplicate-input skip names an input representative,
+not its outcome. It may be filtered, disabled, assigned to another batch
+or itself skipped. Look for its own comparison evidence before counting it.
+
 * `attempted` counts observations of reaching the tested operation;
   `checked` counts comparisons. A comparison is not necessarily a clean
   terminal result. `positive_checks` requires all three phases to pass.

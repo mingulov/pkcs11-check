@@ -115,7 +115,7 @@ def test_duplicate_xdh_container_vector_is_skipped(
         None,
         vec_id,
         vec,
-        match="Duplicate PKCS#11 XDH operation input",
+        match="Duplicate PKCS#11 XDH operation input; representative: .",
     )
 
 

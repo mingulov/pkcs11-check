@@ -394,7 +394,7 @@ def test_rsa_oaep(
         pytest.skip("RSA_PKCS_OAEP not supported")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 RSA-OAEP operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 RSA-OAEP operation input; representative: {duplicate_of}")
 
     ct = bytes.fromhex(vec["ct"])
     msg_expected = bytes.fromhex(vec["msg"])

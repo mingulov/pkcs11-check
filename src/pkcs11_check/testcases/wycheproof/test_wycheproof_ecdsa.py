@@ -330,7 +330,7 @@ def test_ecdsa_wycheproof(p11_module_session: Any, vec_id: str, vec: dict[str, A
         pytest.skip("ECDSA not supported")
 
     if duplicate_of := vec.get("_pkcs11_duplicate_of"):
-        pytest.skip(f"Duplicate PKCS#11 ECDSA operation input; covered by {duplicate_of}")
+        pytest.skip(f"Duplicate PKCS#11 ECDSA operation input; representative: {duplicate_of}")
 
     if _is_pkcs11_short_signature_size_vector(vec):
         pytest.skip("Wycheproof short ECDSA signature-size vector is not PKCS#11-neutral")
