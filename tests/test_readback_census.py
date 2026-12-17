@@ -60,16 +60,18 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # states; the call identities (not their counts or classifications) change.
 # Wycheproof PSS: drop two width-cache classifications and replace the
 # two import dispositions with one shared, explicit C_CreateObject site.
+# Separate stateful RNG: the same-slot C_GetTokenInfo return check adds
+# one conservatively unresolved external helper call, with no emitter change.
 _PINNED = CensusDigest(
-    total=2461,
-    candidate_total=1933,
-    file_total=263,
+    total=2462,
+    candidate_total=1934,
+    file_total=264,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 311),
-        ("unresolved", 784),
+        ("unresolved", 785),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -77,12 +79,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1727),
         ("safe_mechanism_free_readback", 3368),
-        ("unresolved", 2525),
+        ("unresolved", 2526),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="8e9c4c8720e854a53bf7834c482c20c4bc0f0b9770def072afca03239777864a",
-    candidate_digest="fac69069f48ca47691691da93730b2388104016a3ba4977a4bbf7581653fac87",
+    digest="adea0f35ba2235f5028c8927ab9e60e06b01dbcd16fb2c825ba0460877dee806",
+    candidate_digest="41a2cc4b61e990200a85d7e6487ae9fd76d5e29cb287b541adc4505d0cc1bcd3",
     direct_emitter_census=(
         ("assert_correct", 284),
         ("classify", 587),

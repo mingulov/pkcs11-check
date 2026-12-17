@@ -145,8 +145,15 @@ class TestGuardCollector:
         assert STUB_RECIPE_VERSION == 1
         repo_root = Path(__file__).resolve().parents[1]
         got = collect_guard_ids(repo_root=repo_root)
-        # One new declaration, but five separately selectable profile/protocol inputs.
-        assert len(got.test_level_ids) == 2428
+        assert len(got.test_level_ids) == 2429
+        stateful = "testcases/test_stateful.py::"
+        assert {nid for nid in got.ids if nid.startswith(stateful)} == {
+            f"{stateful}test_generate_use_destroy_cycle",
+            f"{stateful}test_object_count_consistency",
+            f"{stateful}test_pkcs11_stateful",
+            f"{stateful}test_stateful_session_random",
+        }
+        # One declaration, but five separately selectable profile/protocol inputs.
         info = "testcases/test_hkdf_data_kat.py::TestHKDFDataKAT::test_hkdf_info"
         assert {nid for nid in got.ids if nodeids.test_level(nid) == info} == {
             f"{info}[oasis-iv]",
@@ -224,7 +231,7 @@ class TestGuardCollector:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
         default = collect_guard_ids(repo_root=repo_root)
         assert autoload_off == default
-        assert len(default.test_level_ids) == 2428
+        assert len(default.test_level_ids) == 2429
         assert default.skips == ()
         assert len(default.files_collected) == 21
 
