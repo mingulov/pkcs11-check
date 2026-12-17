@@ -11,6 +11,7 @@ from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_ALWAYS_SENSITIVE,
+    CKA_EXTRACTABLE,
     CKA_LOCAL,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_DEVICE_ERROR,
@@ -94,21 +95,34 @@ def test_missing_required_flag_records_and_cleans_up(
 
 def test_missing_default_flag_does_not_hide_later_invariant_failure(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
-    monkeypatch.setattr(test_key_flags, "gen_aes_key", lambda *_args, **_kwargs: 23)
-    monkeypatch.setattr(test_key_flags, "read_attributes", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(test_key_flags, "_read_bool_attr_safe", lambda *_args: False)
-    monkeypatch.setattr(test_key_flags, "destroy_quietly", lambda *_args: None)
+    # A missing *omitted* EXTRACTABLE flag cannot contradict either Boolean.
+    # The later explicitly extractable key, however, cannot report NEVER=True.
+    keys = iter((23, 24))
+    destroyed: list[int] = []
+    monkeypatch.setattr(test_key_flags, "gen_aes_key", lambda *_args, **_kwargs: next(keys))
+    monkeypatch.setattr(
+        test_key_flags,
+        "read_attributes",
+        lambda _raw, _sh, key, _attrs: {} if key == 23 else {CKA_EXTRACTABLE: True},
+    )
+    monkeypatch.setattr(test_key_flags, "_read_bool_attr_safe", lambda _rs, key, _attr: key == 24)
+    monkeypatch.setattr(
+        test_key_flags, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key)
+    )
 
     with pytest.raises(pytest.fail.Exception, match="CKA_NEVER_EXTRACTABLE"):
         test_key_flags.TestNeverExtractable().test_extractable_and_never_extractable_consistent(
-            _session()
+            _session(), request
         )
 
+    assert destroyed == [23, 24]
     assert [rec.reason for rec in C.get_records()] == [
         "honest_deviation",
         "self_contradiction",
     ]
+    assert C.get_records()[-1].label == "CKA_NEVER_EXTRACTABLE:requested-extractable"
 
 
 def test_missing_one_sensitive_flag_does_not_hide_present_contradiction(

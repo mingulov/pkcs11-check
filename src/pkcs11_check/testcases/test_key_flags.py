@@ -42,7 +42,11 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    token_default_property,
+)
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -200,10 +204,11 @@ class TestNeverExtractable:
     def test_extractable_and_never_extractable_consistent(
         self,
         p11_raw_session: Any,
+        request: pytest.FixtureRequest,
     ) -> None:
-        """EXTRACTABLE=True implies NEVER_EXTRACTABLE=False (and vice versa for default)."""
+        """Freshly generated keys have opposite EXTRACTABLE and NEVER_EXTRACTABLE flags."""
         rs = p11_raw_session
-        # Default key: non-extractable
+        # v3.2 Table 30, note 9: omission does not request a particular polarity.
         key_default = _gen_aes_key_or_xfail(rs, 256)
         try:
             attrs_d = read_attributes(rs.raw, rs.sh, key_default, [CKA_EXTRACTABLE])
@@ -212,44 +217,27 @@ class TestNeverExtractable:
                 CKA_EXTRACTABLE,
                 label="CKA_EXTRACTABLE:default",
             )
-            if extractable_default is not MISSING_ATTRIBUTE and extractable_default is not False:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "Module generated AES key with CKA_EXTRACTABLE=True by default "
-                    "(PKCS#11 spec Table 18 requires CKA_EXTRACTABLE default to be False "
-                    "for keys generated without an explicit CKA_EXTRACTABLE attribute).",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec Table 18",
-                )
-                record_as(
-                    "honest_deviation",
-                    kind="metadata",
-                    label="CKA_EXTRACTABLE:default",
-                    operation="C_GenerateKey",
-                    summary=(
-                        "Module generates AES keys with CKA_EXTRACTABLE=True by default "
-                        "(spec Table 18 requires CKA_EXTRACTABLE to default to False)"
-                    ),
+            if extractable_default is not MISSING_ATTRIBUTE:
+                if not isinstance(extractable_default, bool):
+                    fail_as(
+                        "wrong_result",
+                        kind="metadata",
+                        label="CKA_EXTRACTABLE:default",
+                        operation="C_GetAttributeValue",
+                        inherit_mechanism=False,
+                        summary="Malformed CKA_EXTRACTABLE Boolean readback",
+                    )
+                request.node.user_properties.append(
+                    token_default_property(
+                        CKA_EXTRACTABLE, extractable_default, object_class="CKO_SECRET_KEY"
+                    )
                 )
             never_ext_default = _read_bool_attr_safe(rs, key_default, CKA_NEVER_EXTRACTABLE)
-            if never_ext_default is not MISSING_ATTRIBUTE and never_ext_default is not True:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "CKA_NEVER_EXTRACTABLE=False on non-extractable generated key "
-                    "(spec requires True when key was created with EXTRACTABLE=False)",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 spec Table 18",
-                )
-                fail_as(
-                    "self_contradiction",
-                    kind="metadata",
-                    label="CKA_NEVER_EXTRACTABLE:invariant",
-                    summary=(
-                        "Module does not set CKA_NEVER_EXTRACTABLE=True on non-extractable "
-                        "generated keys (PKCS#11 spec Table 18 invariant violation)"
-                    ),
+            if extractable_default is not MISSING_ATTRIBUTE:
+                _assert_required_flag(
+                    never_ext_default,
+                    not extractable_default,
+                    label=f"CKA_NEVER_EXTRACTABLE:generated(CKA_EXTRACTABLE={extractable_default})",
                 )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_default)
@@ -273,16 +261,11 @@ class TestNeverExtractable:
                 label="CKA_EXTRACTABLE:requested-extractable",
             )
             never_ext = _read_bool_attr_safe(rs, key_ext, CKA_NEVER_EXTRACTABLE)
-            if never_ext is not MISSING_ATTRIBUTE and never_ext is not False:
-                fail_as(
-                    "self_contradiction",
-                    kind="metadata",
-                    label="CKA_NEVER_EXTRACTABLE:invariant",
-                    summary=(
-                        "Module sets CKA_NEVER_EXTRACTABLE=True on extractable keys -- "
-                        "violates PKCS#11 spec Table 18 invariant"
-                    ),
-                )
+            _assert_required_flag(
+                never_ext,
+                False,
+                label="CKA_NEVER_EXTRACTABLE:requested-extractable",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_ext)
 

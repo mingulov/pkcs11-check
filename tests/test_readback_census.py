@@ -49,34 +49,37 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Omitted CKA_PRIVATE is token-specific. Two anonymous readback
 # classifications and one generation classification are now neutral
 # metadata; missing and malformed readback guards remain active.
+# Generated AES flags: remove the invented default classification.
+# Two checks now share the attributed readback assertion; malformed
+# EXTRACTABLE has an explicit readback finding of its own.
 _PINNED = CensusDigest(
-    total=2465,
-    candidate_total=1939,
+    total=2463,
+    candidate_total=1938,
     file_total=263,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 526),
-        ("safe_mechanism_free_readback", 310),
-        ("unresolved", 791),
+        ("non_readback", 525),
+        ("safe_mechanism_free_readback", 311),
+        ("unresolved", 789),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2108),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1721),
-        ("safe_mechanism_free_readback", 3365),
-        ("unresolved", 2535),
+        ("non_readback", 1720),
+        ("safe_mechanism_free_readback", 3368),
+        ("unresolved", 2533),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="0a81acc686f52d85a50392c2700648a790c6bdb4e802cd3ce4c3afd21734d03d",
-    candidate_digest="a2c832c81acd557473e2b398bf8cd961a3dbe2c263108b0f18a9b05a7e6f9f42",
+    digest="561060b087737ff7722305763c46211fe98fa308cc63c5e01bc5ab5fa095355f",
+    candidate_digest="016d78dffdc1507e58b6298cd07a1907c4b0b2d53a311b781d2f645831c22621",
     direct_emitter_census=(
         ("assert_correct", 283),
         ("classify", 591),
-        ("fail_as", 491),
-        ("record_as", 483),
+        ("fail_as", 490),
+        ("record_as", 482),
         ("xfail_as", 405),
     ),
 )

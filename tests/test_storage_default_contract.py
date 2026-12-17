@@ -18,12 +18,15 @@ from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
     CKA_ENCRYPT,
+    CKA_EXTRACTABLE,
     CKA_KEY_TYPE,
     CKA_LOCAL,
     CKA_MODIFIABLE,
     CKA_MODULUS_BITS,
+    CKA_NEVER_EXTRACTABLE,
     CKA_PRIVATE,
     CKA_PUBLIC_EXPONENT,
+    CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
     CKA_VALUE_LEN,
@@ -31,10 +34,12 @@ from pkcs11_check.raw.types_std import (
     CKK_AES,
     CKM_AES_KEY_GEN,
     CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
 )
 from pkcs11_check.testcases import test_access_control as access
 from pkcs11_check.testcases import test_attribute_defaults as defaults
+from pkcs11_check.testcases import test_key_flags as flags
 
 
 @pytest.fixture(autouse=True)
@@ -205,3 +210,85 @@ def test_fixed_requested_and_generated_expectations_are_not_token_defaults(
     with pytest.raises(pytest.xfail.Exception):
         tests.test_local_is_true(key)
     assert [r.reason for r in C.get_records()] == ["honest_deviation"]
+
+
+@pytest.mark.parametrize(
+    ("reported", "never", "expected"),
+    [
+        (False, True, []),
+        (True, False, []),
+        (False, False, ["self_contradiction"]),
+        (True, True, ["self_contradiction"]),
+        (None, False, ["honest_deviation"]),
+        (None, True, ["honest_deviation"]),
+        (False, None, ["honest_deviation"]),
+        (True, None, ["honest_deviation"]),
+        (None, None, ["honest_deviation", "honest_deviation"]),
+        (1, False, ["wrong_result"]),
+    ],
+)
+def test_omitted_extractable_graded_against_observed_peer(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    reported: bool | int | None,
+    never: bool | None,
+    expected: list[str],
+) -> None:
+    raw = _Capture()
+    initial = len(request.node.user_properties)
+    queried: list[int] = []
+
+    def read(_raw: Any, sh: int, handle: int, attrs: list[int]) -> dict[int, Any]:
+        assert sh == 1 and attrs == [CKA_EXTRACTABLE]
+        queried.append(handle)
+        if handle == 2:
+            return {CKA_EXTRACTABLE: True}
+        return {} if reported is None else {CKA_EXTRACTABLE: reported}
+
+    def flag(sh: int, handle: int, attrs: Any, n: int) -> int:
+        assert sh == n == 1 and attrs[0].type == CKA_NEVER_EXTRACTABLE
+        value = False if handle == 2 else never
+        if value is None:
+            return int(CKR_ATTRIBUTE_TYPE_INVALID)
+        assert attrs[0].pValue and attrs[0].ulValueLen == ctypes.sizeof(CK_BBOOL)
+        ctypes.cast(attrs[0].pValue, ctypes.POINTER(CK_BBOOL)).contents.value = int(value)
+        return int(CKR_OK)
+
+    api = SimpleNamespace(
+        C_GenerateKey=raw.generate, C_DestroyObject=raw.destroy, C_GetAttributeValue=flag
+    )
+    rs = SimpleNamespace(raw=api, sh=1, has_mechanism=lambda _: True)
+    monkeypatch.setattr(flags, "read_attributes", read)
+    check = flags.TestNeverExtractable().test_extractable_and_never_extractable_consistent
+    hard = bool(expected and expected[-1] in {"self_contradiction", "wrong_result"})
+    try:
+        if hard:
+            with pytest.raises(pytest.fail.Exception):
+                check(rs, request)
+        else:
+            check(rs, request)
+    except (pytest.xfail.Exception, pytest.skip.Exception) as exc:
+        pytest.fail(f"unexpected verdict: {exc}")
+    assert [r.reason for r in C.get_records()] == expected
+    assert raw.destroyed == queried == ([1] if hard else [1, 2])
+    assert CKA_EXTRACTABLE not in raw.templates[0]
+    if not hard:
+        assert raw.templates[1][CKA_EXTRACTABLE] == bytes(CK_BBOOL(1))
+        assert raw.templates[1][CKA_SENSITIVE] == bytes(CK_BBOOL(0))
+    assert not compliance.get_notes()
+    props = request.node.user_properties[initial:]
+    if type(reported) is bool:
+        assert props == [
+            (
+                "pkcs11_token_default",
+                {
+                    "attribute": "CKA_EXTRACTABLE",
+                    "object_class": "CKO_SECRET_KEY",
+                    "template": "omitted",
+                    "value": reported,
+                },
+            )
+        ]
+        assert props[0][1]["value"] is reported
+    else:
+        assert not props
