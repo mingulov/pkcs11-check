@@ -181,6 +181,7 @@ def test_operation_absence_needs_observed_matching_catalogue(change: str) -> Non
     )
     witness = dict(W, stage="unsupported", reason=reason)
     call = event("call", "failed" if change == "contradiction" else "skipped", witness)
+    audit.observe({"$report_type": "SessionStart"})
     audit.observe(event("setup"))
     if change not in ("ok", "observed-zero"):
         with pytest.raises(ValueError):
@@ -188,6 +189,7 @@ def test_operation_absence_needs_observed_matching_catalogue(change: str) -> Non
         return
     audit.observe(call)
     audit.observe(event("teardown"))
+    audit.observe({"$report_type": "SessionFinish", "exitstatus": 0})
     row = audit.finish({N: "skipped"})[N]
     assert row["state"] == "unsupported" and row["reason"] == reason
     assert not row["attempted"] and not row["checked"]

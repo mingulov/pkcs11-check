@@ -32,8 +32,10 @@ def event(
 
 def audit(rows: list[dict[str, Any]], verdict: str = "passed") -> dict[str, Any]:
     obj = VectorAudit(assigned=(N,), vector_files=("kat/test_row.py",), capability=_capability())
+    obj.observe({"$report_type": "SessionStart"})
     for row in rows:
         obj.observe(row)
+    obj.observe({"$report_type": "SessionFinish", "exitstatus": 0})
     result = obj.finish({N: verdict})
     assert set(result) == {N}
     return result[N]
@@ -218,7 +220,8 @@ def test_matching_aliases_are_ambiguous_without_path_proof() -> None:
         vector_files=("kat/test_row.py", "nested/kat/test_row.py"),
         capability=_capability(),
     )
-    with pytest.raises(ValueError):
+    obj.observe({"$report_type": "SessionStart"})
+    with pytest.raises(ValueError, match="ambiguous vector file origin"):
         obj.observe(event("setup", nodeid="prefix/" + other))
 
 
@@ -234,7 +237,8 @@ def test_typed_absence_rejects_advertisement_even_without_metadata() -> None:
         event("call", "skipped", dict(W, stage="unsupported", reason=reason)),
         event("teardown"),
     ]
-    with pytest.raises(ValueError):
+    obj.observe({"$report_type": "SessionStart"})
+    with pytest.raises(ValueError, match="capability evidence"):
         for row in rows:
             obj.observe(row)
         obj.finish({N: "skipped"})
