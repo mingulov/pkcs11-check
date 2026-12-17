@@ -154,7 +154,7 @@ def _aes_kat_decrypt_or_xfail(rs: Any, key: int, ciphertext: bytes) -> bytes:
 
 
 class TestSHA256KAT:
-    """SHA-256 known-answer tests from NIST SHAVS."""
+    """SHA-256 known-answer tests with NIST's worked examples."""
 
     @pytest.mark.parametrize(
         "vec",
@@ -172,12 +172,12 @@ class TestSHA256KAT:
             label="SHA256:digest KAT",
             operation="C_Digest",
             mechanism="CKM_SHA256",
-            source="NIST SHAVS",
+            source=vec.get("source", "NIST SHAVS"),
         )
 
 
 class TestSHA512KAT:
-    """SHA-512 known-answer tests from NIST SHAVS."""
+    """SHA-512 known-answer tests with NIST's worked examples."""
 
     @pytest.mark.parametrize(
         "vec",
@@ -195,7 +195,7 @@ class TestSHA512KAT:
             label="SHA512:digest KAT",
             operation="C_Digest",
             mechanism="CKM_SHA512",
-            source="NIST SHAVS",
+            source=vec.get("source", "NIST SHAVS"),
         )
 
 
@@ -223,7 +223,7 @@ class TestSHA1KAT:
 
 
 class TestSHA384KAT:
-    """SHA-384 known-answer tests from NIST SHAVS."""
+    """SHA-384 known-answer tests with NIST's worked examples."""
 
     @pytest.mark.parametrize(
         "vec",
@@ -241,12 +241,12 @@ class TestSHA384KAT:
             label="SHA384:digest KAT",
             operation="C_Digest",
             mechanism="CKM_SHA384",
-            source="NIST SHAVS",
+            source=vec.get("source", "NIST SHAVS"),
         )
 
 
 class TestSHA224KAT:
-    """SHA-224 known-answer tests from NIST SHAVS."""
+    """SHA-224 known-answer tests with NIST's worked examples."""
 
     @pytest.mark.parametrize(
         "vec",
@@ -264,7 +264,7 @@ class TestSHA224KAT:
             label="SHA224:digest KAT",
             operation="C_Digest",
             mechanism="CKM_SHA224",
-            source="NIST SHAVS",
+            source=vec.get("source", "NIST SHAVS"),
         )
 
 
