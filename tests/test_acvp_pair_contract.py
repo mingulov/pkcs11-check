@@ -405,3 +405,58 @@ def test_absent_is_sample_does_not_raise(
         prompt, answer = _minimal_pair()
     rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
     assert len(rows) == 1
+
+
+def test_repeated_case_id_in_one_vector_set_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt, answer = _documents()
+    # Both SHA-256 cases still have the correct answer for their own input,
+    # but two distinct groups in the same vector set now claim case 1.
+    prompt["testGroups"][1]["tests"][0]["tcId"] = 1
+    answer["testGroups"][1]["tests"][0]["tcId"] = 1
+    with pytest.raises(ValueError, match=r"duplicate tcId=1.*tgId=9"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_answer_from_a_different_group_does_not_count_as_matched(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt, answer = _documents()
+    first_answer, second_group = answer["testGroups"]
+    second_group["tests"].append(first_answer["tests"][0].copy())
+    with pytest.raises(ValueError, match=r"tcId values \[1\].*tgId=9.*no prompt mate"):
+        _load_pair(monkeypatch, tmp_path, prompt, answer)
+
+
+def test_case_numbers_can_restart_in_a_new_vector_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    prompt, answer = _documents()
+    answer["testGroups"][0]["tests"].reverse()
+    second_prompt, second_answer = _documents()
+    second_prompt["vsId"] = second_answer["vsId"] = 4
+    second_prompt["testGroups"][0]["tests"][0]["msg"] = "61"
+    second_answer["testGroups"][0]["tests"][0]["md"] = (
+        "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+    )
+    directory = tmp_path / ALGORITHM
+    directory.mkdir()
+    (directory / "prompt2.json").write_text(json.dumps(second_prompt), encoding="utf-8")
+    (directory / "expectedResults2.json").write_text(json.dumps(second_answer), encoding="utf-8")
+
+    rows = _load_pair(monkeypatch, tmp_path, prompt, answer)
+    assert [(row["group"]["tgId"], row["input"]["tcId"]) for row in rows] == [
+        (7, 1),
+        (7, 2),
+        (9, 3),
+        (7, 1),
+        (7, 2),
+        (9, 3),
+    ]
+    assert [row["input"]["msg"] for row in rows] == ["01", "02", "03", "61", "02", "03"]
+    for row in rows:
+        digest = sha256(bytes.fromhex(row["input"]["msg"])).hexdigest()
+        assert row["expected"]["md"] == digest
+        assert row["_source"] == f"acvp:{ALGORITHM}"
+        assert row["_vector_id"] == f"tcId={row['input']['tcId']}"
