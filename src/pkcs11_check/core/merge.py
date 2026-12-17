@@ -1671,11 +1671,11 @@ def _reject_planned_output_alias(shard_dirs: list[Path], output_dir: Path) -> No
             )
 
 
-def _parse_ledger_row(path: Path, line: str) -> dict[str, Any]:
+def _parse_planned_object(path: Path, line: str) -> dict[str, Any]:
     if not line.strip():
         raise PlannedMergeRefusedError(f"blank row in {path}")
     try:
-        row = _strict_parse_json(line, "ledger")
+        row = _strict_parse_json(line, path.name)
     except (ValueError, RecursionError) as exc:
         raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
     if not isinstance(row, dict):
@@ -1683,8 +1683,13 @@ def _parse_ledger_row(path: Path, line: str) -> dict[str, Any]:
     return row
 
 
-def _planned_lines(path: Path) -> Iterator[str]:
-    """Preserve splitlines semantics and absolute byte offsets, including CRLF."""
+def _planned_lines(path: Path, *, report: bool = False) -> Iterator[str]:
+    """Decode bound evidence with absolute byte offsets, including CRLF.
+
+    Ledgers retain splitlines semantics. Ordinary reports use physical
+    LF boundaries and the same whitespace policy as report_log: splitting
+    U+2028 inside a valid JSON string would manufacture two corrupt rows.
+    """
     offset = 0
     try:
         with path.open("rb") as stream:
@@ -1698,9 +1703,23 @@ def _planned_lines(path: Path) -> Iterator[str]:
                         f"(0x{bad}): {exc.reason}"
                     ) from exc
                 offset += len(raw)
-                yield from physical.splitlines()
+                if report:
+                    if raw.strip():
+                        yield physical.strip()
+                else:
+                    yield from physical.splitlines()
     except OSError as exc:
         raise PlannedMergeRefusedError(f"cannot read {path}: {exc}") from exc
+
+
+def _planned_reports(path: Path, *, completed: bool) -> Iterator[dict[str, Any]]:
+    if not completed:
+        # A terminated attempt can leave a torn tail. Keep evidence on
+        # either side and preserve the original incomplete disposition.
+        yield from _iter_report_log_records(path)
+        return
+    for line in _planned_lines(path, report=True):
+        yield _parse_planned_object(path, line)
 
 
 def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) -> None:
@@ -1716,7 +1735,7 @@ def _consume_planned_rows(path: Path, accept: Callable[[dict[str, Any]], None]) 
         if parse_error is not None:
             continue  # Still detect a later I/O or UTF-8 failure.
         try:
-            row = _parse_ledger_row(path, line)
+            row = _parse_planned_object(path, line)
         except PlannedMergeRefusedError as exc:
             parse_error = str(exc)
             continue
@@ -1978,11 +1997,10 @@ def _recompute_planned_shard(
     # records are MAPPED through the builder outcome mapping
     # (xfail/xpass, crash classification -> crashed; non-call passed
     # records dropped; other non-call failures become error), then one
-    # winning outcome per nodeid by builder precedence. Tolerant
-    # iteration: torn tails / deep nesting / bad UTF-8 lines simply do
-    # not count (tier-2 R20 I1).
+    # winning outcome per nodeid by builder precedence. Only partial
+    # receipts may salvage readable records around a torn line.
     _winning: dict[str, str] = {}
-    for row in _iter_report_log_records(present["report"]):
+    for row in _planned_reports(present["report"], completed=receipt.state == "completed"):
         kind = row.get("$report_type")
         if kind != "TestReport":
             # Lifecycle diagnostics are not case outcomes. Like a

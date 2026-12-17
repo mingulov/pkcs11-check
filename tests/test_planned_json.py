@@ -106,3 +106,66 @@ def test_ambiguous_partial_ledger_retains_other_findings(tmp_path: Path, worker_
     assert evidence["unaccounted_nodeids"] == [missing]
     assert evidence["excluded_shard_ids"] == [1]
     assert "duplicate JSON key" in evidence["shards"][1]["exclusion_reason"]
+
+
+@pytest.mark.parametrize(
+    ("tail", "problem"),
+    [
+        (
+            b'{"$report_type":"CollectReport","outcome":"failed","outcome":"passed"}\n',
+            "duplicate JSON key",
+        ),
+        (b'{"$report_type":"TestReport","outcome":"failed"', "malformed row"),
+        (b'{"detail":{"nested":1e500}}\n', "non-finite"),
+        (b"\xff\n", "invalid UTF-8"),
+        (b"[]\n", "non-object row"),
+        (b" \t\r\n\n", None),
+        ('\u00a0{"$report_type":"Note","value":"x\u2028y"}\u00a0'.encode(), None),
+    ],
+)
+def test_completed_raw_reports_cannot_hide_ambiguous_evidence(
+    tmp_path: Path, tail: bytes, problem: str | None
+) -> None:
+    plan, path = _plan_file(tmp_path)
+    left = _planned_shard(tmp_path, plan, 0, report_tail_bytes=tail)
+    right = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(path), str(left), str(right), "--output", str(out)])
+    if problem is None:
+        assert result.exit_code == 0, result.output
+        assert tail in (out / "report.jsonl").read_bytes()
+        return
+    assert result.exit_code == 2, result.output
+    assert problem in result.output and "report.jsonl" in result.output
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("worker_exit", [1, 2])
+def test_interrupted_raw_report_keeps_prefix_finding(tmp_path: Path, worker_exit: int) -> None:
+    plan, path = _plan_file(tmp_path)
+    first, missing = plan.shards[0].nodeids
+    left = _planned_shard(
+        tmp_path,
+        plan,
+        0,
+        state="incomplete",
+        outcomes={first: "failed"},
+        unaccounted=(missing,),
+        terminal_reason="harness_error" if worker_exit == 2 else "incomplete_evidence",
+        public_exit_class="harness_or_config" if worker_exit == 2 else "finding_or_incomplete",
+        worker_exit_code=worker_exit,
+        report_tail_bytes=b'{"nodeid":"\xc3',
+    )
+    right = _planned_shard(tmp_path, plan, 1)
+    out = tmp_path / "merged"
+    result = _merge_cli(["--plan", str(path), str(left), str(right), "--output", str(out)])
+    assert result.exit_code == worker_exit, result.output
+    merged = json.loads((out / "results.json").read_bytes())
+    summary = merged["summary"]
+    assert summary["incomplete"] is True
+    assert (summary["failed"], summary["passed"]) == (1, 2)
+    assert merged["shards"]["plan"]["excluded_shard_ids"] == []
+    assert merged["shards"]["plan"]["unaccounted_nodeids"] == [missing]
+    assert (out / "report.jsonl").read_bytes() == (
+        (left / "report.jsonl").read_bytes() + b"\n" + (right / "report.jsonl").read_bytes()
+    )

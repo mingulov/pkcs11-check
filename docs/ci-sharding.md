@@ -444,6 +444,12 @@ choice between conflicting values. Invalid completed evidence refuses
 publication. With invalid partial evidence the merger names and excludes
 that shard and retains the other findings under the exits above.
 
+For completed attempts, nonblank records in `report.jsonl` must also
+be unambiguous JSON objects. An interrupted attempt may end mid-line:
+the ordinary report reader retains parseable records and marks the
+bundle incomplete. This does not turn partial data into completed vector
+proof. Vector evidence still requires its original exact framing.
+
 The per-shard disposition (state, terminal reason, public exit
 class, worker exit code, included/excluded with reason) is recorded
 in `shards.plan` in the merged `results.json`. Supplied directories
