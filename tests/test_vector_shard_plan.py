@@ -173,14 +173,77 @@ def test_resealed_exchange_preserves_union_but_is_not_the_algorithm(tmp_path: Pa
         sp.load_shard_plan(root)
 
 
-def test_small_group_exhaustion_preserves_all_atomic_files() -> None:
+@pytest.mark.parametrize("k", [1, 2, 4, 6, 8, 12, 16])
+def test_unrelated_declarations_do_not_collapse_a_case_family(tmp_path: Path, k: int) -> None:
+    # A new large source can be cheap or unsupported. The 12-case file
+    # should retain the same per-family ceiling, not be packed as one unit.
+    small = "kat/test_small.py"
+    base = {small: cases(small, 12), FILE: cases(FILE, 48)}
+    more = {f"kat/test_extra_{i}.py": cases(f"kat/test_extra_{i}.py", 72) for i in range(3)}
+    policies = []
+    for index, files in enumerate((base, {**base, **more})):
+        groups = {**files, CHAIN: cases(CHAIN, 17)}
+        roster = tuple(itertools.chain.from_iterable(groups.values()))
+        path = tmp_path / str(index)
+        plan = _build(
+            path,
+            eligible=roster,
+            selected=roster,
+            admitted=roster,
+            exclusions={},
+            affinity_groups=tuple(reversed(list(groups.items()))),
+            num_shards=k,
+            vector_files=tuple(sorted(files)),
+        )
+        assert plan == sp.load_shard_plan(path)
+        owners = {node: s.shard_id for s in plan.shards for node in s.nodeids}
+        assert sorted(owners) == sorted(roster)
+        assert sum(len(s.nodeids) for s in plan.shards) == len(roster)
+        assert len({owners[node] for node in groups[CHAIN]}) == 1
+        for items in files.values():
+            order = [owners[node] for node in sorted(items)]
+            # Every length-K window uses distinct slots. For n<K check
+            # the entire admitted file, not just complete K-blocks.
+            width = min(k, len(order))
+            for j in range(len(order) - width + 1):
+                assert len(set(order[j : j + width])) == width
+        policies.append(plan.vector_algorithm)
+    assert policies == ["wide-stripe-v1"] * 2
+
+
+def test_compact_legacy_replay_keeps_the_serialized_policy(tmp_path: Path) -> None:
+    groups = (CHAIN, FILE)
+    classic = vector_plan(
+        tmp_path / "classic",
+        4,
+        12,
+        extra=48,
+        vector_files=groups,
+        vector_algorithm="spread-vectors-v1",
+    )
+    cold = vector_plan(tmp_path / "cold", 4, 12, extra=48, vector_files=groups)
+    assert sp.load_shard_plan(tmp_path / "classic") == classic
+    assert cold.admitted == classic.admitted
+    assert [s.files.count(FILE) for s in classic.shards] == [1, 0, 0, 0]
+    assert all(FILE in s.files and CHAIN in s.files for s in cold.shards)
+    assert cold.plan_id != classic.plan_id and cold.transport_id != classic.transport_id
+    _reseal_plan_and_transport(
+        tmp_path / "classic",
+        lambda obj: obj["assignment"]["partition"].update(algorithm="wide-stripe-v1"),
+    )
+    with pytest.raises(sp.ShardPlanError, match="deterministic vector"):
+        sp.load_shard_plan(tmp_path / "classic")
+
+
+@pytest.mark.parametrize("algorithm", [None, "spread-vectors-v1", "wide-stripe-v1"])
+def test_small_group_exhaustion_preserves_all_atomic_files(algorithm: str | None) -> None:
     from pkcs11_check.core.vector_partition import partition_cases
 
     names = (FILE, CHAIN, "kat/test_third.py")
     for a, b, c in itertools.product(range(1, 6), repeat=3):
         groups = {f: cases(f, n) for f, n in zip(names, (a, b, c), strict=True)}
         for workers in range(1, a + c + 2):
-            shards = partition_cases(groups, (names[2], FILE), workers)
+            shards = partition_cases(groups, (names[2], FILE), workers, algorithm=algorithm)
             assert len(shards) == workers and all(shards)
             assert sorted(itertools.chain.from_iterable(shards)) == sorted(
                 itertools.chain.from_iterable(groups.values())

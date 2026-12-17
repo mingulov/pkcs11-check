@@ -884,9 +884,9 @@ def build_shard_plan(
     if type(vector_files) is not tuple:
         raise ShardPlanError("vector file declarations must be a tuple")
     if vector_files and vector_algorithm is None:
-        from pkcs11_check.core.vector_partition import ALGORITHM
+        from pkcs11_check.core.vector_partition import default_vector_algorithm
 
-        vector_algorithm = ALGORITHM
+        vector_algorithm = default_vector_algorithm(vector_files)
     if not vector_files and vector_algorithm is not None:
         raise ShardPlanError("a vector layout requires admitted vector files")
     schema = VECTOR_SCHEMA if vector_files else SCHEMA

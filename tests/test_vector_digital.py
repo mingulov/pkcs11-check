@@ -56,7 +56,7 @@ def test_all_legal_capacities_keep_nonempty_slots_and_group_affinity() -> None:
     for sizes in itertools.product((1, 2, 5, 12), repeat=3):
         groups = {f: cases(f, n) for f, n in zip((FILE, second, CHAIN), sizes, strict=True)}
         for workers in range(1, 2 + sizes[0] + sizes[1]):
-            stripe = partition_cases(groups, (second, FILE), workers)
+            stripe = partition_cases(groups, (second, FILE), workers, algorithm=ALGORITHM)
             digital = partition_cases(groups, (second, FILE), workers, algorithm=DIGITAL)
             assert all(digital)
             assert list(map(len, stripe)) == list(map(len, digital))

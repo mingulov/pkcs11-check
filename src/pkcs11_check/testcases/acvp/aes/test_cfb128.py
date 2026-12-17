@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check._vector_effect import VectorCase
 from pkcs11_check.raw.types_std import CKM_AES_CFB128
 from pkcs11_check.testcases.acvp.acvp_loader import require_acvp_vectors
 from pkcs11_check.testcases.acvp.aes.base_loader import _load_simple_vectors
@@ -30,32 +31,48 @@ _DECRYPT_VECTORS = [(vid, v) for vid, v in _ALL_DECRYPT if not v.get("is_multibl
 _MULTIBLOCK_ENCRYPT = [(vid, v) for vid, v in _ALL_ENCRYPT if v.get("is_multiblock")]
 _MULTIBLOCK_DECRYPT = [(vid, v) for vid, v in _ALL_DECRYPT if v.get("is_multiblock")]
 
+# Never claim an empty pytest parameter sentinel as an independent case.
+if _ENCRYPT_VECTORS and _DECRYPT_VECTORS and _MULTIBLOCK_ENCRYPT and _MULTIBLOCK_DECRYPT:
+    pytestmark.append(pytest.mark.independent_vector)
+
 
 @pytest.mark.parametrize("vec_id,vec", _ENCRYPT_VECTORS, ids=[v[0] for v in _ENCRYPT_VECTORS])
-def test_acvp_aes_cfb128_encrypt(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_acvp_aes_cfb128_encrypt(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """AES-CFB128 encryption from NIST ACVP vectors."""
-    run_simple_encrypt_test(p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128)
+    run_simple_encrypt_test(
+        p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128, case=p11_vector
+    )
 
 
 @pytest.mark.parametrize("vec_id,vec", _DECRYPT_VECTORS, ids=[v[0] for v in _DECRYPT_VECTORS])
-def test_acvp_aes_cfb128_decrypt(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> None:
+def test_acvp_aes_cfb128_decrypt(
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+) -> None:
     """AES-CFB128 decryption from NIST ACVP vectors."""
-    run_simple_decrypt_test(p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128)
+    run_simple_decrypt_test(
+        p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128, case=p11_vector
+    )
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("vec_id,vec", _MULTIBLOCK_ENCRYPT, ids=[v[0] for v in _MULTIBLOCK_ENCRYPT])
 def test_acvp_aes_cfb128_multiblock_encrypt(
-    p11_module_session: Any, vec_id: str, vec: dict[str, Any]
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
 ) -> None:
     """AES-CFB128 multi-block encryption with chaining."""
-    run_multiblock_encrypt_test(p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128)
+    run_multiblock_encrypt_test(
+        p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128, case=p11_vector
+    )
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("vec_id,vec", _MULTIBLOCK_DECRYPT, ids=[v[0] for v in _MULTIBLOCK_DECRYPT])
 def test_acvp_aes_cfb128_multiblock_decrypt(
-    p11_module_session: Any, vec_id: str, vec: dict[str, Any]
+    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
 ) -> None:
     """AES-CFB128 multi-block decryption with chaining."""
-    run_multiblock_decrypt_test(p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128)
+    run_multiblock_decrypt_test(
+        p11_module_session, vec_id, vec, "AES_CFB128", CKM_AES_CFB128, case=p11_vector
+    )

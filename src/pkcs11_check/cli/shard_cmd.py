@@ -670,8 +670,8 @@ def plan_shards_command(
         None,
         "--vector-layout",
         help=(
-            "Declared vectors: stripe (default), digital (rotate ranks), "
-            "wide (stripe all), pair (exactly two declared files only)."
+            "Declared vectors: wide (default for multiple files), stripe (compact), "
+            "digital (rotate compact ranks), pair (exactly two declared files only)."
         ),
     ),
     whole_files: bool = typer.Option(

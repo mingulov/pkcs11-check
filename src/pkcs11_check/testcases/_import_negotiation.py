@@ -9,8 +9,8 @@ re-exports these names, so ``from ...conftest import create_object_negotiated, .
 from __future__ import annotations
 
 import itertools
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, NoReturn
 
 import pytest
 
@@ -100,12 +100,19 @@ def _import_shape_key(base: Mapping[Any, Any]) -> tuple[Any, ...]:
     )
 
 
+def _import_unavailable(on_unsupported: Callable[[str, str], None] | None) -> NoReturn:
+    if on_unsupported is not None:
+        on_unsupported("C_CreateObject", "CKR_FUNCTION_NOT_SUPPORTED")
+    pytest.skip("Module does not implement C_CreateObject")
+
+
 def create_object_negotiated(
     rs: Any,
     attrs: Mapping[Any, Any],
     *,
     purpose: str = "key import",
     preserve_policy_attrs: bool = False,
+    on_unsupported: Callable[[str, str], None] | None = None,
 ) -> int:
     """Create an object, negotiating storage-shape requirements (label / token).
 
@@ -144,7 +151,7 @@ def create_object_negotiated(
             return attempt(variants[cached])
         except _CkrError as exc:
             if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-                pytest.skip("Module does not implement C_CreateObject")
+                _import_unavailable(on_unsupported)
             if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
                 raise
             # The learned winner stopped working: re-learn from canonical.
@@ -158,7 +165,7 @@ def create_object_negotiated(
         # every import setup site routes here, so skip uniformly rather
         # than hard-failing each. Capability absent -> skip (genuine), not xfail.
         if exc.rv == CKR_FUNCTION_NOT_SUPPORTED:
-            pytest.skip("Module does not implement C_CreateObject")
+            _import_unavailable(on_unsupported)
         raise
     _IMPORT_SHAPE_WINNERS[shape_key] = idx
     return result

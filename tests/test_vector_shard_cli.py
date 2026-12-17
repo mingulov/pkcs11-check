@@ -98,6 +98,47 @@ def test_one_file_exact_execution(
     run_panel(arithmetic, monkeypatch, isolation, selector)
 
 
+@pytest.mark.parametrize("layout", [None, "stripe", "wide"])
+def test_scoped_recollection_matches_the_mixed_default_or_explicit_layout(
+    arithmetic: dict[str, Path], monkeypatch: pytest.MonkeyPatch, layout: str | None
+) -> None:
+    tree = arithmetic["tree"]
+    other = "test_small.py"
+    (tree / other).write_text(
+        "import pytest\n"
+        "@pytest.mark.independent_vector\n"
+        "@pytest.mark.parametrize('vec_id', ['x0','x1'], ids=str)\n"
+        "def test_value(vec_id,p11_vector):\n"
+        "    p11_vector.begin()\n"
+        "    assert vec_id in ('x0','x1')\n"
+        "    p11_vector.checked()\n",
+        encoding="utf-8",
+    )
+    calls = []
+    real = shard_cmd.collect_portable_shard_items
+
+    def observe(targets: list[str], *args: Any, **kwargs: Any) -> Any:
+        assert arithmetic["module"].read_bytes() == b""
+        assert set(tree.glob("*.py")) == {tree / other, tree / FILE}
+        assert all(Path(path).resolve().is_relative_to(tree.resolve()) for path in targets)
+        calls.append(tuple(Path(t).name for t in targets))
+        return real(targets, *args, **kwargs)
+
+    monkeypatch.setattr(shard_cmd, "collect_portable_shard_items", observe)
+    opts = () if layout is None else ("--vector-layout", layout)
+    result = make_plan(arithmetic, *opts, k=2)
+    assert result.exit_code == 0, result.output
+    plan = load_shard_plan(arithmetic["root"] / "plan", testcases_root=tree)
+    expected = (*IDS, *(f"{other}::test_value[x{i}]" for i in (0, 1)))
+    assert plan.admitted == tuple(sorted(expected))
+    assert calls == [(tree.name,), *dict.fromkeys(s.files for s in plan.shards)]
+    assert sum(other in s.files for s in plan.shards) == (1 if layout == "stripe" else 2)
+    assert plan.vector_algorithm == (
+        "spread-vectors-v1" if layout == "stripe" else "wide-stripe-v1"
+    )
+    assert not (arithmetic["root"] / "events.txt").exists()
+
+
 def _expected_unit(tree: PurePath, name: str) -> str:
     # Files use native paths. Test units use a canonical slash path plus
     # the exact pytest suffix, which is not itself a filesystem path.

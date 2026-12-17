@@ -841,6 +841,7 @@ def import_secret_key_negotiated(
     attrs: Mapping[Any, Any] | None = None,
     purpose: str = "secret key import",
     preserve_policy_attrs: bool = False,
+    on_unsupported: Callable[[str, str], None] | None = None,
 ) -> int:
     """Import a secret key by value, negotiating storage-shape requirements.
 
@@ -858,7 +859,11 @@ def import_secret_key_negotiated(
     if attrs:
         base.update(attrs)
     return create_object_negotiated(
-        rs, base, purpose=purpose, preserve_policy_attrs=preserve_policy_attrs
+        rs,
+        base,
+        purpose=purpose,
+        preserve_policy_attrs=preserve_policy_attrs,
+        on_unsupported=on_unsupported,
     )
 
 
@@ -1657,6 +1662,7 @@ def assert_correct(
     kind: str = "crypto",
     inherit_mechanism: bool = True,
     on_compared: Callable[[], None] | None = None,
+    final_comparison: bool = True,
 ) -> None:
     """KAT correctness check: equal values pass; a mismatch is wrong_result.
 
@@ -1667,12 +1673,13 @@ def assert_correct(
     Pass ``inherit_mechanism=False`` for mechanism-free readbacks so the
     record cannot inherit a stale mechanism from the calling test.
     When supplied, notify the caller once an equality decision exists,
-    including a mismatch. A comparison that raises is not a decision.
+    including a mismatch. In a chain, an intermediate match is not a
+    terminal decision. A comparison that raises is not a decision.
     """
     from pkcs11_check import classification as C
 
     matches = bool(actual == expected)
-    if on_compared is not None:
+    if on_compared is not None and (final_comparison or not matches):
         on_compared()
     if matches:
         return
