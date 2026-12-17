@@ -42,7 +42,7 @@ from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_h
 from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
-REQUIRED_MECHANISMS = ["DSA_SHA256"]
+# Different vector groups use different DSA mechanisms; gate each row below.
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
