@@ -25,6 +25,7 @@ integrity artifact, not a signature: nothing here authenticates a producer.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import math
@@ -1219,20 +1220,32 @@ def _parse_selection(data: Any) -> SelectionIdentity:
 
 
 def _parse_roster_jsonl(raw: bytes, label: str) -> tuple[str, ...]:
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ShardPlanError(f"{label}: not valid UTF-8") from exc
-    if text and not text.endswith("\n"):
+    # Preserve whole-file UTF-8 error priority without retaining the
+    # decoded roster or widening it for a single non-BMP parameter.
+    if not raw.isascii():
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        block = 64 * 1024
+        try:
+            for start in range(0, len(raw), block):
+                decoder.decode(raw[start : start + block])
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError as exc:
+            raise ShardPlanError(f"{label}: not valid UTF-8") from exc
+    if raw and not raw.endswith(b"\n"):
         raise ShardPlanError(f"{label}: canonical JSONL requires a final LF")
-    # Bound the line count BEFORE splitting the whole roster into memory.
-    if text.count("\n") > MAX_ROSTER_LINES:
+    line_count = raw.count(b"\n")
+    if line_count > MAX_ROSTER_LINES:
         raise ShardPlanError(f"{label}: line count exceeds bound {MAX_ROSTER_LINES}")
-    lines = text.split("\n")[:-1] if text else []
     nodeids: list[str] = []
-    for i, line in enumerate(lines):
-        if len(line.encode("utf-8")) > MAX_ROSTER_LINE_BYTES:
+    ordered = True
+    duplicate = False
+    start = 0
+    for i in range(line_count):
+        end = raw.index(b"\n", start)
+        if end - start > MAX_ROSTER_LINE_BYTES:
             raise ShardPlanError(f"{label}[{i}]: line exceeds bound {MAX_ROSTER_LINE_BYTES}")
+        line = raw[start:end].decode("utf-8")
+        start = end + 1
         parsed = _strict_parse_json(line, f"{label}[{i}]")
         obj = _require_keys(parsed, {"nodeid"}, f"{label}[{i}]")
         nodeid = _validate_portable_nodeid(obj["nodeid"], label)
@@ -1241,10 +1254,17 @@ def _parse_roster_jsonl(raw: bytes, label: str) -> tuple[str, ...]:
         )
         if line != canonical:
             raise ShardPlanError(f"{label}[{i}]: non-canonical JSONL line")
+        # On an ordered roster every duplicate is adjacent. Defer both
+        # errors until all records are checked, keeping parse errors first.
+        if nodeids:
+            if nodeid < nodeids[-1]:
+                ordered = False
+            elif nodeid == nodeids[-1]:
+                duplicate = True
         nodeids.append(nodeid)
-    if nodeids != sorted(nodeids):
+    if not ordered:
         raise ShardPlanError(f"{label}: roster not in deterministic sorted order")
-    if len(nodeids) != len(set(nodeids)):
+    if duplicate:
         raise ShardPlanError(f"{label}: duplicate node-id in roster")
     return tuple(nodeids)
 
@@ -1288,11 +1308,11 @@ def _load_shard_plan_verified(
     transport_id = _sha256_hex(transport_raw)
     # transport_id is defined over canonical bytes: a reformatted (but
     # semantically equal) transport file is a different transport.
-    _transport_probe = _strict_parse_json(transport_raw, TRANSPORT_FILE)
-    if _canonical_bytes(_transport_probe) != transport_raw:
+    parsed_transport = _strict_parse_json(transport_raw, TRANSPORT_FILE)
+    if _canonical_bytes(parsed_transport) != transport_raw:
         raise ShardPlanError(f"{TRANSPORT_FILE}: not canonical JSON bytes")
     transport = _require_keys(
-        _strict_parse_json(transport_raw, TRANSPORT_FILE),
+        parsed_transport,
         {"schema", "plan_id", "files"},
         TRANSPORT_FILE,
     )
@@ -1501,8 +1521,10 @@ def _load_shard_plan_verified(
             ref["estimated_cost"], bool
         ):
             raise ShardPlanError(f"assignment.shards[{i}].estimated_cost must be numeric")
-        blob = read(_shard_rel(i), MAX_SHARD_BYTES)
-        if _sha256_hex(blob) != ref["sha256"]:
+        rel = _shard_rel(i)
+        blob = read(rel, MAX_SHARD_BYTES)
+        # read() already checked this file's bytes against the transport.
+        if entries[rel]["sha256"] != ref["sha256"]:
             raise ShardPlanError(f"shards/{i:04d}.json: assignment sha256 mismatch")
         sobj = _require_keys(
             _strict_parse_json(blob, _shard_rel(i)),

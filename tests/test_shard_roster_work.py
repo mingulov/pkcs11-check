@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.core import shard_plan as sp
-from tests.test_shard_plan import _build
+from tests.test_shard_plan import _build, _reseal_plan_and_transport
 
 
 def _equal(path: Path, shards: int = 2):
@@ -66,6 +66,78 @@ def test_read_authenticates_all_three_equal_sidecars_and_parses_once(
     assert made == sp.load_shard_plan(path)
     assert {sp.ELIGIBLE_FILE, sp.SELECTED_FILE, sp.ADMITTED_FILE} <= set(reads)
     assert len(parses) == 1
+
+
+def test_load_reuses_verified_transport_and_shard_digests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "bundle"
+    made = _equal(path, shards=4)
+    seen = []
+    hashes = []
+    shards = [(path / sp.SHARD_DIR / f"{i:04d}.json").read_bytes() for i in range(4)]
+    parse, sha = sp._strict_parse_json, sp._sha256_hex
+
+    def counted(raw, label):
+        seen.append(label)
+        return parse(raw, label)
+
+    def counted_sha(raw):
+        if raw in shards:
+            hashes.append(raw)
+        return sha(raw)
+
+    monkeypatch.setattr(sp, "_strict_parse_json", counted)
+    monkeypatch.setattr(sp, "_sha256_hex", counted_sha)
+    assert made == sp.load_shard_plan(path)
+    assert (seen.count(sp.TRANSPORT_FILE), len(hashes)) == (1, 4)
+    assert hashes == shards
+
+
+def test_shard_ref_must_agree_with_verified_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "bundle"
+    _equal(path)
+
+    def wrong_digest(plan):
+        refs = plan["assignment"]["shards"]
+        assert refs[0]["sha256"] != refs[1]["sha256"]
+        refs[0]["sha256"] = refs[1]["sha256"]
+
+    _reseal_plan_and_transport(path, wrong_digest)
+    with pytest.raises(sp.ShardPlanError, match="assignment sha256 mismatch"):
+        sp.load_shard_plan(path)
+
+
+def test_roster_error_priority_and_utf8_byte_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    a = b'{"nodeid":"a.py::a"}\n'
+    b = b'{"nodeid":"b.py::b"}\n'
+    # A bad later row takes precedence over an earlier duplicate or inversion.
+    failures = (
+        (a + a, "duplicate node-id"),
+        (b + b + a, "deterministic sorted order"),
+        (b + b + a + b'{"nodeid": "z.py::z"}\n', "non-canonical"),
+        (a + b"\xf0\x9f", "not valid UTF-8"),
+        (b"[]", "final LF"),
+    )
+    for data, reason in failures:
+        with pytest.raises(sp.ShardPlanError, match=reason):
+            sp._parse_roster_jsonl(data, "roster")
+    monkeypatch.setattr(sp, "MAX_ROSTER_LINES", 1)
+    with pytest.raises(sp.ShardPlanError, match="line count"):
+        sp._parse_roster_jsonl(b"invalid\n" + a, "roster")
+    with pytest.raises(sp.ShardPlanError, match="not valid UTF-8"):
+        sp._parse_roster_jsonl(b"invalid\n" + a + b"\xff\n", "roster")
+
+    # Put a four-byte character across a 64 KiB validation cut.
+    prefix = b'{"nodeid":"a.py::test['
+    length = (1 << 16) - len(prefix) - 1
+    raw = prefix + b"x" * length + "\U0001f9ea".encode() + b']"}\n'
+    monkeypatch.setattr(sp, "MAX_ROSTER_LINE_BYTES", len(raw) - 1)
+    assert sp._parse_roster_jsonl(raw, "roster") == ("a.py::test[" + "x" * length + "\U0001f9ea]",)
+    monkeypatch.setattr(sp, "MAX_ROSTER_LINE_BYTES", len(raw) - 2)
+    with pytest.raises(sp.ShardPlanError, match="line exceeds bound"):
+        sp._parse_roster_jsonl(raw, "roster")
 
 
 def test_read_file_grouping_does_not_partition_every_id_per_file(
