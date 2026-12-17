@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.recipes import generate_random, get_mechanism_list
 from pkcs11_check.testcases.conftest import skip_unless_generate_random_supported
@@ -46,15 +47,25 @@ class TestMechanismDiscovery:
         assert len(mechanisms) > 0
 
     def test_aes_mechanism_available(self, p11_raw_session: Any) -> None:
-        """AES should be available on any reasonable PKCS#11 module."""
+        """Local inventory policy: look for 'AES' in a known name, not an operation."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         aes_mechs = [m for m in mechanisms if "AES" in MECHANISM_NAMES.get(m, "")]
-        assert len(aes_mechs) > 0, "No AES mechanisms found"
+        compliance.note(
+            f"Local inventory policy: names containing AES={len(aes_mechs)}; require at least one",
+            compliance.ComplianceLevel.EXTENDED,
+            reference="pkcs11-check:inventory/aes-name-v1",
+        )
+        assert len(aes_mechs) > 0, "Local inventory policy: no known name contains AES"
 
     def test_rsa_mechanism_available(self, p11_raw_session: Any) -> None:
-        """RSA should be available on any reasonable PKCS#11 module."""
+        """Local inventory policy: look for 'RSA' in a known name, not an operation."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
         rsa_mechs = [m for m in mechanisms if "RSA" in MECHANISM_NAMES.get(m, "")]
-        assert len(rsa_mechs) > 0, "No RSA mechanisms found"
+        compliance.note(
+            f"Local inventory policy: names containing RSA={len(rsa_mechs)}; require at least one",
+            compliance.ComplianceLevel.EXTENDED,
+            reference="pkcs11-check:inventory/rsa-name-v1",
+        )
+        assert len(rsa_mechs) > 0, "Local inventory policy: no known name contains RSA"

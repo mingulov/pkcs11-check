@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
 from pkcs11_check.raw.recipes import (
@@ -74,15 +75,20 @@ class TestHiddenMechanisms:
             get_mechanism_info(rs.raw, rs.slot_id, mech)
 
     def test_mechanism_count_reasonable(self, p11_raw_session: Any) -> None:
-        """Module should report a reasonable number of mechanisms."""
+        """Local inventory policy: 5 to 999 standard-range entries inclusive."""
         rs = p11_raw_session
         mechanisms = get_mechanism_list(rs.raw, rs.slot_id)
-        standard_mechs = [m for m in mechanisms if m < CKM_VENDOR_DEFINED]
-        vendor_mechs = [m for m in mechanisms if m >= CKM_VENDOR_DEFINED]
-        assert len(standard_mechs) >= 5, f"Only {len(standard_mechs)} standard mechanisms"
-        assert len(standard_mechs) < 1000, f"Too many standard mechanisms: {len(standard_mechs)}"
-        if vendor_mechs:
-            _vendor_count = len(vendor_mechs)  # noqa: F841 -- visible in test log
+        standard = sum(m < CKM_VENDOR_DEFINED for m in mechanisms)
+        compliance.note(
+            f"Local inventory policy: standard={standard}; vendor={len(mechanisms) - standard}; "
+            "require 5 to 999 standard-range entries",
+            compliance.ComplianceLevel.EXTENDED,
+            reference="pkcs11-check:inventory/surface-count-v1",
+        )
+        assert standard >= 5, f"Local inventory policy: only {standard} standard-range entries"
+        assert standard < 1000, (
+            f"Local inventory policy: too many standard-range entries: {standard}"
+        )
 
     def test_deprecated_mechanisms_flagged(
         self,
@@ -166,23 +172,39 @@ class TestFunctionRobustness:
         self,
         p11_raw_session: Any,
     ) -> None:
-        """Try digest with all available hash mechanisms."""
+        """Try the advertised members of a fixed five-digest smoke set."""
         rs = p11_raw_session
         test_data = b"surface audit test data"
         hash_mechs = [CKM_SHA_1, CKM_SHA256, CKM_SHA384, CKM_SHA512, CKM_SHA224]
-        for mech in hash_mechs:
-            name = _mech_name(mech)
-            if not rs.has_mechanism(name):
-                continue
-            try:
-                result = digest_single(rs.raw, rs.sh, mech, test_data)
-                assert len(result) > 0
-            except CkrAssertionError as exc:
-                xfail_if_known_ckr(
-                    exc,
-                    CIPHER_OP_RUNTIME_REJECT_RVS,
-                    f"{name} advertised but digest is not operational",
-                )
+        attempted: list[str] = []
+        nonempty: list[str] = []
+        try:
+            for mech in hash_mechs:
+                name = _mech_name(mech)
+                if not rs.has_mechanism(name):
+                    continue
+                attempted.append(name)
+                try:
+                    result = digest_single(rs.raw, rs.sh, mech, test_data)
+                    assert len(result) > 0
+                    nonempty.append(name)
+                except CkrAssertionError as exc:
+                    xfail_if_known_ckr(
+                        exc,
+                        CIPHER_OP_RUNTIME_REJECT_RVS,
+                        f"{name} advertised but digest is not operational",
+                    )
+            if not attempted:
+                pytest.skip("Digest smoke: none of the five selected hashes was advertised")
+        finally:
+            # Retain earlier attempts on a later refusal or failure. A
+            # nonempty output is not a known-answer comparison.
+            compliance.note(
+                f"Digest smoke: attempted={','.join(attempted) or 'none'}; "
+                f"nonempty={','.join(nonempty) or 'none'}",
+                compliance.ComplianceLevel.EXTENDED,
+                reference="pkcs11-check:operations/digest-smoke-v1",
+            )
 
     def test_generate_key_all_aes_sizes(
         self,

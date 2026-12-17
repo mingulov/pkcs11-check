@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check import compliance
 from pkcs11_check.raw.recipes import get_mechanism_info, get_mechanism_list
 from pkcs11_check.raw.types_std import (
     CKM_AES_CBC,
@@ -27,19 +28,21 @@ class TestVendorMechanisms:
     """Detect vendor-defined mechanisms."""
 
     def test_report_all_mechanisms(self, p11_raw_session: Any) -> None:
-        """List all mechanisms supported by the module."""
+        """Local inventory policy: more than five standard-range entries."""
         rs = p11_raw_session
         mechs = get_mechanism_list(rs.raw, rs.slot_id)
-        assert len(mechs) > 0, "Module reports zero mechanisms"
-
-        # Count standard vs vendor mechanisms
-        _vendor_count = sum(1 for m in mechs if m >= CKM_VENDOR_DEFINED)  # noqa: F841
-        standard_mechs = [m for m in mechs if m < CKM_VENDOR_DEFINED]
-
-        assert len(standard_mechs) > 5, f"Only {len(standard_mechs)} standard mechanisms"
+        standard = sum(m < CKM_VENDOR_DEFINED for m in mechs)
+        compliance.note(
+            f"Local inventory policy: standard={standard}; vendor={len(mechs) - standard}; "
+            "require more than 5 standard-range entries",
+            compliance.ComplianceLevel.EXTENDED,
+            reference="pkcs11-check:inventory/vendor-count-v1",
+        )
+        assert len(mechs) > 0, "Local inventory policy: module reports zero mechanisms"
+        assert standard > 5, f"Local inventory policy: only {standard} standard-range entries"
 
     def test_aes_mechanism_present(self, p11_raw_session: Any) -> None:
-        """AES mechanisms should be present on any modern module."""
+        """Local inventory policy: look for AES key generation, ECB or CBC."""
         rs = p11_raw_session
         mechs = set(get_mechanism_list(rs.raw, rs.slot_id))
 
@@ -49,7 +52,13 @@ class TestVendorMechanisms:
             CKM_AES_CBC,
         ]
         found = [m for m in aes_mechs if m in mechs]
-        assert len(found) > 0, "No AES mechanisms found"
+        compliance.note(
+            f"Local inventory policy: AES_KEY_GEN, AES_ECB or AES_CBC matches={len(found)}; "
+            "require at least one",
+            compliance.ComplianceLevel.EXTENDED,
+            reference="pkcs11-check:inventory/aes-subset-v1",
+        )
+        assert len(found) > 0, "Local inventory policy: no AES_KEY_GEN, AES_ECB or AES_CBC"
 
     def test_mechanism_info_readable(self, p11_raw_session: Any) -> None:
         """MechanismInfo is readable for each reported mechanism."""
