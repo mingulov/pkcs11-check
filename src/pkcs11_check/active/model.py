@@ -1,9 +1,13 @@
 """Typed observations are scoped to one request; never infer global support."""
 
+from collections.abc import Sequence
+
 from .catalog import Case
 
 
-def evaluate(case: Case, calls: list[list], matched: bool | None, cleanup: int | None) -> str:
+def evaluate(
+    case: Case, calls: Sequence[Sequence[object]], matched: bool | None, cleanup: int | None
+) -> str:
     names = tuple(c[0] for c in calls)
     if (
         not names

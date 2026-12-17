@@ -7,16 +7,18 @@ workflow and a semantic variant are four different kinds of evidence.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES, MECHANISM_NAMES
 
 from .catalog import CASES
+from .schema import Document, Profile
 
 STANDARD_IDS = {name: mid for mid, name in MECHANISM_NAMES.items()}
 HEX_ID = re.compile(r"0[xX][0-9a-fA-F]{1,16}")
 
 
-def mechanism_ids(names):
+def mechanism_ids(names: Sequence[str]) -> list[int]:
     """Filter standard names or exact numeric IDs; no invented vendor aliases."""
     if len(names) > 12:
         raise ValueError("Use at most 12 mechanism filters.")
@@ -31,7 +33,7 @@ def mechanism_ids(names):
     return ids
 
 
-def table_result(inspected, null):
+def table_result(inspected: object, null: object) -> list[list[str]]:
     validated = []
     for values in (inspected, null):
         if not isinstance(values, (list, tuple, set)) or len(values) > len(FUNCTION_INDICES):
@@ -46,7 +48,7 @@ def table_result(inspected, null):
     return validated
 
 
-def describe(d, wanted=None):
+def describe(d: Profile, wanted: Sequence[int] | None = None) -> Document:
     """Build a bounded view from one internally parsed receipt, never combine runs."""
     advertised = d["advertised"]
     listed = set(advertised or ())
@@ -67,7 +69,7 @@ def describe(d, wanted=None):
         sorted(listed | attempted | {c.mechanism for c in CASES}) if wanted is None else wanted
     )
     for mid in selected:
-        row = {
+        row: Document = {
             "id": mid,
             "reader_recipe": card(mid),
             "hex_id": f"0x{mid:X}",
@@ -140,7 +142,7 @@ def describe(d, wanted=None):
     }
 
 
-def table_lines(d):
+def table_lines(d: Profile) -> list[str]:
     t = d.get("selected_table")
     if t is None:
         return ["Selected function-table entries: not recorded."]
@@ -150,7 +152,7 @@ def table_lines(d):
     ]
 
 
-def format_view(view):
+def format_view(view: Document) -> list[str]:
     rows = []
     for item in view["mechanisms"]:
         label = item["standard_name"] or "unmapped mechanism"

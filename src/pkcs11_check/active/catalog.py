@@ -1,9 +1,10 @@
 """Small versioned catalog. Each case tests one exact workflow, never a family."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
-Strategy = Literal["static", "breadth"]
+from .schema import Held, Parameters, Strategy
+
 # Public SHA-2 byte-oriented "abc" examples, RFC 6234, shatest.c test vectors.
 FIXTURES = {
     "sha256": (0x250, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
@@ -44,7 +45,7 @@ class Case:
         )
         return ("C_OpenSession", "C_DigestInit", *body)
 
-    def effective(self) -> dict:
+    def effective(self) -> Parameters:
         return {
             "mechanism": self.mechanism,
             "params": "none",
@@ -57,7 +58,14 @@ class Case:
 CASES = tuple(Case(a, s) for a in FIXTURES for s in ("single", "stream-1-2"))
 
 
-def plan(advertised, *, active: bool, strategy: Strategy, ceiling: int, prior=None):
+def plan(
+    advertised: Sequence[int] | None,
+    *,
+    active: bool,
+    strategy: Strategy,
+    ceiling: int,
+    prior: Mapping[str, str] | None = None,
+) -> tuple[list[Case], list[Held]]:
     if strategy not in ("static", "breadth") or type(ceiling) is not int or ceiling < 0:
         raise ValueError("invalid case schedule")
     # Static prioritizes complete support for one algorithm. Breadth prioritizes
@@ -67,7 +75,8 @@ def plan(advertised, *, active: bool, strategy: Strategy, ceiling: int, prior=No
     prior = dict(prior or {})
     if not set(prior) <= {c.case_id for c in CASES}:
         raise ValueError("unrecognized previous case")
-    chosen, held = [], []
+    chosen: list[Case] = []
+    held: list[Held] = []
     for case in order:
         reason = (
             "passive-mode"

@@ -6,6 +6,8 @@ import json
 
 import typer
 
+from pkcs11_check.active.schema import Profile
+
 MODULE_OPTIONS = frozenset(
     {
         "module",
@@ -53,7 +55,7 @@ def route(ctx: typer.Context) -> bool:
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
 
-    def show(d):
+    def show(d: Profile) -> None:
         from pkcs11_check.active.run import summary
 
         view = describe(d, selected if filters else None) if inventory or filters else None
@@ -81,12 +83,14 @@ def route(ctx: typer.Context) -> bool:
             raise typer.BadParameter("Not a readable bounded active journal.") from None
         show(d)
         return True
+    if module is None:
+        raise typer.BadParameter("A module path is required for a live fixture.")
     if supplied - MODULE_OPTIONS - {"output"} - display_options:
         raise typer.BadParameter("Choose module mode or saved-evidence inputs, not both.")
     from pkcs11_check.active.continuation import ResumePolicyError
     from pkcs11_check.active.run import run
 
-    def progress(d):
+    def progress(d: Profile) -> None:
         if output != "summary":
             return
         if d["attempts"]:

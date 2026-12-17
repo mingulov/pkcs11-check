@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 from .catalog import CASES
+from .schema import Document, Profile
 
 
-def remaining(d):
+def remaining(d: Profile) -> Document:
     present = d["advertised"]
     attempts = d["attempts"]
-    previous = (d.get("continuation") or {}).get("not_repeated", {})
+    prior = d.get("continuation")
+    previous = prior["not_repeated"] if prior else {}
     seen = {a["case_id"] for a in attempts} | set(previous)
-    out = {
+    out: Document = {
         "basis": "projected-from-this-captured-inventory",
         "not_repeated": len(seen),
         "candidates": [],
     }
 
-    def finish(state):
+    def finish(state: str) -> Document:
         return {**out, "state": state}
 
     if d["stop_reason"] in {

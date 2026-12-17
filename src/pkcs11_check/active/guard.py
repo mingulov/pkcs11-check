@@ -11,7 +11,7 @@ from pathlib import Path
 from .isolation import SYSCALLS, FixtureUnavailableError
 
 
-def base_checks(softhsm=False):
+def base_checks(softhsm: bool = False) -> None:
     expected = {"PWD", "LC_CTYPE"}
     if softhsm:
         if (
@@ -50,7 +50,7 @@ def base_checks(softhsm=False):
         raise FixtureUnavailableError("unexpected-standard-descriptor")
 
 
-def harden(seconds, *, readonly_locks=False):
+def harden(seconds: int, *, readonly_locks: bool = False) -> None:
     if not 1 <= seconds <= 300:
         raise FixtureUnavailableError("budget-out-of-bounds")
     for key, value in (

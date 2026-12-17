@@ -4,6 +4,7 @@ import re
 import uuid
 
 from .catalog import CASES
+from .schema import Continuation, Profile
 
 REASONS = {"previous-attempt-not-repeated", "previous-incomplete-not-retried"}
 KNOWN = {c.case_id for c in CASES}
@@ -22,7 +23,7 @@ class ResumePolicyError(ValueError):
     """An operator decision or a different stable source is needed."""
 
 
-def checked(value):
+def checked(value: object) -> Continuation:
     keys = {"journal_sha256", "reported_run_id", "not_repeated"}
     if type(value) is not dict or not keys <= set(value) <= keys | {
         "uncertain_tail",
@@ -45,7 +46,11 @@ def checked(value):
         or not all(v in REASONS for v in skipped.values())
     ):
         raise ValueError("invalid prior case dispositions")
-    result = {"journal_sha256": digest, "reported_run_id": run, "not_repeated": dict(skipped)}
+    result: Continuation = {
+        "journal_sha256": digest,
+        "reported_run_id": run,
+        "not_repeated": dict(skipped),
+    }
     if "uncertain_tail" in value:
         if value["uncertain_tail"] not in UNCERTAIN:
             raise ValueError("invalid uncertain-tail disposition")
@@ -57,7 +62,9 @@ def checked(value):
     return result
 
 
-def from_previous(profile, *, slot, fixture, expected, accept_uncertain=False):
+def from_previous(
+    profile: Profile, *, slot: int, fixture: str, expected: str, accept_uncertain: bool = False
+) -> tuple[str, Continuation]:
     digest = profile.get("module_sha256")
     if (
         not digest
@@ -76,7 +83,7 @@ def from_previous(profile, *, slot, fixture, expected, accept_uncertain=False):
         )
     adverse = any(
         a["status"] in {"mismatch", "refused"}
-        or a.get("oracle", {}).get("matched") is False
+        or a["oracle"]["matched"] is False
         or any(c["rv"] not in (0, None) for c in a.get("calls", ()))
         for a in profile["attempts"]
     )
@@ -101,8 +108,8 @@ def from_previous(profile, *, slot, fixture, expected, accept_uncertain=False):
         raise ResumePolicyError(
             "An uncertain-tail approval is only applicable to an uncertain captured tail."
         )
-    inherited = profile.get("continuation") or {}
-    skip = dict(inherited.get("not_repeated", {}))
+    inherited = profile.get("continuation")
+    skip = dict(inherited["not_repeated"]) if inherited else {}
     for a in profile["attempts"]:
         if a["case_id"] in skip:
             raise ValueError("ambiguous prior attempt")
@@ -119,7 +126,8 @@ def from_previous(profile, *, slot, fixture, expected, accept_uncertain=False):
             **({"uncertain_tail": stop} if stop in UNCERTAIN else {}),
             **(
                 {"ancestry_uncertain": True}
-                if inherited.get("uncertain_tail") or inherited.get("ancestry_uncertain")
+                if inherited
+                and (inherited.get("uncertain_tail") or inherited.get("ancestry_uncertain"))
                 else {}
             ),
         }

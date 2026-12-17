@@ -9,12 +9,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
+from collections.abc import Sequence
 
 from pkcs11_check import __version__
 from pkcs11_check.testcases.mechanism_registry import get_config
 
+from .schema import Document
 
-def card(mid):
+
+def card(mid: int) -> Document | None:
     recipe = get_config(mid)
     if recipe is None:
         return None
@@ -35,11 +38,11 @@ def card(mid):
     }
 
 
-def counts(advertised):
+def counts(advertised: Sequence[int] | None) -> Document | None:
     if advertised is None:
         return None
     ids = set(advertised)
-    styles = Counter()
+    styles: Counter[str] = Counter()
     for mid in ids:
         cfg = get_config(mid)
         if cfg is not None:
@@ -51,7 +54,7 @@ def counts(advertised):
     }
 
 
-def range_note(mid, minimum, maximum):
+def range_note(mid: int, minimum: int, maximum: int) -> Document | None:
     # Explicit reviewed mechanism IDs only; do not infer units from an "AES" prefix.
     # PKCS #11 v2.40/v3.2 AES-CBC and AES-CBC-PAD specify byte units.
     # FIPS 197-upd1 lists the three AES key sizes; a bound is not a tested member.

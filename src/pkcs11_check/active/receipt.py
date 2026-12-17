@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import re
 import uuid
+from typing import TypeGuard
 
 from pkcs11_check import __version__
 
-from .catalog import CASES, plan
+from .catalog import CASES, Case, plan
 from .model import evaluate
+from .schema import Attempt, Continuation, Profile, Strategy
 
 
-def need(v):
+def need(v: object) -> None:
     if not v:
         raise ValueError("invalid bounded worker event")
 
 
-def uint(v):
+def uint(v: object) -> TypeGuard[int]:
     return type(v) is int and 0 <= v < (1 << 64)
 
 
@@ -24,24 +26,24 @@ class Receipt:
     def __init__(
         self,
         *,
-        digest,
-        active,
-        seconds,
-        ceiling,
-        slot,
-        strategy,
-        origin="software-fixture",
-        continuation=None,
-        info_limit=None,
-    ):
+        digest: str | None,
+        active: bool,
+        seconds: int,
+        ceiling: int,
+        slot: int,
+        strategy: Strategy,
+        origin: str = "software-fixture",
+        continuation: Continuation | None = None,
+        info_limit: int | None = None,
+    ) -> None:
         need(origin in ("software-fixture", "synthetic-example"))
         self.prior = {} if continuation is None else continuation["not_repeated"]
         self.by_id = {c.case_id: c for c in CASES}
         self.active, self.ceiling, self.strategy = active, ceiling, strategy
-        self.current = None
-        self.expected = []
+        self.current: Attempt | None = None
+        self.expected: list[Case] = []
         self.ready = self.done = False
-        self.data = {
+        self.data: Profile = {
             "evidence_origin": origin,
             "catalog": "pkcs11-check/public-digest-abc/1",
             "schema": "pkcs11-check/active-receipts/1",
@@ -69,7 +71,7 @@ class Receipt:
             self.data["continuation"] = continuation
         self.refresh()
 
-    def refresh(self):
+    def refresh(self) -> None:
         chosen, held = plan(
             self.data["advertised"],
             active=self.active,
@@ -85,8 +87,10 @@ class Receipt:
             if c.case_id not in started
         ]
 
-    def read(self, e):
-        need(type(e) is list and e and type(e[0]) is str and not self.done)
+    def read(self, e: object) -> None:
+        if type(e) is not list:
+            raise ValueError("invalid bounded worker event")
+        need(e and type(e[0]) is str and not self.done)
         kind, *args = e
         d = self.data
         life = d["lifecycle"]
@@ -203,7 +207,9 @@ class Receipt:
             d["attempts"].append(self.current)
             self.refresh()
         elif kind == "enter":
-            need(a is not None and len(args) == 2)
+            if a is None:
+                raise ValueError("invalid bounded worker event")
+            need(len(args) == 2)
             i, fn = args
             calls = a["calls"]
             case = self.by_id[a["case_id"]]
@@ -219,17 +225,16 @@ class Receipt:
                 )
             calls.append({"i": i, "fn": fn, "rv": None})
         elif kind == "return":
-            need(a is not None and len(args) == 2 and type(args[0]) is int and uint(args[1]))
+            if a is None:
+                raise ValueError("invalid bounded worker event")
+            need(len(args) == 2 and type(args[0]) is int and uint(args[1]))
             calls = a["calls"]
             need(calls and calls[-1]["i"] == args[0] and calls[-1]["rv"] is None)
             calls[-1]["rv"] = args[1]
         elif kind == "oracle":
-            need(
-                a is not None
-                and len(args) == 1
-                and type(args[0]) is bool
-                and a["oracle"]["matched"] is None
-            )
+            if a is None:
+                raise ValueError("invalid bounded worker event")
+            need(len(args) == 1 and type(args[0]) is bool and a["oracle"]["matched"] is None)
             calls = a["calls"]
             case = self.by_id[a["case_id"]]
             need(
@@ -237,10 +242,11 @@ class Receipt:
             )
             a["oracle"]["matched"] = args[0]
         elif kind == "finish":
-            need(a is not None and args == [a["ordinal"]])
+            if a is None:
+                raise ValueError("invalid bounded worker event")
+            need(args == [a["ordinal"]])
             calls = a["calls"]
-            last = calls[-1] if calls else {}
-            cleanup = last.get("rv") if last.get("fn") == "C_CloseSession" else None
+            cleanup = calls[-1]["rv"] if calls and calls[-1]["fn"] == "C_CloseSession" else None
             body = [[x["fn"], x["rv"]] for x in calls if x["fn"] != "C_CloseSession"]
             a["status"] = evaluate(self.by_id[a["case_id"]], body, a["oracle"]["matched"], cleanup)
             a["complete"] = True
@@ -254,14 +260,14 @@ class Receipt:
         else:
             raise ValueError("unknown worker event")
 
-    def info_finished(self):
+    def info_finished(self) -> bool:
         from .info import choose
 
         rows = self.data["mechanism_info"]
         planned = choose(self.data["advertised"], self.data["budget"]["mechanism_info_limit"])
         return len(rows) == len(planned) and all(x["rv"] == 0 for x in rows)
 
-    def end(self, reason):
+    def end(self, reason: str) -> Profile:
         d = self.data
         life = d["lifecycle"]
         if reason == "worker-finished":

@@ -9,18 +9,21 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 from .fixture import command
 from .isolation import FixtureUnavailableError
 from .receipt import Receipt
+from .schema import Profile, Strategy
 
 
 class Journal:
     """Exclusive append-only lifecycle record, committed an event at a time."""
 
-    def __init__(self, path, header):
-        self.socket = None
+    def __init__(self, path: str | Path | None, header: object) -> None:
+        self.socket: BinaryIO | None = None
         self.failed = False
         if path is not None:
             name = Path(path)
@@ -47,7 +50,7 @@ class Journal:
             finally:
                 os.close(parent)
 
-    def put(self, row):
+    def put(self, row: object) -> None:
         if self.socket is None or self.failed:
             return
         frame = memoryview((json.dumps(row, separators=(",", ":")) + "\n").encode())
@@ -64,12 +67,17 @@ class Journal:
             self.failed = True
             raise
 
-    def close(self):
+    def close(self) -> None:
         if self.socket:
             self.socket.close()
 
 
-def stream(argv, deadline, dispatch, pass_fds=()):
+def stream(
+    argv: Sequence[str],
+    deadline: float,
+    dispatch: Callable[[object], None],
+    pass_fds: tuple[int, ...] = (),
+) -> str:
     from pkcs11_check.core.characterization.codec import decode_value
 
     if time.monotonic() >= deadline:
@@ -134,22 +142,22 @@ def stream(argv, deadline, dispatch, pass_fds=()):
 
 
 def run(
-    module,
+    module: Path | str,
     *,
-    active=False,
-    seconds=300,
-    ceiling=6,
-    slot=0,
-    strategy="breadth",
-    expected="",
-    journal=None,
-    on_progress=None,
-    fixture="standard",
-    resume_journal=None,
-    fixture_store=None,
-    info_limit=0,
-    accept_uncertain=False,
-):
+    active: bool = False,
+    seconds: int = 300,
+    ceiling: int = 6,
+    slot: int = 0,
+    strategy: Strategy = "breadth",
+    expected: str = "",
+    journal: Path | None = None,
+    on_progress: Callable[[Profile], None] | None = None,
+    fixture: str = "standard",
+    resume_journal: Path | None = None,
+    fixture_store: Path | None = None,
+    info_limit: int = 0,
+    accept_uncertain: bool = False,
+) -> Profile:
     if not (1 <= seconds <= 300 and 0 <= slot <= 31 and 0 <= ceiling <= 6):
         raise ValueError("outside supported budget")
     if expected and (len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected)):
@@ -209,7 +217,9 @@ def run(
     reason = "worker-not-started"
     try:
 
-        def dispatch(e):
+        def dispatch(e: object) -> None:
+            if not isinstance(e, list):
+                raise ValueError("invalid bounded worker event")
             report.read(e)
             j.put(["event", e])
             if on_progress and e[0] in ("inventory", "finish"):
@@ -256,7 +266,7 @@ def run(
     return result
 
 
-def summary(d):
+def summary(d: Profile) -> list[str]:
     advertised = d["advertised"]
     rows = [
         f"Mode: {d['mode']}. Selected present-slot index: {d['slot_index']}.",

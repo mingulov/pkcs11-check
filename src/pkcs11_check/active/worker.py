@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from pkcs11_check.raw.api import RawPKCS11
@@ -16,18 +17,20 @@ from .guard import base_checks, harden
 from .probes import collect
 
 
-def main():
+def main() -> None:
     name, mode, strategy, limit_s, seconds_s, slot_s, expected, fixture, prior_s, info_s = sys.argv[
         1:
     ]
     limit, seconds, slot = map(int, (limit_s, seconds_s, slot_s))
+    if strategy not in ("static", "breadth"):
+        raise ValueError("unknown choice of case schedule")
     soft = fixture == "softhsm-readonly"
     base_checks(soft)
     # Capture only the typed channel; do not allow provider stdout/stderr into reports.
     pipe = os.dup(1)
     os.dup2(0, 1)
 
-    def emit(obj):
+    def emit(obj: list[object]) -> None:
         data = (json.dumps(obj, separators=(",", ":")) + "\n").encode()
         while data:
             written = os.write(pipe, data)
@@ -52,14 +55,14 @@ def main():
         if mode == "selfcheck":
             # Use the exact same guard, namespace, mounts, descriptors and digest as
             # a real run. No native provider is opened or invoked by this control.
-            def denied(fn):
+            def denied(fn: Callable[[], object]) -> bool:
                 try:
                     fn()
                 except OSError as exc:
                     return exc.errno in (errno.ENOENT, errno.EACCES, errno.EPERM, errno.EROFS)
                 return False
 
-            def safe_fork():
+            def safe_fork() -> None:
                 pid = os.fork()
                 if pid == 0:
                     os._exit(0)
@@ -118,7 +121,7 @@ def main():
             slot_index=slot,
             active=mode == "active",
             ceiling=limit,
-            strategy=strategy,
+            strategy="static" if strategy == "static" else "breadth",
             fixture="standard" if soft else fixture,
             emit=emit,
             prior=prior,

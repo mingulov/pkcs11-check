@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import struct
+from collections.abc import Iterable
 from pathlib import Path
 
 from .isolation import FixtureUnavailableError
@@ -29,8 +30,8 @@ def needed(path: Path) -> tuple[str, ...]:
         os.close(fd)
 
 
-def _needed(data) -> tuple[str, ...]:
-    def fit(b):
+def _needed(data: bytes | mmap.mmap) -> tuple[str, ...]:
+    def fit(b: object) -> None:
         if not b:
             raise FixtureUnavailableError("fixture-invalid-elf")
 
@@ -52,9 +53,10 @@ def _needed(data) -> tuple[str, ...]:
         else:
             fit(dynamic is None and size <= 65536 and size % DYN.size == 0)
             dynamic = (off, size)
-    fit(dynamic is not None)
+    if dynamic is None:
+        raise FixtureUnavailableError("fixture-invalid-elf")
     off, size = dynamic
-    names = []
+    names: list[int] = []
     table = limit = None
     terminal = False
     for j in range(off, off + size, DYN.size):
@@ -74,7 +76,8 @@ def _needed(data) -> tuple[str, ...]:
     fit(terminal)
     if not names:
         return ()
-    fit(table is not None and limit is not None and 0 < limit <= 16 << 20)
+    if table is None or limit is None or not 0 < limit <= 16 << 20:
+        raise FixtureUnavailableError("fixture-invalid-elf")
     tables = [p + (table - v) for v, p, n in loads if v <= table and table + limit <= v + n]
     fit(len(tables) == 1)
     start = tables[0]
@@ -90,12 +93,12 @@ def _needed(data) -> tuple[str, ...]:
     return tuple(out)
 
 
-def missing_dependencies(roots, mounted: dict[str, Path]):
+def missing_dependencies(roots: Iterable[Path], mounted: dict[str, Path]) -> tuple[str, ...]:
     """Prove every direct DT_NEEDED edge has an exact already-approved file.
 
     This does NOT certify dlopen dependencies, package identity, or initialization.
     """
-    seen = set()
+    seen: set[Path] = set()
     queue = list(roots)
     omitted = set()
     while queue:

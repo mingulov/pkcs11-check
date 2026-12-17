@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from ctypes import Structure, byref, c_char_p, c_void_p
+from collections.abc import Callable, Mapping
+from ctypes import Structure, byref, c_char_p, c_ulong, c_void_p
 
+from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
     CK_FLAGS,
@@ -17,9 +19,12 @@ from pkcs11_check.raw.types_std import (
 )
 
 from .catalog import FIXTURES, Case, plan
+from .schema import Emit, Strategy
 
 
-def numeric_list(function, prefix, typ, ceiling):
+def numeric_list(
+    function: Callable[..., int], prefix: tuple[int, ...], typ: type[c_ulong], ceiling: int
+) -> tuple[list[int] | None, list[int]]:
     n = CK_ULONG()
     first = int(function(*prefix, None, byref(n)))
     if first != 0 or n.value > ceiling:
@@ -33,11 +38,11 @@ def numeric_list(function, prefix, typ, ceiling):
     return [int(i) for i in arr[: n.value]], [first, second]
 
 
-def operation(raw, slot_id: int, case: Case, emit):
+def operation(raw: RawPKCS11, slot_id: int, case: Case, emit: Emit) -> None:
     """Emit intent before each call and return after it; a missing return stays missing."""
     n = 0
 
-    def call(fn, *args):
+    def call(fn: str, *args: object) -> int:
         nonlocal n
         i = n
         n += 1
@@ -74,7 +79,11 @@ def operation(raw, slot_id: int, case: Case, emit):
 class _NSSInit(Structure):
     # Mozilla NSS module spec: four optional callbacks, flags, LibraryParameters,
     # reserved NULL. The vendor string occupies the position reserved in the base ABI.
-    _fields_ = [(name, c_void_p) for name in ("create", "destroy", "lock", "unlock")] + [
+    _fields_ = [
+        ("create", c_void_p),
+        ("destroy", c_void_p),
+        ("lock", c_void_p),
+        ("unlock", c_void_p),
         ("flags", CK_FLAGS),
         ("library_parameters", c_char_p),
         ("reserved", c_void_p),
@@ -82,17 +91,17 @@ class _NSSInit(Structure):
 
 
 def collect(
-    raw,
+    raw: RawPKCS11,
     *,
     slot_index: int,
     active: bool,
     ceiling: int,
-    strategy: str,
+    strategy: Strategy,
     fixture: str,
-    emit,
-    prior=None,
-    info_limit=0,
-):
+    emit: Emit,
+    prior: Mapping[str, str] | None = None,
+    info_limit: int = 0,
+) -> None:
     if fixture == "nss-nodb":
         params = _NSSInit()
         params.flags = 2  # CKF_OS_LOCKING_OK, no custom lock callbacks
@@ -121,7 +130,7 @@ def collect(
             emit(["begin", i, case.case_id])
             adverse = False
 
-            def record(event):
+            def record(event: list[object]) -> None:
                 nonlocal adverse
                 if event[0] == "return" and event[2] != 0:
                     adverse = True

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .elf import missing_dependencies
 from .isolation import FixtureUnavailableError
+from .schema import Pins
 
 ARCHLIB = Path("/usr/lib/x86_64-linux-gnu")
 RUNTIME = (
@@ -56,9 +57,9 @@ def command(
     expected: str = "",
     fixture: str = "standard",
     prior_mask: int = 0,
-    pinned=(),
-    info_limit=0,
-):
+    pinned: Pins = (),
+    info_limit: int = 0,
+) -> list[str]:
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise FixtureUnavailableError("unsupported-platform")
     # Use OS runtime, not a developer's personal Python installation/virtualenv.
@@ -110,7 +111,7 @@ def command(
         "/app",
     ]
 
-    def mount(src, dst):
+    def mount(src: Path | str, dst: Path | str) -> None:
         if not Path(src).is_file() and not Path(src).is_dir():
             raise FixtureUnavailableError("fixture-runtime-unavailable")
         argv.extend(("--ro-bind", str(src), str(dst)))

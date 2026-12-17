@@ -8,9 +8,11 @@ import fcntl
 import os
 import re
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 
 from .isolation import FixtureUnavailableError
+from .schema import Pins
 
 SOFTHSM_CONFIG = (
     b"directories.tokendir = /tokens\nobjectstore.backend = file\n"
@@ -19,12 +21,12 @@ SOFTHSM_CONFIG = (
 UUID_COMPONENT = re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
 
 
-def require(ok):
+def require(ok: object) -> None:
     if not ok:
         raise FixtureUnavailableError("invalid-disposable-softhsm-store")
 
 
-def _memory_owned(fd, *, directory):
+def _memory_owned(fd: int, *, directory: bool) -> None:
     s = os.fstat(fd)
     b = (ctypes.c_long * 32)()
     require(
@@ -38,7 +40,7 @@ def _memory_owned(fd, *, directory):
 
 
 @contextlib.contextmanager
-def sealed_store(path):
+def sealed_store(path: Path | None) -> Iterator[Pins]:
     if path is None:
         yield ()
         return
@@ -49,7 +51,7 @@ def sealed_store(path):
     )
     with contextlib.ExitStack() as stack:
 
-        def keep(fd):
+        def keep(fd: int) -> int:
             stack.callback(os.close, fd)
             return fd
 

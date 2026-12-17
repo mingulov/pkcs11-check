@@ -11,6 +11,7 @@ from pathlib import Path
 from pkcs11_check.core.characterization import codec
 
 from .receipt import Receipt, need
+from .schema import Profile
 
 MAX_BYTES = 320 << 10
 STOP = {
@@ -50,7 +51,7 @@ STOP = {
 }
 
 
-def recover(path):
+def recover(path: str | Path) -> Profile:
     with codec.open_regular(Path(path)) as f:
         need(os.fstat(f.fileno()).st_size <= MAX_BYTES)
         b = f.read(MAX_BYTES + 1)
