@@ -261,8 +261,8 @@ def test_sign_missing_dsa_domain_params_blocks_keypair_gen_and_cleans_up(
 
 # --------------------------------------------------------------------------
 # test_stateful.py -- a missing CKA_KEY_TYPE on one key in a loop does not
-# block the same check on sibling keys, nor the independent encrypt/decrypt,
-# random, and digest work later in the same test; final cleanup still runs.
+# block the same check on sibling keys or the independent encryption and digest
+# work later in the same test; final cleanup still runs.
 # --------------------------------------------------------------------------
 
 
@@ -276,7 +276,6 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "_gen_stateful_aes_key", lambda *_a, **_k: next(handles))
     monkeypatch.setattr(test_stateful, "encrypt_single", lambda _raw, _sh, _key, _mech, pt: pt)
     monkeypatch.setattr(test_stateful, "decrypt_single", lambda _raw, _sh, _key, _mech, ct: ct)
-    monkeypatch.setattr(test_stateful, "generate_random", lambda _raw, _sh, n: bytes(n))
     monkeypatch.setattr(test_stateful, "digest_single", lambda _raw, _sh, _mech, _data: bytes(32))
 
     def _fake_read_attributes(_raw: Any, _sh: Any, handle: int, _attrs: Any) -> dict[Any, Any]:
@@ -289,8 +288,8 @@ def test_stateful_missing_key_type_on_one_key_continues_independent_work(
     monkeypatch.setattr(test_stateful, "destroy_quietly", lambda _raw, _sh, h: destroyed.append(h))
 
     session = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda *_a: True)
-    # No exception: the CKA_KEY_TYPE loop, the encrypt/decrypt continuation, the
-    # random check, and the digest check all ran to completion.
+    # No exception: the CKA_KEY_TYPE loop, the encrypt/decrypt continuation,
+    # and the digest check all ran to completion.
     test_stateful.test_generate_use_destroy_cycle(session)
 
     records = C.get_records()
