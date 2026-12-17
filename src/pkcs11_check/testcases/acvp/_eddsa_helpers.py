@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_explicit_test_passed
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
 # OID for Ed25519 (1.3.101.112) and Ed448 (1.3.101.113)
@@ -101,7 +101,6 @@ def load_eddsa_keyver_vectors() -> list[tuple[str, dict[str, Any]]]:
 
         tc_id = inp.get("tcId", 0)
         q_hex = inp.get("q", "")
-        expected_pass = exp.get("testPassed", True)
 
         if not q_hex:
             continue
@@ -115,6 +114,7 @@ def load_eddsa_keyver_vectors() -> list[tuple[str, dict[str, Any]]]:
         if len(q_bytes) != pk_len:
             continue
 
+        expected_pass = require_explicit_test_passed("EDDSA-KeyVer-1.0", tc_id, exp)
         merged: dict[str, Any] = {
             "curve": curve_name,
             "ec_params": oid,
@@ -160,7 +160,6 @@ def load_eddsa_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
         sig_hex = inp.get("signature", "")
         msg_hex = inp.get("message", "")
         tc_id = inp.get("tcId", 0)
-        expected_pass = exp.get("testPassed", True)
 
         if not (q_hex and sig_hex and msg_hex):
             continue
@@ -176,6 +175,7 @@ def load_eddsa_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
         if len(q_bytes) != pk_len:
             continue
 
+        expected_pass = require_explicit_test_passed("EDDSA-SigVer-1.0", tc_id, exp)
         merged: dict[str, Any] = {
             "curve": curve_name,
             "ec_params": oid,

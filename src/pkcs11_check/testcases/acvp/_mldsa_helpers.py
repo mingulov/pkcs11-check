@@ -28,7 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKP_ML_DSA_87,
 )
 from pkcs11_check.testcases.acvp._duplicates import mark_duplicate_pkcs11_inputs
-from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import load_acvp_vectors, require_explicit_test_passed
 from pkcs11_check.testcases.data import ACVP_DIR, load_json_cached
 
 # Parameter set mapping
@@ -287,7 +287,6 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
         msg_hex = inp.get("message", "")
         sig_hex = inp.get("signature", "")
         ctx_hex = inp.get("context", "")
-        expected_pass = exp.get("testPassed", True)
 
         if not (pk_hex and msg_hex and sig_hex):
             continue
@@ -300,6 +299,7 @@ def load_mldsa_sigver_vectors(limit: int | None = None) -> list[tuple[str, dict[
         except ValueError:
             continue
 
+        expected_pass = require_explicit_test_passed("ML-DSA-sigVer-FIPS204", tc_id, exp)
         vec_data: dict[str, Any] = {
             "param_set": param_set,
             "parameter_set": _ML_DSA_PARAM_MAP[param_set],
