@@ -225,6 +225,7 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
     digest = hashlib.sha256()
     sessions = SessionCompletionTracker()
     epoch = 0
+    launch = True
     with report.open("rb") as stream:
         for line in stream:
             digest.update(line)
@@ -244,10 +245,21 @@ def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> d
                 kind == "SessionFinish" and row.get("exitstatus") not in (0, 1)
             ):
                 sessions.invalidate()
-            if kind == "IsolatedUnitReport":
+            if kind == "SessionStart":
+                launch = True  # inline reports need no unit marker
+            elif kind == "IsolatedUnitReport":
                 target, attempt = marker_attempt_scope(row)
-                if not target or attempt is None or attempt < 0:
+                if not target.strip() or attempt is None or attempt < 0:
                     sessions.invalidate()
+                # A static skip or recovery supplement can carry metadata,
+                # but neither launched pytest. Never match a case there.
+                launch = (
+                    row.get("supplement", False) is False
+                    and "reason" not in row
+                    and "skipped" not in row
+                )
+            elif kind == "TestReport" and not launch:
+                sessions.invalidate()
             if kind in ("SessionStart", "SessionFinish", "IsolatedUnitReport"):
                 epoch += 1
             if kind == "TestReport" and isinstance(row.get("nodeid"), str):

@@ -172,6 +172,42 @@ def test_never_stitch_phases_or_hide_fixture_failures(tmp_path: Path, edit: str)
     assert result["remaining"]["xfailed"] == 1
 
 
+@pytest.mark.parametrize("outcome", ["passed", "xfailed"])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"target": "   "},
+        {"supplement": True},
+        {"supplement": 0},
+        {"reason": "not selected", "skipped": 1},
+    ],
+)
+def test_nonlaunch_cannot_own_an_exception_or_a_fix(
+    tmp_path: Path, outcome: str, fields: dict[str, Any]
+) -> None:
+    rows = _rows(outcome)
+    marker = {"$report_type": "IsolatedUnitReport", "target": ID, "attempt": 0, **fields}
+    rows.insert(1, marker)
+    result = _review(tmp_path, rows, **{outcome: 1})
+    assert result["status"] == "unverified"
+    assert result["cases"][0]["decision"] == "unverified"
+    assert result["remaining"] is None
+
+
+@pytest.mark.parametrize("next_frame", ["marker", "session"])
+def test_recovery_metadata_does_not_poison_a_new_launch(tmp_path: Path, next_frame: str) -> None:
+    rows = _rows("xfailed")
+    marker = {"$report_type": "IsolatedUnitReport", "target": ID, "attempt": 0}
+    rows.insert(1, dict(marker, supplement=True))
+    if next_frame == "marker":
+        rows.insert(2, dict(marker, attempt=1))
+    else:
+        rows[2:2] = [rows[-1], rows[0]]
+    result = _review(tmp_path, rows)
+    assert result["cases"][0]["decision"] == "expected"
+    assert result["remaining"]["xfailed"] == 0
+
+
 @pytest.mark.parametrize("edit", ["missing", "pair", "second", "bad_shape", "teardown"])
 def test_only_one_unambiguous_call_classification_matches(tmp_path: Path, edit: str) -> None:
     rows = _rows()
