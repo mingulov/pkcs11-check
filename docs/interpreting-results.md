@@ -8,6 +8,32 @@ The same systemic amplification that inflates xfail also inflates `fail`: one pr
 
 Both xfail and fail are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
 
+## Inventory smoke is a local policy, not a profile verdict
+
+Five existing inventory tests retain their IDs and predicates. Their
+`extended` notes use a `pkcs11-check:inventory/` reference. Read the
+suffix to identify the policy, even on a passing row:
+
+- `surface-count-v1` requires 5 to 999 standard-range entries.
+  `vendor-count-v1` requires at least 6. Both count entries below
+  `CKM_VENDOR_DEFINED`, including mechanism ID zero.
+- `aes-name-v1` and `rsa-name-v1` search known mechanism names. The same
+  `RSA_AES_KEY_WRAP` entry matches both. `aes-subset-v1` instead looks for
+  AES key generation, ECB or CBC. An AES-GCM entry passes the AES name
+  check but does not satisfy this subset.
+
+These are deliberately different smoke checks, not a claim about whether
+a token conforms to a profile or can encrypt, sign or generate keys.
+
+The legacy `test_digest_all_hash_mechanisms` ID covers only SHA-1, SHA-256,
+SHA-384, SHA-512 and SHA-224. No advertised member means a skip, not
+a passing digest and not proof that all digests are unsupported.
+`pkcs11-check:operations/digest-smoke-v1` lists recipe attempts and
+nonempty outputs separately, including the prefix reached on a failure.
+An attempt is not proof of a particular underlying call. A nonempty
+output is not a known-answer check. The original final verdict still
+governs a refusal or a later failure.
+
 ## Framework release gate
 
 A pkcs11-check release is gated on reporting integrity and safe continuation, not on making providers appear clean. Provider `fail`/`xfail` results and real crashes are expected evidence and do not by themselves block a framework release. Release validation must show that pkcs11-check:
