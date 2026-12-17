@@ -47,11 +47,8 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKR_USER_NOT_LOGGED_IN,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import (
-    ACVP_AVAILABLE,
-    has_direct_message,
-    load_acvp_vectors,
-)
+from pkcs11_check.testcases.acvp._digest_cases import digest_cases
+from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     resolve_mechanism_or_skip,
@@ -124,107 +121,21 @@ def _load_hash_vectors() -> list[tuple[str, dict[str, Any]]]:
     """
     result = []
     for alg_name, (mech, mech_name, hash_len) in _ALG_MAP.items():
-        vecs = load_acvp_vectors(alg_name)
-        if not vecs:
-            continue  # Algorithm data not available
-
-        vec_count = 0
-        for vec in vecs:
-            inp = vec["input"]
-            exp = vec["expected"]
-            tc_id = inp.get("tcId", 0)
-            msg_hex = inp.get("msg", "")
-            msg_len = inp.get("len", 0)
-            md_hex = exp.get("md", "")
-
-            if not md_hex:
-                continue
-
-            if not has_direct_message(inp):
-                continue
-
-            # Skip partial-bit messages (PKCS#11 only supports full-byte inputs)
-            if msg_len % 8 != 0:
-                continue
-
-            merged: dict[str, Any] = {
-                "alg_name": alg_name,
-                "mech": mech,
-                "mech_name": mech_name,
-                "hash_len": hash_len,
-                "msg": bytes.fromhex(msg_hex) if msg_hex else b"",
-                "msg_len": msg_len,
-                "expected_md": bytes.fromhex(md_hex),
-                "tc_id": tc_id,
-                "_source": vec.get("_source"),
-                "_vector_id": vec.get("_vector_id"),
-            }
-            vec_id = f"{alg_name}-tc{tc_id}"
-            result.append((vec_id, merged))
-
-            vec_count += 1
-            # Limit to 20 full-byte vectors per algorithm for speed
-            if vec_count >= 20:
-                break
-
+        rows = load_acvp_vectors(alg_name)
+        for vec_id, case in digest_cases(alg_name, rows, digest_bytes=hash_len, limit=20):
+            case.update(mech=mech, mech_name=mech_name, hash_len=hash_len)
+            result.append((vec_id, case))
     return result
 
 
 def _load_shake_vectors() -> list[tuple[str, dict[str, Any]]]:
-    """Load SHAKE ACVP vectors for variable-output XOF testing.
-
-    SHAKE is tested via the digest XOF calls (C_DigestXofInit/C_DigestXof),
-    squeezing the requested output length.
-
-    Returns list of (vec_id, vec_dict) tuples.
-    """
+    """Select byte-aligned one-shot SHAKE cases at their requested output lengths."""
     result = []
     for alg_name, (mech_int, mech_name) in _SHAKE_ALG_MAP.items():
-        vecs = load_acvp_vectors(alg_name)
-        if not vecs:
-            continue
-
-        vec_count = 0
-        for vec in vecs:
-            inp = vec["input"]
-            exp = vec["expected"]
-            tc_id = inp.get("tcId", 0)
-            msg_hex = inp.get("msg", "")
-            msg_len = inp.get("len", 0)
-            out_len_bits = inp.get("outLen", 0)
-            md_hex = exp.get("md", "")
-
-            if not md_hex:
-                continue
-
-            # Skip partial-bit messages
-            if msg_len % 8 != 0:
-                continue
-            if out_len_bits % 8 != 0:
-                continue
-
-            out_len_bytes = out_len_bits // 8
-
-            merged: dict[str, Any] = {
-                "alg_name": alg_name,
-                "mech_int": mech_int,
-                "mech_name": mech_name,
-                "msg": bytes.fromhex(msg_hex) if msg_hex else b"",
-                "msg_len": msg_len,
-                "out_len_bits": out_len_bits,
-                "out_len_bytes": out_len_bytes,
-                "expected_md": bytes.fromhex(md_hex),
-                "tc_id": tc_id,
-                "_source": vec.get("_source"),
-                "_vector_id": vec.get("_vector_id"),
-            }
-            vec_id = f"{alg_name}-tc{tc_id}"
-            result.append((vec_id, merged))
-
-            vec_count += 1
-            if vec_count >= 15:  # Fewer vectors for SHAKE due to derivation overhead
-                break
-
+        rows = load_acvp_vectors(alg_name)
+        for vec_id, case in digest_cases(alg_name, rows, digest_bytes=None, limit=15):
+            case.update(mech_int=mech_int, mech_name=mech_name)
+            result.append((vec_id, case))
     return result
 
 
@@ -290,7 +201,7 @@ def _run_acvp_shake_vector(rs: Any, vec_id: str, vec: dict[str, Any]) -> None:
     msg: bytes = vec["msg"]
     expected_md: bytes = vec["expected_md"]
     msg_buf = to_ubyte_buf(msg)
-    out_len = len(expected_md)
+    out_len: int = vec["out_len_bytes"]
     output = (CK_BYTE * out_len)()
     rv = rs.raw.C_DigestXof(rs.sh, msg_buf, len(msg), output, out_len)
     try:
