@@ -21,15 +21,48 @@ class Journal:
 
     def __init__(self, path, header):
         self.socket = None
+        self.failed = False
         if path is not None:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            self.socket = os.fdopen(fd, "wb", buffering=0)
-            self.put(["header", header])
+            name = Path(path)
+            parent = os.open(name.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                fd = os.open(
+                    name.name,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600,
+                    dir_fd=parent,
+                )
+                try:
+                    self.socket = os.fdopen(fd, "wb", buffering=0)
+                except BaseException:
+                    os.close(fd)
+                    raise
+                try:
+                    self.put(["header", header])
+                    # An fsynced header alone cannot pin a newly created name.
+                    os.fsync(parent)
+                except BaseException:
+                    self.close()
+                    raise
+            finally:
+                os.close(parent)
 
     def put(self, row):
-        if self.socket:
-            self.socket.write((json.dumps(row, separators=(",", ":")) + "\n").encode())
+        if self.socket is None or self.failed:
+            return
+        frame = memoryview((json.dumps(row, separators=(",", ":")) + "\n").encode())
+        try:
+            while frame:
+                written = self.socket.write(frame)
+                if written is None or not 0 < written <= len(frame):
+                    raise OSError("incomplete journal write")
+                frame = frame[written:]
             os.fsync(self.socket.fileno())
+        except BaseException:
+            # Leave any incomplete bytes as an uncertain tail. In particular,
+            # do not append a misleading stop record in the caller's finally.
+            self.failed = True
+            raise
 
     def close(self):
         if self.socket:
@@ -39,6 +72,8 @@ class Journal:
 def stream(argv, deadline, dispatch, pass_fds=()):
     from pkcs11_check.core.characterization.codec import decode_value
 
+    if time.monotonic() >= deadline:
+        return "deadline"
     proc = subprocess.Popen(
         argv,
         stdin=subprocess.DEVNULL,
