@@ -176,7 +176,7 @@ def test_x2ratchet_initialize_runtime_calls_derive_with_params(
     derive_calls: list[dict[str, Any]] = []
     destroyed: list[int] = []
 
-    def _create_keypair(_rs: Any) -> tuple[int, int]:
+    def _create_keypair(*_args: Any, **_kwargs: Any) -> tuple[int, int]:
         return next(handles)
 
     def _derive_key(
@@ -198,7 +198,7 @@ def test_x2ratchet_initialize_runtime_calls_derive_with_params(
         )
         return 999
 
-    monkeypatch.setattr(test_double_ratchet, "_create_ec_keypair", _create_keypair)
+    monkeypatch.setattr(test_double_ratchet, "gen_keypair", _create_keypair)
     monkeypatch.setattr(test_double_ratchet, "derive_key", _derive_key)
     monkeypatch.setattr(
         test_double_ratchet,
@@ -207,7 +207,8 @@ def test_x2ratchet_initialize_runtime_calls_derive_with_params(
     )
 
     test_double_ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_derive_generic_secret(
-        _session_with_mechanisms("X2RATCHET_INITIALIZE")
+        _session_with_mechanisms("X2RATCHET_INITIALIZE", "EC_MONTGOMERY_KEY_PAIR_GEN"),
+        SimpleNamespace(node=SimpleNamespace(user_properties=[])),
     )
 
     assert len(derive_calls) == 1
@@ -231,7 +232,7 @@ def test_x2ratchet_initialize_sensitivity_probe_uses_spec_params(
     derived_keys = iter((301, 302))
     derive_calls: list[dict[str, Any]] = []
 
-    def _create_keypair(_rs: Any) -> tuple[int, int]:
+    def _create_keypair(*_args: Any, **_kwargs: Any) -> tuple[int, int]:
         return next(handles)
 
     def _derive_key(
@@ -258,13 +259,14 @@ def test_x2ratchet_initialize_sensitivity_probe_uses_spec_params(
     ) -> dict[int, bytes]:
         return {CKA_VALUE: handle.to_bytes(32, "big")}
 
-    monkeypatch.setattr(test_double_ratchet, "_create_ec_keypair", _create_keypair)
+    monkeypatch.setattr(test_double_ratchet, "gen_keypair", _create_keypair)
     monkeypatch.setattr(test_double_ratchet, "derive_key", _derive_key)
     monkeypatch.setattr(test_double_ratchet, "read_attributes", _read_attributes)
     monkeypatch.setattr(test_double_ratchet, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     test_double_ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(
-        _session_with_mechanisms("X2RATCHET_INITIALIZE")
+        _session_with_mechanisms("X2RATCHET_INITIALIZE", "EC_MONTGOMERY_KEY_PAIR_GEN"),
+        SimpleNamespace(node=SimpleNamespace(user_properties=[])),
     )
 
     assert [call["base_key"] for call in derive_calls] == [201, 202]
@@ -302,12 +304,14 @@ def test_x2ratchet_respond_x2ratchet_key_type_uses_spec_params(
         )
         return 999
 
-    monkeypatch.setattr(test_double_ratchet, "_create_ec_keypair", lambda _rs: (101, 201))
+    handles = iter(((101, 201), (102, 202), (103, 203)))
+    monkeypatch.setattr(test_double_ratchet, "gen_keypair", lambda *_args, **_kw: next(handles))
     monkeypatch.setattr(test_double_ratchet, "derive_key", _derive_key)
     monkeypatch.setattr(test_double_ratchet, "destroy_quietly", lambda *_args, **_kwargs: None)
 
     test_double_ratchet.TestX2RatchetDerive().test_x2ratchet_respond_derives_x2ratchet_key_type(
-        _session_with_mechanisms("X2RATCHET_RESPOND")
+        _session_with_mechanisms("X2RATCHET_RESPOND", "EC_MONTGOMERY_KEY_PAIR_GEN"),
+        SimpleNamespace(node=SimpleNamespace(user_properties=[])),
     )
 
     assert len(derive_calls) == 1

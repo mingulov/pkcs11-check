@@ -405,6 +405,7 @@ def skip_unless_mechanism_flag(
     from pkcs11_check.raw.types_std import (
         CKF_DECRYPT,
         CKF_ENCRYPT,
+        CKF_GENERATE_KEY_PAIR,
         CKF_SIGN,
         CKF_UNWRAP,
         CKF_VERIFY,
@@ -420,6 +421,7 @@ def skip_unless_mechanism_flag(
         int(CKF_VERIFY): "CKF_VERIFY",
         int(CKF_SIGN): "CKF_SIGN",
         int(CKF_ENCRYPT): "CKF_ENCRYPT",
+        int(CKF_GENERATE_KEY_PAIR): "CKF_GENERATE_KEY_PAIR",
         int(CKF_DECRYPT): "CKF_DECRYPT",
         int(CKF_WRAP): "CKF_WRAP",
         int(CKF_UNWRAP): "CKF_UNWRAP",

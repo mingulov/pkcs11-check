@@ -82,7 +82,6 @@ from pkcs11_check.testcases.conftest import (
     assert_correct,
     is_known_error,
     reject_or_classify,
-    xfail_if_known_ckr,
 )
 
 pytestmark = pytest.mark.full
@@ -131,8 +130,8 @@ _X2RATCHET_INVALID_AEAD_REJECT_RVS = (CKR_MECHANISM_PARAM_INVALID,)
 _X2RATCHET_INVALID_AEAD = int(CKM_VENDOR_DEFINED)
 
 _X2RATCHET_CURVES = (
-    ("X25519", encode_named_curve_parameters("x25519")),
-    ("X448", encode_named_curve_parameters("x448")),
+    ("X25519", encode_named_curve_parameters("x25519"), 255),
+    ("X448", encode_named_curve_parameters("x448"), 448),
 )
 
 _X2RATCHET_SHARED_SECRET = bytes(range(32))
@@ -265,52 +264,93 @@ def _mech_x2ratchet_respond(
     )
 
 
-def _create_ec_keypair(rs: Any) -> tuple[int, int]:
-    """Generate a Montgomery keypair for ratchet key material.
+def _destroy_ec_pairs(rs: Any, pairs: list[tuple[int, int]]) -> None:
+    """Release each completed setup handle exactly once, including partial setup."""
+    for handle in dict.fromkeys(h for pair in pairs for h in pair if h):
+        destroy_quietly(rs.raw, rs.sh, handle)
 
-    X2RATCHET permits curve 25519 or 448.  A P-curve fallback would make the
-    test less spec-faithful, so only Montgomery setup is accepted here.
+
+def _create_ec_keypairs(
+    rs: Any, count: int, *, request: pytest.FixtureRequest | None = None
+) -> tuple[int, list[tuple[int, int]]]:
+    """Select a single Montgomery curve for every participant and repeat.
+
+    PKCS #11 v3.2 §6.6.3: eCurve is 255 for X25519 and 448 for X448.
+    Retry only a typed curve rejection, never a derive or an arbitrary setup error.
     """
     if not rs.has_mechanism("EC_MONTGOMERY_KEY_PAIR_GEN"):
         pytest.skip("CKM_EC_MONTGOMERY_KEY_PAIR_GEN not supported for X2RATCHET setup")
 
-    curve_rejects: list[BaseException] = []
-    for curve_name, curve_oid in _X2RATCHET_CURVES:
+    rejections: list[str] = []
+    for curve_name, curve_oid, selector in _X2RATCHET_CURVES:
+        pairs: list[tuple[int, int]] = []
+        complete = False
         try:
-            return gen_keypair(
-                rs.raw,
-                rs.sh,
-                int(CKM_EC_MONTGOMERY_KEY_PAIR_GEN),
-                pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
-                priv_base=[],
-                public_attrs={CKA_TOKEN: False},
-                private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
-                pub_skip={CKA_EC_PARAMS},
-            )
-        except AssertionError as exc:
+            for _ in range(count):
+                pair = gen_keypair(
+                    rs.raw,
+                    rs.sh,
+                    int(CKM_EC_MONTGOMERY_KEY_PAIR_GEN),
+                    pub_base=[attr_bytes(CKA_EC_PARAMS, curve_oid)],
+                    priv_base=[],
+                    public_attrs={CKA_TOKEN: False},
+                    private_attrs={CKA_DERIVE: True, CKA_TOKEN: False},
+                    pub_skip={CKA_EC_PARAMS},
+                )
+                pairs.append(pair)
+                handles = {h for current in pairs for h in current if h}
+                if len(handles) != 2 * len(pairs):
+                    C.fail_as(
+                        "self_contradiction",
+                        kind="lifecycle",
+                        label=f"{curve_name}:X2RATCHET setup handles",
+                        operation="C_GenerateKeyPair",
+                        mechanism="CKM_EC_MONTGOMERY_KEY_PAIR_GEN",
+                        summary="X2RATCHET setup requires distinct, nonzero key handles",
+                    )
+            if request is not None:
+                # Raw pytest-reportlog evidence, not a pass or support claim.
+                request.node.user_properties.append(
+                    (
+                        "pkcs11_x2ratchet_setup",
+                        {"curve": curve_name, "eCurve": selector, "pairs": count},
+                    )
+                )
+            complete = True
+            return selector, pairs
+        except CkrAssertionError as exc:
             if is_known_error(exc, _MONTGOMERY_CURVE_REJECT_RVS):
-                curve_rejects.append(exc)
+                rejections.append(f"{curve_name} pair {len(pairs) + 1}: {exc}")
                 continue
-            xfail_if_known_ckr(
-                exc,
-                _MONTGOMERY_KEYGEN_REJECT_RVS,
-                f"CKM_EC_MONTGOMERY_KEY_PAIR_GEN advertised but {curve_name} "
-                "keypair generation for X2RATCHET setup is not operational",
+            if not is_known_error(exc, _MONTGOMERY_KEYGEN_REJECT_RVS):
+                raise
+            xfail_as(
+                "not_operational",
+                kind="crypto",
+                label=f"{curve_name}:X2RATCHET setup keypair",
+                operation="C_GenerateKeyPair",
+                mechanism="CKM_EC_MONTGOMERY_KEY_PAIR_GEN",
+                actual=exc.rv,
+                summary=f"{curve_name} key generation for X2RATCHET setup failed: {exc}",
             )
-            raise  # unreachable
+        finally:
+            if not complete:
+                _destroy_ec_pairs(rs, pairs)
 
-    detail = "; ".join(str(exc) for exc in curve_rejects)
     xfail_as(
         "not_operational",
         kind="crypto",
         label="CKM_EC_MONTGOMERY_KEY_PAIR_GEN:X2RATCHET setup keypair",
         operation="C_GenerateKeyPair",
         mechanism="CKM_EC_MONTGOMERY_KEY_PAIR_GEN",
-        summary=(
-            "CKM_EC_MONTGOMERY_KEY_PAIR_GEN advertised but neither X25519 nor X448 "
-            f"keypair generation is available for X2RATCHET setup: {detail}"
-        ),
+        summary="No complete X2RATCHET setup: " + "; ".join(rejections),
     )
+
+
+def _create_ec_keypair(rs: Any) -> tuple[int, int]:
+    """Single-pair setup for the existing parameter-rejection cases."""
+    _, pairs = _create_ec_keypairs(rs, 1)
+    return pairs[0]
 
 
 def _create_generic_secret_key(
@@ -349,8 +389,7 @@ class TestX2RatchetDerive:
             pytest.skip("CKM_X2RATCHET_INITIALIZE not supported")
 
     def test_x2ratchet_initialize_derive_generic_secret(
-        self,
-        p11_raw_session: Any,
+        self, p11_raw_session: Any, request: pytest.FixtureRequest
     ) -> None:
         """Alice-side ratchet init: derive a GENERIC_SECRET via X2RATCHET_INITIALIZE.
 
@@ -362,12 +401,14 @@ class TestX2RatchetDerive:
         if not rs.has_mechanism("X2RATCHET_INITIALIZE"):
             pytest.skip("CKM_X2RATCHET_INITIALIZE not supported")
 
-        own_identity_pub, own_identity_priv = _create_ec_keypair(rs)
-        peer_identity_pub, peer_identity_priv = _create_ec_keypair(rs)
-        peer_prekey_pub, peer_prekey_priv = _create_ec_keypair(rs)
+        curve, pairs = _create_ec_keypairs(rs, 3, request=request)
         try:
+            (own_identity_pub, own_identity_priv), (peer_identity_pub, _), (peer_prekey_pub, _) = (
+                pairs
+            )
             mech_param = _mech_x2ratchet_initialize(
                 shared_secret=_X2RATCHET_SHARED_SECRET,
+                curve=curve,
                 peer_public_prekey=peer_prekey_pub,
                 peer_public_identity=peer_identity_pub,
                 own_public_identity=own_identity_pub,
@@ -404,14 +445,11 @@ class TestX2RatchetDerive:
                 )
             raise
         finally:
-            destroy_quietly(rs.raw, rs.sh, own_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, own_identity_priv)
-            destroy_quietly(rs.raw, rs.sh, peer_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, peer_identity_priv)
-            destroy_quietly(rs.raw, rs.sh, peer_prekey_pub)
-            destroy_quietly(rs.raw, rs.sh, peer_prekey_priv)
+            _destroy_ec_pairs(rs, pairs)
 
-    def test_x2ratchet_initialize_two_runs_differ(self, p11_raw_session: Any) -> None:
+    def test_x2ratchet_initialize_two_runs_differ(
+        self, p11_raw_session: Any, request: pytest.FixtureRequest
+    ) -> None:
         """Two independent ratchet init calls should produce different session keys.
 
         Ratchet state includes a fresh ephemeral key each time; outputs must not
@@ -421,12 +459,10 @@ class TestX2RatchetDerive:
         if not rs.has_mechanism("X2RATCHET_INITIALIZE"):
             pytest.skip("CKM_X2RATCHET_INITIALIZE not supported")
 
-        pub_a, priv_a = _create_ec_keypair(rs)
-        pub_b, priv_b = _create_ec_keypair(rs)
-        peer_identity_pub, peer_identity_priv = _create_ec_keypair(rs)
-        peer_prekey_pub, peer_prekey_priv = _create_ec_keypair(rs)
+        curve, pairs = _create_ec_keypairs(rs, 4, request=request)
         first_error: C.Classification | None = None
         try:
+            (pub_a, priv_a), (pub_b, priv_b), (peer_identity_pub, _), (peer_prekey_pub, _) = pairs
             derive_attrs: dict[int, Any] = {
                 CKA_CLASS: CKO_SECRET_KEY,
                 CKA_KEY_TYPE: CKK_GENERIC_SECRET,
@@ -444,6 +480,7 @@ class TestX2RatchetDerive:
                     attrs=derive_attrs,
                     mech_param=_mech_x2ratchet_initialize(
                         shared_secret=_X2RATCHET_SHARED_SECRET,
+                        curve=curve,
                         peer_public_prekey=peer_prekey_pub,
                         peer_public_identity=peer_identity_pub,
                         own_public_identity=pub_a,
@@ -483,6 +520,7 @@ class TestX2RatchetDerive:
                     attrs=derive_attrs,
                     mech_param=_mech_x2ratchet_initialize(
                         shared_secret=_X2RATCHET_SHARED_SECRET,
+                        curve=curve,
                         peer_public_prekey=peer_prekey_pub,
                         peer_public_identity=peer_identity_pub,
                         own_public_identity=pub_b,
@@ -554,14 +592,7 @@ class TestX2RatchetDerive:
                     ),
                 )
         finally:
-            destroy_quietly(rs.raw, rs.sh, pub_a)
-            destroy_quietly(rs.raw, rs.sh, priv_a)
-            destroy_quietly(rs.raw, rs.sh, pub_b)
-            destroy_quietly(rs.raw, rs.sh, priv_b)
-            destroy_quietly(rs.raw, rs.sh, peer_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, peer_identity_priv)
-            destroy_quietly(rs.raw, rs.sh, peer_prekey_pub)
-            destroy_quietly(rs.raw, rs.sh, peer_prekey_priv)
+            _destroy_ec_pairs(rs, pairs)
 
     def test_x2ratchet_initialize_rejects_invalid_curve(self, p11_raw_session: Any) -> None:
         """CKM_X2RATCHET_INITIALIZE rejects eCurve values other than 255 or 448."""
@@ -736,8 +767,7 @@ class TestX2RatchetDerive:
             pytest.skip("CKM_X2RATCHET_RESPOND not supported")
 
     def test_x2ratchet_respond_derive_generic_secret(
-        self,
-        p11_raw_session: Any,
+        self, p11_raw_session: Any, request: pytest.FixtureRequest
     ) -> None:
         """Bob-side ratchet respond: derive a GENERIC_SECRET via X2RATCHET_RESPOND.
 
@@ -749,12 +779,12 @@ class TestX2RatchetDerive:
         if not rs.has_mechanism("X2RATCHET_RESPOND"):
             pytest.skip("CKM_X2RATCHET_RESPOND not supported")
 
-        own_prekey_pub, own_prekey_priv = _create_ec_keypair(rs)
-        own_identity_pub, own_identity_priv = _create_ec_keypair(rs)
-        initiator_identity_pub, initiator_identity_priv = _create_ec_keypair(rs)
+        curve, pairs = _create_ec_keypairs(rs, 3, request=request)
         try:
+            (_, own_prekey_priv), (own_identity_pub, _), (initiator_identity_pub, _) = pairs
             mech_param = _mech_x2ratchet_respond(
                 shared_secret=_X2RATCHET_SHARED_SECRET,
+                curve=curve,
                 own_prekey=own_prekey_priv,
                 initiator_identity=initiator_identity_pub,
                 own_public_identity=own_identity_pub,
@@ -790,16 +820,10 @@ class TestX2RatchetDerive:
                 )
             raise
         finally:
-            destroy_quietly(rs.raw, rs.sh, own_prekey_pub)
-            destroy_quietly(rs.raw, rs.sh, own_prekey_priv)
-            destroy_quietly(rs.raw, rs.sh, own_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, own_identity_priv)
-            destroy_quietly(rs.raw, rs.sh, initiator_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, initiator_identity_priv)
+            _destroy_ec_pairs(rs, pairs)
 
     def test_x2ratchet_respond_derives_x2ratchet_key_type(
-        self,
-        p11_raw_session: Any,
+        self, p11_raw_session: Any, request: pytest.FixtureRequest
     ) -> None:
         """X2RATCHET_RESPOND may produce a CKK_X2RATCHET typed key object.
 
@@ -811,10 +835,9 @@ class TestX2RatchetDerive:
         if not rs.has_mechanism("X2RATCHET_RESPOND"):
             pytest.skip("CKM_X2RATCHET_RESPOND not supported")
 
-        own_prekey_pub, own_prekey_priv = _create_ec_keypair(rs)
-        own_identity_pub, own_identity_priv = _create_ec_keypair(rs)
-        initiator_identity_pub, initiator_identity_priv = _create_ec_keypair(rs)
+        curve, pairs = _create_ec_keypairs(rs, 3, request=request)
         try:
+            (_, own_prekey_priv), (own_identity_pub, _), (initiator_identity_pub, _) = pairs
             derived = derive_key(
                 rs.raw,
                 rs.sh,
@@ -829,6 +852,7 @@ class TestX2RatchetDerive:
                 },
                 mech_param=_mech_x2ratchet_respond(
                     shared_secret=_X2RATCHET_SHARED_SECRET,
+                    curve=curve,
                     own_prekey=own_prekey_priv,
                     initiator_identity=initiator_identity_pub,
                     own_public_identity=own_identity_pub,
@@ -850,12 +874,7 @@ class TestX2RatchetDerive:
                 )
             raise
         finally:
-            destroy_quietly(rs.raw, rs.sh, own_prekey_pub)
-            destroy_quietly(rs.raw, rs.sh, own_prekey_priv)
-            destroy_quietly(rs.raw, rs.sh, own_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, own_identity_priv)
-            destroy_quietly(rs.raw, rs.sh, initiator_identity_pub)
-            destroy_quietly(rs.raw, rs.sh, initiator_identity_priv)
+            _destroy_ec_pairs(rs, pairs)
 
     def test_x2ratchet_respond_rejects_invalid_curve(self, p11_raw_session: Any) -> None:
         """CKM_X2RATCHET_RESPOND rejects eCurve values other than 255 or 448."""

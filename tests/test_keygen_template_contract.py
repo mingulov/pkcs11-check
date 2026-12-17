@@ -1,4 +1,4 @@
-"""Contract for #72/#117 readable-keypair templates.
+"""Contracts for key-pair templates, including #72/#117 and #167.
 
 ML-KEM helpers must not request CKA_SENSITIVE (the token chooses;
 KEM legs never read the private value), while the RSA-OAEP helper
@@ -20,10 +20,20 @@ from pkcs11_check import classification
 from pkcs11_check.raw.recipes import RSAUsage
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_BBOOL,
+    CK_MECHANISM_PTR,
     CK_OBJECT_HANDLE,
+    CK_OBJECT_HANDLE_PTR,
+    CK_ULONG,
     CKA_DECAPSULATE,
     CKA_EXTRACTABLE,
+    CKA_PARAMETER_SET,
     CKA_SENSITIVE,
+    CKA_SIGN,
+    CKA_TOKEN,
+    CKA_VERIFY,
+    CKM_XMSS_KEY_PAIR_GEN,
+    CKM_XMSSMT_KEY_PAIR_GEN,
     CKR_ATTRIBUTE_READ_ONLY,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
@@ -363,3 +373,61 @@ def test_flag_detail_serializes() -> None:
     assert xv_mod._flag_detail(b"\x01\x02") == "bytes:2"
     assert xv_mod._flag_detail(7) == "int"
     json.dumps({"sensitive": xv_mod._flag_detail(MISSING_ATTRIBUTE), "extractable": True})
+
+
+@pytest.mark.parametrize(
+    ("generate", "mechanism"),
+    [
+        ("_generate_xmss_keypair", CKM_XMSS_KEY_PAIR_GEN),
+        ("_generate_xmssmt_keypair", CKM_XMSSMT_KEY_PAIR_GEN),
+    ],
+)
+def test_xmss_generation_parameter_set_is_public_only(generate: str, mechanism: int) -> None:
+    """PKCS #11 v3.2 Tables 273-276: generation is not C_CreateObject."""
+    from pkcs11_check.testcases import test_stateful_sigs
+
+    def attributes(items: Any, count: int) -> list[tuple[int, bytes]]:
+        assert count == len(items)
+        result = []
+        for i in range(count):
+            attr = items[i]
+            size = ctypes.sizeof(CK_ULONG if attr.type == CKA_PARAMETER_SET else CK_BBOOL)
+            assert attr.ulValueLen == size and attr.pValue
+            result.append((int(attr.type), ctypes.string_at(attr.pValue, size)))
+        return sorted(result)
+
+    def capture(
+        sh: int,
+        packed: Any,
+        public: Any,
+        public_count: int,
+        private: Any,
+        private_count: int,
+        pub_out: Any,
+        priv_out: Any,
+    ) -> int:
+        assert sh == 7
+        assert ctypes.cast(packed, CK_MECHANISM_PTR).contents.mechanism == mechanism
+        # RFC 8391, section 8: both selected sets have ID 1
+        # within their respective XMSS and XMSSMT parameter namespaces.
+        assert attributes(public, public_count) == sorted(
+            [
+                (CKA_VERIFY, bytes(CK_BBOOL(1))),
+                (CKA_TOKEN, bytes(CK_BBOOL(0))),
+                (CKA_PARAMETER_SET, bytes(CK_ULONG(1))),
+            ]
+        )
+        assert attributes(private, private_count) == sorted(
+            [
+                (CKA_SIGN, bytes(CK_BBOOL(1))),
+                (CKA_TOKEN, bytes(CK_BBOOL(0))),
+                (CKA_SENSITIVE, bytes(CK_BBOOL(1))),
+                (CKA_EXTRACTABLE, bytes(CK_BBOOL(0))),
+            ]
+        )
+        ctypes.cast(pub_out, CK_OBJECT_HANDLE_PTR).contents.value = 41
+        ctypes.cast(priv_out, CK_OBJECT_HANDLE_PTR).contents.value = 42
+        return int(CKR_OK)
+
+    session = SimpleNamespace(raw=SimpleNamespace(C_GenerateKeyPair=capture), sh=7)
+    assert getattr(test_stateful_sigs, generate)(session) == (41, 42)

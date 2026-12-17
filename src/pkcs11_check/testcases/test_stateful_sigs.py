@@ -83,10 +83,10 @@ _MESSAGE = b"stateful hash signature test message 2026"
 _LMS_SHA256_M32_H5 = 0x05  # LMS_SHA256_M32_H5: height 5, 32 signatures
 _LMOTS_SHA256_N32_W8 = 0x04  # LMOTS_SHA256_N32_W8: Winternitz w=8
 
-# XMSS parameter set OIDs (NIST SP 800-208, Table 11).
+# XMSS parameter set OIDs (NIST SP 800-208, Table 10).
 _XMSS_SHA2_10_256 = 0x00000001  # XMSS-SHA2_10_256: height 10
 
-# XMSSMT parameter set OIDs (NIST SP 800-208, Table 12).
+# XMSSMT parameter set OIDs (NIST SP 800-208, Table 11).
 _XMSSMT_SHA2_20_2_256 = 0x00000001  # XMSSMT-SHA2_20/2_256
 
 _VERIFY_FAIL_RVS = (CKR_SIGNATURE_INVALID, CKR_SIGNATURE_LEN_RANGE)
@@ -294,6 +294,8 @@ def _generate_hss_keypair(rs: Any) -> tuple[int, int]:
     )
 
 
+# PKCS #11 v3.2 Tables 273-276: both generators take the parameter set
+# from the public template and derive it for the private key.
 def _generate_xmss_keypair(rs: Any) -> tuple[int, int]:
     """Generate an XMSS key pair with XMSS-SHA2_10_256 (smallest)."""
     pub_tmpl = template(
@@ -303,7 +305,6 @@ def _generate_xmss_keypair(rs: Any) -> tuple[int, int]:
     )
     priv_tmpl = template(
         attr_bool(CKA_SIGN, True),
-        attr_ulong(CKA_PARAMETER_SET, _XMSS_SHA2_10_256),
         attr_bool(CKA_SENSITIVE, True),
         attr_bool(CKA_EXTRACTABLE, False),
         attr_bool(CKA_TOKEN, False),
@@ -340,7 +341,6 @@ def _generate_xmssmt_keypair(rs: Any) -> tuple[int, int]:
     )
     priv_tmpl = template(
         attr_bool(CKA_SIGN, True),
-        attr_ulong(CKA_PARAMETER_SET, _XMSSMT_SHA2_20_2_256),
         attr_bool(CKA_SENSITIVE, True),
         attr_bool(CKA_EXTRACTABLE, False),
         attr_bool(CKA_TOKEN, False),

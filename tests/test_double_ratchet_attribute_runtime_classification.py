@@ -32,8 +32,13 @@ def _session() -> SimpleNamespace:
     return SimpleNamespace(
         raw=object(),
         sh=1,
-        has_mechanism=lambda name: name == "X2RATCHET_INITIALIZE",
+        has_mechanism=lambda name: name in {"X2RATCHET_INITIALIZE", "EC_MONTGOMERY_KEY_PAIR_GEN"},
     )
+
+
+def _run_two_inits() -> None:
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session(), request)
 
 
 def _patch_two_run_setup(
@@ -47,7 +52,7 @@ def _patch_two_run_setup(
     derived = iter((301, 302))
     events: list[str] = []
 
-    monkeypatch.setattr(ratchet, "_create_ec_keypair", lambda _rs: next(handles))
+    monkeypatch.setattr(ratchet, "gen_keypair", lambda *_args, **_kw: next(handles))
 
     def _derive_key(*_args: Any, **_kwargs: Any) -> int:
         events.append("derive")
@@ -75,7 +80,7 @@ def test_missing_first_value_keeps_second_read_and_cleanup(
 ) -> None:
     events = _patch_two_run_setup(monkeypatch, [{}, {CKA_VALUE: b"b" * 32}])
 
-    ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+    _run_two_inits()
 
     records = C.get_records()
     assert len(records) == 1
@@ -99,7 +104,7 @@ def test_malformed_first_value_and_missing_second_are_both_retained(
     _patch_two_run_setup(monkeypatch, [{CKA_VALUE: False}, {}])
 
     with pytest.raises(BaseException):
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     records = C.get_records()
     assert [record.reason for record in records] == ["wrong_result", "not_operational"]
@@ -124,7 +129,7 @@ def test_equal_present_values_are_a_derive_failure(
     _patch_two_run_setup(monkeypatch, [{CKA_VALUE: b"s" * 32}, {CKA_VALUE: b"s" * 32}])
 
     with pytest.raises(BaseException):
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     record = C.get_records()[0]
     assert record.reason == "wrong_result"
@@ -158,7 +163,7 @@ def test_short_first_value_is_hard_and_second_run_still_executes(
     events = _patch_two_run_setup(monkeypatch, [{CKA_VALUE: b"a"}, {CKA_VALUE: b"b" * 32}])
 
     with pytest.raises(BaseException):
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     record = C.get_records()[0]
     assert record.reason == "wrong_result"
@@ -184,7 +189,7 @@ def test_first_missing_value_survives_second_derive_rejection(
     )
 
     with pytest.raises(BaseException):
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     records = C.get_records()
     assert [record.reason for record in records] == ["not_operational", "not_operational"]
@@ -209,7 +214,7 @@ def test_first_malformed_value_remains_hard_when_second_derive_rejects(
     )
 
     with pytest.raises(BaseException):
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     records = C.get_records()
     assert [record.reason for record in records] == ["wrong_result", "not_operational"]
@@ -230,7 +235,7 @@ def test_attribute_reader_ckr_is_not_misattributed_to_derive(
     _patch_two_run_setup(monkeypatch, [], read_error=reader_error)
 
     with pytest.raises(CkrAssertionError) as exc_info:
-        ratchet.TestX2RatchetDerive().test_x2ratchet_initialize_two_runs_differ(_session())
+        _run_two_inits()
 
     assert exc_info.value.rv == int(CKR_ATTRIBUTE_TYPE_INVALID)
     assert C.get_records() == []

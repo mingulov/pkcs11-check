@@ -35,6 +35,7 @@ tests/test_search_lifecycle_contract.py
 tests/test_sentinel_width_invariant.py
 tests/test_signature_width_contract.py
 tests/test_so_private_creation_contract.py
+tests/test_ssl3_mac_contract.py
 tests/test_token_admin_contract.py
 tests/test_trusted_reject_contract.py
 tests/test_vector_cache_source_contract.py
@@ -44,4 +45,5 @@ tests/test_windows_abi_crash.py
 tests/test_windows_abi_loading.py
 tests/test_wrap_kem_handle_contract.py
 tests/test_wycheproof_gcm_iv_contract.py
+tests/test_x2ratchet_setup_contract.py
 tests/test_xeddsa_positive_contract.py
