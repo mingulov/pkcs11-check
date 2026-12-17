@@ -508,6 +508,29 @@ class, worker exit code, included/excluded with reason) is recorded
 in `shards.plan` in the merged `results.json`. Supplied directories
 without a receipt are foreign (exit 2), never silently dropped.
 
+`shards.plan.expected_pool` reproduces `inspect-plan`'s `pool`, even
+with zero receipts. These are **requirements**, not runtime attestations.
+Each supplied ordinary or vector attempt has its own disposition with
+`shard_id`, `attempt_id`, `resource_id`, `receipt_sha256` and the receipt's
+`observed_module_sha256`, `observed_count` and `observed_digest`. The
+last two describe recollection, not executed cases. Null means unknown.
+Use opaque, non-sensitive operator labels, not token serials or secrets.
+
+Before pooling an incomplete prefix, merge still verifies every bound
+artifact hash. A missing or different observed module excludes the
+prefix (`module-unobserved` or `module-different`). A conflicting
+recorded recollection count or digest excludes it (`roster-different`).
+An interrupted worker may have no durable recollection fields; its
+hash-bound ledger still has to reconcile against the exact assignment.
+Inspect the excluded attempt's own artifacts for diagnostics. These
+exclusions do not erase other workers' findings or relax the completed
+receipt rules.
+
+To attribute reported clocks, use `shards.run_sources` and join by
+`shard_id`, not by directory name, CLI order or elapsed time. A worker
+without a recorded clock contributes no timing, not a zero. See
+[invocation clocks and input ownership](integration-contract.md#invocation-clocks-and-input-ownership).
+
 ### Legacy file jobs
 
 With no selectors or module, `shard-units` still discovers file paths
