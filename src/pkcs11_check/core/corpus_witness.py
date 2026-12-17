@@ -179,52 +179,76 @@ def acvp_dependencies(text: str) -> AcvpDependencies:
     )
 
 
+_MAX_WITNESS_BYTES = 128 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class _Witness:
+    """Only the loader predicates needed below, never the parsed vector data."""
+
+    nonempty_list: bool = False
+    limbo_cases: bool = False
+    grouped_tests: bool = False
+    functions: frozenset[str] = frozenset()
+
+
+def _witness_text(path: Path) -> str:
+    # Preserve the inclusive size limit and check one byte beyond it. Do
+    # not ask a buffered reader for 128 MiB at once for every tiny input.
+    raw = bytearray()
+    with path.open("rb") as stream:
+        while chunk := stream.read(min(65536, _MAX_WITNESS_BYTES + 1 - len(raw))):
+            raw.extend(chunk)
+            if len(raw) > _MAX_WITNESS_BYTES:
+                raise ValueError("oversize corpus witness")
+    return raw.decode("utf-8")
+
+
+def _read_witness(path: Path) -> _Witness:
+    try:
+        parsed = json.loads(_witness_text(path))
+    except (OSError, ValueError, RecursionError, MemoryError):
+        return _Witness()
+    if not isinstance(parsed, dict):
+        return _Witness(nonempty_list=isinstance(parsed, list) and bool(parsed))
+
+    cases = parsed.get("testcases")
+    groups = parsed.get("testGroups")
+    grouped = False
+    functions: set[str] = set()
+    if isinstance(groups, list):
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            tests = group.get("tests")
+            if not isinstance(tests, list) or not tests:
+                continue
+            grouped = True
+            # The two ML-KEM consumers share a file but not a predicate.
+            function = group.get("function")
+            if isinstance(function, str) and function in ("encapsulation", "decapsulation"):
+                functions.add(function)
+    return _Witness(
+        limbo_cases=isinstance(cases, list) and bool(cases),
+        grouped_tests=grouped,
+        functions=frozenset(functions),
+    )
+
+
 def missing_corpus_witnesses(
     *, root: Path, data_dir: Path, selected_files: Collection[str]
 ) -> tuple[str, ...]:
     """Return all named missing or unusable inputs, in stable order."""
-    _corpus_cache: dict[Path, object] = {}
+    witnesses: dict[Path, _Witness] = {}
 
-    def _corpus_json(path: Path) -> object:
-        # Memoized (limbo.json is tens of MB and read by several
-        # consumers) and bounded; oversize/unparseable = missing.
-        if path in _corpus_cache:
-            return _corpus_cache[path]
-        result: object = None
-        try:
-            with path.open("rb") as handle:
-                raw = handle.read(128 * 1024 * 1024 + 1)
-            if len(raw) <= 128 * 1024 * 1024:
-                result = json.loads(raw.decode("utf-8"))
-        except (OSError, ValueError, RecursionError, MemoryError):
-            result = None
-        _corpus_cache[path] = result
-        return result
+    def _witness(path: Path) -> _Witness:
+        if path not in witnesses:
+            witnesses[path] = _read_witness(path)
+        return witnesses[path]
 
     def _projection_nonempty(path: Path, *, function: str | None = None) -> bool:
-        # Loaders iterate testGroups[].tests: metadata-only files
-        # ({"algorithm": ..., "testGroups": []}) yield zero vectors.
-        # ML-KEM encap/decap loaders additionally filter by function.
-        try:
-            return _projection_nonempty_inner(path, function=function)
-        except RecursionError:
-            return False
-
-    def _projection_nonempty_inner(path: Path, *, function: str | None = None) -> bool:
-        # Loaders consume a mapping (data.get("testGroups")); a
-        # top-level list shape is rejected by the loader itself.
-        parsed = _corpus_json(path)
-        if isinstance(parsed, dict):
-            groups = parsed.get("testGroups")
-            if isinstance(groups, list):
-                return any(
-                    isinstance(group, dict)
-                    and (function is None or group.get("function") == function)
-                    and isinstance(group.get("tests"), list)
-                    and bool(group["tests"])
-                    for group in groups
-                )
-        return False
+        facts = _witness(path)
+        return facts.grouped_tests if function is None else function in facts.functions
 
     def _dir_has_pairs(directory: Path) -> bool:
         # load_acvp_vectors pairs prompt*.json with
@@ -269,9 +293,7 @@ def missing_corpus_witnesses(
             continue
         basename = file_rel.rsplit("/", 1)[-1]
         if "load_limbo_testcases" in text or "all_limbo_cases" in text:
-            limbo = _corpus_json(data_dir / "x509-limbo" / "limbo.json")
-            cases = limbo.get("testcases") if isinstance(limbo, dict) else None
-            if not (isinstance(cases, list) and cases):
+            if not _witness(data_dir / "x509-limbo" / "limbo.json").limbo_cases:
                 missing_witnesses.append(
                     f"x509-limbo/limbo.json with testcases ({file_rel} consumes limbo)"
                 )
@@ -357,16 +379,14 @@ def missing_corpus_witnesses(
             if not _projection_nonempty(acvp_root / relpath):
                 missing_witnesses.append(f"acvp {relpath} ({file_rel} via internal loader)")
         if basename == "test_cctv_ed25519.py":
-            vectors = _corpus_json(data_dir / "cctv" / "ed25519" / "ed25519vectors.json")
-            if not (isinstance(vectors, list) and vectors):
+            if not _witness(data_dir / "cctv" / "ed25519" / "ed25519vectors.json").nonempty_list:
                 missing_witnesses.append(
                     f"cctv/ed25519/ed25519vectors.json ({file_rel} consumes it)"
                 )
         if basename == "test_cctv_mldsa.py":
             for param in ("ML-DSA-44", "ML-DSA-65", "ML-DSA-87"):
                 witness = data_dir / "cctv" / "ML-DSA" / "benchmark" / f"{param}.json"
-                benchmark = _corpus_json(witness)
-                if not (isinstance(benchmark, list) and benchmark):
+                if not _witness(witness).nonempty_list:
                     missing_witnesses.append(
                         f"cctv/ML-DSA/benchmark/{param}.json ({file_rel} consumes it)"
                     )
