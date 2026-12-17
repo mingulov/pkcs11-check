@@ -2726,3 +2726,42 @@ def test_file_mode_unproven_head_folds_to_collection(tmp_path) -> None:
     assert [ex.get("parent_nodeid") for ex in collection.get("executions", [])] == [rel]
     assert all("incomplete" not in unit for unit in payload["units"])
     assert payload["summary"]["incomplete"] is False
+
+
+def test_repeated_file_reports_preserve_occurrences_and_attempts() -> None:
+    """One file owns ordered outer observations and independent per-parent stamps."""
+    a, b = "a.py::test_a", "a.py::test_b"
+    a0 = _keyed(_ok_row(a), f"{a}#4")
+    b0 = _keyed(_ok_row(b), f"{b}#9")
+    unknown = _keyed(_ok_row(a), "unknown")
+    a1 = _keyed(_ok_row(a), f"{a}#0")
+    parents = (a, b, a, a, b)
+    rows = (a0, b0, unknown, a1, _keyed(_ok_row(b), f"{b}#3"))
+    details = {
+        a: {"counts": {"passed": 1}, "tests": [_passed_test(a)], "executions": list(rows[:3])},
+        b: {"counts": {"passed": 1}, "tests": [_passed_test(b)], "executions": list(rows[3:])},
+    }
+    outers = [
+        {"target": "a.py", "role": "unit", "attempt": 0, "termination": {"kind": "exit"}}
+        for _ in range(32)
+    ]
+    snapshot = json.dumps((details, outers), sort_keys=True)
+    results = [FileRunResult(nodeid, "passed", 0, 0.1) for nodeid in (a, b)]
+    payload = _payload_for(results, details, units=["a.py"], state_outers=outers)
+
+    assert payload["summary"]["passed"] == 2
+    assert payload["summary"]["incomplete"] is False
+    (unit,) = payload["units"]
+    observations = unit["executions"]
+    assert [row["attempt"] for row in observations[:32]] == list(range(32))
+    assert all("occurrence_id" not in row for row in observations[:32])
+    assert [row["parent_nodeid"] for row in observations[32:]] == list(parents)
+    assert [row["occurrence_id"] for row in observations[32:]] == [
+        f"{a}#4",
+        f"{b}#9",
+        "unknown",
+        f"{a}#5",
+        f"{b}#10",
+    ]
+    assert [row["attempt"] for row in observations[32:]] == [0, 0, 1, 2, 1]
+    assert json.dumps((details, outers), sort_keys=True) == snapshot

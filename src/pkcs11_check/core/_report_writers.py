@@ -9,7 +9,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
@@ -127,6 +127,9 @@ from pkcs11_check.core._report_records import (
 )
 from pkcs11_check.core._report_records import (
     fallback_execution_owner as fallback_execution_owner,
+)
+from pkcs11_check.core._report_records import (
+    iter_continued_unit_rows as iter_continued_unit_rows,
 )
 from pkcs11_check.core._report_records import (
     parent_is_collection_bound as parent_is_collection_bound,
@@ -368,22 +371,9 @@ def write_isolated_json_report(
     return payload
 
 
-def _canonical_unit_executions(
-    *groups: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
-    """Fold per-source row groups with continued occurrence order, then canonicalize.
-
-    Units regroup rows from independently reduced details (separate reducer
-    calls restart per-parent counters), so equal well-formed stamps across
-    groups are distinct occurrences: rebasing continues the order instead of
-    minting duplicates. Groups arrive in details order (~temporal); within
-    one detail continuations rebase to identity. Complements (not replaces)
-    the file grouping's rebase, which covers a different grouping.
-    """
-    merged: list[dict[str, Any]] = []
-    for group in groups:
-        merged = rebase_occurrence_ids_for_merge(merged, list(group))
-    return _canonical_executions(merged)
+def _canonical_unit_executions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Continue stamps across single observations, then canonicalize independent attempts."""
+    return _canonical_executions(iter_continued_unit_rows(rows))
 
 
 def _build_isolated_json_payload(
@@ -409,7 +399,7 @@ def _build_isolated_json_payload(
     )
     units_out: list[dict[str, Any]] = []
 
-    executions_by_unit: dict[str, list[list[Mapping[str, Any]]]] = {}
+    executions_by_unit: dict[str, list[Mapping[str, Any]]] = {}
     state_outer = [
         observation
         for observation in state.process_observations
@@ -429,20 +419,20 @@ def _build_isolated_json_payload(
         if owner is None:
             owner = fallback_execution_owner(details_key, execution.get("parent_nodeid"))
         if owner is not None and owner != "<collection>":
-            executions_by_unit.setdefault(owner, []).append([execution])
+            executions_by_unit.setdefault(owner, []).append(execution)
             return
         parent = execution.get("parent_nodeid")
         if owner == "<collection>" or parent_is_collection_bound(parent):
             # D1 ownerless collection (Task 3): seeded under the literal
             # key so a result-driven `<collection>` unit absorbs these rows
             # and the D1 loop emits ONE unit only when uncovered (never two).
-            executions_by_unit.setdefault("<collection>", []).append([execution])
+            executions_by_unit.setdefault("<collection>", []).append(execution)
         # Else: blank/None/non-string parent stays discarded.
 
     def _group_outer(observation: Mapping[str, Any]) -> None:
         owner = execution_owner(observation)
         if owner is not None:
-            executions_by_unit.setdefault(owner, []).append([observation])
+            executions_by_unit.setdefault(owner, []).append(observation)
         # Else: probe-role or malformed outer stays discarded.
 
     if state.process_observations_complete:
@@ -607,7 +597,7 @@ def _build_isolated_json_payload(
             if owner_aliases is not None
             else normalize_nodeid(file_target)
         ) or normalize_nodeid(file_target)
-        executions = _canonical_unit_executions(*executions_by_unit.get(execution_key, []))
+        executions = _canonical_unit_executions(executions_by_unit.get(execution_key, []))
         if executions:
             unit["executions"] = executions
         covered_execution_keys.add(execution_key)
@@ -647,7 +637,7 @@ def _build_isolated_json_payload(
     # (a result-driven `<collection>` unit absorbs them above instead, so
     # there is never a second one). Zero added testcase outcomes.
     for owner_key in sorted(set(executions_by_unit) - covered_execution_keys):
-        d1_executions = _canonical_unit_executions(*executions_by_unit[owner_key])
+        d1_executions = _canonical_unit_executions(executions_by_unit[owner_key])
         d1_unit: dict[str, Any] = {
             "target": owner_key,
             "status": "passed",
