@@ -10,6 +10,12 @@ import pytest
 from tests.test_shard_plan_merge import _merge_cli, _plan_file, _planned_shard
 
 
+def _assert_refusal(output: str, source: str, problem: str) -> None:
+    # Rich can wrap between words or inside a long path, depending on the CI temp root.
+    assert problem in " ".join(output.split())
+    assert source in "".join(output.splitlines())
+
+
 def _ambiguous(row: bytes, field: bytes, defect: str) -> bytes:
     """The last value still agrees with the rest of the generated bundle."""
     if defect == "duplicate":
@@ -65,8 +71,8 @@ def test_planned_bound_accounting_json(tmp_path: Path, source: str, defect: str)
         assert (summary["passed"], summary["skipped"]) == (4, 1)
         return
     assert result.exit_code == 2, result.output
-    assert source in result.output
-    assert ("duplicate JSON key" if defect == "duplicate" else "non-finite") in result.output
+    problem = "duplicate JSON key" if defect == "duplicate" else "non-finite"
+    _assert_refusal(result.output, source, problem)
     assert list(out.iterdir()) == [prior] and prior.read_bytes() == previous
 
 
@@ -136,9 +142,7 @@ def test_completed_raw_reports_cannot_hide_ambiguous_evidence(
         assert tail in (out / "report.jsonl").read_bytes()
         return
     assert result.exit_code == 2, result.output
-    # Rich can wrap between words or inside a long path, depending on the CI temp root.
-    assert problem in " ".join(result.output.split())
-    assert "report.jsonl" in "".join(result.output.splitlines())
+    _assert_refusal(result.output, "report.jsonl", problem)
     assert not out.exists()
 
 
