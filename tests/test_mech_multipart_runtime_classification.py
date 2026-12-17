@@ -79,6 +79,7 @@ def _session() -> SimpleNamespace:
 
 def test_multipart_encrypt_runtime_reject_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     def _encrypt_multipart_reject(*_args: Any, **_kwargs: Any) -> bytes:
         raise CkrAssertionError(
@@ -97,11 +98,13 @@ def test_multipart_encrypt_runtime_reject_is_xfail(
         mech_multipart.TestMultipartEncrypt().test_streaming_equals_single(
             _session(),
             _encrypt_entry(),
+            request,
         )
 
 
 def test_multipart_decrypt_runtime_reject_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     def _decrypt_multipart_reject(*_args: Any, **_kwargs: Any) -> bytes:
         raise CkrAssertionError(
@@ -120,11 +123,13 @@ def test_multipart_decrypt_runtime_reject_is_xfail(
         mech_multipart.TestMultipartEncrypt().test_streaming_equals_single(
             _session(),
             _encrypt_entry(deterministic=False),
+            request,
         )
 
 
 def test_multipart_encrypt_aead_reference_retries_buffer_too_small(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     encrypt_calls: list[dict[str, Any]] = []
 
@@ -142,6 +147,7 @@ def test_multipart_encrypt_aead_reference_retries_buffer_too_small(
     mech_multipart.TestMultipartEncrypt().test_streaming_equals_single(
         _session(),
         _encrypt_entry(deterministic=False, auth_tag_included=True),
+        request,
     )
 
     assert encrypt_calls[-1]["output_overhead"] == 16

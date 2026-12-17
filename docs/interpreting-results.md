@@ -8,6 +8,34 @@ The same systemic amplification that inflates xfail also inflates `fail`: one pr
 
 Both xfail and fail are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
 
+## What the multipart selector means
+
+`-m multipart` keeps its existing IDs and selection. Use
+`-m multipart_control` for the one-shot smoke and size controls
+(`test_multipart.py` and `test_multipart_streaming.py`). They include
+independent comparisons. A size query and output fill are still one-shot;
+large inputs do not establish Update/Final coverage.
+`-m multipart_candidate` selects the catalog-driven comparisons in
+`test_mech_multipart.py`, not a count of executed operations.
+
+For the historical `TestMultipartEncrypt.test_streaming_equals_single`
+ID, read `pkcs11_multipart` in the **call** TestReport's
+`user_properties` once (teardown may repeat it). Schema 1 records:
+
+- `direction: encrypt`, `comparison: ciphertext-equality` compares
+  multipart encryption to one-shot encryption for a deterministic
+  mechanism without parameters.
+- `direction: decrypt`, `comparison: plaintext-roundtrip` checks
+  multipart decryption of one-shot ciphertext, including an IV-based
+  recipe such as AES-CBC. Neither route checks the other direction.
+
+`matched` distinguishes a completed match from a completed mismatch.
+No property means no documented comparison, not unsupported. In
+particular, a missing recipe, a one-shot setup refusal and a refusal
+during a multipart operation have different diagnostics. A sanctioned
+policy refusal can pass without a comparison. Keep the final case
+verdict, including fixture failures, separate from this observation.
+
 ## Inventory smoke is a local policy, not a profile verdict
 
 Five existing inventory tests retain their IDs and predicates. Their
