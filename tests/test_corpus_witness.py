@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import gc
+import io
+import json
+import weakref
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from pkcs11_check.core import corpus_witness
 from pkcs11_check.core.corpus_witness import acvp_dependencies
 
 SUITE = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases/acvp"
@@ -76,3 +82,106 @@ def test_a_known_call_does_not_certify_an_unresolved_one(expr: str) -> None:
     data = acvp_dependencies(f"load_acvp_vectors('KNOWN')\nload_acvp_vectors({expr})")
     assert data.pairs == ("KNOWN",)
     assert data.unresolved == ("load_acvp_vectors",)
+
+
+def test_consumer_witnesses_parse_each_input_once_without_retaining_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "source"
+    root.mkdir()
+    data = tmp_path / "data"
+    acvp = data / "acvp" / "gen-val" / "json-files"
+    files = ("a.py", "b.py")
+    for name in files:
+        (root / name).write_text(
+            "load_acvp_vectors('A')\nload_acvp_vectors('B')\n"
+            "load_mlkem_encap_vectors()\nload_mlkem_decap_vectors()\n",
+            encoding="utf-8",
+        )
+    for name in ("A", "B"):
+        directory = acvp / name
+        directory.mkdir(parents=True)
+        (directory / "prompt.json").write_text(
+            '{"testGroups":[{"tests":[{"id":1}]}]}', encoding="utf-8"
+        )
+        (directory / "expectedResults.json").write_text("{}", encoding="utf-8")
+    projection = "ML-KEM-encapDecap-FIPS203/internalProjection.json"
+    (acvp / projection).parent.mkdir()
+    (acvp / projection).write_text(
+        '{"testGroups":[{"function":"decapsulation","tests":[]},'
+        '{"function":"encapsulation","tests":[{"id":1}]}]}',
+        encoding="utf-8",
+    )
+
+    class Document(dict[str, Any]):
+        pass
+
+    previous: list[weakref.ReferenceType[Document]] = []
+    retained: list[int] = []
+    loads = json.loads
+
+    def counted(text: str) -> Document:
+        gc.collect()
+        retained.append(sum(ref() is not None for ref in previous))
+        doc = Document(loads(text))
+        previous.append(weakref.ref(doc))
+        return doc
+
+    with monkeypatch.context() as patch:
+        patch.setattr(corpus_witness.json, "loads", counted)
+        missing = corpus_witness.missing_corpus_witnesses(
+            root=root, data_dir=data, selected_files=files
+        )
+    assert missing == tuple(
+        f"acvp {projection} ({name} via load_mlkem_decap_vectors)" for name in files
+    )
+    assert retained == [0, 0, 0]
+
+
+@pytest.mark.parametrize("extra", [0, 1, 200])
+def test_witness_reads_are_bounded_and_keep_the_exact_inclusive_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: int
+) -> None:
+    selected = "test_limbo_fixture.py"
+    (tmp_path / selected).write_text("load_limbo_testcases()", encoding="utf-8")
+    witness = tmp_path / "x509-limbo" / "limbo.json"
+    raw = json.dumps({"testcases": [{"id": "x" * 100_000}]}).encode()
+    calls: list[tuple[int, int]] = []
+
+    class Reader(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            # Exercise short reads as well as a non-final EOF boundary.
+            result = super().read(min(size, 8191))
+            calls.append((size, len(result)))
+            return result
+
+    real_open = Path.open
+
+    def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == witness:
+            return Reader(raw + b" " * extra)
+        return real_open(path, *args, **kwargs)
+
+    assert getattr(corpus_witness, "_MAX_WITNESS_BYTES", 128 << 20) == 128 << 20
+    monkeypatch.setattr(corpus_witness, "_MAX_WITNESS_BYTES", len(raw), raising=False)
+    monkeypatch.setattr(Path, "open", opened)
+    missing = corpus_witness.missing_corpus_witnesses(
+        root=tmp_path, data_dir=tmp_path, selected_files=[selected]
+    )
+    failure = f"x509-limbo/limbo.json with testcases ({selected} consumes limbo)"
+    assert missing == ((failure,) if extra else ())
+    assert calls and all(0 < n <= 1 << 20 for n, _ in calls)
+    assert sum(received for _, received in calls) == len(raw) + int(bool(extra))
+
+
+@pytest.mark.parametrize("payload", [b"{}", b"[]", b"\xef\xbb\xbf[1]", b"\xff", b"{"])
+def test_witness_unusable_cctv_input_does_not_count(tmp_path: Path, payload: bytes) -> None:
+    selected = "test_cctv_ed25519.py"
+    (tmp_path / selected).write_text("", encoding="utf-8")
+    witness = tmp_path / "cctv" / "ed25519" / "ed25519vectors.json"
+    witness.parent.mkdir(parents=True)
+    witness.write_bytes(payload)
+    missing = corpus_witness.missing_corpus_witnesses(
+        root=tmp_path, data_dir=tmp_path, selected_files=[selected]
+    )
+    assert missing == (f"cctv/ed25519/ed25519vectors.json ({selected} consumes it)",)

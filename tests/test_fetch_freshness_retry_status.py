@@ -484,6 +484,65 @@ class TestDataDirSerialization:
         unlock_file(probe)
 
 
+@pytest.mark.parametrize("operation", ["listing", "interrupted", "mismatch"])
+def test_checksum_archive_lifetime_and_bounded_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    """The downloader must own its output path; no live Windows delete-on-close handle."""
+    payload = _zip_bytes({"vec.json": b"x" * 300_000})
+    actual = hashlib.sha256(payload).hexdigest()
+    entry = _entry(archive_sha256="0" * 64)
+    paths: list[Path] = []
+    existed: list[bool] = []
+    reads: list[str] = []
+    whole: list[str] = []
+    original_read = Path.read_bytes
+    original_open = Path.open
+
+    def download(_url: str, dest: Path, _label: str) -> None:
+        paths.append(dest)
+        existed.append(dest.exists())
+        dest.write_bytes(payload)
+        if operation == "interrupted":
+            raise OSError("synthetic transfer interruption")
+
+    def read_bytes(path: Path) -> bytes:
+        if path in paths:
+            whole.append(path.name)
+        return original_read(path)
+
+    def opened(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if path in paths and mode == "rb":
+            reads.append(path.name)
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(fetch_cmd, "_load_manifest", lambda: {"demo": entry})
+    monkeypatch.setattr(fetch_cmd, "_download_with_progress", download)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(Path, "open", opened)
+    args = ["demo"] if operation == "mismatch" else ["--checksums"]
+    result = runner.invoke(app, ["fetch-data", *args, "--data-dir", str(tmp_path)])
+    assert len(paths) == 1
+    assert not paths[0].exists()
+    assert existed == [False]
+    assert not (tmp_path / "demo").exists()
+    assert not fetch_cmd._read_fetched_versions(tmp_path)
+    assert whole == []
+    if operation == "interrupted":
+        assert isinstance(result.exception, OSError)
+        assert "synthetic transfer interruption" in str(result.exception)
+        assert reads == []
+        return
+    assert reads == [paths[0].name]
+    assert result.exit_code == (1 if operation == "mismatch" else 0), result.output
+    plain = "".join(result.output.split())
+    if operation == "mismatch":
+        assert f"Actual:{actual}" in plain
+        assert "Expected:" + "0" * 64 in plain
+    else:
+        assert f'archive_sha256="{actual}"' in plain
+
+
 class TestRetry:
     def test_transient_failures_then_success(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
