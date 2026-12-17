@@ -50,6 +50,7 @@ from pkcs11_check.core.counters_schema import (
     canonicalize_module_first,
     merge_module_first,
 )
+from pkcs11_check.core.expected_failures import Policy, review_report
 from pkcs11_check.core.file_runner import (
     extract_call_counters_from_jsonl,
     extract_coverage_from_jsonl,
@@ -2149,6 +2150,7 @@ def merge_planned_shard_dirs(
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
     expect_receipts: Path | None = None,
+    expected_policy: Policy | None = None,
 ) -> dict[str, Any]:
     """Strict planned merge (CI5): validate receipts against ``plan``,
     recompute per-shard ledgers, publish the merged bundle atomically.
@@ -2168,6 +2170,8 @@ def merge_planned_shard_dirs(
     _reject_planned_output_alias(shard_dirs, output_dir)
     if expect_receipts is not None:
         _reject_planned_output_alias([expect_receipts], output_dir)
+    if expected_policy is not None:
+        _reject_planned_output_alias([expected_policy.source], output_dir)
     if plan_dir is not None:
         _reject_planned_output_alias([plan_dir], output_dir)
     if project_vector_costs is not None:
@@ -2342,6 +2346,10 @@ def merge_planned_shard_dirs(
 
             plan_block["vector_cost_projection"] = project_vector_costs_v1(
                 staging, plan, project_vector_costs, plan_block, merged.get("summary")
+            )
+        if expected_policy is not None:
+            merged["expected_failures"] = review_report(
+                expected_policy, staging / "report.jsonl", merged["summary"]
             )
         (staging / "results.json").write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

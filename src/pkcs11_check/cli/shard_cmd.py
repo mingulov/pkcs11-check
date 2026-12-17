@@ -23,6 +23,7 @@ from rich.console import Console
 
 from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import _build_list_selection_args
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core.collection_identity import (
@@ -176,6 +177,7 @@ def _merge_planned_command(
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
     expect_receipts: Path | None = None,
+    review: Review | None = None,
 ) -> None:
     """Strict planned merge (CI5): precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
@@ -193,6 +195,7 @@ def _merge_planned_command(
             output,
             plan=expected_plan,
             plan_dir=plan_dir,
+            expected_policy=review.policy if review is not None else None,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
             expect_receipts=expect_receipts,
@@ -257,10 +260,16 @@ def _merge_planned_command(
             + "; not wall time"
         )
         console.print(f"vector-costs: {projection['status']} {detail}")
-    if worker_diagnostic:
-        raise typer.Exit(code=2)
-    if missing_ids or _merge_exit_code(summary) or not satisfied:
-        raise typer.Exit(code=1)
+    code = (
+        2
+        if worker_diagnostic
+        else int(bool(missing_ids or _merge_exit_code(summary) or not satisfied))
+    )
+    if review is not None:
+        review.block = merged["expected_failures"]
+        code = review.exit_code(code)
+    if code:
+        raise typer.Exit(code=code)
 
 
 def merge_shards_command(
@@ -272,6 +281,14 @@ def merge_shards_command(
         None,
         "--plan",
         help="Expected shard plan (plan.json); strict planned merge (CI5)",
+    ),
+    expected_failures: Path | None = typer.Option(
+        None,
+        "--expected-failures",
+        help="Review observed findings against a TOML file; needs --plan.",
+    ),
+    fail_on_now_passing: bool = typer.Option(
+        False, "--fail-on-now-passing", help="Fail if a reviewed case now passes."
     ),
     expect_receipts: Path | None = typer.Option(
         None,
@@ -295,11 +312,16 @@ def merge_shards_command(
 ) -> None:
     """Merge N shard artifact directories into one combined result set."""
     shard_dirs = list(shard_dirs or [])
+    if expected_failures is not None and plan is None:
+        typer.echo("Error: --expected-failures requires --plan", err=True)
+        raise typer.Exit(2)
+    review = request_review(expected_failures, fail_on_now_passing=fail_on_now_passing)
     if plan is not None:
         _merge_planned_command(
             shard_dirs,
             output,
             plan,
+            review=review,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
             expect_receipts=expect_receipts,
