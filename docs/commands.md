@@ -166,6 +166,65 @@ separately. A bare keyword such as `256` can catch a vector number from another 
 and one curve can be spelled both `P-256` and `secp256r1`. Read the actual IDs before
 scoping a run, and keep exclusions apart from SKIP, XFAIL, and FAIL.
 
+## Review known findings without deselecting tests
+
+Use `--expected-failures gaps.toml` to check a short reviewed list against a
+run's own JSON report. It does **not** select tests or mark them with xfail.
+Keep separate lists for different providers/configurations and review the
+run provenance. Use the full node ID including parameters and the stable
+classification fields from the failing call. Example for an arithmetic
+fixture:
+
+```toml
+version = 1
+
+[[case]]
+nodeid = 'testcases/test_sum.py::test_sum[v2]'
+note = "Operation not implemented yet; see issue #123"
+reason = "not_operational"
+operation = "Sum"
+```
+
+```bash
+uv run pkcs11-check test --module /path/to/module.so --output json \
+  --output-file out/results.json --expected-failures gaps.toml
+# For planned execution, apply it once at strict merge, not on workers:
+uv run pkcs11-check merge-shards --plan plan shard-0 shard-1 -o combined \
+  --expected-failures gaps.toml --fail-on-now-passing
+```
+
+Version 1 is UTF-8 TOML (at most 1 MiB). Each case needs a unique `nodeid`,
+a nonempty public `note` and exactly one of these reasons: `not_operational`,
+`nonspec_reject`, `honest_deviation`, `undeclared_capability`, `wrong_result`,
+`accepted_invalid`, `self_contradiction`. Include all non-null signature
+fields: `kind`, `mechanism`, `operation`, `actual_ckr`, `source`, `vector_id`
+(strings), `params` (string table), `expected_ckr` (ordered string array).
+Omitting a field matches absence or null, not any value. There are no globs.
+Path prefixes before the suite's `testcases/` root are layout-dependent;
+parameter spelling remains exact. Never include secrets. Policy entries,
+including notes, go into the JSON result.
+
+Read `results.json.expected_failures` separately from `summary`:
+
+- `expected`: one complete occurrence with clean setup and teardown and
+  exactly the reviewed typed call failure. Only this reduces the separate
+  `remaining.failed` or `remaining.xfailed` count.
+- `now_passing`: plain pytest pass, not a proof of provider support or a
+  root-cause fix. Inspect before removing the entry. `--fail-on-now-passing`
+  makes this warning nonzero.
+- `not_observed`: check spelling, selection, disabled cases and renames.
+  `changed`, `skipped` and `ambiguous` (including retries) do not count as
+  matches. A typed refusal or an XPASS is not a plain pass.
+- `unverified`: e.g. incomplete run or missing session evidence. No reduced
+  counts are published. A missing or unverified requested review is not a
+  successful review.
+
+The block identifies the exact policy and analyzed report bytes by SHA-256.
+Raw failures, xfails, quality metrics, worker receipts and existing nonzero
+exit codes stay visible. The remaining counts are **not** an overall CI
+verdict: do not ignore diagnostics, incomplete evidence or nonzero exits.
+Without these options the review is absent.
+
 ## Recovering a crashing daemon
 
 A provider backed by a co-located daemon can crash the daemon mid-suite. Per-test isolation does not help: the test process does not crash, it just gets a persistent connectivity error, so every later test false-fails (a `CKR_DEVICE_REMOVED` cascade). Opt-in recovery detects the death between units and resumes once the daemon is back, without hiding the crash finding.

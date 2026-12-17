@@ -1,0 +1,281 @@
+"""Post-run review of known case findings. Never changes selection or raw verdicts."""
+
+from __future__ import annotations
+
+import hashlib
+import tomllib
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from pkcs11_check.classification import derive_verdict
+from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.report_log import (
+    SessionCompletionTracker,
+    lifecycle_failed,
+    logical_test_vote,
+    map_report_record_outcome,
+    marker_attempt_scope,
+    outcome_is_higher,
+    user_property_values,
+)
+from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.core.shard_plan import _strict_parse_json
+from pkcs11_check.core.vector_partition import vector_id
+
+# Explicit opt-in vocabulary: adding a new reason must not make crashes,
+# unclassified failures or incomplete observations into reviewable gaps.
+_REASONS = frozenset(
+    {
+        "not_operational",
+        "nonspec_reject",
+        "honest_deviation",
+        "undeclared_capability",
+        "self_contradiction",
+        "wrong_result",
+        "accepted_invalid",
+    }
+)
+_TEXT = ("kind", "mechanism", "operation", "actual_ckr", "source", "vector_id")
+_FIELDS = ("reason", *_TEXT, "params", "expected_ckr")
+
+
+@dataclass(frozen=True)
+class Policy:
+    source: Path
+    sha256: str
+    cases: dict[str, dict[str, Any]]
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+
+def _entry(row: Any, number: int) -> str:
+    label = f"expected failures: case {number}"
+    if not isinstance(row, dict) or set(row) - {"nodeid", "note", *_FIELDS}:
+        raise ValueError(f"{label}: expected a case table with known keys")
+    if not _text(row.get("nodeid")) or not _text(row.get("note")):
+        raise ValueError(f"{label}: provide a full nodeid and a nonempty note")
+    node = testcases_tail(row["nodeid"])
+    head, _, name = node.partition("::")
+    if not head.endswith(".py") or not name.strip() or node.strip() != node:
+        raise ValueError(f"{label}: expected a full .py::test nodeid")
+    reason = row.get("reason")
+    if not isinstance(reason, str) or reason not in _REASONS:
+        raise ValueError(f"{label}: expected a reviewable classification reason")
+    if any(key in row and not _text(row[key]) for key in _TEXT):
+        raise ValueError(f"{label}: classification labels must be nonempty text")
+    expected, params = row.get("expected_ckr", []), row.get("params", {})
+    if not isinstance(expected, list) or not all(_text(val) for val in expected):
+        raise ValueError(f"{label}: expected_ckr must be an array of names")
+    if not isinstance(params, dict) or not all(_text(k) and _text(v) for k, v in params.items()):
+        raise ValueError(f"{label}: params must map names to strings")
+    return node
+
+
+def load_policy(path: Path) -> Policy:
+    """Read once. Omitted signature fields must be absent, never wildcards."""
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("expected failures: policy exceeds 1 MiB")
+    doc = tomllib.loads(raw.decode("utf-8"))
+    rows = doc.get("case")
+    if (
+        set(doc) != {"version", "case"}
+        or type(doc["version"]) is not int
+        or doc["version"] != 1
+        or not isinstance(rows, list)
+        or not rows
+    ):
+        raise ValueError("expected failures: provide version = 1 and [[case]] entries")
+    cases: dict[str, dict[str, Any]] = {}
+    for i, row in enumerate(rows, 1):
+        key = _entry(row, i)
+        if key in cases:
+            raise ValueError(f"expected failures: duplicate nodeid at case {i}")
+        cases[key] = row
+    return Policy(path, hashlib.sha256(raw).hexdigest(), cases)
+
+
+def _classifications(report: dict[str, Any]) -> list[Any] | None:
+    """Reject damaged or duplicate properties rather than electing the first value."""
+    props = report.get("user_properties", [])
+    if not isinstance(props, list):
+        return None
+    found: list[Any] | None = None
+    for pair in props:
+        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+            return None
+        if pair[0] == "pkcs11_classification":
+            if found is not None or not isinstance(pair[1], list):
+                return None
+            found = pair[1]
+    return found or []
+
+
+def _positive_evidence(report: dict[str, Any]) -> bool:
+    """Ordinary pytest pass, or the checked effect of a declared vector."""
+    proofs = user_property_values(report, "pkcs11_vector")
+    if not proofs:
+        return True
+    try:
+        expected = vector_id(report["nodeid"])
+    except ValueError:
+        return False
+    return (
+        len(proofs) == 1
+        and isinstance(proofs[0], dict)
+        and type(proofs[0].get("schema")) is int
+        and proofs[0] == {"schema": 1, "id": expected, "stage": "checked", "reason": None}
+    )
+
+
+def _matches(row: Any, case: dict[str, Any], observed: str) -> bool:
+    verdict, severity = derive_verdict(case["reason"], case.get("kind"))
+    return (
+        isinstance(row, dict)
+        and type(row.get("schema")) is int
+        and row["schema"] == 1
+        and row.get("outcome") == verdict
+        and row.get("severity") == severity
+        and observed == ("failed" if verdict == "fail" else "xfailed")
+        and all(row.get(key) == case.get(key) for key in _FIELDS)
+    )
+
+
+@dataclass
+class _Case:
+    """Only one complete, unambiguous ordinary occurrence can earn a match."""
+
+    scope: tuple[int, str] | None = None
+    step: int = 0
+    ambiguous: bool = False
+    observed: str | None = None
+    decision: str = "not_observed"
+
+    def observe(self, epoch: int, row: dict[str, Any], case: dict[str, Any]) -> None:
+        scope = (epoch, row["nodeid"])
+        if self.scope is None:
+            self.scope = scope
+        phase = row.get("when")
+        mapped = map_report_record_outcome(row)
+        vote = logical_test_vote(phase, mapped)
+        if vote and outcome_is_higher(vote, self.observed):
+            self.observed = vote
+        if (
+            self.scope != scope
+            or self.step >= 3
+            or phase != ("setup", "call", "teardown")[self.step]
+        ):
+            self.ambiguous = True
+            return
+        self.step += 1
+        classes = _classifications(row)
+        marker = row.get("wasxfail")
+        if (
+            classes is None
+            or row.get("lifecycle") is not None
+            or (marker is not None and (not isinstance(marker, str) or not marker.strip()))
+        ):
+            self.ambiguous = True
+        elif phase != "call":
+            if phase == "setup" and mapped == "skipped" and not classes:
+                self.decision = "skipped"
+                self.step = 2  # pytest omits the call
+            elif mapped != "passed" or classes:
+                self.ambiguous = True
+        elif mapped == "skipped" and not classes:
+            self.decision = "skipped"
+        elif mapped == "passed" and not classes:
+            self.decision = "now_passing" if _positive_evidence(row) else "ambiguous"
+        elif len(classes) == 1 and _matches(classes[0], case, mapped):
+            self.decision = "expected"
+        else:
+            self.decision = "changed"
+
+    def result(self) -> str:
+        if self.ambiguous or self.step not in (0, 3):
+            return "ambiguous"
+        return self.decision
+
+
+def _summary_allows(summary: Mapping[str, Any], needed: Counter[str]) -> bool:
+    if summary.get("incomplete") is not False:
+        return False
+    total = 0
+    for key in RESULT_OUTCOME_KEYS:
+        count = summary.get(key, 0)
+        if type(count) is not int or count < needed[key]:
+            return False
+        total += count
+    return type(summary.get("total")) is int and summary["total"] == total
+
+
+def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Review the producing run's own stream. Not a verdict on the whole run.
+
+    Memory is proportional to the policy, apart from the current record and
+    session tracker. Never retain traces, longrepr text or unrelated test IDs.
+    """
+    seen = {key: _Case() for key in policy.cases}
+    digest = hashlib.sha256()
+    sessions = SessionCompletionTracker()
+    epoch = 0
+    with report.open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            if not line.strip():
+                continue
+            try:
+                row = _strict_parse_json(line, "report")
+            except (ValueError, RecursionError):
+                sessions.invalidate()
+                continue
+            if not isinstance(row, dict):
+                sessions.invalidate()
+                continue
+            sessions.observe(row)
+            kind = row.get("$report_type")
+            if lifecycle_failed(row) or (
+                kind == "SessionFinish" and row.get("exitstatus") not in (0, 1)
+            ):
+                sessions.invalidate()
+            if kind == "IsolatedUnitReport":
+                target, attempt = marker_attempt_scope(row)
+                if not target or attempt is None or attempt < 0:
+                    sessions.invalidate()
+            if kind in ("SessionStart", "SessionFinish", "IsolatedUnitReport"):
+                epoch += 1
+            if kind == "TestReport" and isinstance(row.get("nodeid"), str):
+                node = testcases_tail(row["nodeid"])
+                if node in seen:
+                    seen[node].observe(epoch, row, policy.cases[node])
+
+    needed = Counter(
+        c.observed
+        for c in seen.values()
+        if c.observed is not None and c.result() in ("expected", "now_passing")
+    )
+    valid = sessions.complete and _summary_allows(summary, needed)
+    cases = [
+        {
+            **case,
+            "observed": seen[node].observed,
+            "decision": seen[node].result() if valid else "unverified",
+        }
+        for node, case in policy.cases.items()
+    ]
+    return {
+        "schema": 1,
+        "status": "reviewed" if valid else "unverified",
+        "policy_sha256": policy.sha256,
+        "report_sha256": digest.hexdigest(),
+        "cases": cases,
+        "remaining": {k: summary.get(k, 0) - needed[k] for k in ("failed", "xfailed")}
+        if valid
+        else None,
+    }

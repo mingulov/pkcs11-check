@@ -27,6 +27,7 @@ from rich.table import Table
 
 from pkcs11_check import provenance as provenance_mod
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
+from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
@@ -1759,6 +1760,7 @@ def _stamp_completed_run(
     finished_at: str,
     mono_end: float,
     on_warning: Callable[[str], None] | None = None,
+    review: Review | None = None,
 ) -> dict[str, Any] | None:
     """Stamp the run block onto a completed results.json + extend the state chain.
 
@@ -1800,6 +1802,8 @@ def _stamp_completed_run(
             full_clock, finished_at=finished_at, mono_end=mono_end
         )
         payload["run"] = block
+        if review is not None:
+            review.attach(payload, results_path.with_name("report.jsonl"))
         # Temp-file + rename (CM6): a direct rewrite that dies mid-write
         # would truncate the finished evidence; a failed rename leaves the
         # original intact and the tmp beside it is cleaned below.
@@ -1857,6 +1861,8 @@ def _stamp_completed_run(
             save_run_state(state_file, prior)
         return block
     except Exception as exc:  # noqa: BLE001  # stamping must never break the exit path
+        if review is not None and not stamped:
+            review.block = None  # The proposed policy output was never published.
         if stamped:
             # The results carry the run block; only the state chain
             # update failed. Say so: "lack run timing" would be wrong (DX9).
@@ -2284,6 +2290,7 @@ def _assemble_json_artifacts_from_jsonl(
     run_mono_end: float | None = None,
     junit_path: Path | None = None,
     on_summary_saved: Callable[[], None] | None = None,
+    review: Review | None = None,
 ) -> dict[str, Any]:
     """Build the results/coverage/quality/provisioning JSON artifacts from a raw report JSONL.
 
@@ -2373,15 +2380,19 @@ def _assemble_json_artifacts_from_jsonl(
             provenance=run_provenance,
             run=_run_block_or_warn(run_clock, run_finished_at, run_mono_end),
         )
-        if completion_verified is False or (
+        incomplete = completion_verified is False or (
             completion_verified is None and returncode in {2, 3, 4}
-        ):
+        )
+        if incomplete:
             for unit in results_payload.get("units", []):
                 if isinstance(unit, dict):
                     unit["returncode"] = returncode
                     unit["completion_verified"] = False
                     unit["incomplete"] = True
             results_payload["summary"]["incomplete"] = True
+        if review is not None:
+            review.attach(results_payload, jsonl_p)
+        if incomplete or review is not None:
             unified_path.write_text(
                 json.dumps(results_payload, indent=2, ensure_ascii=False) + "\n",
                 encoding="utf-8",
@@ -4572,6 +4583,16 @@ def test_command(
         "--junit-file",
         help="Also write JUnit XML to PATH (requires --output json)",
     ),
+    expected_failures: Path | None = typer.Option(
+        None,
+        "--expected-failures",
+        help="Review observed findings against a TOML file (JSON output).",
+    ),
+    fail_on_now_passing: bool = typer.Option(
+        False,
+        "--fail-on-now-passing",
+        help="Fail if a reviewed case now passes.",
+    ),
     shard_plan: Path | None = typer.Option(
         None, "--shard-plan", help="Execute one shard of a verified shard plan (CI4 planned mode)"
     ),
@@ -4813,6 +4834,25 @@ def test_command(
             shard_runtime_equivalence_sha256,
         )
     )
+    if expected_failures is not None and (_shard_requested or output != "json"):
+        typer.echo(
+            "Error: --expected-failures requires --output json and no worker options; "
+            "review planned runs at merge-shards --plan.",
+            err=True,
+        )
+        raise typer.Exit(2)
+    review = request_review(expected_failures, fail_on_now_passing=fail_on_now_passing)
+    if expected_failures is not None:
+        target = Path(output_file or "pkcs11-check-results.json")
+        protected = [target, _refused_results_path(target)]
+        protected.extend(p for p, _ in _protected_run_artifacts(target, state_file, policy_file))
+        if junit_file is not None:
+            protected.extend([Path(junit_file), _refused_results_path(junit_file)])
+        if _early_jsonl_collides(output_file) or any(
+            _same_file(expected_failures, p) for p in protected
+        ):
+            typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
+            raise typer.Exit(2)
     if _shard_requested:
         from pkcs11_check.core.shard_execution import (
             ShardAdmissionError,
@@ -6341,7 +6381,7 @@ def test_command(
                         # secondaries).
                         on_summary_saved=(
                             _commit_selection_manifest
-                            if canonical_selection_path is not None
+                            if canonical_selection_path is not None or review is not None
                             else None
                         ),
                         **runner_kwargs,
@@ -6355,9 +6395,13 @@ def test_command(
                     # The ORIGINAL fault re-raises so per-site routing
                     # is preserved exactly (X-ROUT).
                     raise exc.fault
+                if review is not None and not selection_manifest_committed:
+                    # No durable summary from this invocation: never annotate a prior run.
+                    raise typer.Exit(review.exit_code(exit_code))
                 _fold_preflight_evidence(report_config, preflight_evidence_path, output, console)
                 if report_config is not None and report_config.output_format == "json":
                     _stamp_completed_run(
+                        review=review,
                         results_path=report_config.output_path,
                         state_file=state_file,
                         clock=provenance_mod.RunClock(
@@ -6464,6 +6508,8 @@ def test_command(
                     collection_exit_code = _resume_exit_code(state_file, collection_exit_code)
                 raise typer.Exit(code=collection_exit_code) from exc
             _warn_baseline_zero_match()
+            if review is not None:
+                exit_code = review.exit_code(exit_code)
             raise typer.Exit(code=exit_code)
 
         # Literal targets at the pytest boundary (tier-1 F1): a raw
@@ -6572,6 +6618,7 @@ def test_command(
                 # KX1: drop the stale sidecar at summary save, before
                 # the quality.json/JUnit secondaries can fail.
                 on_summary_saved=_on_summary_saved,
+                review=review,
             )
             # HX1: the assembly replaced the canonical summary -- the new
             # manifest belongs (non-JSON none-paths restore in the finally).
@@ -6669,6 +6716,8 @@ def test_command(
                 )
             if provider_finding:
                 public_exit_code = 1
+        if review is not None:
+            public_exit_code = review.exit_code(public_exit_code)
         raise typer.Exit(code=public_exit_code)
     finally:
         if (
