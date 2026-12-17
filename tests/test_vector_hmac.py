@@ -54,7 +54,9 @@ def test_function_absence_needs_a_typed_observation() -> None:
         replay = VectorAudit(
             assigned=(N,), vector_files=("kat/test_row.py",), capability=_capability()
         )
-        with pytest.raises(ValueError):
+        replay.observe({"$report_type": "SessionStart"})
+        replay.observe(event("setup"))
+        with pytest.raises(ValueError, match="capability evidence"):
             replay.observe(
                 event("call", "skipped", dict(proof, reason={**row["reason"], **change}))
             )

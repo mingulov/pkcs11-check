@@ -18,6 +18,7 @@ from pkcs11_check.core.report_log import (
     iter_user_properties,
     logical_test_vote,
     map_report_record_outcome,
+    marker_attempt_scope,
 )
 from pkcs11_check.core.report_log import outcome_is_higher as _outcome_is_higher
 from pkcs11_check.core.vector_partition import vector_id
@@ -28,10 +29,11 @@ type _Effect = tuple[str, dict[str, Any] | None]
 type _Step = tuple[str, int]
 
 
-def _owner(raw: object, assigned: set[str]) -> str:
+def _owner(raw: object, assigned: set[str]) -> tuple[str, str]:
     if not isinstance(raw, str) or not raw:
         raise ValueError("missing raw node identity")
-    head, sep, tail = normalize_nodeid(raw).partition("::")
+    origin = normalize_nodeid(raw)
+    head, sep, tail = origin.partition("::")
     found = None
     while head:
         nodeid = head + sep + tail
@@ -42,7 +44,7 @@ def _owner(raw: object, assigned: set[str]) -> str:
         head = head.partition("/")[2]
     if found is None:
         raise ValueError(f"unassigned TestReport {raw!r:.120}")
-    return found
+    return found, origin
 
 
 def function_absence(reason: object) -> bool:
@@ -184,12 +186,52 @@ class VectorAudit:
         )
         self.codes = {c.mechanism_id for c in capability.effective_catalog}
 
-    def observe(self, row: Mapping[str, Any]) -> None:
-        if row.get("$report_type") != "TestReport":
+        self._pending: dict[str, str] = {}
+        self._in_session = False
+        self._used_session = False
+        self._launch = True
+
+    def _boundary(self, kind: str, row: Mapping[str, Any]) -> None:
+        # Every marker separates occurrences, even when an attempt number
+        # repeats. A recovery supplement or a static skip ran no pytest case.
+        if self._pending:
+            raise ValueError(f"vector phases cross {kind}: {next(iter(self._pending))}")
+        if kind == "IsolatedUnitReport":
+            target, attempt = marker_attempt_scope(row)
+            self._launch = (
+                bool(target.strip())
+                and attempt is not None
+                and attempt >= 0
+                and row.get("supplement", False) is False
+                and "reason" not in row
+                and "skipped" not in row
+            )
             return
-        nodeid = _owner(row.get("nodeid"), self.assigned)
+        if self._used_session:
+            if kind != "SessionFinish":
+                raise ValueError("unfinished vector session")
+            # Older report fixtures may omit exitstatus. When present,
+            # only regular pytest completion (including findings) counts.
+            status = row.get("exitstatus")
+            if "exitstatus" in row and (type(status) is not int or status not in (0, 1)):
+                raise ValueError("invalid vector session exit status")
+        self._in_session = kind == "SessionStart"
+        self._used_session = False
+        self._launch = True  # inline sessions need no isolation marker
+
+    def observe(self, row: Mapping[str, Any]) -> None:
+        kind = row.get("$report_type")
+        if kind in ("SessionStart", "SessionFinish", "IsolatedUnitReport"):
+            self._boundary(kind, row)
+            return
+        if kind != "TestReport":
+            return
+        nodeid, origin = _owner(row.get("nodeid"), self.assigned)
         if nodeid not in self.expected:
             return
+        if not self._in_session or not self._launch:
+            raise ValueError(f"vector phase outside a live session or launch: {nodeid}")
+        self._used_session = True
         phase = row.get("when")
         if (
             phase not in _PHASES
@@ -205,6 +247,14 @@ class VectorAudit:
         steps = self.steps.setdefault(nodeid, {})
         if phase in steps:
             raise ValueError(f"repeated {phase} for vector {nodeid}")
+        # A portable suffix identifies a planned case, not its raw owner.
+        # Retain the normalized worker path only while the case is live.
+        if phase == "setup":
+            self._pending[nodeid] = origin
+        elif self._pending.get(nodeid) != origin:
+            raise ValueError(f"vector phase without a matching setup origin: {nodeid}")
+        elif phase == "teardown":
+            del self._pending[nodeid]
         seconds = row.get("duration")
         if (
             (type(seconds) is not float and type(seconds) is not int)
@@ -226,6 +276,8 @@ class VectorAudit:
         steps[phase] = (verdict, round(seconds * 1_000_000))
 
     def finish(self, ledger: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+        if self._used_session:
+            raise ValueError("unfinished vector session")
         result = {}
         for nodeid in sorted(self.expected):
             steps = self.steps.get(nodeid, {})

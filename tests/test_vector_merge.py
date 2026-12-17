@@ -48,7 +48,7 @@ def merge(tmp_path: Path, *workers: Path, code: int = 0) -> dict[str, Any]:
     )
     assert result.exit_code == code, (result.exception, result.output)
     if code == 2:
-        assert {f.name for f in out.iterdir()} == {"sentinel"}
+        assert "refusing to replace non-empty output" not in result.output
         assert (out / "sentinel").read_bytes() == b"previous"
         return {}
     return json.loads((out / "results.json").read_bytes())
@@ -153,9 +153,20 @@ def test_resealed_contradictions_do_not_replace_prior_output(tmp_path: Path, pro
         obj = json.loads(path.read_bytes())
         obj["runtime_equivalence_sha256"] = "f" * 64
         path.write_text(json.dumps(obj), encoding="utf-8")
-    (tmp_path / "merged").mkdir()
-    (tmp_path / "merged" / "sentinel").write_bytes(b"previous")
+    # A directory with just a sentinel refuses even a valid merge. Publish
+    # a genuine prior bundle so that the input contradiction must be caught.
+    baseline = _planned_shard(tmp_path, plan, 1, report_rows=reports(plan, 1), dir_name="baseline")
+    prior = merge(tmp_path, first, baseline)
+    assert prior["shards"]["plan"]["vector_coverage"]["fully_checked"]
+    out = tmp_path / "merged"
+    (out / "sentinel").write_bytes(b"previous")
+
+    def snapshot() -> dict[Path, bytes]:
+        return {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    before = snapshot()
     merge(tmp_path, *supplied, code=2)
+    assert snapshot() == before
 
 
 def test_one_chosen_retry_and_mixed_denominators(tmp_path: Path) -> None:
