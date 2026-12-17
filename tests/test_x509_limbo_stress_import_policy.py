@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -208,6 +209,7 @@ def test_attribute_parity_does_not_swallow_undefined_typed_ckr(
 
 def test_attribute_parity_does_not_swallow_plain_import_assertion(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     """A plain import assertion must not become missing-mandatory xfail."""
 
@@ -225,6 +227,8 @@ def test_attribute_parity_does_not_swallow_plain_import_assertion(
             [{"id": "tc1", "peer_certificate": "pem", "expected_result": "SUCCESS"}],
             lambda cases, limit=100: cases,
             "3.0",
+            request,
+            SimpleNamespace(interface="auto"),
         )
 
 

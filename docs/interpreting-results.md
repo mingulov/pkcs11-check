@@ -8,6 +8,33 @@ The same systemic amplification that inflates xfail also inflates `fail`: one pr
 
 Both xfail and fail are recorded findings - a difference from the checked expectation - not defects in pkcs11-check. This is current behavior and may change.
 
+## Which X.509 fields came from the template?
+
+The Limbo attribute-parity test supplies subject, issuer and serial
+number. Matching readback is useful storage evidence, not proof that
+the module extracted those fields from the certificate. A newer interface
+selects an initial template policy that may also supply
+`CKA_PUBLIC_KEY_INFO` (SPKI); an attribute-value refusal can lead to a
+compatibility retry. The successful template establishes origin, not the
+version, the retry alone or an assumption about what caused a refusal.
+
+Read `pkcs11_x509_parity` properties from the call TestReport, one per
+reached case. Schema 1 records requested and negotiated interfaces, ordered template attempts
+(attribute names and return codes only), status and per-field origin,
+value state and comparison. A match when omitted is observed population,
+not a claim about the internal implementation. An empty default and
+unavailable readback are different; neither is a positive comparison.
+A mismatch on a supplied value remains a finding. “Compared” does not
+mean all fields matched or that the whole test passed.
+
+The historical `TestV30CertAttributes` IDs remain for compatibility.
+SPKI and both public-key hashes already appear in
+[2.40 errata 01, Tables 18–19](https://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/errata01/os/pkcs11-base-v2.40-errata01-os-complete.html)
+and [3.2 OS, Tables 21–22](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html).
+For the inline certificate here, supply the subject at creation.
+Issuer and serial number default to empty when omitted. Field definitions
+alone do not require a nonempty value or acceptance of every template.
+
 ## What the multipart selector means
 
 `-m multipart` keeps its existing IDs and selection. Use

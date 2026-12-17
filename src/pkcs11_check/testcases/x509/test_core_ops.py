@@ -1,7 +1,7 @@
 """CKO_CERTIFICATE object tests.
 
 Verifies import of X.509 DER certificates, search by subject/issuer,
-extraction of fields, and destruction.
+readback of supplied fields, and destruction.
 """
 
 from __future__ import annotations
@@ -276,7 +276,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """CKA_SUBJECT is DER-encoded and non-empty (if extracted)."""
+        """Read back the nonempty, supplied CKA_SUBJECT."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -318,7 +318,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """CKA_ISSUER is DER-encoded and non-empty (if extracted)."""
+        """Read back the nonempty, supplied CKA_ISSUER."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -345,7 +345,7 @@ class TestCertificateExtractFields:
                 assert len(issuer) > 0
         except AssertionError as e:
             if is_known_error(e, {CKR_ATTRIBUTE_TYPE_INVALID}):
-                pytest.skip("Module does not extract CKA_ISSUER")
+                pytest.skip("Supplied CKA_ISSUER unavailable on readback")
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
@@ -356,7 +356,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """CKA_SERIAL_NUMBER is readable and non-empty (if extracted)."""
+        """Read back the nonempty, supplied CKA_SERIAL_NUMBER."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -383,7 +383,7 @@ class TestCertificateExtractFields:
                 assert len(serial) > 0
         except AssertionError as e:
             if is_known_error(e, {CKR_ATTRIBUTE_TYPE_INVALID}):
-                pytest.skip("Module does not extract CKA_SERIAL_NUMBER")
+                pytest.skip("Supplied CKA_SERIAL_NUMBER unavailable on readback")
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
@@ -394,7 +394,7 @@ class TestCertificateExtractFields:
         ca_cert_der: bytes,
         p11_interface_version: str,
     ) -> None:
-        """Self-signed cert has SUBJECT == ISSUER (if extracted)."""
+        """Self-signed certificate: supplied SUBJECT and ISSUER agree on readback."""
         rs = p11_raw_session
         h = import_cert_object(
             rs.raw,
@@ -442,7 +442,7 @@ class TestCertificateExtractFields:
                 )
         except AssertionError as e:
             if is_known_error(e, {CKR_ATTRIBUTE_TYPE_INVALID}):
-                pytest.skip("Module does not extract Subject/Issuer")
+                pytest.skip("Supplied subject or issuer unavailable on readback")
             raise
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
@@ -475,7 +475,7 @@ class TestCertificateDestroy:
 
 
 class TestV30CertAttributes:
-    """Test v3.0+ certificate attribute support per attribute."""
+    """Probe template acceptance. The version in this historical ID is not an introduction date."""
 
     @pytest.mark.parametrize(
         "attr_name",
@@ -530,24 +530,13 @@ class TestV30CertAttributes:
         except AssertionError as exc:
             if not is_known_error(exc, {CKR_ATTRIBUTE_VALUE_INVALID, CKR_ATTRIBUTE_TYPE_INVALID}):
                 raise
-            if p11_interface_version < "3.0":
-                classify(
-                    "not_operational",
-                    kind="metadata",
-                    summary=(
-                        f"v2.40 module rejects CKA_{attr_name}"
-                        " - not required by spec (v3.0+ attribute)"
-                    ),
-                )
-            else:
-                # Phase 5 P1a: a clean CKR rejection of a v3.0 attribute is
-                # advertised-but-not-operational provider-incompleteness -> xfail,
-                # not a hard fail (a lenient-but-conformant module may not yet
-                # accept the attribute). A non-CKR error already re-raised above.
-                classify(
-                    "not_operational",
-                    kind="metadata",
-                    summary=(
-                        f"v3.0+ module SHOULD accept CKA_{attr_name} but cleanly rejected it: {exc}"
-                    ),
-                )
+            # All three fields appear in 2.40 errata 01, Tables 18–19.
+            # Rejection of a complete template does not identify its cause.
+            classify(
+                "not_operational",
+                kind="metadata",
+                summary=(
+                    f"Interface {p11_interface_version} rejected certificate "
+                    f"template including CKA_{attr_name}: {exc}"
+                ),
+            )
