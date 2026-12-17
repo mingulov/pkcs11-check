@@ -57,6 +57,7 @@ the evidence through resume and merge, which exit `1` the same way.
   "attempt_history": [ ... ],  // optional superseded daemon-recovery attempts
   "recovery_events": [ ... ],  // optional confirmed daemon deaths
   "coverage": { ... },         // optional, == coverage.json
+  "run": { ... },              // optional invocation clock; not synthesized by merge
   "shards": { ... }            // present only for merged (pooled) runs
 }
 ```
@@ -458,6 +459,36 @@ salvage/diagnostic arms, and counters guarantees are specified in
 [ci-sharding.md](ci-sharding.md); copy-paste pipelines live in
 `examples/ci/`.
 
+#### Invocation clocks and input ownership
+
+A direct `results.json` may carry `run`: UTC `started_at` and `finished_at`,
+monotonic `wall_seconds`, latest `mode` (`fresh` or `resume`), and when
+available `isolation` and `selection`. With prior recorded segments,
+`started_at` is the first start, `finished_at` the latest finish and
+`wall_seconds` sums the rounded durations in `segments`, **not** gaps
+between invocations. These are invocation facts, not unit timings, queue
+delay, or evidence that a test ran or passed.
+
+Directory merges do not invent a fleet clock. They retain direct
+object-valued `run` blocks verbatim in `shards.runs`. In these merges:
+
+- `shards.run_sources[i]` identifies the input for `shards.runs[i]`.
+- `shards.provenance_sources` lists inputs with object-valued
+  `provenance`, in merge order. This records presence, not a vote on
+  every field. In a mixed result, the first such input supplied
+  `known_provenance`; it is **not** a consensus identity.
+- Both use `{"dir_index": 0}` (zero-based position in `shards.dirs`,
+  not a unique basename). Legacy merges retain supplied directory
+  positions, including gaps. Planned merges use **included** directories
+  in shard-ID order and add `"shard_id": N` to join to the matching
+  `shards.plan.shards[]` disposition and its `receipt_sha256`. Do not
+  index that array by ID: missing workers need not have a row.
+- Absent and non-object blocks contribute no source; an empty source
+  list is omitted. Older bundles can have runs without source lists.
+  Never infer ownership by matching values or zipping sparse lists
+  against directory names. Nested merges describe direct inputs only:
+  merge the original directories together to retain individual clocks.
+
 ### Coverage comparison
 `pkcs11-check compare-coverage BASELINE CANDIDATE` compares mechanism coverage
 state buckets from artifact directories or coverage/results JSON files. Add
@@ -519,7 +550,8 @@ Compatibility: additive-only per the Stability commitment below -- new keys may
 be added but existing keys keep their meaning.
 
 ### Provenance
-Each run records what was tested (provider module file identity, crypto
+For ordinary (non-planned) runs the CLI records what was tested
+(provider module file identity, crypto
 backend, downloaded vector data) and by which test client (framework version,
 platform, preflight environment). The record has two parts: a top-level
 `contract_version` string on `results.json`, and a `provenance` block with the
@@ -530,6 +562,14 @@ passes both in; `fetch-data` writes the `versions.json` receipts the assembler
 reads; the operator asserts the build-file blocks; the report writers emit
 `contract_version` top-level (omitting `provenance` when empty); merge agrees
 and stamps or omits the version and applies the merge rules below.
+
+A planned worker stamps an invocation clock on its ordinary completion
+path but does not run this separate provenance collector. Use the plan
+and its per-attempt receipts for planned identity. The merge reports
+the same expected pool as `inspect-plan` in `shards.plan.expected_pool`
+and keeps each receipt's observed module and recollection fields on
+its [disposition](ci-sharding.md#merge-exit-codes-precedence). An absent
+`provenance` block is not evidence of a matching platform or build.
 
 `contract_version` is a major-only string, currently `"1"`; payloads that
 predate the stamp carry no key and read as legacy. It lives top-level because

@@ -80,7 +80,7 @@ import struct
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1183,14 +1183,19 @@ def drop_non_unanimous_fetched_at(merged: dict[str, Any], known: list[dict[str, 
             fetched.pop("fetched_at", None)
 
 
+def direct_shard_blocks(
+    payloads: Sequence[Mapping[str, Any]], key: str
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Keep the owner position when selecting sparse direct metadata."""
+    for i, payload in enumerate(payloads):
+        block = payload.get(key)
+        if isinstance(block, dict):
+            yield i, block
+
+
 def collect_shard_runs(payloads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Per-shard dict-valued ``run`` blocks, verbatim, in merge order."""
-    runs: list[dict[str, Any]] = []
-    for payload in payloads:
-        run = payload.get("run")
-        if isinstance(run, dict):
-            runs.append(run)
-    return runs
+    return [run for _, run in direct_shard_blocks(payloads, "run")]
 
 
 def assemble(

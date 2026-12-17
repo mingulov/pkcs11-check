@@ -123,10 +123,6 @@ def write_vector_coverage(
                 path, receipt = by_shard[index]
                 disposition = disposition_by_id[index]
                 attempt = receipt.attempt_id
-                disposition.update(
-                    attempt_id=attempt,
-                    resource_id=receipt.resource_id,
-                )
                 if receipt.state == "completed" and not declared.isdisjoint(assignment.files):
                     if not disposition["included"]:
                         raise ValueError("completed vector worker excluded from merge")

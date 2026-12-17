@@ -53,6 +53,24 @@ def _review_fields(
     return atomic, cases, elapsed
 
 
+def expected_pool(plan: ShardPlan) -> dict[str, Any]:
+    """Report the plan's compatibility requirements, not worker observations."""
+    return dict(
+        product_tree_sha256=plan.product_tree_sha256,
+        corpus_receipt_sha256=plan.corpus_receipt_sha256,
+        module_sha256=plan.module_sha256,
+        capability_sha256=plan.capability_identity.digest(),
+        runtime_equivalence_sha256=plan.runtime_equivalence_sha256,
+        requested_interface=plan.requested_interface,
+        slot_selector_value=plan.slot_selector_value,
+        isolation=plan.selection.isolation,
+        package_version=plan.package_version,
+        isolation_policy_sha256=plan.selection.isolation_policy_sha256,
+        destructive=plan.selection.destructive,
+        ckr_strict=plan.selection.ckr_strict,
+    )
+
+
 def inspect_plan(
     plan: ShardPlan,
     *,
@@ -136,20 +154,7 @@ def inspect_plan(
         status="review-required" if required else "ok",
         plan_id=plan.plan_id,
         transport_id=plan.transport_id,
-        pool=dict(
-            product_tree_sha256=plan.product_tree_sha256,
-            corpus_receipt_sha256=plan.corpus_receipt_sha256,
-            module_sha256=plan.module_sha256,
-            capability_sha256=plan.capability_identity.digest(),
-            runtime_equivalence_sha256=plan.runtime_equivalence_sha256,
-            requested_interface=plan.requested_interface,
-            slot_selector_value=plan.slot_selector_value,
-            isolation=plan.selection.isolation,
-            package_version=plan.package_version,
-            isolation_policy_sha256=plan.selection.isolation_policy_sha256,
-            destructive=plan.selection.destructive,
-            ckr_strict=plan.selection.ckr_strict,
-        ),
+        pool=expected_pool(plan),
         basis=basis,
         history=plan.duration_history.to_dict(),
         vector_algorithm=plan.vector_algorithm,

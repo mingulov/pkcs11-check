@@ -61,6 +61,7 @@ from pkcs11_check.core.file_runner import (
     write_quality_json_report,
 )
 from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.plan_shape import expected_pool
 from pkcs11_check.core.report_log import (
     _ISOLATED_UNIT_REPORT_TYPE as _ISOLATED_UNIT_REPORT_TYPE,
 )
@@ -694,7 +695,7 @@ def _merged_shard_provenance(
     compare under the same unknown-rule: two KNOWN values that differ
     (same archive, different selections) refuse (EX4).
     """
-    known = [p["provenance"] for p in payloads if isinstance(p.get("provenance"), dict)]
+    known = [p for _, p in provenance_mod.direct_shard_blocks(payloads, "provenance")]
     unknown = len(payloads) - len(known)
     if known:
         first_key = provenance_mod.provenance_compare_key(known[0])
@@ -1489,7 +1490,7 @@ def _merge_shard_bundle(
     output_dir: Path,
     *,
     testcases_root: Path | None,
-    planned_payloads: Mapping[Path, dict[str, Any]] | None,
+    planned_payloads: Mapping[Path, tuple[int, dict[str, Any]]] | None,
     expected_count: int | None = None,
 ) -> dict[str, Any]:
     """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
@@ -1504,24 +1505,33 @@ def _merge_shard_bundle(
                 )
     payloads: list[dict[str, Any]] = []
     payload_dirs: list[Path] = []
+    payload_sources: list[dict[str, int]] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
     if expected_count is not None and len(shard_dirs) < expected_count:
         warnings.append(
             f"expected {expected_count} legacy shard directories, got {len(shard_dirs)}"
         )
-    for d in shard_dirs:
+    for dir_index, d in enumerate(shard_dirs):
+        planned = None if planned_payloads is None else planned_payloads[d]
         payload = _load_shard_payload(
             d,
             warnings,
             testcases_root=testcases_root,
-            planned_payload=None if planned_payloads is None else planned_payloads[d],
+            planned_payload=None if planned is None else planned[1],
         )
         if payload is None:
             files_per_shard.append(0)
             continue
         payloads.append(payload)
         payload_dirs.append(d)
+        # This is the position in shards.dirs, not a basename (which
+        # can repeat), a compressed run index, or the original CLI order
+        # in a planned merge. Preserve the independently verified ID.
+        source = {"dir_index": dir_index}
+        if planned is not None:
+            source["shard_id"] = planned[0]
+        payload_sources.append(source)
         files_per_shard.append(len(payload.get("units", []) or []))
         if isinstance(payload.get("shards"), Mapping):
             # Already-merged input: its leaf run blocks cannot survive a
@@ -1617,11 +1627,17 @@ def _merge_shard_bundle(
     for warning in warnings:
         print(f"[merge] WARNING: {warning}", file=sys.stderr)
 
-    shard_meta = {
+    shard_meta: dict[str, Any] = {
         "count": len(shard_dirs),
         "dirs": [d.name for d in shard_dirs],
         "files_per_shard": files_per_shard,
     }
+    for field in ("run", "provenance"):
+        owners = [
+            payload_sources[i] for i, _ in provenance_mod.direct_shard_blocks(payloads, field)
+        ]
+        if owners:
+            shard_meta[f"{field}_sources"] = owners
     if expected_count is not None:
         shard_meta["expected_count"] = expected_count
     if warnings:
@@ -1891,6 +1907,21 @@ def _validate_planned_artifacts(
         # the legacy inner merge would otherwise concat unbound
         # (tier-1 CI5 critical 2).
         return None, "unbound-artifact"
+    if receipt.state == "incomplete":
+        # The adapter binds the EXPECTED module to retain a diagnostic
+        # for an interrupted worker. That does not admit a prefix to
+        # the pool. Check every artifact hash before this exclusion.
+        if receipt.observed_module_sha256 is None:
+            return None, "module-unobserved"
+        if receipt.observed_module_sha256 != receipt.expected_module_sha256:
+            return None, "module-different"
+        # The fault funnel can retain a prefix without recollection
+        # fields. Keep validating those ledgers below, but never pool
+        # results when a recorded recollection contradicts the plan.
+        if receipt.observed_count not in (None, receipt.expected_count) or (
+            receipt.observed_digest not in (None, receipt.expected_digest)
+        ):
+            return None, "roster-different"
     try:
         return _recompute_planned_shard(plan, present, receipt, results, cases), None
     except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
@@ -2278,7 +2309,7 @@ def merge_planned_shard_dirs(
     expected_ids = {a.shard_id for a in plan.shards}
     missing_ids = sorted(expected_ids - accepted_ids)
     cases = CaseReport() if case_junit else None
-    included_payloads: dict[Path, dict[str, Any]] = {}
+    included_payloads: dict[Path, tuple[int, dict[str, Any]]] = {}
     dispositions: list[dict[str, Any]] = []
     for shard_id in sorted(by_shard):
         shard_dir, receipt = by_shard[shard_id]
@@ -2286,6 +2317,11 @@ def merge_planned_shard_dirs(
             "shard_id": shard_id,
             "state": receipt.state,
             "receipt_sha256": receipt_digests[shard_id],
+            "attempt_id": receipt.attempt_id,
+            "resource_id": receipt.resource_id,
+            "observed_module_sha256": receipt.observed_module_sha256,
+            "observed_count": receipt.observed_count,
+            "observed_digest": receipt.observed_digest,
             "terminal_reason": receipt.terminal_reason,
             "public_exit_class": receipt.public_exit_class,
             "worker_exit_code": receipt.worker_exit_code,
@@ -2301,7 +2337,7 @@ def merge_planned_shard_dirs(
             if payload is None:
                 disposition["exclusion_reason"] = reason
             else:
-                included_payloads[shard_dir] = payload
+                included_payloads[shard_dir] = (shard_id, payload)
         else:
             disposition["included"] = False
         dispositions.append(disposition)
@@ -2342,6 +2378,7 @@ def merge_planned_shard_dirs(
         plan_block: dict[str, Any] = {
             "plan_id": plan.plan_id,
             "receipt_set": dispatch,
+            "expected_pool": expected_pool(plan),
             "missing_shard_ids": missing_ids,
             "nonterminal_shard_ids": sorted(nonterminal_ids),
             "missing_nodeids": missing_nodeids,
