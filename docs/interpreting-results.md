@@ -29,8 +29,8 @@ mean all fields matched or that the whole test passed.
 
 The historical `TestV30CertAttributes` IDs remain for compatibility.
 SPKI and both public-key hashes already appear in
-[2.40 errata 01, Tables 18–19](https://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/errata01/os/pkcs11-base-v2.40-errata01-os-complete.html)
-and [3.2 OS, Tables 21–22](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html).
+[2.40 errata 01, Tables 18-19](https://docs.oasis-open.org/pkcs11/pkcs11-base/v2.40/errata01/os/pkcs11-base-v2.40-errata01-os-complete.html)
+and [3.2 OS, Tables 21-22](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/os/pkcs11-spec-v3.2-os.html).
 For the inline certificate here, supply the subject at creation.
 Issuer and serial number default to empty when omitted. Field definitions
 alone do not require a nonempty value or acceptance of every template.
