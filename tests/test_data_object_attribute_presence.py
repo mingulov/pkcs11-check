@@ -87,7 +87,7 @@ def test_missing_search_label_continues_to_later_object(
     handles = iter([19])
     monkeypatch.setattr(data_objects, "_unique_label", lambda *_a: "wanted")
     monkeypatch.setattr(data_objects, "create_object", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(data_objects, "find_objects", lambda *_a: [21, 22])
+    monkeypatch.setattr(data_objects, "find_object_witnesses", lambda *_a, **_kw: [21, 22])
 
     def _read(_raw: Any, _sh: int, handle: int, _attrs: list[int]) -> dict[int, Any]:
         return {} if handle == 21 else {CKA_LABEL: "wanted"}

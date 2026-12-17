@@ -124,7 +124,7 @@ def test_duplicate_label_missing_value_on_one_handle_does_not_block_the_others(
     destroyed: list[int] = []
     monkeypatch.setattr(duplicate, "skip_if_data_objects_unsupported", lambda *_a: None)
     monkeypatch.setattr(duplicate, "create_object", lambda *_a, **_k: next(made))
-    monkeypatch.setattr(duplicate, "find_objects", lambda *_a, **_k: [900, 901, 902])
+    monkeypatch.setattr(duplicate, "find_object_witnesses", lambda *_a, **_k: [900, 901, 902])
     attrs_by_handle = {
         900: {},
         901: {CKA_VALUE: b"first"},
@@ -163,7 +163,7 @@ def test_duplicate_label_missing_value_on_a_real_duplicate_disables_completeness
     monkeypatch.setattr(duplicate, "skip_if_data_objects_unsupported", lambda *_a: None)
     monkeypatch.setattr(duplicate, "create_object", lambda *_a, **_k: next(made))
     # Only the two REAL duplicate handles -- no decoy -- one of them omits CKA_VALUE.
-    monkeypatch.setattr(duplicate, "find_objects", lambda *_a, **_k: [901, 902])
+    monkeypatch.setattr(duplicate, "find_object_witnesses", lambda *_a, **_k: [901, 902])
     attrs_by_handle = {
         901: {},
         902: {CKA_VALUE: b"second"},
@@ -318,7 +318,7 @@ def test_find_many_objects_continues_past_one_missing_label(
     destroyed: list[int] = []
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_k: next(made))
     found_handles = [9000 + i for i in range(50)] + [9999]
-    monkeypatch.setattr(search, "find_objects", lambda *_a, **_k: found_handles)
+    monkeypatch.setattr(search, "find_object_witnesses", lambda *_a, **_k: found_handles)
     attrs_by_handle: dict[int, dict[Any, Any]] = {
         9000 + i: {CKA_LABEL: f"bulk-{i:03d}"} for i in range(50)
     }
@@ -357,7 +357,7 @@ def test_find_many_objects_omission_on_a_real_bulk_object_disables_completeness_
     monkeypatch.setattr(search, "gen_aes_key_or_xfail", lambda *_a, **_k: next(made))
     # No decoy -- exactly the 50 real handles, one of which omits CKA_LABEL.
     found_handles = [9000 + i for i in range(50)]
-    monkeypatch.setattr(search, "find_objects", lambda *_a, **_k: found_handles)
+    monkeypatch.setattr(search, "find_object_witnesses", lambda *_a, **_k: found_handles)
     attrs_by_handle: dict[int, dict[Any, Any]] = {
         9000 + i: {CKA_LABEL: f"bulk-{i:03d}"} for i in range(1, 50)
     }

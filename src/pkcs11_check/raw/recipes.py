@@ -2256,6 +2256,68 @@ def find_objects_exhaustive(
     a short page is never exhaustion, a reported count above capacity
     fails before indexing, and the search is finalized on error paths.
     """
+    out: list[int] = []
+
+    def collect(page: list[int]) -> bool:
+        out.extend(page)
+        return False
+
+    _walk_object_search(raw, session, tmpl, page_size, max_pages, collect)
+    return out
+
+
+def find_object_witnesses(
+    raw: RawPKCS11,
+    session: int,
+    tmpl: Any,
+    *,
+    minimum: int | None = None,
+    target_handles: Iterable[int] = (),
+    page_size: int = _FIND_EXHAUSTIVE_PAGE_SIZE,
+    max_pages: int = _FIND_EXHAUSTIVE_MAX_PAGES,
+) -> list[int]:
+    """Find distinct candidates for one positive predicate, not a full inventory.
+
+    Supply either a minimum count or known, live handles from this session.
+    In the latter case, if all requested handles appear, only they need
+    readback. Otherwise search to exhaustion and return all distinct
+    candidates: callers still check labels/values, not handle stability.
+    No application reads are performed during an active search. A page
+    limit is not evidence of absence.
+    """
+    targets = tuple(target_handles)
+    remaining = set(targets)
+    if minimum is None:
+        if not targets or len(remaining) != len(targets) or 0 in remaining:
+            raise ValueError("target_handles must be distinct and nonzero")
+    elif minimum <= 0 or targets:
+        raise ValueError("specify only a positive minimum or target_handles")
+
+    seen: dict[int, None] = {}
+
+    def sufficient(page: list[int]) -> bool:
+        for handle in page:
+            if not handle:
+                raise AssertionError("C_FindObjects returned an invalid zero handle")
+            seen[handle] = None
+            remaining.discard(handle)
+        return len(seen) >= minimum if minimum is not None else not remaining
+
+    _walk_object_search(raw, session, tmpl, page_size, max_pages, sufficient)
+    if targets and not remaining:
+        return list(targets)
+    return list(seen)
+
+
+def _walk_object_search(
+    raw: RawPKCS11,
+    session: int,
+    tmpl: Any,
+    page_size: int,
+    max_pages: int,
+    sufficient: Callable[[list[int]], bool],
+) -> None:
+    """PKCS #11 v3.2 §5.7.8: a short nonempty page does not imply exhaustion."""
     if page_size <= 0 or max_pages <= 0:
         raise ValueError("page_size and max_pages must be positive")
     if tmpl is not None:
@@ -2263,7 +2325,6 @@ def find_objects_exhaustive(
     else:
         rv = raw.C_FindObjectsInit(session, None, 0)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsInit")
-    out: list[int] = []
     try:
         for _page in range(max_pages):
             handles = (CK_OBJECT_HANDLE * page_size)()
@@ -2275,12 +2336,12 @@ def find_objects_exhaustive(
                 raise AssertionError(
                     f"C_FindObjects reported count {raw_count} above capacity {page_size}"
                 )
-            out.extend(int(handles[i]) for i in range(raw_count))
-            if raw_count == 0:
+            if raw_count == 0 or sufficient([int(handles[i]) for i in range(raw_count)]):
                 break
         else:
             raise AssertionError(
-                f"C_FindObjects did not report an empty page within {max_pages} pages"
+                f"C_FindObjects did not report an empty page within {max_pages} pages; "
+                "search is incomplete"
             )
     except BaseException:
         try:
@@ -2290,7 +2351,6 @@ def find_objects_exhaustive(
         raise
     rv = raw.C_FindObjectsFinal(session)
     expect_rv(rv, CKR_OK, operation="C_FindObjectsFinal")
-    return out
 
 
 def _proof_label_bytes(value: Any) -> bytes | None:

@@ -9,6 +9,7 @@ import pytest
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    find_object_witnesses,
     find_objects,
     read_attributes,
 )
@@ -108,17 +109,17 @@ class TestObjectSearch:
         """Create 50 objects and verify all are findable."""
         rs = p11_raw_session
         keys = []
-        for i in range(50):
-            k = gen_aes_key_or_xfail(
-                rs,
-                128,
-                attrs={CKA_LABEL: f"bulk-{i:03d}"},
-                purpose="bulk object search",
-            )
-            keys.append(k)
         try:
+            for i in range(50):
+                k = gen_aes_key_or_xfail(
+                    rs,
+                    128,
+                    attrs={CKA_LABEL: f"bulk-{i:03d}"},
+                    purpose="bulk object search",
+                )
+                keys.append(k)
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
-            found = find_objects(rs.raw, rs.sh, tmpl)
+            found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=keys)
             found_labels = set()
             label_omitted = False
             for h in found:
