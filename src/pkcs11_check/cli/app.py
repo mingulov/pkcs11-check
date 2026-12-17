@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from pkcs11_check.cli._choices import LogLevelChoice
+from pkcs11_check.cli.characterize_cmd import characterize_command
 from pkcs11_check.cli.compare_cmd import compare_coverage_command, compare_results_command
 from pkcs11_check.cli.compliance_cmd import compliance_report_command
 from pkcs11_check.cli.crash_calls_cmd import crash_calls_command
@@ -82,6 +83,7 @@ app.command("list")(list_command)
 app.command("list-tests")(list_tests_command)
 app.command("state")(state_command)
 app.command("compliance-report")(compliance_report_command)
+app.command("characterize")(characterize_command)
 app.command("compare-coverage")(compare_coverage_command)
 app.command("compare-results")(compare_results_command)
 app.command("fetch-data")(fetch_data_command)

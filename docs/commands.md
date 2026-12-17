@@ -270,6 +270,18 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
 
+## Characterize an implementation from recorded evidence
+
+```bash
+uv run pkcs11-check characterize --demo
+uv run pkcs11-check characterize --demo --requirements examples/characterization/migration.json
+uv run pkcs11-check characterize results.json --need CKM_ECDSA --need CKM_ML_DSA
+uv run pkcs11-check characterize --ledger ledger.jsonl --case "$EXACT_NODE_ID" --output json
+```
+
+This is an offline query, not a test run. See [what the labels mean, how to compare
+and how to keep a local profile](characterization.md).
+
 ## Artifact comparison
 
 ```bash

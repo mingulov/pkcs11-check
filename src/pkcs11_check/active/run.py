@@ -1,0 +1,279 @@
+"""One child per run; one absolute wall deadline, bounded output and typed partials."""
+
+from __future__ import annotations
+
+import json
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .fixture import command
+from .isolation import FixtureUnavailableError
+from .receipt import Receipt
+
+
+class Journal:
+    """Exclusive append-only lifecycle record, committed an event at a time."""
+
+    def __init__(self, path, header):
+        self.socket = None
+        if path is not None:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            self.socket = os.fdopen(fd, "wb", buffering=0)
+            self.put(["header", header])
+
+    def put(self, row):
+        if self.socket:
+            self.socket.write((json.dumps(row, separators=(",", ":")) + "\n").encode())
+            os.fsync(self.socket.fileno())
+
+    def close(self):
+        if self.socket:
+            self.socket.close()
+
+
+def stream(argv, deadline, dispatch, pass_fds=()):
+    from pkcs11_check.core.characterization.codec import decode_value
+
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        close_fds=True,
+        start_new_session=True,
+        env={},
+        pass_fds=pass_fds,
+    )
+    assert proc.stdout is not None
+    data = b""
+    total = 0
+    reason = "worker-finished"
+    try:
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not sel.select(left):
+                    reason = "deadline"
+                    break
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                if not chunk:
+                    break
+                total += len(chunk)
+                data += chunk
+                if total > 256 << 10 or len(data) > 96 << 10:
+                    reason = "output-limit"
+                    break
+                while b"\n" in data:
+                    record, data = data.split(b"\n", 1)
+                    try:
+                        dispatch(decode_value(record))
+                    except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+                        reason = "invalid-worker-event"
+                        break
+                if reason != "worker-finished":
+                    break
+        if reason == "worker-finished":
+            if data:
+                reason = "truncated-worker-event"
+            try:
+                status = proc.wait(timeout=max(0.001, deadline - time.monotonic()))
+                if status != 0:
+                    reason = "worker-failed"
+            except subprocess.TimeoutExpired:
+                reason = "deadline"
+    finally:
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=2)
+        proc.stdout.close()
+    return reason
+
+
+def run(
+    module,
+    *,
+    active=False,
+    seconds=300,
+    ceiling=6,
+    slot=0,
+    strategy="breadth",
+    expected="",
+    journal=None,
+    on_progress=None,
+    fixture="standard",
+    resume_journal=None,
+    fixture_store=None,
+    info_limit=0,
+    accept_uncertain=False,
+):
+    if not (1 <= seconds <= 300 and 0 <= slot <= 31 and 0 <= ceiling <= 6):
+        raise ValueError("outside supported budget")
+    if expected and (len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected)):
+        raise ValueError("expected lowercase SHA-256")
+    if type(info_limit) is not int or not 0 <= info_limit <= 16:
+        raise ValueError("outside supported metadata limit")
+    continuation = None
+    mask = 0
+    if accept_uncertain and (resume_journal is None or not active):
+        from .continuation import ResumePolicyError
+
+        raise ResumePolicyError(
+            "Use --accept-uncertain-tail only with --active and --resume-journal."
+        )
+    if resume_journal is not None:
+        if not active:
+            raise ValueError("resume requires explicit active mode")
+        from .catalog import CASES
+        from .continuation import from_previous
+        from .recovery import recover
+
+        expected, continuation = from_previous(
+            recover(resume_journal),
+            slot=slot,
+            fixture=fixture,
+            expected=expected,
+            accept_uncertain=accept_uncertain,
+        )
+        mask = sum(1 << i for i, c in enumerate(CASES) if c.case_id in continuation["not_repeated"])
+    start = time.monotonic()
+    report = Receipt(
+        digest=None,
+        active=active,
+        seconds=seconds,
+        ceiling=ceiling,
+        slot=slot,
+        strategy=strategy,
+        continuation=continuation,
+        info_limit=info_limit,
+    )
+    j = Journal(
+        journal,
+        dict(
+            schema="pkcs11-check/active-journal/1",
+            run_id=report.data["run_id"],
+            active=active,
+            seconds=seconds,
+            ceiling=ceiling,
+            slot=slot,
+            strategy=strategy,
+            producer=report.data["producer"],
+            evidence_origin=report.data["evidence_origin"],
+            info_limit=info_limit,
+            continuation=continuation,
+        ),
+    )
+    reason = "worker-not-started"
+    try:
+
+        def dispatch(e):
+            report.read(e)
+            j.put(["event", e])
+            if on_progress and e[0] in ("inventory", "finish"):
+                on_progress(report.data)
+
+        if sys.platform != "linux":
+            raise FixtureUnavailableError("unsupported-platform")
+        from .store import sealed_store
+
+        if bool(fixture_store) != (fixture == "softhsm-readonly"):
+            raise FixtureUnavailableError("specify-disposable-fixture-store")
+        with sealed_store(fixture_store) as pins:
+            args = command(
+                Path(module).resolve(strict=True),
+                "active" if active else "passive",
+                strategy,
+                ceiling,
+                seconds,
+                slot,
+                expected,
+                fixture,
+                mask,
+                pins,
+                info_limit=info_limit,
+            )
+            reason = stream(args, start + seconds, dispatch, pass_fds=tuple(fd for fd, _ in pins))
+        if not report.ready and reason == "worker-failed":
+            reason = "fixture-startup-unavailable"
+    except (FileNotFoundError, PermissionError, FixtureUnavailableError) as exc:
+        reason = (
+            str(exc)
+            if isinstance(exc, FixtureUnavailableError)
+            else "module-or-runtime-unavailable"
+        )
+    except KeyboardInterrupt:
+        reason = "interrupted"
+    finally:
+        result = report.end(reason)
+        result["elapsed_ms"] = round((time.monotonic() - start) * 1000)
+        try:
+            j.put(["stop", result["stop_reason"], result["elapsed_ms"]])
+        finally:
+            j.close()
+    return result
+
+
+def summary(d):
+    advertised = d["advertised"]
+    rows = [
+        f"Mode: {d['mode']}. Selected present-slot index: {d['slot_index']}.",
+        (
+            "Advertised mechanisms: unavailable."
+            if advertised is None
+            else f"Advertised mechanisms: {len(advertised)}. Not proof of operation support."
+        ),
+    ]
+    from .views import describe, table_lines
+
+    minimal = describe(d, [])
+    totals = minimal["totals"]
+    rows.extend(table_lines(d))
+    if totals["advertised_distinct"] is not None:
+        rows.append(
+            f"{totals['advertised_without_attempt']} of {totals['advertised_distinct']} distinct "
+            "advertised mechanisms had no operation attempted in this run."
+        )
+    reference = minimal["reader_recipe_coverage"]
+    if reference and reference["declared_ids_with_reader_recipe"]:
+        rows.append(
+            f"Reader has parameter recipes for {reference['declared_ids_with_reader_recipe']} "
+            f"advertised IDs across {len(reference['styles'])} styles. These are not measurements."
+        )
+    rows.append("Use --inventory for all names, or --mechanism CKM_SHA256 for exact workflows.")
+    if d["evidence_origin"] == "synthetic-example":
+        rows.insert(0, "Synthetic example. No real provider was measured.")
+    if d.get("continuation"):
+        rows.append(
+            "Recorded prior starts were not repeated or counted here. The token can differ."
+        )
+        if d["continuation"].get("uncertain_tail") or d["continuation"].get("ancestry_uncertain"):
+            rows.append(
+                "An operator accepted an uncertain source tail. Unrecorded digest calls may repeat."
+            )
+    for a in d["attempts"]:
+        rows.append(f"  {a['case_id']}: {a['status']}")
+    rows.append(
+        f"{len(d['attempts'])} started; {len(d['not_attempted'])} catalog cases not started."
+    )
+    rows.append(f"Run: {d['status']} ({d['stop_reason']}); {d.get('elapsed_ms', 0)} ms.")
+    pending = minimal["remaining_questions"]
+    if pending["state"] == "questions-available":
+        opts = pending["candidates"]
+        first = next((x for x in opts if x["dimension"] == "other-call-shape"), opts[0])
+        rows.append(
+            f"Open catalog question: {first['case_id']} ({first['dimension']}). "
+            "Projection only, for the captured inventory; no new check was run."
+        )
+    elif pending["state"] in {"review-capture", "review-adverse-or-incomplete"}:
+        rows.append("Review the incomplete or adverse observation before planning another run.")
+    if d["mode"] == "passive":
+        rows.append("For public digest checks in this isolated software fixture, add --active.")
+    return rows

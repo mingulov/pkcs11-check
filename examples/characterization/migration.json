@@ -1,0 +1,28 @@
+{
+  "schema": "pkcs11-check/requirements/1",
+  "basis": "accepted_names",
+  "require": {
+    "storage": [
+      "CKM_AES_GCM"
+    ],
+    "archive": [
+      "CKM_ECDSA"
+    ],
+    "new": [
+      "CKM_ML_DSA"
+    ]
+  },
+  "grouping": {
+    "first": [
+      "storage",
+      "archive"
+    ],
+    "second": [
+      "new"
+    ],
+    "may_move": [
+      "storage",
+      "archive"
+    ]
+  }
+}

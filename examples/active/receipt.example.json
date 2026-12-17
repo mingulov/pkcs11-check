@@ -1,0 +1,105 @@
+{
+  "advertised": [
+    592
+  ],
+  "attempts": [
+    {
+      "calls": [
+        {
+          "fn": "C_OpenSession",
+          "i": 0,
+          "rv": 0
+        },
+        {
+          "fn": "C_DigestInit",
+          "i": 1,
+          "rv": 0
+        },
+        {
+          "fn": "C_Digest",
+          "i": 2,
+          "rv": 0
+        },
+        {
+          "fn": "C_CloseSession",
+          "i": 3,
+          "rv": 0
+        }
+      ],
+      "case_id": "digest/sha256/abc/single/v1",
+      "complete": true,
+      "effective": {
+        "fixture": "rfc6234:abc",
+        "mechanism": 592,
+        "params": "none",
+        "segments": [
+          3
+        ],
+        "session": "read-only-public"
+      },
+      "oracle": {
+        "id": "rfc6234:sha256:abc",
+        "kind": "published-known-answer",
+        "matched": true
+      },
+      "ordinal": 1,
+      "status": "demonstrated"
+    }
+  ],
+  "budget": {
+    "case_limit": 1,
+    "seconds": 10,
+    "strategy": "breadth"
+  },
+  "catalog": "pkcs11-check/public-digest-abc/1",
+  "elapsed_ms": null,
+  "evidence_origin": "synthetic-example",
+  "fixture": "standard",
+  "interface": "2.40",
+  "lifecycle": {
+    "finalize": 0,
+    "init": 0,
+    "inventory": [
+      0,
+      0
+    ],
+    "slots": [
+      0,
+      0
+    ]
+  },
+  "mode": "bounded-active",
+  "module_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "not_attempted": [
+    {
+      "case_id": "digest/sha384/abc/single/v1",
+      "reason": "not-advertised"
+    },
+    {
+      "case_id": "digest/sha512/abc/single/v1",
+      "reason": "not-advertised"
+    },
+    {
+      "case_id": "digest/sha256/abc/stream-1-2/v1",
+      "reason": "case-limit"
+    },
+    {
+      "case_id": "digest/sha384/abc/stream-1-2/v1",
+      "reason": "not-advertised"
+    },
+    {
+      "case_id": "digest/sha512/abc/stream-1-2/v1",
+      "reason": "not-advertised"
+    }
+  ],
+  "present_slot_count": 1,
+  "producer": {
+    "name": "pkcs11-check",
+    "version": "0.4.0-example"
+  },
+  "run_id": "fac42f75-04e1-4adf-9392-8d03aa3bb35d",
+  "schema": "pkcs11-check/active-receipts/1",
+  "slot_index": 0,
+  "status": "finished",
+  "stop_reason": "worker-finished"
+}
