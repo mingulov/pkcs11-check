@@ -136,7 +136,9 @@ def test_completed_raw_reports_cannot_hide_ambiguous_evidence(
         assert tail in (out / "report.jsonl").read_bytes()
         return
     assert result.exit_code == 2, result.output
-    assert problem in result.output and "report.jsonl" in result.output
+    # Rich can wrap between words or inside a long path, depending on the CI temp root.
+    assert problem in " ".join(result.output.split())
+    assert "report.jsonl" in "".join(result.output.splitlines())
     assert not out.exists()
 
 
