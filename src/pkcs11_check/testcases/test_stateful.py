@@ -7,10 +7,12 @@ testing that any sequence of valid operations maintains consistency.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from ctypes import byref
 from typing import Any
 
 import pytest
 
+from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -22,12 +24,18 @@ from pkcs11_check.raw.recipes import (
     generate_random,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_TOKEN_INFO,
     CKA_KEY_TYPE,
     CKA_LABEL,
     CKA_TOKEN,
+    CKF_RNG,
     CKM_AES_ECB,
     CKM_SHA256,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
+    CKR_RANDOM_NO_RNG,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import (
@@ -131,9 +139,27 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
             pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
             assert pt == b"still working!!!"
 
-        # Generate random should always work
-        data = generate_random(rs.raw, rs.sh, 32)
-        assert len(data) == 32
+        # Optional RNG smoke is not a prerequisite for the key cycle or digest.
+        # There is no host fallback: an advertised but refusing RNG still fails.
+        try:
+            data = generate_random(rs.raw, rs.sh, 32)
+        except CkrAssertionError as exc:
+            if exc.rv not in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED):
+                raise
+            info = CK_TOKEN_INFO()
+            expect_rv(
+                rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo"
+            )
+            if info.flags & CKF_RNG:
+                raise
+            note(
+                "Optional C_GenerateRandom check not applicable: CKF_RNG clear; "
+                f"{ckr_name(exc.rv)}",
+                ComplianceLevel.STANDARD,
+                reference="pkcs11-check#126",
+            )
+        else:
+            assert len(data) == 32
 
         # Digest should always work (when advertised; the lifecycle
         # obligations above are already judged by this point)
