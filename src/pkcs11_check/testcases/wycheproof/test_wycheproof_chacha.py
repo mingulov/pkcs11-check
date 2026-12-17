@@ -42,6 +42,7 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     reject_or_classify,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["CHACHA20_POLY1305"]
@@ -57,7 +58,7 @@ def _load_chacha_vectors() -> list[tuple[str, dict[str, Any]]]:
     data = load_json_cached(path)
     vectors = []
     for group in data["testGroups"]:
-        for test in group["tests"]:
+        for test in identified_rows(path, group["tests"]):
             test["_group"] = {k: v for k, v in group.items() if k != "tests"}
             vec_id = f"tc{test['tcId']}-{test['result']}"
             vectors.append((vec_id, test))

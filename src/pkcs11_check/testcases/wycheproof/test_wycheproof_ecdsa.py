@@ -49,6 +49,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
     xfail_if_known_ckr,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["ECDSA"]
@@ -296,7 +297,7 @@ def _load_ecdsa_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
         data = load_json_cached(path)
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_curve"] = curve
                 test["_coord_size"] = coord_size

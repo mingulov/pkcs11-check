@@ -71,6 +71,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp]
 
@@ -202,11 +203,12 @@ def _load_wycheproof_ecdh_vectors(
     results: list[tuple[str, dict[str, Any]]] = []
 
     for group in data.get("testGroups", []):
-        for test in group.get("tests", []):
+        for test in identified_rows(filepath, group.get("tests", [])):
             # Only use valid tests (not invalid or edge cases)
             if test.get("result") != "valid":
                 continue
 
+            # Keep the historical display fallback, never infer a reproducer ID from it.
             tc_id = test.get("tcId", 0)
             private_hex = test.get("private", "")
             public_hex = test.get("public", "")
@@ -232,8 +234,8 @@ def _load_wycheproof_ecdh_vectors(
                 "ec_point_der": ec_point_der,
                 "expected_shared": bytes.fromhex(shared_hex),
                 "comment": test.get("comment", ""),
-                "_source": f"wycheproof:{filename}",
-                "_vector_id": f"tcId={tc_id}",
+                "_source": test["_source"],
+                "_vector_id": test.get("_vector_id"),
             }
 
             results.append((f"Wycheproof-ECDH-{curve}-tc{tc_id}", test_data))

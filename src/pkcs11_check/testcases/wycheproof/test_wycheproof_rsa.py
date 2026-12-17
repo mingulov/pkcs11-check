@@ -39,6 +39,7 @@ from pkcs11_check.testcases.conftest import (
     is_known_error,
 )
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 
@@ -196,7 +197,7 @@ def _load_all_rsa_vectors() -> list[tuple[str, dict[str, Any]]]:
             mechanism = _RSA_HASH_MECHANISMS.get(sha)
             if mechanism is None:
                 continue
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_mechanism"] = mechanism
                 test["_file"] = filename

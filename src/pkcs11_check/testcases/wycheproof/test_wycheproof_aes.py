@@ -91,6 +91,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 
@@ -193,7 +194,7 @@ def _load_flat(filename: str) -> list[tuple[str, dict[str, Any]]]:
     data = load_json_cached(path)
     vectors = []
     for group in data["testGroups"]:
-        for test in group["tests"]:
+        for test in identified_rows(path, group["tests"]):
             test["_group"] = {k: v for k, v in group.items() if k != "tests"}
             vec_id = f"tc{test['tcId']}-{test['result']}"
             vectors.append((vec_id, test))

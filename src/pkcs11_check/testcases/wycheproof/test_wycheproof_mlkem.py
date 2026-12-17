@@ -52,6 +52,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [
     pytest.mark.wycheproof,
@@ -133,7 +134,7 @@ def _load_mlkem_vectors(filename: str) -> list[dict[str, Any]]:
     vectors = []
     for group in data.get("testGroups", []):
         group_meta = {k: v for k, v in group.items() if k != "tests"}
-        for test in group.get("tests", []):
+        for test in identified_rows(path, group.get("tests", [])):
             test["_group"] = group_meta
             vectors.append(test)
     return vectors

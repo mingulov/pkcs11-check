@@ -54,6 +54,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 
@@ -124,7 +125,7 @@ def _load_siggen_vectors() -> list[tuple[str, dict[str, Any]]]:
             if not pkcs8_hex:
                 continue
             key_size = group.get("keySize", 0)
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 if test["result"] != "valid":
                     continue
                 test["_mechanism"] = mechanism

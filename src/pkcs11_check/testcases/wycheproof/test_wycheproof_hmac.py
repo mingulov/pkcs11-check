@@ -73,6 +73,7 @@ from pkcs11_check.testcases.wycheproof._hmac_routing import (
     hmac_tag_size_bytes,
     route_hmac_mechanism,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 
@@ -220,7 +221,7 @@ def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
                 group.get("tagSize", _HMAC_DIGEST_SIZES[mechanism] * 8),
                 digest_size=_HMAC_DIGEST_SIZES[mechanism],
             )
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_key_type"] = key_type
                 test["_mechanism"] = mechanism
                 test["_fallback_type"] = fallback_type

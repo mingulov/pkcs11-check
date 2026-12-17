@@ -42,6 +42,7 @@ from pkcs11_check.testcases.conftest import (
     import_secret_key_negotiated,
     reject_or_classify,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [pytest.mark.wycheproof, pytest.mark.subprocess_per_test]
 REQUIRED_MECHANISMS = ["HKDF_DERIVE"]
@@ -85,7 +86,7 @@ def _load_hkdf_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
         data = load_json_cached(path)
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_sha"] = sha
                 test["_file"] = filename

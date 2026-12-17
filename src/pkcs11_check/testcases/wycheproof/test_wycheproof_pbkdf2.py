@@ -56,6 +56,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import assert_correct, reject_or_classify, xfail_if_known_ckr
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["PKCS5_PBKD2"]
@@ -108,7 +109,7 @@ def _load_pbkdf2_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
         data = load_json_cached(path)
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_prf"] = prf
                 test["_prf_name"] = prf_name

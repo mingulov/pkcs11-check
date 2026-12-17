@@ -79,6 +79,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 
@@ -230,7 +231,7 @@ def _load_pss_vectors() -> list[tuple[str, dict[str, Any]]]:
             if mechanism is None or hash_mech is None or mgf is None:
                 continue
             s_len = group.get("sLen", 0)
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_mechanism"] = mechanism
                 test["_sLen"] = s_len

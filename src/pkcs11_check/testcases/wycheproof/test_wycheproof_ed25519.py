@@ -30,6 +30,7 @@ from pkcs11_check.testcases._eddsa_public_key import (
 from pkcs11_check.testcases._operability import not_operational_reason
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import is_known_error
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["EDDSA"]
@@ -92,7 +93,7 @@ def _load_ed25519_vectors() -> list[tuple[str, dict[str, Any]]]:
     vectors = []
     for group in data["testGroups"]:
         pk_info = group.get("publicKey", group.get("key", {}))
-        for test in group["tests"]:
+        for test in identified_rows(path, group["tests"]):
             test["_pk"] = pk_info
             vec_id = f"tc{test['tcId']}-{test['result']}"
             vectors.append((vec_id, test))
@@ -261,7 +262,7 @@ def _load_ed448_vectors() -> list[tuple[str, dict[str, Any]]]:
     vectors = []
     for group in data["testGroups"]:
         pk_info = group.get("publicKey", group.get("key", {}))
-        for test in group["tests"]:
+        for test in identified_rows(path, group["tests"]):
             test["_pk"] = pk_info
             vec_id = f"ed448:tc{test['tcId']}-{test['result']}"
             vectors.append((vec_id, test))
