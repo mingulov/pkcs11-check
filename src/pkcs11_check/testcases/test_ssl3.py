@@ -17,9 +17,9 @@ OASIS PKCS#11 v3.2 spec: SSL.
 
 from __future__ import annotations
 
-import ctypes
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from ctypes import byref
 from typing import Any
 
@@ -33,6 +33,7 @@ from pkcs11_check.raw.pack import (
     mech_bytes,
     mech_ssl3_key_mat,
     mech_ssl3_master_key_derive,
+    mech_ulong,
     template,
     template_ptr_count,
 )
@@ -1313,12 +1314,62 @@ class TestSSL3KeyAndMacDerive:
             destroy_quietly(rs.raw, rs.sh, master_secret)
 
 
+# PKCS #11 v3.2 sections 6.39.7-8, Tables 190-191. CK_MAC_GENERAL_PARAMS
+# requests 4 to 8 bytes here, not a hash width or a length in bits.
+_SSL3_MAC_BYTES = 8
+_SSL3_MAC_CODES = {"CKM_SSL3_MD5_MAC": CKM_SSL3_MD5_MAC, "CKM_SSL3_SHA1_MAC": CKM_SSL3_SHA1_MAC}
+
+
+@contextmanager
+def _ssl3_mac_key(rs: Any, value: bytes) -> Iterator[int]:
+    key = _create_generic_secret(rs, value)
+    try:
+        yield key
+    finally:
+        destroy_quietly(rs.raw, rs.sh, key)
+
+
+def _ssl3_mac(rs: Any, key: int, mechanism: str, data: bytes) -> bytes:
+    code = _SSL3_MAC_CODES[mechanism]
+    try:
+        mac = sign_single(
+            rs.raw,
+            rs.sh,
+            key,
+            code,
+            data,
+            mech_param=mech_ulong(code, _SSL3_MAC_BYTES),
+        )
+    except AssertionError as exc:
+        if is_known_error(exc, _MAC_ERROR_RVS):
+            classify(
+                "not_operational",
+                kind="crypto",
+                label=f"{mechanism}:C_Sign",
+                operation="C_Sign",
+                mechanism=mechanism,
+                summary=f"{mechanism} sign not operational: {exc}",
+            )
+        raise
+    if len(mac) != _SSL3_MAC_BYTES:
+        classify(
+            "wrong_result",
+            kind="crypto",
+            label=f"{mechanism}:C_Sign length",
+            operation="C_Sign",
+            mechanism=mechanism,
+            expected=f"{_SSL3_MAC_BYTES} bytes",
+            actual=f"{len(mac)} bytes",
+            summary=f"{mechanism} requested {_SSL3_MAC_BYTES} bytes, got {len(mac)}",
+        )
+    return mac
+
+
 class TestSSL3Mac:
     """CKM_SSL3_MD5_MAC and CKM_SSL3_SHA1_MAC - SSL3 MAC mechanisms.
 
-    These are sign/verify mechanisms. The mechanism parameter is the MAC output
-    length in bits (as an integer). SSL3 MD5 MAC produces up to 16 bytes;
-    SSL3 SHA1 MAC produces up to 20 bytes.
+    For both mechanisms request eight bytes as a native CK_ULONG. These
+    legacy mechanism tests do not negotiate or enable the SSL 3.0 protocol.
     """
 
     def test_mechanism_availability_md5_mac(self, p11_raw_session: Any) -> None:
@@ -1337,32 +1388,8 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_MD5_MAC"):
             pytest.skip("CKM_SSL3_MD5_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(16)))
-        try:
-            # mechanism_param is the MAC length in bits (16 bytes = 128 bits)
-            mac_len_bytes = (128).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_MD5_MAC,
-                b"test handshake data",
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
-            assert len(mac) == 16, f"Expected 16-byte MD5 MAC, got {len(mac)}"
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_MD5_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_MD5_MAC",
-                    summary=f"CKM_SSL3_MD5_MAC sign not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+        with _ssl3_mac_key(rs, bytes(range(16))) as key:
+            _ssl3_mac(rs, key, "CKM_SSL3_MD5_MAC", b"test handshake data")
 
     def test_md5_mac_deterministic(self, p11_raw_session: Any) -> None:
         """Same key and data must produce the same SSL3 MD5 MAC."""
@@ -1370,26 +1397,10 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_MD5_MAC"):
             pytest.skip("CKM_SSL3_MD5_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(16)))
-        try:
+        with _ssl3_mac_key(rs, bytes(range(16))) as key:
             data = b"ssl3 mac determinism test"
-            mac_len_bytes = (128).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac1 = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_MD5_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
-            mac2 = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_MD5_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
+            mac1 = _ssl3_mac(rs, key, "CKM_SSL3_MD5_MAC", data)
+            mac2 = _ssl3_mac(rs, key, "CKM_SSL3_MD5_MAC", data)
             assert_correct(
                 actual=mac1,
                 expected=mac2,
@@ -1397,19 +1408,6 @@ class TestSSL3Mac:
                 operation="C_Sign",
                 mechanism="CKM_SSL3_MD5_MAC",
             )
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_MD5_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_MD5_MAC",
-                    summary=f"CKM_SSL3_MD5_MAC not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_md5_mac_different_data(self, p11_raw_session: Any) -> None:
         """Different data must produce different SSL3 MD5 MACs."""
@@ -1417,39 +1415,18 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_MD5_MAC"):
             pytest.skip("CKM_SSL3_MD5_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(16)))
-        try:
-            mac_len_bytes = (128).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac_a = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_MD5_MAC,
-                b"data-alpha",
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
-            mac_b = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_MD5_MAC,
-                b"data-bravo",
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
-            assert mac_a != mac_b, "CKM_SSL3_MD5_MAC produced same MAC for different data"
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
+        with _ssl3_mac_key(rs, bytes(range(16))) as key:
+            mac_a = _ssl3_mac(rs, key, "CKM_SSL3_MD5_MAC", b"data-alpha")
+            mac_b = _ssl3_mac(rs, key, "CKM_SSL3_MD5_MAC", b"data-bravo")
+            if mac_a == mac_b:
                 classify(
-                    "not_operational",
+                    "wrong_result",
                     kind="crypto",
-                    label="CKM_SSL3_MD5_MAC:C_Sign",
+                    label="CKM_SSL3_MD5_MAC:data must affect output",
                     operation="C_Sign",
                     mechanism="CKM_SSL3_MD5_MAC",
-                    summary=f"CKM_SSL3_MD5_MAC not operational: {exc}",
+                    summary="CKM_SSL3_MD5_MAC produced the same MAC for different data",
                 )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_sha1_mac_sign(self, p11_raw_session: Any) -> None:
         """Compute an SSL3 SHA1 MAC over test data."""
@@ -1457,31 +1434,8 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_SHA1_MAC"):
             pytest.skip("CKM_SSL3_SHA1_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(20)))
-        try:
-            mac_len_bytes = (160).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_SHA1_MAC,
-                b"test handshake data",
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
-            assert len(mac) == 20, f"Expected 20-byte SHA1 MAC, got {len(mac)}"
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_SHA1_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_SHA1_MAC",
-                    summary=f"CKM_SSL3_SHA1_MAC sign not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
+        with _ssl3_mac_key(rs, bytes(range(20))) as key:
+            _ssl3_mac(rs, key, "CKM_SSL3_SHA1_MAC", b"test handshake data")
 
     def test_sha1_mac_deterministic(self, p11_raw_session: Any) -> None:
         """Same key and data must produce the same SSL3 SHA1 MAC."""
@@ -1489,26 +1443,10 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_SHA1_MAC"):
             pytest.skip("CKM_SSL3_SHA1_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(20)))
-        try:
+        with _ssl3_mac_key(rs, bytes(range(20))) as key:
             data = b"ssl3 sha1 mac determinism test"
-            mac_len_bytes = (160).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac1 = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_SHA1_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
-            mac2 = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_SHA1_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
+            mac1 = _ssl3_mac(rs, key, "CKM_SSL3_SHA1_MAC", data)
+            mac2 = _ssl3_mac(rs, key, "CKM_SSL3_SHA1_MAC", data)
             assert_correct(
                 actual=mac1,
                 expected=mac2,
@@ -1516,19 +1454,6 @@ class TestSSL3Mac:
                 operation="C_Sign",
                 mechanism="CKM_SSL3_SHA1_MAC",
             )
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_SHA1_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_SHA1_MAC",
-                    summary=f"CKM_SSL3_SHA1_MAC not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_sha1_mac_different_data(self, p11_raw_session: Any) -> None:
         """Different data must produce different SSL3 SHA1 MACs."""
@@ -1536,39 +1461,18 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_SHA1_MAC"):
             pytest.skip("CKM_SSL3_SHA1_MAC not supported")
 
-        key = _create_generic_secret(rs, bytes(range(20)))
-        try:
-            mac_len_bytes = (160).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac_a = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_SHA1_MAC,
-                b"data-alpha",
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
-            mac_b = sign_single(
-                rs.raw,
-                rs.sh,
-                key,
-                CKM_SSL3_SHA1_MAC,
-                b"data-bravo",
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
-            assert mac_a != mac_b, "CKM_SSL3_SHA1_MAC produced same MAC for different data"
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
+        with _ssl3_mac_key(rs, bytes(range(20))) as key:
+            mac_a = _ssl3_mac(rs, key, "CKM_SSL3_SHA1_MAC", b"data-alpha")
+            mac_b = _ssl3_mac(rs, key, "CKM_SSL3_SHA1_MAC", b"data-bravo")
+            if mac_a == mac_b:
                 classify(
-                    "not_operational",
+                    "wrong_result",
                     kind="crypto",
-                    label="CKM_SSL3_SHA1_MAC:C_Sign",
+                    label="CKM_SSL3_SHA1_MAC:data must affect output",
                     operation="C_Sign",
                     mechanism="CKM_SSL3_SHA1_MAC",
-                    summary=f"CKM_SSL3_SHA1_MAC not operational: {exc}",
+                    summary="CKM_SSL3_SHA1_MAC produced the same MAC for different data",
                 )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key)
 
     def test_md5_mac_key_affects_output(self, p11_raw_session: Any) -> None:
         """Different keys must produce different SSL3 MD5 MACs for the same data."""
@@ -1576,27 +1480,13 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_MD5_MAC"):
             pytest.skip("CKM_SSL3_MD5_MAC not supported")
 
-        key1 = _create_generic_secret(rs, bytes(range(16)))
-        key2 = _create_generic_secret(rs, bytes(range(16, 32)))
-        try:
+        with (
+            _ssl3_mac_key(rs, bytes(range(16))) as key1,
+            _ssl3_mac_key(rs, bytes(range(16, 32))) as key2,
+        ):
             data = b"same data for both keys"
-            mac_len_bytes = (128).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac1 = sign_single(
-                rs.raw,
-                rs.sh,
-                key1,
-                CKM_SSL3_MD5_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
-            mac2 = sign_single(
-                rs.raw,
-                rs.sh,
-                key2,
-                CKM_SSL3_MD5_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_MD5_MAC, mac_len_bytes),
-            )
+            mac1 = _ssl3_mac(rs, key1, "CKM_SSL3_MD5_MAC", data)
+            mac2 = _ssl3_mac(rs, key2, "CKM_SSL3_MD5_MAC", data)
             if mac1 == mac2:
                 classify(
                     "wrong_result",
@@ -1606,23 +1496,9 @@ class TestSSL3Mac:
                     mechanism="CKM_SSL3_MD5_MAC",
                     summary=(
                         "CKM_SSL3_MD5_MAC produced the same MAC for two different keys "
-                        "over identical data -- the key was ignored"
+                        "over identical data"
                     ),
                 )
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_MD5_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_MD5_MAC",
-                    summary=f"CKM_SSL3_MD5_MAC not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key2)
-            destroy_quietly(rs.raw, rs.sh, key1)
 
     def test_sha1_mac_key_affects_output(self, p11_raw_session: Any) -> None:
         """Different keys must produce different SSL3 SHA1 MACs for the same data."""
@@ -1630,27 +1506,13 @@ class TestSSL3Mac:
         if not rs.has_mechanism("SSL3_SHA1_MAC"):
             pytest.skip("CKM_SSL3_SHA1_MAC not supported")
 
-        key1 = _create_generic_secret(rs, bytes(range(20)))
-        key2 = _create_generic_secret(rs, bytes(range(20, 40)))
-        try:
+        with (
+            _ssl3_mac_key(rs, bytes(range(20))) as key1,
+            _ssl3_mac_key(rs, bytes(range(20, 40))) as key2,
+        ):
             data = b"same data for both keys"
-            mac_len_bytes = (160).to_bytes(ctypes.sizeof(ctypes.c_ulong), "little")
-            mac1 = sign_single(
-                rs.raw,
-                rs.sh,
-                key1,
-                CKM_SSL3_SHA1_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
-            mac2 = sign_single(
-                rs.raw,
-                rs.sh,
-                key2,
-                CKM_SSL3_SHA1_MAC,
-                data,
-                mech_param=mech_bytes(CKM_SSL3_SHA1_MAC, mac_len_bytes),
-            )
+            mac1 = _ssl3_mac(rs, key1, "CKM_SSL3_SHA1_MAC", data)
+            mac2 = _ssl3_mac(rs, key2, "CKM_SSL3_SHA1_MAC", data)
             if mac1 == mac2:
                 classify(
                     "wrong_result",
@@ -1660,20 +1522,6 @@ class TestSSL3Mac:
                     mechanism="CKM_SSL3_SHA1_MAC",
                     summary=(
                         "CKM_SSL3_SHA1_MAC produced the same MAC for two different keys "
-                        "over identical data -- the key was ignored"
+                        "over identical data"
                     ),
                 )
-        except AssertionError as exc:
-            if is_known_error(exc, _MAC_ERROR_RVS):
-                classify(
-                    "not_operational",
-                    kind="crypto",
-                    label="CKM_SSL3_SHA1_MAC:C_Sign",
-                    operation="C_Sign",
-                    mechanism="CKM_SSL3_SHA1_MAC",
-                    summary=f"CKM_SSL3_SHA1_MAC not operational: {exc}",
-                )
-            raise
-        finally:
-            destroy_quietly(rs.raw, rs.sh, key2)
-            destroy_quietly(rs.raw, rs.sh, key1)

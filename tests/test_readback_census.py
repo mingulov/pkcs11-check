@@ -40,12 +40,15 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Both versions now use the same certificate template refusal diagnostic.
 # The sole later delta is one duplicate unresolved classify site in
 # TestV30CertAttributes, not one less operation or refusal check.
+# SSL3 MAC: eight rejection sites now share one guard. A length guard
+# covers each of the same 14 sign calls; two data comparisons now have
+# typed verdicts. Net: four fewer emitters, 22 more explicit call states.
 _PINNED = CensusDigest(
-    total=2470,
-    candidate_total=1943,
+    total=2466,
+    candidate_total=1939,
     file_total=263,
     statuses=(
-        ("explicit_mechanism_grouping", 782),
+        ("explicit_mechanism_grouping", 778),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 527),
         ("safe_mechanism_free_readback", 310),
@@ -53,7 +56,7 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2102),
+        ("explicit_mechanism_grouping", 2124),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1722),
         ("safe_mechanism_free_readback", 3365),
@@ -61,11 +64,11 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="e2a70d342ed719822763132ea5f39fc328900ab06c853adb18138a9d0bbb2113",
-    candidate_digest="39f1250d0b9e9c2b0e94796147f141e517fc5d39e27ce6d6075fe1b39dd2a4d3",
+    digest="290ce30faa39abf4969e25dcbb907d6f0529efc649dc6e0a52310b7aa4996b89",
+    candidate_digest="eea98ab0f3bfe35bb179ad98ac695775ec9375d78c06bf42ffd49f04ff164d48",
     direct_emitter_census=(
         ("assert_correct", 283),
-        ("classify", 598),
+        ("classify", 594),
         ("fail_as", 490),
         ("record_as", 483),
         ("xfail_as", 404),

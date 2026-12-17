@@ -27,6 +27,7 @@ tests/test_quality_phase_contract.py
 tests/test_sealed_find_contract.py
 tests/test_search_lifecycle_contract.py
 tests/test_so_private_creation_contract.py
+tests/test_ssl3_mac_contract.py
 tests/test_token_admin_contract.py
 tests/test_trusted_reject_contract.py
 tests/test_vector_cache_source_contract.py
