@@ -54,6 +54,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
+    token_default_property,
 )
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
@@ -135,8 +136,10 @@ def _handle_copy_reject(exc: CkrAssertionError, message: str) -> None:
 class TestPrivateAttribute:
     """Test CKA_PRIVATE visibility semantics."""
 
-    def test_private_key_default_is_private(self, p11_raw_session: Any) -> None:
-        """Generated secret keys are CKA_PRIVATE=True by default."""
+    def test_private_key_default_is_private(
+        self, p11_raw_session: Any, request: pytest.FixtureRequest
+    ) -> None:
+        """Observe the token-specific default (v3.2 §4.4, Table 19); keep the legacy ID."""
         rs = p11_raw_session
         key_h = _gen_access_control_aes_key(rs)
         try:
@@ -153,22 +156,9 @@ class TestPrivateAttribute:
                 private,
                 "CKA_PRIVATE default (secret key)",
             )
-            if private_value is not True:
-                from pkcs11_check.compliance import ComplianceLevel, note
-
-                note(
-                    "Module defaults CKA_PRIVATE to False for secret keys (spec requires True)",
-                    ComplianceLevel.NOT_RECOMMENDED,
-                    reference="PKCS#11 v3.2: default CKA_PRIVATE is True for secret keys",
-                )
-                classify(
-                    "honest_deviation",
-                    kind="metadata",
-                    label="CKA_PRIVATE default (secret key)",
-                    operation="C_GenerateKey",
-                    spec_ref="PKCS#11 v3.2",
-                    summary="Module defaults CKA_PRIVATE=False for secret keys (spec violation)",
-                )
+            request.node.user_properties.append(
+                token_default_property(CKA_PRIVATE, private_value, object_class="CKO_SECRET_KEY")
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 

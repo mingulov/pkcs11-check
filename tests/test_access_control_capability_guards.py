@@ -47,6 +47,7 @@ def test_access_control_attribute_access_slice_is_analyzer_clean() -> None:
 
 def test_secret_key_access_control_skips_when_aes_keygen_is_absent(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Secret-key access-control tests require AES key generation capability."""
 
@@ -59,12 +60,14 @@ def test_secret_key_access_control_skips_when_aes_keygen_is_absent(
     assert_skips(
         test_access_control.TestPrivateAttribute().test_private_key_default_is_private,
         rs,
+        request,
         match="AES_KEY_GEN not supported",
     )
 
 
 def test_secret_key_access_control_xfails_when_advertised_aes_keygen_rejects_runtime(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Advertised-but-nonoperational AES key generation is an xfail finding."""
 
@@ -78,11 +81,12 @@ def test_secret_key_access_control_xfails_when_advertised_aes_keygen_rejects_run
     rs = SimpleNamespace(raw=object(), sh=1, has_mechanism=lambda _name: True)
 
     with pytest.raises(pytest.xfail.Exception, match="AES_KEY_GEN advertised"):
-        test_access_control.TestPrivateAttribute().test_private_key_default_is_private(rs)
+        test_access_control.TestPrivateAttribute().test_private_key_default_is_private(rs, request)
 
 
 def test_secret_key_access_control_uses_operational_aes128_setup_key(
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> None:
     calls: list[int] = []
 
@@ -106,7 +110,7 @@ def test_secret_key_access_control_uses_operational_aes128_setup_key(
     monkeypatch.setattr(test_access_control, "destroy_quietly", lambda *_args, **_kwargs: None)
     rs = SimpleNamespace(raw=object(), sh=1)
 
-    test_access_control.TestPrivateAttribute().test_private_key_default_is_private(rs)
+    test_access_control.TestPrivateAttribute().test_private_key_default_is_private(rs, request)
 
     assert calls == [128]
 

@@ -20,6 +20,7 @@ tests/test_keygen_template_contract.py
 tests/test_logout_object_lifetime_contract.py
 tests/test_native_contract_fixture.py
 tests/test_object_identity_contract.py
+tests/test_object_membership_contract.py
 tests/test_object_policy_effect_contract.py
 tests/test_planned_selector_contract.py
 tests/test_protected_component_contract.py
@@ -28,6 +29,7 @@ tests/test_sealed_find_contract.py
 tests/test_search_lifecycle_contract.py
 tests/test_so_private_creation_contract.py
 tests/test_ssl3_mac_contract.py
+tests/test_storage_default_contract.py
 tests/test_token_admin_contract.py
 tests/test_trusted_reject_contract.py
 tests/test_vector_cache_source_contract.py

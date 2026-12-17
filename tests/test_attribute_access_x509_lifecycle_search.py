@@ -427,11 +427,14 @@ def _patch_search_common(
     )
     monkeypatch.setattr(x509_test_search, "read_attributes", _make_read_attributes(read_values))
 
-    def _find_objects(_raw: Any, _sh: Any, tmpl: Any) -> list[int]:
+    def _find_objects(
+        _raw: Any, _sh: Any, tmpl: Any, *, target_handles: tuple[int, ...]
+    ) -> list[int]:
+        assert target_handles == (handle,)
         find_calls.append(tmpl)
         return [handle]
 
-    monkeypatch.setattr(x509_test_search, "find_objects", _find_objects)
+    monkeypatch.setattr(x509_test_search, "find_object_witnesses", _find_objects)
 
 
 def test_search_subject_missing_is_honest_deviation_and_other_searches_continue(

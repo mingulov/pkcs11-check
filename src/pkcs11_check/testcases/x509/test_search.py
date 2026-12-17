@@ -8,7 +8,7 @@ import pytest
 
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
-from pkcs11_check.raw.recipes import destroy_quietly, find_objects, read_attributes
+from pkcs11_check.raw.recipes import destroy_quietly, find_object_witnesses, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -69,6 +69,8 @@ def _xfail_if_search_miss(found: list[int], h: int, *, by: str) -> None:
         xfail_as(
             "not_operational",
             kind="metadata",
+            operation="C_FindObjects",
+            inherit_mechanism=False,
             summary=f"module extracted {by} but search-by-{by} did not return the cert",
         )
 
@@ -187,7 +189,7 @@ class TestCertificateSearchExtended:
                     attr_ulong(CKA_CLASS, CKO_CERTIFICATE),
                     attr_bytes(CKA_SUBJECT, subject),
                 )
-                found = find_objects(rs.raw, rs.sh, tmpl)
+                found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(h,))
                 _xfail_if_search_miss(found, h, by="CKA_SUBJECT")
 
             # Search by issuer
@@ -196,7 +198,7 @@ class TestCertificateSearchExtended:
                     attr_ulong(CKA_CLASS, CKO_CERTIFICATE),
                     attr_bytes(CKA_ISSUER, issuer),
                 )
-                found = find_objects(rs.raw, rs.sh, tmpl)
+                found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(h,))
                 _xfail_if_search_miss(found, h, by="CKA_ISSUER")
 
             # Search by serial
@@ -205,7 +207,7 @@ class TestCertificateSearchExtended:
                     attr_ulong(CKA_CLASS, CKO_CERTIFICATE),
                     attr_bytes(CKA_SERIAL_NUMBER, serial),
                 )
-                found = find_objects(rs.raw, rs.sh, tmpl)
+                found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(h,))
                 _xfail_if_search_miss(found, h, by="CKA_SERIAL_NUMBER")
 
             # Combined: Subject + Serial
@@ -215,7 +217,7 @@ class TestCertificateSearchExtended:
                     attr_bytes(CKA_SUBJECT, subject),
                     attr_bytes(CKA_SERIAL_NUMBER, serial),
                 )
-                found = find_objects(rs.raw, rs.sh, tmpl)
+                found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(h,))
                 _xfail_if_search_miss(found, h, by="CKA_SUBJECT+CKA_SERIAL_NUMBER")
 
         finally:

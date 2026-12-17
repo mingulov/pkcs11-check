@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
+    find_object_witnesses,
     find_objects,
     read_attributes,
 )
@@ -170,7 +171,7 @@ class TestKeypairIDLinkage:
         )
         try:
             tmpl = template(attr_bytes(CKA_ID, key_id))
-            found = find_objects(rs.raw, rs.sh, tmpl)
+            found = find_object_witnesses(rs.raw, rs.sh, tmpl, minimum=2)
             assert len(found) >= 2  # Both pub and priv
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
@@ -190,23 +191,25 @@ class TestMultiAttributeSearch:
             attrs={CKA_LABEL: label},
             purpose="multi-attribute object search",
         )
-        k2 = gen_aes_key_or_xfail(
-            rs,
-            128,
-            attrs={CKA_LABEL: label},
-            purpose="multi-attribute object search",
-        )
+        k2 = 0
         try:
+            k2 = gen_aes_key_or_xfail(
+                rs,
+                128,
+                attrs={CKA_LABEL: label},
+                purpose="multi-attribute object search",
+            )
             tmpl = template(
                 attr_bytes(CKA_LABEL, label.encode("utf-8")),
                 attr_ulong(CKA_CLASS, CKO_SECRET_KEY),
                 attr_ulong(CKA_KEY_TYPE, CKK_AES),
             )
-            found = find_objects(rs.raw, rs.sh, tmpl)
+            found = find_object_witnesses(rs.raw, rs.sh, tmpl, minimum=2)
             assert len(found) >= 2
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
-            destroy_quietly(rs.raw, rs.sh, k2)
+            if k2:
+                destroy_quietly(rs.raw, rs.sh, k2)
 
     def test_search_filters_correctly(self, p11_raw_session: Any) -> None:
         """Multi-attribute search excludes non-matching objects."""

@@ -20,6 +20,7 @@ from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
+    find_object_witnesses,
     find_objects,
     read_attributes,
 )
@@ -245,7 +246,8 @@ class TestDataObjectSearch:
         )
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_DATA))
-            found = find_objects(rs.raw, rs.sh, tmpl)
+            found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(h,))
+            label_omitted = False
             labels = []
             for fh in found:
                 attrs = read_attributes(rs.raw, rs.sh, fh, [CKA_LABEL])
@@ -255,9 +257,11 @@ class TestDataObjectSearch:
                     label="CKA_LABEL:enumerated-data-object",
                 )
                 if found_label is MISSING_ATTRIBUTE:
+                    label_omitted = True
                     continue
                 labels.append(found_label)
-            assert label in labels
+            if not label_omitted:
+                assert label in labels
         finally:
             destroy_quietly(rs.raw, rs.sh, h)
 

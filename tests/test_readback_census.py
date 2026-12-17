@@ -46,34 +46,43 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # X2RATCHET: setup is shared by four positive routes and one wrapper
 # instead of 31 independent pair calls. Explicit setup and lifecycle
 # attribution replaces one call into the generic CKR classifier.
+# Omitted CKA_PRIVATE is token-specific. Two anonymous readback
+# classifications and one generation classification are now neutral
+# metadata; missing and malformed readback guards remain active.
+# Generated AES flags: remove the invented default classification.
+# Two checks now share the attributed readback assertion; malformed
+# EXTRACTABLE has an explicit readback finding of its own.
+# Count the nonempty sample oracle on test_object.py. The four callers
+# of x509/test_search.py's exhausted miss now identify C_FindObjects and
+# prevent stale setup attribution (unresolved -> non-readback).
 _PINNED = CensusDigest(
-    total=2468,
-    candidate_total=1941,
+    total=2464,
+    candidate_total=1937,
     file_total=263,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 527),
-        ("safe_mechanism_free_readback", 310),
-        ("unresolved", 793),
+        ("safe_mechanism_free_readback", 311),
+        ("unresolved", 788),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2108),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1722),
-        ("safe_mechanism_free_readback", 3365),
-        ("unresolved", 2537),
+        ("non_readback", 1725),
+        ("safe_mechanism_free_readback", 3368),
+        ("unresolved", 2529),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="102852c1df3a1c5ac56bb83e06036748427eb24b0fbd93a96441ea8d04438d90",
-    candidate_digest="02597d980f2813ac67e4a625fe0f04a392bbb2e2664c0f98763242ab293b70db",
+    digest="3dea95d749d9270f6b89946d10f02ffe524ed9e884ef90038e7a8dc2b9e06df6",
+    candidate_digest="3ac0870a1bf17385ae1f484a5eafd69318e084f14c86f203c2b01273ad6a26bb",
     direct_emitter_census=(
-        ("assert_correct", 283),
-        ("classify", 594),
-        ("fail_as", 491),
-        ("record_as", 483),
+        ("assert_correct", 284),
+        ("classify", 591),
+        ("fail_as", 490),
+        ("record_as", 482),
         ("xfail_as", 405),
     ),
 )
