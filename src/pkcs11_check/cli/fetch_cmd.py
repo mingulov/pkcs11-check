@@ -166,16 +166,10 @@ def _download_once(url: str, dest: Path, label: str) -> None:
                     progress.update(task, advance=len(chunk))
 
 
-def _verify_sha256(path: Path, expected: str) -> bool:
-    """Verify SHA-256 checksum of a file."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest() == expected
+def _archive_sha256(path: Path) -> str:
+    """Hash the downloaded archive once, without buffering the complete ZIP."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _extract_filtered(
@@ -511,8 +505,8 @@ def _fetch_one_locked(
         _download_with_progress(url, zip_path, f"Downloading {name}")
 
         if sha256 and sha256 != "PLACEHOLDER":
-            if not _verify_sha256(zip_path, sha256):
-                actual = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            actual = _archive_sha256(zip_path)
+            if actual != sha256:
                 console.print("  [red]SHA-256 mismatch![/red]")
                 console.print(f"  Expected: {sha256}")
                 console.print(f"  Actual:   {actual}")
@@ -621,10 +615,12 @@ def _print_checksums() -> None:
         commit = str(entry["commit"])
         url = f"https://github.com/{repo}/archive/{commit}.zip"
         console.print(f"  {name}: {url}")
-        with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
-            tmp_path = Path(tmp.name)
+        # The downloader opens the path itself. A live delete-on-close
+        # temporary file cannot be reopened this way on Windows.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp) / "archive.zip"
             _download_with_progress(url, tmp_path, f"  {name}")
-            h = hashlib.sha256(tmp_path.read_bytes()).hexdigest()
+            h = _archive_sha256(tmp_path)
             console.print(f'  archive_sha256 = "{h}"\n')
 
 
