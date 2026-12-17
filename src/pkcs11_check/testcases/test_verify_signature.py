@@ -1,6 +1,6 @@
 """Positive-path tests for C_VerifySignatureInit/Update/Final.
 
-The VerifySignature API (v3.0+) differs from C_VerifyInit -- the signature is
+The VerifySignature API (v3.2+) differs from C_VerifyInit -- the signature is
 provided at initialization time, not at final time.  Tests skip when the module
 does not expose C_VerifySignatureInit.
 """
@@ -15,6 +15,7 @@ import pytest
 from pkcs11_check.classification import classify
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
+    RSAUsage,
     destroy_quietly,
     gen_rsa_keypair,
     sign_single,
@@ -22,12 +23,15 @@ from pkcs11_check.raw.recipes import (
 from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_BYTE_PTR,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_SIGN,
     CKF_VERIFY,
     CKM_RSA_PKCS,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SHA256_RSA_PKCS,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_KEY_HANDLE_INVALID,
     CKR_OK,
-    CKR_OPERATION_NOT_INITIALIZED,
     CKR_SIGNATURE_INVALID,
 )
 from pkcs11_check.testcases._signature_policy import (
@@ -36,7 +40,7 @@ from pkcs11_check.testcases._signature_policy import (
 )
 from pkcs11_check.testcases.conftest import (
     classify_negative_rv,
-    is_known_error,
+    skip_unless_mechanism,
     skip_unless_mechanism_flag,
 )
 
@@ -55,9 +59,11 @@ def _data_buf(data: bytes) -> tuple[Any, int]:
 
 class TestVerifySignatureRoundtrip:
     @staticmethod
-    def _skip_unless_available(rs: Any) -> None:
-        if "C_VerifySignatureInit" not in rs.raw.available_function_names():
-            pytest.skip("C_VerifySignatureInit not available in this module")
+    def _skip_unless_available(rs: Any, *additional: str) -> None:
+        available = rs.raw.available_function_names()
+        for name in ("C_VerifySignatureInit", *additional):
+            if name not in available:
+                pytest.skip(f"{name} not available in this module")
 
     def test_verify_signature_single_shot(self, p11_raw_session: Any) -> None:
         """Sign with C_SignInit, verify with C_VerifySignatureInit + C_VerifySignature."""
@@ -84,18 +90,22 @@ class TestVerifySignatureRoundtrip:
             destroy_quietly(rs.raw, rs.sh, priv)
 
     def test_verify_signature_multipart(self, p11_raw_session: Any) -> None:
-        """Sign multipart, verify multipart via VerifySignature API."""
+        """Sign once with SHA-256/RSA, then verify the same message in parts."""
         rs = p11_raw_session
-        self._skip_unless_available(rs)
-        if not rs.has_mechanism("RSA_PKCS"):
-            pytest.skip("CKM_RSA_PKCS not supported")
-        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS, int(CKF_VERIFY))
-        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048)
+        self._skip_unless_available(rs, "C_VerifySignatureUpdate", "C_VerifySignatureFinal")
+        # PKCS #11 v3.2 sections 6.1.6 and 6.1.14, Table 47: raw RSA_PKCS
+        # is single-part. Only the integrated mechanism fits both legs here.
+        skip_unless_mechanism(rs, "RSA_PKCS_KEY_PAIR_GEN")
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, int(CKF_GENERATE_KEY_PAIR))
+        skip_unless_mechanism(rs, "SHA256_RSA_PKCS")
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_SIGN))
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, int(CKF_VERIFY))
+        pub, priv = gen_rsa_keypair(rs.raw, rs.sh, 2048, usage=RSAUsage.SIGN)
         try:
             chunks = [b"chunk one ", b"chunk two ", b"chunk three"]
-            sig = sign_single(rs.raw, rs.sh, priv, CKM_RSA_PKCS, b"".join(chunks))
+            sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"".join(chunks))
             sig_ptr, sig_len = _sig_buf(sig)
-            mech = mech_simple(CKM_RSA_PKCS)
+            mech = mech_simple(CKM_SHA256_RSA_PKCS)
             rv = rs.raw.C_VerifySignatureInit(rs.sh, mech.byref(), pub, sig_ptr, sig_len)
             if rv == CKR_FUNCTION_NOT_SUPPORTED:
                 pytest.skip("C_VerifySignatureInit listed but not operational")
@@ -106,10 +116,6 @@ class TestVerifySignatureRoundtrip:
                 assert rv == CKR_OK, f"C_VerifySignatureUpdate failed with 0x{rv:08x}"
             rv = rs.raw.C_VerifySignatureFinal(rs.sh)
             assert rv == CKR_OK, f"C_VerifySignatureFinal failed with 0x{rv:08x}"
-        except AssertionError as e:
-            if is_known_error(e, {CKR_OPERATION_NOT_INITIALIZED, CKR_FUNCTION_NOT_SUPPORTED}):
-                pytest.skip("Module does not support multipart C_VerifySignatureUpdate")
-            raise
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
