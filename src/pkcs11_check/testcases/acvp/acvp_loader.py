@@ -29,8 +29,8 @@ def has_direct_message(inp: dict[str, Any]) -> bool:
 
     One-shot digest needs a direct message. Large-data descriptors carry
     no "msg" and must not degrade into an empty-message case; a true
-    empty AFT message has msg="". Shared by the hash and SHA-3 loaders
-    (S39) so LDT-shape edits cannot diverge them.
+    empty AFT message can carry msg="" or the zero-bit placeholder "00".
+    Check the declared bit count before deciding which bytes to use.
     """
     return "msg" in inp
 

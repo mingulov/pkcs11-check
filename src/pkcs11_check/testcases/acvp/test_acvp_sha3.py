@@ -21,11 +21,8 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA3_384,
     CKM_SHA3_512,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import (
-    ACVP_AVAILABLE,
-    has_direct_message,
-    load_acvp_vectors,
-)
+from pkcs11_check.testcases.acvp._digest_cases import digest_cases
+from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
 from pkcs11_check.testcases.conftest import assert_correct
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp]
@@ -36,12 +33,12 @@ if not ACVP_AVAILABLE:
         allow_module_level=True,
     )
 
-# ACVP algorithm name -> (CKM mechanism int, mechanism name string)
-_ALG_TO_MECH: dict[str, tuple[int, str]] = {
-    "SHA3-224-2.0": (CKM_SHA3_224, "SHA3_224"),
-    "SHA3-256-2.0": (CKM_SHA3_256, "SHA3_256"),
-    "SHA3-384-2.0": (CKM_SHA3_384, "SHA3_384"),
-    "SHA3-512-2.0": (CKM_SHA3_512, "SHA3_512"),
+# ACVP algorithm name -> (mechanism, name, digest bytes)
+_ALG_TO_MECH: dict[str, tuple[int, str, int]] = {
+    "SHA3-224-2.0": (CKM_SHA3_224, "SHA3_224", 28),
+    "SHA3-256-2.0": (CKM_SHA3_256, "SHA3_256", 32),
+    "SHA3-384-2.0": (CKM_SHA3_384, "SHA3_384", 48),
+    "SHA3-512-2.0": (CKM_SHA3_512, "SHA3_512", 64),
 }
 
 
@@ -56,44 +53,9 @@ def _load_sha3_vectors() -> list[tuple[str, dict[str, Any]]]:
     '<algorithm>-tc<tcId>' for parametrize.
     """
     result = []
-    for alg_name in _ALG_TO_MECH:
-        vecs = load_acvp_vectors(alg_name)
-        vec_count = 0
-        for vec in vecs:
-            inp = vec["input"]
-            exp = vec["expected"]
-            tc_id = inp.get("tcId", 0)
-            msg_hex = inp.get("msg", "")
-            msg_len = inp.get("len", 0)
-            md_hex = exp.get("md", "")
-
-            if not md_hex:
-                continue
-
-            if not has_direct_message(inp):
-                continue
-
-            # Skip partial-bit messages (PKCS#11 only supports full-byte inputs)
-            if msg_len % 8 != 0:
-                continue
-
-            merged: dict[str, Any] = {
-                "alg_name": alg_name,
-                "msg": bytes.fromhex(msg_hex) if msg_hex else b"",
-                "msg_len": msg_len,
-                "expected_md": bytes.fromhex(md_hex),
-                "tc_id": tc_id,
-                "_source": vec.get("_source"),
-                "_vector_id": vec.get("_vector_id"),
-            }
-            vec_id = f"{alg_name}-tc{tc_id}"
-            result.append((vec_id, merged))
-
-            vec_count += 1
-            # Limit to 20 full-byte vectors per algorithm
-            if vec_count >= 20:
-                break
-
+    for alg_name, (_, _, hash_len) in _ALG_TO_MECH.items():
+        rows = load_acvp_vectors(alg_name)
+        result.extend(digest_cases(alg_name, rows, digest_bytes=hash_len, limit=20))
     return result
 
 
@@ -114,7 +76,7 @@ def test_acvp_sha3(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) ->
     if alg_name not in _ALG_TO_MECH:
         pytest.skip(f"Unknown algorithm: {alg_name}")
 
-    mech_int, mech_name_str = _ALG_TO_MECH[alg_name]
+    mech_int, mech_name_str, _ = _ALG_TO_MECH[alg_name]
 
     # Check mechanism availability
     if not rs.has_mechanism(mech_name_str):

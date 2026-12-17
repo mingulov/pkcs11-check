@@ -27,7 +27,7 @@ def test_hash_vectors_carry_labels(monkeypatch: pytest.MonkeyPatch) -> None:
             _vec(
                 alg,
                 {"tcId": 7, "msg": "6162", "len": 16},
-                {"md": "0000"},
+                {"md": "00" * hash_mod._ALG_MAP[alg][2]},
             )
         ]
 
@@ -44,7 +44,7 @@ def test_shake_vectors_carry_labels(monkeypatch: pytest.MonkeyPatch) -> None:
             _vec(
                 alg,
                 {"tcId": 9, "msg": "6162", "len": 16, "outLen": 32},
-                {"md": "0000"},
+                {"md": "00" * 4},
             )
         ]
 
@@ -61,7 +61,7 @@ def test_sha3_vectors_carry_labels(monkeypatch: pytest.MonkeyPatch) -> None:
             _vec(
                 alg,
                 {"tcId": 3, "msg": "6162", "len": 16},
-                {"md": "0000"},
+                {"md": "00" * sha3_mod._ALG_TO_MECH[alg][2]},
             )
         ]
 

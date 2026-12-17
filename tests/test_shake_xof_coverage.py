@@ -144,6 +144,7 @@ def test_acvp_shake_helper_uses_single_shot_digest_xof(
         "mech_int": tem._CKM_SHAKE_128,
         "mech_name": "SHAKE_128",
         "msg": b"abc",
+        "out_len_bytes": 16,
         "expected_md": expected,
     }
 
@@ -155,6 +156,27 @@ def test_acvp_shake_helper_uses_single_shot_digest_xof(
     ]
 
 
+@pytest.mark.parametrize(("bits", "message"), [(0, b""), (8, b"\0")])
+def test_acvp_projection_reaches_xof_unchanged(
+    monkeypatch: pytest.MonkeyPatch, bits: int, message: bytes
+) -> None:
+    _register_xof_code_points(monkeypatch)
+    leaf = _acvp_hash_module()
+    expected = hashlib.shake_128(message).digest(17)
+    row = {
+        "input": {"tcId": 3, "msg": "00", "len": bits, "outLen": 136},
+        "expected": {"tcId": 3, "md": expected.hex()},
+        "group": {"testType": "VOT"},
+    }
+    monkeypatch.setattr(
+        leaf, "load_acvp_vectors", lambda alg: [row] if alg == "SHAKE-128-1.0" else []
+    )
+    (selected,) = leaf._load_shake_vectors()
+    raw = _FakeXofRaw(expected)
+    leaf.test_acvp_shake(_session(raw), *selected)
+    assert raw.calls == [("init", 7), ("single", message, 17)]
+
+
 def test_acvp_shake_helper_detects_wrong_output(monkeypatch: pytest.MonkeyPatch) -> None:
     _register_xof_code_points(monkeypatch)
     test_acvp_hash = _acvp_hash_module()
@@ -163,6 +185,7 @@ def test_acvp_shake_helper_detects_wrong_output(monkeypatch: pytest.MonkeyPatch)
         "mech_int": tem._CKM_SHAKE_128,
         "mech_name": "SHAKE_128",
         "msg": b"abc",
+        "out_len_bytes": 16,
         "expected_md": hashlib.shake_128(b"abc").digest(16),
     }
 
