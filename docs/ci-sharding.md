@@ -437,6 +437,13 @@ excluded and named in the disposition below, and the bundle
 publishes from the remaining shards (salvage exit 1, or the
 diagnostic exit 2).
 
+In planned mode, `results.json` and every row of `outcomes.jsonl`
+and `diagnostics.jsonl` must use unique object keys and finite numbers,
+including nested fields. A matching receipt hash binds bytes, not a
+choice between conflicting values. Invalid completed evidence refuses
+publication. With invalid partial evidence the merger names and excludes
+that shard and retains the other findings under the exits above.
+
 The per-shard disposition (state, terminal reason, public exit
 class, worker exit code, included/excluded with reason) is recorded
 in `shards.plan` in the merged `results.json`. Supplied directories

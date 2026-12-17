@@ -119,7 +119,7 @@ def _require_sha256(value: Any, label: str) -> str:
     return value
 
 
-def _strict_parse_json(raw: bytes, label: str) -> Any:
+def _strict_parse_json(raw: bytes | str, label: str) -> Any:
     """Parse JSON refusing duplicate keys and non-finite constants."""
 
     def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -134,7 +134,7 @@ def _strict_parse_json(raw: bytes, label: str) -> Any:
         raise ShardPlanError(f"{label}: non-finite value {name} refused")
 
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     except UnicodeDecodeError as exc:
         raise ShardPlanError(f"{label}: not valid UTF-8: {exc}") from exc
     try:
@@ -1233,7 +1233,7 @@ def _parse_roster_jsonl(raw: bytes, label: str) -> tuple[str, ...]:
     for i, line in enumerate(lines):
         if len(line.encode("utf-8")) > MAX_ROSTER_LINE_BYTES:
             raise ShardPlanError(f"{label}[{i}]: line exceeds bound {MAX_ROSTER_LINE_BYTES}")
-        parsed = _strict_parse_json(line.encode("utf-8"), f"{label}[{i}]")
+        parsed = _strict_parse_json(line, f"{label}[{i}]")
         obj = _require_keys(parsed, {"nodeid"}, f"{label}[{i}]")
         nodeid = _validate_portable_nodeid(obj["nodeid"], label)
         canonical = json.dumps(

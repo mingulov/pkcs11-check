@@ -93,6 +93,7 @@ from pkcs11_check.core.shard_plan import (
     ShardAssignment,
     ShardPlan,
     ShardReceipt,
+    _strict_parse_json,
     validate_shard_receipts,
 )
 from pkcs11_check.core.subprocess_trace import extract_subprocess_rv_trace
@@ -1674,7 +1675,7 @@ def _parse_ledger_row(path: Path, line: str) -> dict[str, Any]:
     if not line.strip():
         raise PlannedMergeRefusedError(f"blank row in {path}")
     try:
-        row = json.loads(line)
+        row = _strict_parse_json(line, "ledger")
     except (ValueError, RecursionError) as exc:
         raise PlannedMergeRefusedError(f"malformed row in {path}: {exc}") from exc
     if not isinstance(row, dict):
@@ -1898,7 +1899,7 @@ def _recompute_planned_shard(
     """
     assignment = plan.shards[receipt.shard_id]
     try:
-        payload = json.loads(results.decode("utf-8"))
+        payload = _strict_parse_json(results, "results.json")
     except (ValueError, RecursionError) as exc:
         raise PlannedMergeRefusedError(
             f"shard {receipt.shard_id}: results.json is not strict JSON: {exc}"
