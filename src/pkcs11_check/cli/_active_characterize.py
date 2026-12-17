@@ -39,7 +39,12 @@ def route(ctx: typer.Context) -> bool:
     recover = params.get("recover_journal")
     output = params["output"]
 
-    display_options = {"inventory_view", "mechanisms"}
+    plan_info = params.get("plan_info", False)
+    if plan_info and (module is not None or recover is None or not params.get("mechanisms")):
+        raise typer.BadParameter(
+            "--plan-info needs --recover-journal and one or more --mechanism IDs; no live module."
+        )
+    display_options = {"inventory_view", "mechanisms", "plan_info"}
     if module is None and recover is None:
         if supplied & (MODULE_OPTIONS | display_options):
             raise typer.BadParameter("Use module-mode options with --module.")
@@ -68,7 +73,11 @@ def route(ctx: typer.Context) -> bool:
             )
             typer.echo(json.dumps(body, sort_keys=True, indent=2))
         else:
-            typer.echo("\n".join(summary(d) + ([] if view is None else format_view(view))))
+            typer.echo(
+                "\n".join(
+                    summary(d, examples=view is None) + ([] if view is None else format_view(view))
+                )
+            )
         if d["status"] != "finished":
             raise typer.Exit(1)
 
@@ -81,7 +90,20 @@ def route(ctx: typer.Context) -> bool:
             d = read(recover)
         except (ValueError, OSError, TypeError, KeyError, IndexError):
             raise typer.BadParameter("Not a readable bounded active journal.") from None
-        show(d)
+        if plan_info:
+            from pkcs11_check.active.metadata_plan import plan
+            from pkcs11_check.active.metadata_plan import summary as plan_summary
+
+            projection = plan(d, selected)
+            typer.echo(
+                json.dumps(projection, sort_keys=True, indent=2)
+                if output == "json"
+                else "\n".join(plan_summary(projection))
+            )
+            if d["status"] != "finished":
+                raise typer.Exit(1)
+        else:
+            show(d)
         return True
     if module is None:
         raise typer.BadParameter("A module path is required for a live fixture.")

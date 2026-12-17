@@ -266,7 +266,7 @@ def run(
     return result
 
 
-def summary(d: Profile) -> list[str]:
+def summary(d: Profile, *, examples: bool = True) -> list[str]:
     advertised = d["advertised"]
     rows = [
         f"Mode: {d['mode']}. Selected present-slot index: {d['slot_index']}.",
@@ -276,11 +276,16 @@ def summary(d: Profile) -> list[str]:
             else f"Advertised mechanisms: {len(advertised)}. Not proof of operation support."
         ),
     ]
+    from .highlights import inventory_sample, metadata_sample
     from .views import describe, table_lines
 
     minimal = describe(d, [])
     totals = minimal["totals"]
+    if examples:
+        rows.extend(inventory_sample(d))
     rows.extend(table_lines(d))
+    if examples:
+        rows.extend(metadata_sample(d))
     if totals["advertised_distinct"] is not None:
         rows.append(
             f"{totals['advertised_without_attempt']} of {totals['advertised_distinct']} distinct "
@@ -305,10 +310,12 @@ def summary(d: Profile) -> list[str]:
             )
     for a in d["attempts"]:
         rows.append(f"  {a['case_id']}: {a['status']}")
-    rows.append(
-        f"{len(d['attempts'])} started; {len(d['not_attempted'])} catalog cases not started."
-    )
-    rows.append(f"Run: {d['status']} ({d['stop_reason']}); {d.get('elapsed_ms', 0)} ms.")
+    n = len(d["attempts"])
+    forms = "workflow" if n == 1 else "workflows"
+    rows.append(f"{n} digest {forms} started; {len(d['not_attempted'])} catalog cases not started.")
+    elapsed = d.get("elapsed_ms")
+    timing = f"{elapsed} ms" if elapsed is not None else "elapsed time not recorded"
+    rows.append(f"Run: {d['status']} ({d['stop_reason']}); {timing}.")
     pending = minimal["remaining_questions"]
     if pending["state"] == "questions-available":
         opts = pending["candidates"]
@@ -319,6 +326,6 @@ def summary(d: Profile) -> list[str]:
         )
     elif pending["state"] in {"review-capture", "review-adverse-or-incomplete"}:
         rows.append("Review the incomplete or adverse observation before planning another run.")
-    if d["mode"] == "passive":
+    if d["mode"] == "passive" and pending["state"] == "questions-available":
         rows.append("For public digest checks in this isolated software fixture, add --active.")
     return rows

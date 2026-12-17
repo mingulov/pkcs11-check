@@ -143,6 +143,17 @@ def characterize_command(
             help="Exclusive, private, per-event recovery journal.",
         ),
     ] = None,
+    plan_info: Annotated[
+        bool,
+        typer.Option(
+            "--plan-info",
+            rich_help_panel=MODULE_EVIDENCE,
+            help=(
+                "Estimate metadata reuse/cost for named --mechanism IDs "
+                "in a saved journal. Never runs a module."
+            ),
+        ),
+    ] = False,
     inventory_view: Annotated[
         bool,
         typer.Option(

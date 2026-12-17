@@ -8,6 +8,8 @@ pkcs11-check characterize --module /path/to/provider.so
 
 This first command is **passive with respect to token operations**. The module is loaded in a constrained child, which may call initialization, inventory and finalization. It does not open a session, log in, enumerate objects or call a cryptographic operation. A shared library is executable code: do not use an untrusted library, production device, remote HSM or private token store. The prototype backend targets compatible x86-64 glibc Linux with bubblewrap, libseccomp and system Python 3.12 or later. Unsupported confinement fails closed; no unsandboxed fallback.
 
+Default text names up to six advertised examples and shows up to three recorded mechanism-info queries, including non-OK or missing returns first. The exact counts include undisplayed rows; `--inventory` shows the full data. An advertised ID, a reported flag and a demonstrated operation are separate claims.
+
 The first useful question is not “is this a conformant token?” It is “what did this particular configuration advertise, and which of my workflows actually finished with the expected output?” `--output json` preserves inventory and each operation separately. A list can be **unknown** (initialization or inventory failed), **known empty**, or nonempty. None of these proves an application operation succeeds. No score or certification is produced.
 
 To try the same interface **without a provider**, from a checkout:
@@ -87,6 +89,25 @@ are never read. Flags and raw minimum/maximum key-size fields are provider repor
 not demonstrated operations or proved size ranges. Units depend on the mechanism.
 Unknown flag bits remain visible. Explicitly requested metadata is reacquired in a
 new run rather than silently attributed to a different token.
+
+### Which metadata requests still need evidence?
+
+```sh
+pkcs11-check characterize --recover-journal first.jsonl --plan-info \
+  --mechanism CKM_SHA256 --mechanism CKM_AES_GCM
+```
+
+This command **never loads a module**. For each requested ID it separates recorded fields,
+a non-OK return, a read without a recorded return, no recorded read start, and an absent
+or unknown listing. `--output json` retains raw successful fields, return values and the
+source journal digest. Partial and legacy captures keep their observations without issuing
+a new-read estimate.
+
+For a finished capture, the estimate applies the current 16-read prefix limit to that
+capture's **distinct** listing order. It counts previous results the prefix would repeat,
+unasked IDs it would read, and named targets beyond the cap. It never pads an answered
+request with unrelated work. These are counts of possible metadata reads, not elapsed
+times, validated operation support or a promise about another token or run.
 
 ## Provider configuration matters
 
