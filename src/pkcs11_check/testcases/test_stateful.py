@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.compliance import ComplianceLevel, note
 from pkcs11_check.raw.pack import template_from_dict
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -139,28 +138,6 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
             pt = decrypt_single(rs.raw, rs.sh, key, CKM_AES_ECB, ct)
             assert pt == b"still working!!!"
 
-        # Optional RNG smoke is not a prerequisite for the key cycle or digest.
-        # There is no host fallback: an advertised but refusing RNG still fails.
-        try:
-            data = generate_random(rs.raw, rs.sh, 32)
-        except CkrAssertionError as exc:
-            if exc.rv not in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED):
-                raise
-            info = CK_TOKEN_INFO()
-            expect_rv(
-                rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo"
-            )
-            if info.flags & CKF_RNG:
-                raise
-            note(
-                "Optional C_GenerateRandom check not applicable: CKF_RNG clear; "
-                f"{ckr_name(exc.rv)}",
-                ComplianceLevel.STANDARD,
-                reference="pkcs11-check#126",
-            )
-        else:
-            assert len(data) == 32
-
         # Digest should always work (when advertised; the lifecycle
         # obligations above are already judged by this point)
         if rs.has_mechanism("SHA256"):
@@ -171,6 +148,24 @@ def test_generate_use_destroy_cycle(p11_raw_session: Any) -> None:
         for key in keys:
             if key:
                 destroy_quietly(rs.raw, rs.sh, key)
+
+
+def test_stateful_session_random(p11_raw_session: Any) -> None:
+    """Report an optional RNG observation independently of key lifecycle and digest."""
+    rs = p11_raw_session
+    try:
+        data = generate_random(rs.raw, rs.sh, 32)
+    except CkrAssertionError as exc:
+        if exc.rv not in (CKR_RANDOM_NO_RNG, CKR_FUNCTION_NOT_SUPPORTED):
+            raise
+        info = CK_TOKEN_INFO()
+        expect_rv(
+            rs.raw.C_GetTokenInfo(rs.slot_id, byref(info)), CKR_OK, operation="C_GetTokenInfo"
+        )
+        if info.flags & CKF_RNG:
+            raise
+        pytest.skip(f"Optional C_GenerateRandom not applicable: CKF_RNG clear; {ckr_name(exc.rv)}")
+    assert len(data) == 32
 
 
 def test_object_count_consistency(p11_raw_session: Any) -> None:
