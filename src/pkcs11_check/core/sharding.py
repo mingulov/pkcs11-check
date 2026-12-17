@@ -7,13 +7,13 @@ and a median (or one) for other unmeasured files. Without a history,
 these are policy weights, not a forecast in wall-clock seconds.
 
 Weight estimation is sole-owned by ``core.test_selection`` (FW7); this
-module owns only the LPT placement and re-exports the estimators for
+module owns placement policy and re-exports the estimators for
 existing callers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from heapq import heapreplace
 
 from pkcs11_check.core.test_selection import (
@@ -30,6 +30,7 @@ __all__ = [
     "estimate_shard_load",
     "estimate_unit_weight",
     "plan_shards",
+    "place_planned_files",
     "place_whole_files",
 ]
 
@@ -74,7 +75,7 @@ def place_whole_files(
     duration_by_unit: Mapping[str, float] | None = None,
     heavy_basenames: tuple[str, ...] | None = DEFAULT_HEAVY_BASENAMES,
 ) -> tuple[list[list[str]], dict[str, float]]:
-    """One placement policy for CLI recomposition and plan materialization.
+    """LPT placement shared by legacy and planned whole-file modes.
 
     Return both assignment and weights so writers can total the *same*
     values. Cost validation and history eligibility remain with callers.
@@ -107,3 +108,43 @@ def place_whole_files(
         for offset, i in enumerate(zero_bins):
             shards[i] = zero_items[offset :: len(zero_bins)]
     return shards, weights
+
+
+def place_planned_files(
+    members: Mapping[str, Sequence[str]],
+    num_shards: int,
+    *,
+    duration_by_unit: Mapping[str, float] | None,
+    guard_single_owner: bool,
+) -> tuple[list[list[str]], dict[str, float], bool]:
+    """Place admitted files, preserving every tagged owner and hint weight.
+
+    When the cold LPT bins give just one worker *all* ordinary files,
+    spread that lane only. File counts are known; durations and which
+    operations will be supported are not. Do not disturb priced plans.
+    Return whether the guard actually moved files.
+    """
+    groups, weights = place_whole_files(
+        sorted(members), num_shards, duration_by_unit=duration_by_unit
+    )
+    if not guard_single_owner or duration_by_unit is not None or num_shards == 1:
+        return groups, weights, False
+    ordinary = {f for f in members if f.rsplit("/", 1)[-1] not in DEFAULT_HEAVY_BASENAMES}
+    if len(ordinary) < 2:
+        return groups, weights, False
+    owners = {i for i, row in enumerate(groups) for f in row if f in ordinary}
+    if len(owners) != 1:
+        return groups, weights, False
+
+    # The old owner may have no tagged work; keep it nonempty. Pair
+    # the remaining descending ID-count stripes with ascending tagged
+    # counts. This minimizes their peak ID count for those fixed stripes.
+    owner = owners.pop()
+    groups[owner] = [f for f in groups[owner] if f not in ordinary]
+    slots = [owner] + sorted(
+        (i for i in range(num_shards) if i != owner),
+        key=lambda i: sum(len(members[f]) for f in groups[i]),
+    )
+    for rank, file in enumerate(sorted(ordinary, key=lambda f: (-len(members[f]), f))):
+        groups[slots[rank % num_shards]].append(file)
+    return groups, weights, True

@@ -48,7 +48,8 @@ def duration_by_unit_from_results(results_path: Path) -> dict[str, float]:
 # the balancer ISOLATES them into separate batches instead of lumping them (which
 # produces a straggler batch). Provider-agnostic: with a real oracle a measured
 # duration wins (a file a provider skips stays light); on a first run a skipped
-# heavy file just yields an instant batch the pool immediately moves past.
+# heavy file may leave a fixed worker idle. Planned cold placement can spread
+# ordinary files when LPT would give every one to the same worker.
 DEFAULT_HEAVY_BASENAMES: tuple[str, ...] = (
     # AES multi-block-chained (MCT) cases: ~11 min each on transport-bound
     # providers, and other large ACVP-AES corpora.

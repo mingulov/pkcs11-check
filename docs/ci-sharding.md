@@ -134,10 +134,9 @@ history is not a case model and cannot change vector assignment.
   The bound does not apply to arbitrary cost variation within a file,
   queueing, contention, session limits or startup.
 * `--vector-layout digital`: an alternative for periodic costs, below.
-* `--whole-files`: request the older whole-file plan, without a vector
-  ledger or per-vector acceptance policy. Unmeasured whole-file weights
-  (including the legacy 660 heavy-basename hint) are placement heuristics,
-  not measured durations. Unplanned execution is unchanged.
+* `--whole-files`: request legacy whole-file LPT, without vector splitting,
+  a vector ledger, a per-vector acceptance policy or the cold redistribution
+  below. Unplanned execution and the legacy `shard-units` command are unchanged.
 
 Every assigned file can pay setup, parsing and teardown separately.
 Enough workers to cover every case is not necessarily efficient. Start
@@ -151,14 +150,31 @@ parent scope before narrowing it to its exact assignment.
 
 The planner prints each shard's admitted ID and file counts. With
 `weights=basename-hints`, a tagged file has weight 660 and an ordinary
-file 1. These are **not measured seconds**. If the peak exceeds
-`ceil(files / shards)`, the planner reports file concentration before
-publishing the plan. This compares counts only. Five tagged files plus
-264 ordinary ones give peaks of 54, 264 and 88 files on 5, 6 and 8
-workers respectively. Isolating slow work can help. If those five files
-are unsupported, a fixed plan cannot move the remaining 264 files to
-workers that finished early. Review `inspect-plan` before dispatch.
-The advisory changes neither the assignment nor the exit status.
+file 1. These are **not measured seconds**. In the absence of an accepted
+history, the default planner first places whole files by longest processing
+time first (LPT) using these hints. If two or more ordinary files would
+**all** go to a single worker while others receive only tagged files,
+`layout=spread-single-owner` redistributes just the ordinary files.
+Every tag keeps its original worker. Order ordinary files by descending
+admitted ID count, breaking ties by portable name; deal them round-robin
+to their old owner first, then workers with fewer tagged IDs first (worker
+index breaks ties). No file is split. No case is dropped because it was
+previously unsupported. Plans record exact assignments and the sum of the
+original hint weights, not predicted elapsed time.
+
+Five tagged files plus 264 ordinary ones give peak file counts of 54, 45
+and 88 on 5, 6 and 8 workers. Only the six-worker layout changes versus
+`--whole-files`: that puts all 264 ordinary files on one worker. If the
+five tags cost nothing and each ordinary file costs one, spreading lowers
+the peak from 264 to 44. If the tags really cost 660 each it **raises**
+the peak from 660 to 704. Both are additive examples, not benchmarks.
+Use `--whole-files` if preserving the old isolation is more important.
+
+Other whole-file assignments, including those with a matching history,
+use `layout=lpt`. For cold plans the planner still reports concentration
+before publication if the peak exceeds `ceil(files / shards)`. The
+advisory changes neither the assignment nor the exit status. Review
+`inspect-plan` before dispatch.
 
 Most users need **no** duration history. Optional `--duration-history`
 takes a separate JSON document, **not** a previous `results.json`:
