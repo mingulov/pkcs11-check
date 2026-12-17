@@ -47,15 +47,34 @@ def include_selection_hash(entry: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, str]]:
-    """Previously recorded fetch versions, or {} when absent/corrupt."""
+class _ReceiptObject(dict[str, Any]):
+    """Keep duplicate names visible at both levels of versions.json."""
+
+    def __init__(self, pairs: list[tuple[str, Any]]) -> None:
+        super().__init__()
+        self.duplicates: set[str] = set()
+        for key, value in pairs:
+            if key in self:
+                self.duplicates.add(key)
+            self[key] = value
+
+
+def read_fetched_versions(data_dir: Path) -> dict[str, dict[str, object]]:
+    """Return unambiguous fetch records, retaining unrelated valid sources."""
     try:
-        raw = json.loads((data_dir / VERSIONS_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = json.loads(
+            (data_dir / VERSIONS_FILE).read_text(encoding="utf-8"),
+            object_pairs_hook=_ReceiptObject,
+        )
+    except (OSError, ValueError, RecursionError):
         return {}
-    if not isinstance(raw, dict):
+    if not isinstance(raw, _ReceiptObject):
         return {}
-    return {k: v for k, v in raw.items() if isinstance(v, dict)}
+    return {
+        k: dict(v)
+        for k, v in raw.items()
+        if k not in raw.duplicates and isinstance(v, _ReceiptObject) and not v.duplicates
+    }
 
 
 def _find_project_root() -> Path | None:

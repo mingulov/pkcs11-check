@@ -12,15 +12,18 @@ import sys
 import tempfile
 import tomllib
 import zipfile
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from time import sleep
+from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     BarColumn,
     DownloadColumn,
@@ -33,9 +36,9 @@ from pkcs11_check.cli._choices import StatusOutputChoice
 from pkcs11_check.core._run_guard import wait_lock_file
 from pkcs11_check.core.corpus_snapshot import (
     DIGEST_FIELD,
-    matches_source_pin,
     payload_digest,
     selection_contains,
+    source_pin_mismatches,
 )
 from pkcs11_check.testcases.data import (
     SOURCES_TOML,
@@ -85,18 +88,36 @@ def _manifest_sha256() -> str:
     return hashlib.sha256(SOURCES_TOML.read_bytes()).hexdigest()
 
 
+class _SourceStatus(NamedTuple):
+    pinned: str
+    fetched: str | None
+    state: str
+    mismatches: tuple[str, ...] = ()
+
+
+def _source_status(
+    name: str, entry: dict[str, object], fetched: Mapping[str, Mapping[str, object]], data_dir: Path
+) -> _SourceStatus:
+    """Project the same quick decision for fetch, text and machine output."""
+    pinned = str(entry.get("commit", ""))
+    got = fetched.get(name, {})
+    value = got.get("commit")
+    # A parseable versions.json can still contain a non-string field.
+    commit = value if isinstance(value, str) and value.strip() and value.isprintable() else None
+    # Only a directory counts as an install, even with a matching receipt.
+    if not (data_dir / name).is_dir():
+        return _SourceStatus(pinned, commit, "missing")
+    if commit is None:
+        return _SourceStatus(pinned, None, "unrecorded")
+    mismatches = source_pin_mismatches(entry, got)
+    return _SourceStatus(pinned, commit, "stale" if mismatches else "current", mismatches)
+
+
 def _source_state(
-    name: str, entry: dict[str, object], fetched: dict[str, dict[str, str]], data_dir: Path
+    name: str, entry: dict[str, object], fetched: Mapping[str, Mapping[str, object]], data_dir: Path
 ) -> str:
     """Freshness state of one source: current|stale|missing|unrecorded."""
-    # Only a directory counts as an install: a squatting file (or a
-    # dangling symlink) must refetch, never skip as current (CX3a).
-    if not (data_dir / name).is_dir():
-        return "missing"
-    got = fetched.get(name, {})
-    if not got.get("commit"):
-        return "unrecorded"
-    return "current" if matches_source_pin(entry, got) else "stale"
+    return _source_status(name, entry, fetched, data_dir).state
 
 
 def _remove_installed_path(dest: Path) -> None:
@@ -557,11 +578,7 @@ def _status_payload(data_dir: Path) -> dict[str, object]:
         "data_dir": str(data_dir),
         "manifest_sha256": _manifest_sha256(),
         "sources": {
-            name: {
-                "pinned": str(entry.get("commit", "")),
-                "fetched": fetched.get(name, {}).get("commit") or None,
-                "state": _source_state(name, entry, fetched, data_dir),
-            }
+            name: _source_status(name, entry, fetched, data_dir)._asdict()
             for name, entry in sources.items()
         },
     }
@@ -580,20 +597,19 @@ def _show_status(data_dir: Path) -> None:
     for name, entry in sources.items():
         desc = str(entry.get("description", name))
         license_id = str(entry.get("license") or "unknown")
-        dest = data_dir / name
-        if dest.is_dir():
-            pinned = str(entry.get("commit", ""))
-            got = fetched.get(name, {}).get("commit", "")
-            state = _source_state(name, entry, fetched, data_dir)
-            if state == "stale":
-                suffix = f" [yellow]@{got[:8]} stale (pinned @{pinned[:8]})[/yellow]"
-            elif state == "current":
-                suffix = f"  [dim]@{got[:8]}[/dim]"
+        row = _source_status(name, entry, fetched, data_dir)
+        if row.state != "missing":
+            short = escape((row.fetched or "")[:8])
+            mark = "[yellow]![/yellow]"
+            if row.state == "stale":
+                fields = ", ".join(row.mismatches)
+                suffix = f" [yellow]@{short} stale (pinned @{row.pinned[:8]}; {fields})[/yellow]"
+            elif row.state == "current":
+                mark = "[green]\u2713[/green]"
+                suffix = f"  [dim]@{short}[/dim]"
             else:
                 suffix = "  [dim](unrecorded — re-fetch to stamp versions.json)[/dim]"
-            console.print(
-                f"  [green]\u2713[/green] {name:<14} {desc}  [dim][{license_id}][/dim]{suffix}"
-            )
+            console.print(f"  {mark} {name:<14} {desc}  [dim][{license_id}][/dim]{suffix}")
         else:
             console.print(
                 f"  [red]\u2717[/red] {name:<14} {desc}  "
@@ -726,9 +742,7 @@ def fetch_data_command(
 
     sources = _load_manifest()
 
-    console.print(
-        "[dim]Each fetched archive carries its own license — see THIRD_PARTY_LICENSES.md.[/dim]"
-    )
+    console.print("[dim]See THIRD_PARTY_LICENSES.md for upstream notices and scope.[/dim]")
 
     if source == "all":
         target.mkdir(parents=True, exist_ok=True)

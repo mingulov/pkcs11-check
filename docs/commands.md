@@ -131,6 +131,22 @@ unfiltered, but the old keyless receipt is current only for the omitted
 shape. The fast path reads the receipt twice around the directory check
 without a lock; the locked path checks once.
 
+Use `fetch-data --status --output json` for a read-only metadata check.
+Each source reports `pinned`, `fetched` (recorded commit or null), `state`
+and `mismatches`. A stale record names **all** differing fields, even
+when the commits agree. For example, `["include_sha256"]` means the
+extraction selection changed or its required stamp is absent. A
+`payload_sha256_v1` mismatch here means a malformed stamp, not a hash
+of extracted files. The list is empty for other states.
+
+A missing directory wins over any receipt. A present directory without
+a usable commit is `unrecorded`. Repeated source names or repeated
+fields in that source's receipt are ambiguous even if the values agree:
+that source is not current, does not supply fetched provenance and will
+not be skipped on a normal fetch. Unrelated unambiguous receipts remain
+usable. A strict restore or planned run still requires an unambiguous
+manifest as a whole. Neither the text nor JSON status verifies bytes.
+
 For a **dedicated** public-data directory, see [read-only snapshot
 verification](ci-sharding.md#data-only-lookup-and-verification).
 `fetch-data --snapshot-key` computes a portable lookup key from bundled

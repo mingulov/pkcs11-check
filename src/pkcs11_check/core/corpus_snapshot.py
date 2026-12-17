@@ -28,23 +28,30 @@ class SnapshotMissError(ValueError):
     """Fixed, path-free diagnostics; never echo local files into a cache log."""
 
 
-def matches_source_pin(pin: Mapping[str, object], receipt: Mapping[str, object]) -> bool:
-    """Quick metadata predicate shared by fetch and plan; never certifies bytes."""
-    if any(receipt.get(k, "") != str(pin.get(k, "")) for k in ("repo", "commit", "archive_sha256")):
-        return False
+def source_pin_mismatches(
+    pin: Mapping[str, object], receipt: Mapping[str, object]
+) -> tuple[str, ...]:
+    """Quick metadata differences in diagnostic order, never payload verification."""
+    differences = [
+        k for k in ("repo", "commit", "archive_sha256") if receipt.get(k, "") != str(pin.get(k, ""))
+    ]
     # A legacy receipt can omit the selection only when no selection is pinned.
     # A payload-stamped install is newer and must state it explicitly.
     stamped = DIGEST_FIELD in receipt
     if receipt.get("include_sha256", None if stamped else "") != include_selection_hash(pin):
-        return False
-    if not stamped:
-        return True
-    payload = receipt[DIGEST_FIELD]
-    return (
-        receipt.get("commit_date") == str(pin.get("commit_date", ""))
-        and isinstance(payload, str)
-        and re.fullmatch(r"[a-f0-9]{64}", payload) is not None
-    )
+        differences.append("include_sha256")
+    if stamped:
+        if receipt.get("commit_date") != str(pin.get("commit_date", "")):
+            differences.append("commit_date")
+        payload = receipt[DIGEST_FIELD]
+        if not isinstance(payload, str) or re.fullmatch(r"[a-f0-9]{64}", payload) is None:
+            differences.append(DIGEST_FIELD)
+    return tuple(differences)
+
+
+def matches_source_pin(pin: Mapping[str, object], receipt: Mapping[str, object]) -> bool:
+    """Quick metadata predicate shared by fetch and plan; never certifies bytes."""
+    return not source_pin_mismatches(pin, receipt)
 
 
 def selection_contains(rel: str, include: list[str] | None) -> bool:

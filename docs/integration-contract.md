@@ -598,13 +598,15 @@ optional leaves and selection identities follow the unknown rule (absent
 merges, a sole-supplied value is claimed, two differing values refuse).
 Whole-block unknown reads as the some-missing marker below.
 
-A pin that disagrees with its receipt is a stale cache, with one qualification:
-whole-receipt comparison and per-field freshness are separate checks. A
-repo-only disagreement still shows in provenance while the source state stays
-current when the recorded commit and both digests agree. Separately, in the
-merge selection-identity check only, an empty extraction-selection digest is a
-known "no selection" value rather than unknown (fetch freshness still compares
-digests directly -- an empty recorded digest against a pinned one reads stale).
+Fetch freshness and provenance agreement are separate checks. A
+repository-only disagreement is visible in provenance **and** makes a
+recorded source stale, even when its commit and digests agree. Run
+`fetch-data --status --output json` and inspect `sources.NAME.mismatches`
+for [the quick metadata decision](commands.md). A repeated source name
+or field does not provide a unique receipt. Extraction selection has
+its own merge rule: an empty digest is a known "no selection" value,
+not an unknown. Fetching compares it directly with the pin; an empty
+recorded digest against a nonempty pinned digest is stale.
 
 Merge rules (merge-time behavior, distinct from assembly-time rules above):
 
