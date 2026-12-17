@@ -433,9 +433,14 @@ run to `1` (already-failing runs print no line; the line does not attribute
 the cause; re-run with `--output json` for detail).
 
 ### Sharded runs
-`pkcs11-check shard-units` plans N balanced file batches; run each batch
-(`PKCS11_CHECK_TARGETS`), then `pkcs11-check merge-shards` reproduces the
-single-run artifacts (a split→merge round-trip is exact). All selection
+`pkcs11-check shard-units` assigns whole files. With selectors, it projects
+the listing onto file owners and balances by selected ID count. Repeat
+those selectors on each worker: file paths alone do not constrain IDs.
+Run every nonempty batch (`PKCS11_CHECK_TARGETS`), then supply every batch
+to `pkcs11-check merge-shards`.
+Legacy merge only knows about the supplied paths. Pass `--expect N` to
+mark fewer than N directories incomplete; this checks a count, not shard
+membership. Use a plan below for roster validation. All selection
 validation (per-shard proof, plan-ID agreement, duplicate batch IDs, overlapping
 node IDs) runs before any output file is written or concatenated, so a rejected
 merge leaves a previous merged artifact set untouched. Merge warnings (lost or

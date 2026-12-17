@@ -14,6 +14,7 @@ import math
 import os
 import shlex
 import tempfile
+from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NoReturn
@@ -24,8 +25,10 @@ from rich.console import Console
 from pkcs11_check import __version__ as _package_version
 from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._expected import Review, request_review
-from pkcs11_check.cli._selection import _build_list_selection_args
+from pkcs11_check.cli._selection import _build_list_selection_args, enabled_listing_pairs
 from pkcs11_check.config import SelectionConfig
+from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
+from pkcs11_check.core.collection import CollectedSkip
 from pkcs11_check.core.collection_identity import (
     NORECURSEDIRS_RESET,
     admission_exclusions,
@@ -61,7 +64,7 @@ from pkcs11_check.core.shard_plan import (
     build_shard_plan,
     load_shard_plan,
 )
-from pkcs11_check.core.sharding import place_planned_files, plan_shards
+from pkcs11_check.core.sharding import place_planned_files, place_weighted_files, plan_shards
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
@@ -100,6 +103,33 @@ def _default_testcases_dir() -> Path:
         raise typer.Exit(code=2) from exc
 
 
+def _selected_file_counts(root: Path, units: list[str], args: list[str]) -> dict[str, int]:
+    """Project admitted IDs onto their proven owners, never path-looking ID text."""
+    by_path = {Path(unit).resolve(): unit for unit in units}
+    if len(by_path) != len(units):
+        raise ValueError("ambiguous file aliases under the testcases root")
+    skips: list[CollectedSkip] = []
+    pairs = collect_pytest_nodeids_with_files(
+        [str(root)], args, require_parseable=True, skips_out=skips
+    )
+    if skips:
+        raise ValueError(f"collection skipped {len(skips)} unit(s), first: {skips[0].nodeid}")
+    pairs = enabled_listing_pairs(pairs, stderr=_err)
+    if not pairs:
+        raise ValueError("no selected node-ids; refusing an empty target list")
+    if len({display for display, _ in pairs}) != len(pairs):
+        raise ValueError("duplicate selected node-id")
+    counts: dict[str, int] = {}
+    base = root.resolve()
+    for owner, count in Counter(owner for _, owner in pairs).items():
+        resolved = Path(owner).resolve()
+        unit = by_path.get(resolved)
+        if unit is None or not resolved.is_relative_to(base) or unit in counts:
+            raise ValueError(f"cannot assign selected file owner {owner}")
+        counts[unit] = count
+    return counts
+
+
 def shard_units_command(
     shards: int = typer.Option(..., "--shards", "-n", help="Number of shards (>=1)"),
     testcases_dir: Path | None = typer.Option(
@@ -113,12 +143,28 @@ def shard_units_command(
     output_format: str = typer.Option(
         "lines", "--format", help="Output: 'lines' (one shard/line) or 'json'"
     ),
+    match: str | None = typer.Option(None, "--match", help="Node-id name pattern (pytest -k)"),
+    marker: str | None = typer.Option(None, "--marker", help="Marker expression (pytest -m)"),
+    category: str | None = typer.Option(None, "--category", "-c", help="Category (pytest -k)"),
+    skip_slow: bool = typer.Option(False, "--skip-slow", help="Exclude slow tests"),
+    only_slow: bool = typer.Option(False, "--only-slow", help="Only slow tests"),
+    module: Path | None = typer.Option(
+        None, "--module", "-m", help="As in list-tests, collect mechanism-driven variants too."
+    ),
+    interface: InterfaceChoice = typer.Option(
+        "auto", "--interface", "-i", help="Interface version"
+    ),
+    slot: int = typer.Option(0, "--slot", min=0, help="Slot index"),
 ) -> None:
     """Plan N balanced shards of test FILES (heavy files spread via LPT).
 
     With ``--format lines`` (default) prints one shard per line as a
     shlex-quoted file list consumable by a shell launcher. With ``json``
     prints ``{"shards": [[files...], ...]}``.
+
+    Selectors or --module opt into list-tests collection. Balance by selected
+    node-id count and repeat the same selection on workers. Use plan-shards
+    when you need to verify membership, not just choose candidate files.
     """
     if shards < 1:
         console.print("[red]Error:[/red] --shards must be >= 1")
@@ -130,18 +176,64 @@ def shard_units_command(
         console.print(f"[red]Error:[/red] no test_*.py files under {root}")
         raise typer.Exit(code=2)
 
-    durations = None
-    if prior_results is not None:
-        if not prior_results.exists():
-            console.print(f"[red]Error:[/red] --prior-results not found: {prior_results}")
-            raise typer.Exit(code=2)
-        durations = duration_by_unit_from_results(prior_results)
+    if output_format not in ("lines", "json"):
+        typer.echo("Expected --format lines or --format json", err=True)
+        raise typer.Exit(2)
+    if conflict := slow_selection_conflict(skip_slow=skip_slow, only_slow=only_slow):
+        typer.echo(conflict, err=True)
+        raise typer.Exit(2)
+    if any(v is not None and not v.strip() for v in (marker, match, category)):
+        typer.echo("Refusing an empty selection expression", err=True)
+        raise typer.Exit(2)
+    if module is None and (interface != "auto" or slot):
+        typer.echo("--interface and --slot require --module", err=True)
+        raise typer.Exit(2)
 
-    groups = plan_shards(units, shards, duration_by_unit=durations)
+    counts = None
+    if marker or match or category or skip_slow or only_slow or module is not None:
+        if prior_results is not None:
+            typer.echo("Cannot mix selection counts with --prior-results", err=True)
+            raise typer.Exit(2)
+        args = _build_list_selection_args(
+            match=match,
+            marker=marker,
+            category=category,
+            skip_slow=skip_slow,
+            only_slow=only_slow,
+            module=module,
+            interface=interface,
+            slot=slot,
+        )
+        try:
+            counts = _selected_file_counts(root, units, args)
+        except (OSError, ValueError) as exc:
+            typer.echo(f"Cannot project selection: {exc}", err=True)
+            raise typer.Exit(2) from exc
+        groups = place_weighted_files(sorted(counts), shards, counts)
+        typer.echo(
+            "Whole files only: repeat the selection, baseline and collection settings on every "
+            "worker. Use plan-shards for verified coverage.",
+            err=True,
+        )
+        if module is None:
+            typer.echo("No --module: provider-specific parameter names may be absent.", err=True)
+    else:
+        durations = None
+        if prior_results is not None:
+            if not prior_results.exists():
+                console.print(f"[red]Error:[/red] --prior-results not found: {prior_results}")
+                raise typer.Exit(code=2)
+            durations = duration_by_unit_from_results(prior_results)
+        groups = plan_shards(units, shards, duration_by_unit=durations)
 
     if output_format == "json":
-        typer.echo(json.dumps({"shards": groups}))
-    elif output_format == "lines":
+        payload: dict[str, object] = {"shards": groups}
+        if counts is not None:
+            payload["selected_nodeids_per_shard"] = [
+                sum(counts[unit] for unit in group) for group in groups
+            ]
+        typer.echo(json.dumps(payload))
+    else:
         # S37: every group is encoded before anything prints, so a refusal
         # never leaves a partial batch on stdout. A blank row would launch
         # the consumer's default suite instead of idling, and a multi-line
@@ -153,9 +245,6 @@ def shard_units_command(
             raise typer.Exit(code=2)
         for row in rows:
             typer.echo(row)
-    else:
-        typer.echo("Expected --format lines or --format json", err=True)
-        raise typer.Exit(code=2)
 
 
 def _merge_planned_command(
@@ -287,6 +376,12 @@ def merge_shards_command(
     fail_on_now_passing: bool = typer.Option(
         False, "--fail-on-now-passing", help="Fail if a reviewed case now passes."
     ),
+    expected_count: int | None = typer.Option(
+        None,
+        "--expect",
+        min=1,
+        help="Expected number of legacy shard directories. Use --plan for roster checks.",
+    ),
     expect_receipts: Path | None = typer.Option(
         None,
         "--expect-receipts",
@@ -309,6 +404,9 @@ def merge_shards_command(
 ) -> None:
     """Merge N shard artifact directories into one combined result set."""
     shard_dirs = list(shard_dirs or [])
+    if expected_count is not None and plan is not None:
+        typer.echo("Error: --expect cannot be combined with --plan", err=True)
+        raise typer.Exit(2)
     if expected_failures is not None and plan is None:
         typer.echo("Error: --expected-failures requires --plan", err=True)
         raise typer.Exit(2)
@@ -354,7 +452,7 @@ def merge_shards_command(
     # silently dropped mistyped paths with a clean exit; the merge layer warns
     # per skipped dir and marks the summary incomplete instead.
     try:
-        merged = merge_shard_dirs(shard_dirs, output)
+        merged = merge_shard_dirs(shard_dirs, output, expected_count=expected_count)
     except ValueError as exc:
         console.print(f"[red]Error:[/red] merge refused: {exc}")
         raise typer.Exit(code=2) from exc

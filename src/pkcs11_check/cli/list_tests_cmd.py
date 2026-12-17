@@ -16,13 +16,9 @@ from pkcs11_check.cli._choices import InterfaceChoice, slow_selection_conflict
 from pkcs11_check.cli._selection import (
     _TESTCASES_DIR,
     _build_list_selection_args,
+    enabled_listing_pairs,
 )
-from pkcs11_check.config import SelectionConfig
-from pkcs11_check.core._run_units import _absolute_nodeid
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
-from pkcs11_check.core.disabled_baseline import resolve_disabled_nodeids
-from pkcs11_check.core.nodeids import normalize_nodeid
-from pkcs11_check.core.test_selection import prepare_selection_matcher
 
 _err = Console(stderr=True)
 
@@ -71,32 +67,9 @@ def enumerate_nodeids(
         slot=slot,
     )
     pairs = collect_pytest_nodeids_with_files(collect_targets, args, require_parseable=True)
-    if include_disabled:
-        return sorted({display_id for display_id, _proven_file in pairs})
-    disabled, _ = resolve_disabled_nodeids(
-        disabled_tests_file=SelectionConfig().disabled_tests_file,
-        on_auto_discover=lambda path: _err.print(
-            f"[dim]Excluding the auto-discovered disabled baseline: {path}[/dim]"
-        ),
-    )
-    if not disabled:
-        return sorted({display_id for display_id, _proven_file in pairs})
-    prepared: list[tuple[str, str, str, str]] = []
-    item_forms: list[tuple[str, str]] = []
-    for display_id, proven_file in pairs:
-        display = normalize_nodeid(display_id)
-        file_key = str(Path(proven_file).resolve())
-        canonical = normalize_nodeid(_absolute_nodeid(file_key, display))
-        prepared.append((display, canonical, file_key, display.partition("::")[2]))
-        item_forms.append((display, canonical))
-    matcher = prepare_selection_matcher(disabled, item_forms)
-    return sorted(
-        {
-            display
-            for display, canonical, file_key, tail in prepared
-            if not matcher.matches((display, canonical), file_key=file_key, tail=tail)
-        }
-    )
+    if not include_disabled:
+        pairs = enabled_listing_pairs(pairs, stderr=_err)
+    return sorted({display for display, _ in pairs})
 
 
 def _emit_nodeids(nodeids: list[str]) -> None:

@@ -136,7 +136,8 @@ history is not a case model and cannot change vector assignment.
 * `--vector-layout digital`: an alternative for periodic costs, below.
 * `--whole-files`: request legacy whole-file LPT, without vector splitting,
   a vector ledger, a per-vector acceptance policy or the cold redistribution
-  below. Unplanned execution and the legacy `shard-units` command are unchanged.
+  below. This does not change unplanned execution or the default file-only
+  behavior of `shard-units`.
 
 Every assigned file can pay setup, parsing and teardown separately.
 Enough workers to cover every case is not necessarily efficient. Start
@@ -507,9 +508,51 @@ class, worker exit code, included/excluded with reason) is recorded
 in `shards.plan` in the merged `results.json`. Supplied directories
 without a receipt are foreign (exit 2), never silently dropped.
 
+### Legacy file jobs
+
+With no selectors or module, `shard-units` still discovers file paths
+without importing the suite. To assign only files owning selected items:
+
+```sh
+pkcs11-check shard-units -n 2 --marker smoke --skip-slow --format json
+```
+
+`--marker`, `--match`, `--category`, `--skip-slow`, `--only-slow` or
+`--module` opts into collection. Use the same settings as `list-tests`:
+`--match` takes precedence over `--category`; use `--module` with the
+appropriate `--interface` and `--slot` for mechanism-driven variants.
+This may query the module during collection. Without it, provider-specific
+names may not be visible. Collection applies the disabled baseline and
+puts each selected file on one worker. It refuses unprovable membership
+(including a skipped collector), duplicate IDs and an empty selection.
+
+**Repeat the selectors on every worker.** The output is file paths, not
+an executable filter. Even a selected file can contain unselected cases.
+Keep the suite, relative layout, data, baseline and module settings
+consistent. JSON adds `selected_nodeids_per_shard` in collection mode:
+these are listing counts, not predictions of time, support or execution.
+An item marked to skip still has an ID. Do not mix this count policy with
+`--prior-results`. JSON preserves idle slots; do not launch workers for
+empty lists. Line output refuses a blank row instead of risking an
+unfiltered run. For strict validation use `plan-shards`, not this projection.
+
 Legacy `merge-shards` without `--plan` keeps working for legacy
 shard directories and refuses receipt-bearing planned directories
 with exit 2 -- planned evidence must go through the strict path.
+
+In legacy jobs, pass `--expect N` to detect a directory omitted from the
+argument list. For example, `merge-shards --expect 2 -o merged job-a`
+preserves the available evidence but exits 1 as incomplete. The bundle
+records `shards.expected_count` beside the number of directories supplied
+(`shards.count`), with a warning on stderr and in `shards.warnings`.
+Explicitly named missing paths already make the merge incomplete.
+No usable inputs, a nonpositive count, too many or repeated paths, or
+combining `--expect` with `--plan` exits 2 without publishing.
+
+Count the direct, distinct input directories the controller expects to
+receive, not idle slots, tests or leaves of a nested merge. A matching count does
+not identify workers, prove their common origin, or reveal a substituted
+directory. Use `--plan` to check the assigned roster.
 
 ## Counters
 
