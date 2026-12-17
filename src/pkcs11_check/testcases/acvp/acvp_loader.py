@@ -178,7 +178,8 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     and conflicting vector-set headers (algorithm, revision, vsId, mode,
     isSample) present on both paired files raise; a paired header must also
     be a valid scalar of its kind on each side (strings, a non-bool int
-    vsId, a bool isSample) before equality is judged.
+    vsId, a bool isSample) before equality is judged. Case IDs are unique
+    across all groups of one vector set (one paired file), not across files.
     """
     vec_dir = _find_vector_dir(algorithm)
     if vec_dir is None:
@@ -223,6 +224,7 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
             r_groups, "tgId", algorithm=algorithm, context=f"expectedResults {rf.name}"
         )
         seen_groups: set[int] = set()
+        seen_cases: set[int] = set()
         for pg in p_groups:
             tg_id = _require_int_id(pg, "tgId", algorithm=algorithm, context=f"prompt {pf.name}")
             if tg_id in seen_groups:
@@ -258,7 +260,6 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                 algorithm=algorithm,
                 context=f"expectedResults {rf.name} tgId={tg_id!r}",
             )
-            seen_tests: set[int] = set()
             for pt in p_tests:
                 tc_id = _require_int_id(
                     pt,
@@ -266,13 +267,13 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                     algorithm=algorithm,
                     context=f"prompt {pf.name} tgId={tg_id!r}",
                 )
-                if tc_id in seen_tests:
+                if tc_id in seen_cases:
                     raise ValueError(
                         f"ACVP duplicate tcId={tc_id!r} in prompt {pf.name} "
                         f"tgId={tg_id!r} for {algorithm}"
                     )
-                seen_tests.add(tc_id)
-                rt = expected_tests.get(tc_id)
+                seen_cases.add(tc_id)
+                rt = expected_tests.pop(tc_id, None)
                 if rt is None:
                     raise ValueError(
                         f"ACVP tcId={tc_id!r} in prompt {pf.name} tgId={tg_id!r} "
@@ -287,10 +288,9 @@ def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
                 merged["_source"] = f"acvp:{algorithm}"
                 merged["_vector_id"] = f"tcId={pt.get('tcId')}"
                 vectors.append(merged)
-            unused_tests = set(expected_tests) - seen_tests
-            if unused_tests:
+            if expected_tests:
                 raise ValueError(
-                    f"ACVP tcId values {sorted(unused_tests, key=repr)} in expectedResults "
+                    f"ACVP tcId values {sorted(expected_tests, key=repr)} in expectedResults "
                     f"{rf.name} tgId={tg_id!r} have no prompt mate for {algorithm}"
                 )
         unused_groups = set(expected_groups) - seen_groups
