@@ -177,6 +177,8 @@ def p11_interface_version(p11_module: P11Module) -> str:
 def _open_raw_session(
     p11_module: P11Module,
     p11_config: P11TestConfig,
+    *,
+    public_only: bool = False,
 ) -> tuple[RawPKCS11, int, int, bool]:
     """Open a raw PKCS#11 session and optionally login.
 
@@ -194,8 +196,10 @@ def _open_raw_session(
     # uses the same one, so parent and probe subprocess always pick the same slot).
     slot_id = resolve_slot_id(slots, p11_config.slot)
 
-    flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+    flags = CKF_SERIAL_SESSION if public_only else CKF_SERIAL_SESSION | CKF_RW_SESSION
     sh = raw_open_session(raw, slot_id, flags)
+    if public_only:
+        return raw, sh, slot_id, False  # Never read the PIN or log out borrowed state.
 
     pin = p11_config.pin.get_secret_value() if p11_config.pin else None
     logged_in = False
@@ -336,6 +340,7 @@ def _open_or_reinit(
     p11_module: P11Module,
     p11_config: P11TestConfig,
     *,
+    public_only: bool = False,
     recover_ambiguous_bootstrap_general_error: bool = False,
 ) -> tuple[RawPKCS11, int, int, bool]:
     """Open a session; bridge a provider/proxy restart with a bounded wait loop.
@@ -378,8 +383,13 @@ def _open_or_reinit(
             return True
         return isinstance(exc, CkrAssertionError) and int(getattr(exc, "rv", -1)) in restart_rvs
 
-    try:
+    def open_session() -> tuple[RawPKCS11, int, int, bool]:
+        if public_only:
+            return _open_raw_session(p11_module, p11_config, public_only=True)
         return _open_raw_session(p11_module, p11_config)
+
+    try:
+        return open_session()
     except (CkrAssertionError, OSError) as exc:
         if not _is_restart(exc):
             raise
@@ -396,7 +406,7 @@ def _open_or_reinit(
             stage = "open_session"
             _attempt_token = _CURRENT_RECOVERY_ATTEMPT.set(attempt)
             try:
-                result = _open_raw_session(p11_module, p11_config)  # re-open + re-login
+                result = open_session()  # preserve public vs. configured mode after reconnect
             finally:
                 _CURRENT_RECOVERY_ATTEMPT.reset(_attempt_token)
         except CkrAssertionError as exc:
@@ -933,9 +943,26 @@ def p11_raw_session(
     because PKCS#11 login is per-token, and login_user() accepts
     CKR_USER_ALREADY_LOGGED_IN.
     """
+    yield from _raw_session_lifetime(p11_module, p11_config, public_only=False)
+
+
+@pytest.fixture
+def p11_public_raw_session(
+    p11_module: P11Module, p11_config: P11TestConfig
+) -> Generator[RawSession]:
+    """Open a serial read-only session without logging in; never log out borrowed state."""
+    yield from _raw_session_lifetime(p11_module, p11_config, public_only=True)
+
+
+def _raw_session_lifetime(
+    p11_module: P11Module, p11_config: P11TestConfig, *, public_only: bool
+) -> Generator[RawSession]:
     from pkcs11_check.raw.recipes import consume_session_reopen_request
 
-    raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)
+    if public_only:
+        raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config, public_only=True)
+    else:
+        raw, sh, slot_id, logged_in = _open_or_reinit(p11_module, p11_config)
     bootstrap_log = dict(raw.call_log)
     raw.reset_call_log()
     raw.reset_used_mechanisms()
@@ -943,7 +970,8 @@ def p11_raw_session(
     try:
         yield RawSession(raw, sh, slot_id, bootstrap_call_counts=bootstrap_log)
     finally:
-        _teardown_session(raw, sh, logged_in, fixture_name="p11_raw_session")
+        name = "p11_public_raw_session" if public_only else "p11_raw_session"
+        _teardown_session(raw, sh, logged_in, fixture_name=name)
         # Fresh function-scoped session: discard any reopen request a recipe
         # raised here so it cannot leak to a later shared-session handout.
         consume_session_reopen_request()

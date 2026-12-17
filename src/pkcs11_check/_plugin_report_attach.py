@@ -45,7 +45,13 @@ from pkcs11_check.core.subprocess_trace import (
 )
 from pkcs11_check.fixtures import MODULE_SESSION_CALL_FAILED_ATTR
 
-_RV_TRACE_RAW_SOURCES = ("p11_raw_session", "p11_session", "p11_module_session", "p11_module")
+_RV_TRACE_RAW_SOURCES = (
+    "p11_raw_session",
+    "p11_public_raw_session",
+    "p11_session",
+    "p11_module_session",
+    "p11_module",
+)
 
 
 def _rv_trace_properties(item: pytest.Item) -> list[tuple[str, Any]]:
