@@ -76,6 +76,7 @@ from pkcs11_check.testcases._attribute_values import (
     MISSING_ATTRIBUTE,
     attr_or_record,
     require_bool_attr,
+    token_default_property,
 )
 from pkcs11_check.testcases.conftest import (
     KEYPAIR_RUNTIME_REJECT_RVS,
@@ -125,13 +126,13 @@ def _read_attr(raw: Any, sh: int, handle: int, attr: int) -> Any:
 class TestSecretKeyDefaults:
     """Verify default attribute values on a newly generated AES key.
 
-    Only CKA_TOKEN=False is set explicitly; all other attributes
-    should reflect the module's defaults.
+    The fixture requests CKA_TOKEN=False; the AES recipe also supplies
+    key type, length and encrypt/decrypt usage. CKA_PRIVATE is omitted.
     """
 
     @pytest.fixture()
     def aes_key(self, p11_raw_session: Any) -> Any:
-        """Generate an AES setup key with minimal template."""
+        """Generate a session AES setup key with the recipe's usage flags."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
@@ -219,26 +220,13 @@ class TestSecretKeyDefaults:
             return
         assert val is True
 
-    def test_private_default(self, aes_key: Any) -> None:
-        """CKA_PRIVATE defaults to True for secret keys."""
+    def test_private_default(self, aes_key: Any, request: pytest.FixtureRequest) -> None:
+        """CKA_PRIVATE is token-specific when omitted (v3.2 §4.4, Table 19)."""
         rs, key = aes_key
         val = _read_attr(rs.raw, rs.sh, key, CKA_PRIVATE)
-        if val is MISSING_ATTRIBUTE:
-            return
-        if val is not True:
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "Module defaults CKA_PRIVATE to False for secret keys (spec requires True)",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference="PKCS#11 v3.2: default CKA_PRIVATE is True for secret keys",
-            )
-            classify(
-                "honest_deviation",
-                kind="metadata",
-                label="CKA_PRIVATE default (secret key)",
-                spec_ref="PKCS#11 v3.2",
-                summary="Module defaults CKA_PRIVATE=False for secret keys (spec violation)",
+        if val is not MISSING_ATTRIBUTE:
+            request.node.user_properties.append(
+                token_default_property(CKA_PRIVATE, val, object_class="CKO_SECRET_KEY")
             )
 
     def test_always_sensitive_consistent(self, aes_key: Any) -> None:
@@ -273,7 +261,7 @@ class TestKeyPairDefaults:
 
     @pytest.fixture()
     def rsa_keypair(self, p11_raw_session: Any) -> Any:
-        """Generate an RSA-2048 keypair with minimal template."""
+        """Request sign/decrypt usage and its public counterparts, not CKA_PRIVATE."""
         rs = p11_raw_session
         pub, priv = gen_rsa_keypair_or_xfail(rs, 2048)
         yield rs, pub, priv
@@ -365,26 +353,13 @@ class TestKeyPairDefaults:
                 reference="PKCS#11 CKA_EXTRACTABLE token-specific default posture",
             )
 
-    def test_private_key_private(self, rsa_keypair: Any) -> None:
-        """Private key CKA_PRIVATE defaults to True."""
+    def test_private_key_private(self, rsa_keypair: Any, request: pytest.FixtureRequest) -> None:
+        """The private key class does not fix the CKA_PRIVATE default (v3.2 Table 19)."""
         rs, _pub, priv = rsa_keypair
         val = _read_attr(rs.raw, rs.sh, priv, CKA_PRIVATE)
-        if val is MISSING_ATTRIBUTE:
-            return
-        if val is not True:
-            from pkcs11_check.compliance import ComplianceLevel, note
-
-            note(
-                "Module defaults CKA_PRIVATE=False for RSA private key (spec requires True)",
-                ComplianceLevel.NOT_RECOMMENDED,
-                reference="PKCS#11 v3.2: default CKA_PRIVATE is True for private keys",
-            )
-            classify(
-                "honest_deviation",
-                kind="metadata",
-                label="CKA_PRIVATE default (RSA private key)",
-                spec_ref="PKCS#11 v3.2",
-                summary="Module defaults CKA_PRIVATE=False for RSA private key (spec violation)",
+        if val is not MISSING_ATTRIBUTE:
+            request.node.user_properties.append(
+                token_default_property(CKA_PRIVATE, val, object_class="CKO_PRIVATE_KEY")
             )
 
     def test_public_key_encrypt_is_bool(self, rsa_keypair: Any) -> None:

@@ -14,6 +14,18 @@ from pkcs11_check.raw.types_std import CKR_ATTRIBUTE_SENSITIVE, CKR_ATTRIBUTE_TY
 MISSING_ATTRIBUTE: Final[object] = object()
 
 
+def token_default_property(
+    attr: int, value: bool, *, object_class: str
+) -> tuple[str, dict[str, str | bool]]:
+    """Report an observed Boolean on an omitted token-specific field, not a verdict."""
+    return "pkcs11_token_default", {
+        "attribute": ATTR_NAMES[int(attr)],
+        "object_class": object_class,
+        "template": "omitted",
+        "value": value,
+    }
+
+
 def _refusal_for(attrs: Mapping[Any, Any], attr: Any) -> AttrRefusal | None:
     """Return the :class:`AttrRefusal` for ``attr``, if ``read_attributes`` observed one.
 
