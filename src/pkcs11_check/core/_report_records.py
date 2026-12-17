@@ -11,7 +11,7 @@ import hashlib
 import json
 import shutil
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -476,6 +476,30 @@ def associable_executions_for_parent(
         elif not keyed and OCCURRENCE_ID_KEY not in row:
             associable.append(row)
     return associable
+
+
+def iter_continued_unit_rows(
+    rows: Iterable[Mapping[str, Any]],
+) -> Iterator[Mapping[str, Any]]:
+    """Continue singleton occurrence stamps in report order without copying prior rows.
+
+    The first valid stamp for each parent keeps its original index. Each later
+    valid singleton starts at the preceding output index plus one; other rows
+    do not advance the parent. This is not a rebase for multi-row groups.
+    Returned rows are read-only to the caller; canonicalization makes fresh dicts.
+    """
+    last: dict[str, int] = {}
+    for row in rows:
+        index = _occurrence_index(row)
+        if index is None:
+            yield row
+            continue
+        parent = str(row.get("parent_nodeid"))
+        if parent in last:
+            index = last[parent] + 1
+            row = {**row, OCCURRENCE_ID_KEY: f"{parent}#{index}"}
+        last[parent] = index
+        yield row
 
 
 def rebase_occurrence_ids_for_merge(
