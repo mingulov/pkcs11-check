@@ -45,6 +45,7 @@ def _planned_shard(
     report_rows: list[dict[str, Any]] | None = None,
     resource_id: str | None = None,
     report_tail_bytes: bytes = b"",
+    raw_results: bytes | None = None,
     raw_outcomes: bytes | None = None,
     raw_diagnostics: bytes | None = None,
 ) -> Path:
@@ -122,6 +123,8 @@ def _planned_shard(
         ),
         encoding="utf-8",
     )
+    if raw_results is not None:
+        (shard_dir / "results.json").write_bytes(raw_results)
     binding = se.ShardBinding(
         plan=plan,
         shard_index=shard_id,

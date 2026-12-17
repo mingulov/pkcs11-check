@@ -25,6 +25,7 @@ integrity artifact, not a signature: nothing here authenticates a producer.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import math
@@ -119,7 +120,7 @@ def _require_sha256(value: Any, label: str) -> str:
     return value
 
 
-def _strict_parse_json(raw: bytes, label: str) -> Any:
+def _strict_parse_json(raw: bytes | str, label: str) -> Any:
     """Parse JSON refusing duplicate keys and non-finite constants."""
 
     def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -134,7 +135,7 @@ def _strict_parse_json(raw: bytes, label: str) -> Any:
         raise ShardPlanError(f"{label}: non-finite value {name} refused")
 
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     except UnicodeDecodeError as exc:
         raise ShardPlanError(f"{label}: not valid UTF-8: {exc}") from exc
     try:
@@ -1219,21 +1220,33 @@ def _parse_selection(data: Any) -> SelectionIdentity:
 
 
 def _parse_roster_jsonl(raw: bytes, label: str) -> tuple[str, ...]:
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ShardPlanError(f"{label}: not valid UTF-8") from exc
-    if text and not text.endswith("\n"):
+    # Preserve whole-file UTF-8 error priority without retaining the
+    # decoded roster or widening it for a single non-BMP parameter.
+    if not raw.isascii():
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        block = 64 * 1024
+        try:
+            for start in range(0, len(raw), block):
+                decoder.decode(raw[start : start + block])
+            decoder.decode(b"", final=True)
+        except UnicodeDecodeError as exc:
+            raise ShardPlanError(f"{label}: not valid UTF-8") from exc
+    if raw and not raw.endswith(b"\n"):
         raise ShardPlanError(f"{label}: canonical JSONL requires a final LF")
-    # Bound the line count BEFORE splitting the whole roster into memory.
-    if text.count("\n") > MAX_ROSTER_LINES:
+    line_count = raw.count(b"\n")
+    if line_count > MAX_ROSTER_LINES:
         raise ShardPlanError(f"{label}: line count exceeds bound {MAX_ROSTER_LINES}")
-    lines = text.split("\n")[:-1] if text else []
     nodeids: list[str] = []
-    for i, line in enumerate(lines):
-        if len(line.encode("utf-8")) > MAX_ROSTER_LINE_BYTES:
+    ordered = True
+    duplicate = False
+    start = 0
+    for i in range(line_count):
+        end = raw.index(b"\n", start)
+        if end - start > MAX_ROSTER_LINE_BYTES:
             raise ShardPlanError(f"{label}[{i}]: line exceeds bound {MAX_ROSTER_LINE_BYTES}")
-        parsed = _strict_parse_json(line.encode("utf-8"), f"{label}[{i}]")
+        line = raw[start:end].decode("utf-8")
+        start = end + 1
+        parsed = _strict_parse_json(line, f"{label}[{i}]")
         obj = _require_keys(parsed, {"nodeid"}, f"{label}[{i}]")
         nodeid = _validate_portable_nodeid(obj["nodeid"], label)
         canonical = json.dumps(
@@ -1241,10 +1254,17 @@ def _parse_roster_jsonl(raw: bytes, label: str) -> tuple[str, ...]:
         )
         if line != canonical:
             raise ShardPlanError(f"{label}[{i}]: non-canonical JSONL line")
+        # On an ordered roster every duplicate is adjacent. Defer both
+        # errors until all records are checked, keeping parse errors first.
+        if nodeids:
+            if nodeid < nodeids[-1]:
+                ordered = False
+            elif nodeid == nodeids[-1]:
+                duplicate = True
         nodeids.append(nodeid)
-    if nodeids != sorted(nodeids):
+    if not ordered:
         raise ShardPlanError(f"{label}: roster not in deterministic sorted order")
-    if len(nodeids) != len(set(nodeids)):
+    if duplicate:
         raise ShardPlanError(f"{label}: duplicate node-id in roster")
     return tuple(nodeids)
 
@@ -1288,11 +1308,11 @@ def _load_shard_plan_verified(
     transport_id = _sha256_hex(transport_raw)
     # transport_id is defined over canonical bytes: a reformatted (but
     # semantically equal) transport file is a different transport.
-    _transport_probe = _strict_parse_json(transport_raw, TRANSPORT_FILE)
-    if _canonical_bytes(_transport_probe) != transport_raw:
+    parsed_transport = _strict_parse_json(transport_raw, TRANSPORT_FILE)
+    if _canonical_bytes(parsed_transport) != transport_raw:
         raise ShardPlanError(f"{TRANSPORT_FILE}: not canonical JSON bytes")
     transport = _require_keys(
-        _strict_parse_json(transport_raw, TRANSPORT_FILE),
+        parsed_transport,
         {"schema", "plan_id", "files"},
         TRANSPORT_FILE,
     )
@@ -1438,14 +1458,29 @@ def _load_shard_plan_verified(
         # parsed tuple for byte-identical input within this load.
         raw = read(rel, MAX_ROSTER_BYTES)
         if parsed is None or raw != previous_raw:
-            previous_raw = raw
             parsed = _parse_roster_jsonl(raw, f"roster.{label}")
+        # Keep the latest bytes only. Leaving the first equal sidecar
+        # alive would retain two old buffers while reading the third.
+        previous_raw = raw
         # The parser proves canonical, sorted JSONL; read verified
         # the digest of exactly those bytes against the transport.
         if len(parsed) != ref["count"] or ref["sha256"] != entries[rel]["sha256"]:
             raise ShardPlanError(f"roster.{label}: sidecar ref digest/count mismatch")
         rosters[label] = parsed
-    del previous_raw, raw
+    del previous_raw, raw, parsed
+
+    # Only now allocate a per-load table. Keep any unknown IDs intact
+    # for the same relation errors; no item is filtered by this lookup.
+    eligible_ids = {n: n for n in rosters["eligible"]}
+    selected = rosters["selected"]
+    if selected is not rosters["eligible"]:
+        rosters["selected"] = tuple(eligible_ids.get(n, n) for n in selected)
+    if rosters["admitted"] is selected:
+        rosters["admitted"] = rosters["selected"]
+    else:
+        rosters["admitted"] = tuple(eligible_ids.get(n, n) for n in rosters["admitted"])
+    del selected
+
     excluded_raw = roster["excluded"]
     if not isinstance(excluded_raw, list):
         raise ShardPlanError("roster.excluded must be a list")
@@ -1455,7 +1490,7 @@ def _load_shard_plan_verified(
         nodeid = _validate_portable_nodeid(eobj["nodeid"], "roster.excluded")
         if not isinstance(eobj["reason"], str) or not eobj["reason"]:
             raise ShardPlanError(f"roster.excluded[{i}].reason must be non-empty string")
-        exclusions.append((nodeid, eobj["reason"]))
+        exclusions.append((eligible_ids.get(nodeid, nodeid), eobj["reason"]))
     if exclusions != sorted(exclusions):
         raise ShardPlanError("roster.excluded must be sorted by nodeid")
 
@@ -1501,8 +1536,10 @@ def _load_shard_plan_verified(
             ref["estimated_cost"], bool
         ):
             raise ShardPlanError(f"assignment.shards[{i}].estimated_cost must be numeric")
-        blob = read(_shard_rel(i), MAX_SHARD_BYTES)
-        if _sha256_hex(blob) != ref["sha256"]:
+        rel = _shard_rel(i)
+        blob = read(rel, MAX_SHARD_BYTES)
+        # read() already checked this file's bytes against the transport.
+        if entries[rel]["sha256"] != ref["sha256"]:
             raise ShardPlanError(f"shards/{i:04d}.json: assignment sha256 mismatch")
         sobj = _require_keys(
             _strict_parse_json(blob, _shard_rel(i)),
@@ -1522,7 +1559,12 @@ def _load_shard_plan_verified(
             raise ShardPlanError(f"{_shard_rel(i)}: files must be non-empty and sorted")
         if not isinstance(sobj["nodeids"], list):
             raise ShardPlanError(f"{_shard_rel(i)}: nodeids must be a list")
-        nodeids = _sorted_unique(sobj["nodeids"], _shard_rel(i))
+        # A non-string (possibly unhashable) is still rejected by the
+        # normal portable-ID validator, with its original diagnostic.
+        nodeids = _sorted_unique(
+            (eligible_ids.get(n, n) if isinstance(n, str) else n for n in sobj["nodeids"]),
+            rel,
+        )
         # Declared files must be exactly the roster's file heads: any node
         # outside its declared files (foreign/overlapping/unadmitted) is
         # refused here, never filtered out of the union check below.
@@ -1553,6 +1595,7 @@ def _load_shard_plan_verified(
         )
         for f in files:
             groups.append((f, tuple(members_by_head[f])))
+    del eligible_ids
 
     # Closed world: transport entries must be exactly the derived set --
     # no extra entries even when matching files exist on disk.
