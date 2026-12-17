@@ -12,11 +12,21 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw import recipes
-from pkcs11_check.raw.types_std import CK_ULONG, CKA_LABEL, CKA_VALUE, CKR_OK
+from pkcs11_check.raw.types_std import (
+    CK_ULONG,
+    CKA_ISSUER,
+    CKA_LABEL,
+    CKA_SERIAL_NUMBER,
+    CKA_SUBJECT,
+    CKA_VALUE,
+    CKR_OK,
+)
 from pkcs11_check.testcases import test_data_objects as data
 from pkcs11_check.testcases import test_duplicate_labels as duplicate
+from pkcs11_check.testcases import test_object as objects
 from pkcs11_check.testcases import test_object_search_patterns as patterns
 from pkcs11_check.testcases import test_search as search
+from pkcs11_check.testcases.x509 import test_search as certificates
 
 
 @pytest.fixture(autouse=True)
@@ -254,3 +264,105 @@ def test_interrupted_second_creation_releases_first_object(
         checks[route](cursor.session)
     assert cursor.destroyed == [21]
     assert not cursor.calls and not cursor.active
+
+
+@pytest.mark.parametrize("case", ["later", "alias", "missing", "interrupted"])
+def test_session_pair_needs_both_labels(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    pages = {
+        "later": [[1], [21], [22]],
+        "alias": [[41], [42], []],
+        "missing": [[21], []],
+        "interrupted": [],
+    }[case]
+    cursor = _Cursor(*pages)
+    created = iter([21] if case == "interrupted" else [21, 22])
+    reads: list[int] = []
+
+    def create(*_a: Any, **_kw: Any) -> int:
+        handle = next(created, None)
+        if handle is None:
+            raise RuntimeError("interrupted setup")
+        return handle
+
+    def read(_raw: Any, _sh: int, handle: int, attrs: list[int]) -> dict[int, str]:
+        assert not cursor.active and attrs == [CKA_LABEL]
+        reads.append(handle)
+        return {
+            CKA_LABEL: {21: "multi-1", 22: "multi-2", 41: "multi-1", 42: "multi-2"}.get(
+                handle, "other"
+            )
+        }
+
+    monkeypatch.setattr(objects, "gen_aes_key_or_xfail", create)
+    monkeypatch.setattr(objects, "read_attributes", read)
+    check = objects.TestSessionObjects().test_multiple_keys_same_type
+    if case == "interrupted":
+        with pytest.raises(RuntimeError, match="interrupted setup"):
+            check(cursor.session)
+        assert cursor.final == 0 and cursor.destroyed == [21]
+        return
+    if case == "missing":
+        with pytest.raises(AssertionError):
+            check(cursor.session)
+    else:
+        check(cursor.session)
+    assert reads == {"later": [21, 22], "alias": [41, 42], "missing": [21]}[case]
+    assert cursor.calls == len(pages) and cursor.final == 1
+    assert cursor.destroyed == [21, 22]
+
+
+def test_empty_sample_after_successful_creation_is_not_a_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cursor = _Cursor([])
+    monkeypatch.setattr(objects, "gen_aes_key_or_xfail", lambda *_a, **_kw: 21)
+    C.set_mechanism("CKM_STALE", operation="C_GenerateKey")
+    with pytest.raises(pytest.fail.Exception):
+        objects.TestSessionObjects().test_find_by_object_class(cursor.session)
+    assert cursor.calls == cursor.final == 1 and cursor.destroyed == [21]
+    (record,) = C.get_records()
+    assert (record.reason, record.kind, record.mechanism, record.operation) == (
+        "wrong_result",
+        "metadata",
+        None,
+        "C_FindObjects",
+    )
+
+
+@pytest.mark.parametrize("case", ["four-later", "true-miss"])
+def test_certificate_handle_search_needs_a_witness_or_exhaustion(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    pages = [[1], [2], []] if case == "true-miss" else [[1], [21]] * 4
+    cursor = _Cursor(*pages)
+    fields = {CKA_SUBJECT: b"subject", CKA_ISSUER: b"issuer", CKA_SERIAL_NUMBER: b"serial"}
+    monkeypatch.setattr(certificates, "skip_unless_cert_storage", lambda *_: None)
+    monkeypatch.setattr(certificates, "pem_to_der", lambda *_: b"fixture")
+    monkeypatch.setattr(certificates, "import_cert_object", lambda *_a, **_k: 21)
+    monkeypatch.setattr(
+        certificates, "read_attributes", lambda _raw, _sh, _h, attrs: {attrs[0]: fields[attrs[0]]}
+    )
+
+    def check() -> None:
+        certificates.TestCertificateSearchExtended().test_search_by_attributes_extracted(
+            {"id": "fixture", "peer_certificate": "fixture"}, cursor.session, object(), "v3.0"
+        )
+
+    C.set_mechanism("CKM_STALE", operation="C_GenerateKey")
+    if case == "true-miss":
+        with pytest.raises(pytest.xfail.Exception):
+            check()
+        (record,) = C.get_records()
+        assert (record.reason, record.mechanism, record.operation) == (
+            "not_operational",
+            None,
+            "C_FindObjects",
+        )
+    else:
+        try:
+            check()
+        except pytest.xfail.Exception:
+            pytest.fail("a hit on the second page was incorrectly classified as missing")
+        assert not C.get_records()
+    assert cursor.final == (1 if case == "true-miss" else 4)
+    assert cursor.destroyed == [21] and cursor.calls == len(pages)

@@ -52,31 +52,34 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Generated AES flags: remove the invented default classification.
 # Two checks now share the attributed readback assertion; malformed
 # EXTRACTABLE has an explicit readback finding of its own.
+# Count the nonempty sample oracle on test_object.py. The four callers
+# of x509/test_search.py's exhausted miss now identify C_FindObjects and
+# prevent stale setup attribution (unresolved -> non-readback).
 _PINNED = CensusDigest(
-    total=2463,
-    candidate_total=1938,
+    total=2464,
+    candidate_total=1937,
     file_total=263,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 525),
+        ("non_readback", 527),
         ("safe_mechanism_free_readback", 311),
-        ("unresolved", 789),
+        ("unresolved", 788),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2108),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1720),
+        ("non_readback", 1725),
         ("safe_mechanism_free_readback", 3368),
-        ("unresolved", 2533),
+        ("unresolved", 2529),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="561060b087737ff7722305763c46211fe98fa308cc63c5e01bc5ab5fa095355f",
-    candidate_digest="016d78dffdc1507e58b6298cd07a1907c4b0b2d53a311b781d2f645831c22621",
+    digest="3dea95d749d9270f6b89946d10f02ffe524ed9e884ef90038e7a8dc2b9e06df6",
+    candidate_digest="3ac0870a1bf17385ae1f484a5eafd69318e084f14c86f203c2b01273ad6a26bb",
     direct_emitter_census=(
-        ("assert_correct", 283),
+        ("assert_correct", 284),
         ("classify", 591),
         ("fail_as", 490),
         ("record_as", 482),

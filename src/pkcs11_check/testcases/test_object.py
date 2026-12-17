@@ -17,6 +17,7 @@ from pkcs11_check.raw.pack import attr_bytes, attr_ulong, template
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
+    find_object_witnesses,
     find_objects,
     gen_keypair,
     import_secret_key,
@@ -78,6 +79,7 @@ from pkcs11_check.testcases._rsa_export import rsa_public_key_from_attrs_or_xfai
 from pkcs11_check.testcases.conftest import (
     EC_CURVE_UNSUPPORTED_RVS,
     KEYPAIR_RUNTIME_REJECT_RVS,
+    assert_correct,
     create_object_negotiated,
     gen_aes_key_or_xfail,
     gen_ec_keypair_or_xfail,
@@ -190,15 +192,16 @@ class TestSessionObjects:
             attrs={CKA_LABEL: "multi-1"},
             purpose="multi-object setup",
         )
-        k2 = gen_aes_key_or_xfail(
-            rs,
-            bits=128,
-            attrs={CKA_LABEL: "multi-2"},
-            purpose="multi-object setup",
-        )
+        k2 = 0
         try:
+            k2 = gen_aes_key_or_xfail(
+                rs,
+                bits=128,
+                attrs={CKA_LABEL: "multi-2"},
+                purpose="multi-object setup",
+            )
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
-            found = find_objects(rs.raw, rs.sh, tmpl)
+            found = find_object_witnesses(rs.raw, rs.sh, tmpl, target_handles=(k1, k2))
             labels = set()
             label_omitted = False
             for h in found:
@@ -223,10 +226,11 @@ class TestSessionObjects:
                 assert "multi-2" in labels
         finally:
             destroy_quietly(rs.raw, rs.sh, k1)
-            destroy_quietly(rs.raw, rs.sh, k2)
+            if k2:
+                destroy_quietly(rs.raw, rs.sh, k2)
 
     def test_find_by_object_class(self, p11_raw_session: Any) -> None:
-        """Search by object class returns correct types."""
+        """A bounded class search yields a nonempty sample of matching types."""
         rs = p11_raw_session
         key = gen_aes_key_or_xfail(
             rs,
@@ -237,6 +241,16 @@ class TestSessionObjects:
         try:
             tmpl = template(attr_ulong(CKA_CLASS, CKO_SECRET_KEY))
             found = find_objects(rs.raw, rs.sh, tmpl)
+            # This is a sample of returned types, not an inventory. The
+            # just-created session key makes an empty first page a mismatch.
+            assert_correct(
+                actual=bool(found),
+                expected=True,
+                label="C_FindObjects:empty secret-key class after creation",
+                kind="metadata",
+                operation="C_FindObjects",
+                inherit_mechanism=False,
+            )
             for h in found:
                 a = read_attributes(rs.raw, rs.sh, h, [CKA_CLASS])
                 obj_class = attr_or_record(

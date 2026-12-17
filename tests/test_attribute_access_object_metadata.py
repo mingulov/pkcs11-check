@@ -136,7 +136,7 @@ def test_multiple_keys_loop_continues_past_missing_label(
     destroyed: list[int] = []
     handles = iter([1, 2])
     monkeypatch.setattr(obj, "gen_aes_key_or_xfail", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(obj, "find_objects", lambda *_a, **_k: [1, 999, 2])
+    monkeypatch.setattr(obj, "find_object_witnesses", lambda *_a, **_k: [1, 999, 2])
     attrs_by_handle = {
         1: {CKA_LABEL: "multi-1"},
         999: {},
@@ -169,7 +169,7 @@ def test_multiple_keys_aggregate_oracle_disabled_when_label_omitted(
     destroyed: list[int] = []
     handles = iter([1, 2])
     monkeypatch.setattr(obj, "gen_aes_key_or_xfail", lambda *_a, **_k: next(handles))
-    monkeypatch.setattr(obj, "find_objects", lambda *_a, **_k: [1, 2])
+    monkeypatch.setattr(obj, "find_object_witnesses", lambda *_a, **_k: [1, 2])
     # Handle 1 (the "multi-1" key) omits CKA_LABEL on readback; handle 2 ("multi-2")
     # reads back normally. Pre-fix, "multi-1" would never land in `labels`, and the
     # aggregate `assert "multi-1" in labels` would raise a bare AssertionError.
