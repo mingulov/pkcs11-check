@@ -909,6 +909,28 @@ def test_extract_required_mechanisms_empty_list(tmp_path: Path) -> None:
     assert extract_required_mechanisms(str(f)) is None
 
 
+@pytest.mark.parametrize(
+    ("relative", "available"),
+    [
+        ("wycheproof/test_wycheproof_dsa.py", "DSA_SHA224"),
+        ("wycheproof/test_wycheproof_dsa.py", "DSA_SHA256"),
+        ("test_hash_ml_dsa.py", "HASH_ML_DSA"),
+        ("test_hash_ml_dsa.py", "HASH_ML_DSA_SHA224"),
+        ("test_hash_slh_dsa.py", "HASH_SLH_DSA"),
+        ("test_hash_slh_dsa.py", "HASH_SLH_DSA_SHA224"),
+    ],
+)
+def test_file_prerequisites_keep_independent_mechanism_routes(
+    relative: str, available: str
+) -> None:
+    """One advertised name can admit an item without admitting its siblings."""
+    source = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testcases" / relative
+    assert source.read_text(encoding="utf-8")
+    required = extract_required_mechanisms(str(source)) or []
+    # The parent skips the entire unit at the first missing requirement.
+    assert set(required) <= {available}
+
+
 def test_cctv_ed25519_declares_required_mechanism() -> None:
     assert extract_required_mechanisms("src/pkcs11_check/testcases/test_cctv_ed25519.py") == [
         "EDDSA"
@@ -1290,3 +1312,35 @@ def test_build_disabled_selection_plan_matches_by_file_identity(
     assert plan.units == [str(target)]
     assert plan.deselect_by_file == {str(target): {f"{target.as_posix()}::test_case"}}
     assert plan.matched_items == 1
+
+
+@pytest.mark.parametrize("family", ["ml", "slh"])
+def test_inventory_only_support_does_not_authorize_key_generation(family: str) -> None:
+    from types import SimpleNamespace
+
+    from pkcs11_check.testcases import test_hash_ml_dsa, test_hash_slh_dsa
+
+    if family == "ml":
+        inventory = "HASH_ML_DSA_SHA224"
+        generator = "ML_DSA_KEY_PAIR_GEN"
+        tests = test_hash_ml_dsa.TestHashMLDSAVariants()
+    else:
+        inventory = "HASH_SLH_DSA_SHA224"
+        generator = "SLH_DSA_KEY_PAIR_GEN"
+        tests = test_hash_slh_dsa.TestHashSLHDSAVariants()
+
+    # Supply only the inventory operation, not a module or session handle.
+    # An attempted key operation cannot be mistaken for a successful guard.
+    checks: list[str] = []
+
+    def has_mechanism(name: str) -> bool:
+        checks.append(name)
+        return name == inventory
+
+    session = SimpleNamespace(has_mechanism=has_mechanism)
+    tests.test_mechanism_available(session, inventory)
+    assert checks == [inventory]
+    checks.clear()
+    with pytest.raises(pytest.skip.Exception, match=generator):
+        tests.test_sign_verify_roundtrip(session, inventory)
+    assert checks == [inventory, generator]
