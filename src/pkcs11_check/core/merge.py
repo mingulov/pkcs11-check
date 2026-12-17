@@ -46,11 +46,12 @@ from pkcs11_check.core._jsonl_extract import (
     _strip_single_module_tag as _strip_single_module_tag,
 )
 from pkcs11_check.core.artifact_bundle import publish_bundle
+from pkcs11_check.core.case_junit import CaseReport
 from pkcs11_check.core.counters_schema import (
     canonicalize_module_first,
     merge_module_first,
 )
-from pkcs11_check.core.expected_failures import Policy, review_report
+from pkcs11_check.core.expected_failures import Policy, review_problem, review_report
 from pkcs11_check.core.file_runner import (
     extract_call_counters_from_jsonl,
     extract_coverage_from_jsonl,
@@ -76,6 +77,7 @@ from pkcs11_check.core.report_log import (
 )
 from pkcs11_check.core.report_log import user_property_names as _user_property_names
 from pkcs11_check.core.run_metrics import (
+    MERGE_FAILURE_OUTCOMES,
     RESULT_OUTCOME_KEYS,
     compute_child_subprocess_counts,
     run_is_incomplete,
@@ -1818,7 +1820,7 @@ def _planned_diagnostics(
 
 
 def _validate_planned_artifacts(
-    plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2
+    plan: ShardPlan, shard_dir: Path, receipt: ShardReceiptV2, cases: CaseReport | None
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Hash-bind and recompute one accepted shard.
 
@@ -1864,7 +1866,7 @@ def _validate_planned_artifacts(
         # (tier-1 CI5 critical 2).
         return None, "unbound-artifact"
     try:
-        return _recompute_planned_shard(plan, present, receipt, results), None
+        return _recompute_planned_shard(plan, present, receipt, results, cases), None
     except (PlannedMergeRefusedError, UnicodeDecodeError, RecursionError) as exc:
         if receipt.state == "completed":
             # Completed inconsistencies refuse -- as the planned invalid
@@ -1908,7 +1910,11 @@ def _assigned_pass_owners(winners: Mapping[str, str], ledger: Mapping[str, str])
 
 
 def _recompute_planned_shard(
-    plan: ShardPlan, present: dict[str, Path], receipt: ShardReceiptV2, results: bytes
+    plan: ShardPlan,
+    present: dict[str, Path],
+    receipt: ShardReceiptV2,
+    results: bytes,
+    cases: CaseReport | None,
 ) -> dict[str, Any]:
     """Strict recomputation for one hash-bound shard (tier-2 R19).
 
@@ -2088,7 +2094,7 @@ def _recompute_planned_shard(
     # without any failure is inconsistent, and exit 0/clean hiding a
     # ledger/diagnostic/summary failure is a false green.
     if receipt.state == "completed":
-        failure_keys = ("failed", "error", "crashed", "timeout", "crash_limited")
+        failure_keys = MERGE_FAILURE_OUTCOMES
         has_failure = (
             any(int(summary.get(k, 0)) > 0 for k in failure_keys)
             or any(outcome_counts.get(k, 0) > 0 for k in failure_keys)
@@ -2111,6 +2117,8 @@ def _recompute_planned_shard(
                 f"shard {receipt.shard_id}: completed receipt claims worker "
                 "exit 0/clean while failures are present"
             )
+    if cases is not None:
+        cases.accept(_ledger_outcome_by_node, completed=receipt.state == "completed")
     return payload
 
 
@@ -2151,6 +2159,8 @@ def merge_planned_shard_dirs(
     require_vectors: str | None = None,
     expect_receipts: Path | None = None,
     expected_policy: Policy | None = None,
+    fail_on_now_passing: bool = False,
+    case_junit: bool = False,
 ) -> dict[str, Any]:
     """Strict planned merge (CI5): validate receipts against ``plan``,
     recompute per-shard ledgers, publish the merged bundle atomically.
@@ -2159,6 +2169,8 @@ def merge_planned_shard_dirs(
     ambiguous input -- nothing is published in that case. Missing or
     nonterminal shards publish as an incomplete salvage bundle.
     """
+    if fail_on_now_passing and expected_policy is None:
+        raise PlannedMergeRefusedError("--fail-on-now-passing requires --expected-failures")
     if require_vectors is not None and (
         require_vectors not in ("applicable", "all") or not plan.vector_files
     ):
@@ -2239,6 +2251,7 @@ def merge_planned_shard_dirs(
     accepted_ids = set(reconciliation.accepted_shard_ids)
     expected_ids = {a.shard_id for a in plan.shards}
     missing_ids = sorted(expected_ids - accepted_ids)
+    cases = CaseReport() if case_junit else None
     included_payloads: dict[Path, dict[str, Any]] = {}
     dispositions: list[dict[str, Any]] = []
     for shard_id in sorted(by_shard):
@@ -2257,7 +2270,7 @@ def merge_planned_shard_dirs(
             "unaccounted_nodeids": sorted(receipt.unaccounted_nodeids),
         }
         if shard_id in accepted_ids:
-            payload, reason = _validate_planned_artifacts(plan, shard_dir, receipt)
+            payload, reason = _validate_planned_artifacts(plan, shard_dir, receipt, cases)
             disposition["included"] = payload is not None
             if payload is None:
                 disposition["exclusion_reason"] = reason
@@ -2323,7 +2336,13 @@ def merge_planned_shard_dirs(
             from pkcs11_check.core.vector_receipts import vector_requirement, write_vector_coverage
 
             try:
-                coverage = write_vector_coverage(staging, plan, by_shard, dispositions)
+                coverage = write_vector_coverage(
+                    staging,
+                    plan,
+                    by_shard,
+                    dispositions,
+                    observe=cases.observe_vector if cases is not None else None,
+                )
             except (
                 ValueError,
                 OSError,
@@ -2354,6 +2373,15 @@ def merge_planned_shard_dirs(
         (staging / "results.json").write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
+        if cases is not None:
+            problem = None
+            if expected_policy is not None:
+                problem = review_problem(
+                    merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
+                )
+            cases.write(
+                staging / "junit.xml", plan, merged["summary"], plan_block, review_error=problem
+            )
         publish_bundle(staging, output_dir)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)

@@ -254,6 +254,42 @@ after a terminal comparison and before reporting a mismatch. Do not add
 a marker just to obtain more shards. Keep stateful sequences and cleanup
 obligations inside their original semantic unit.
 
+### JUnit for one planned run
+
+```sh
+pkcs11-check merge-shards --plan PLAN_DIR --case-junit \
+  --output merged worker-0 worker-1
+```
+
+Use `merged/junit.xml` for test-report UIs. This option needs a plan
+and runs **no tests**. Do not pass `test --junit-file` to a planned
+worker. The merger publishes XML alongside the JSON in the same staged
+bundle. An invalid merge or write failure leaves the previous generation
+intact; a later successful merge without this option removes the old XML.
+
+* `pkcs11-check.cases` has one case for every admitted pytest ID,
+  in plan order. It uses the verified outcome ledger, **not** numbered
+  successes inferred from a summary. XML-invalid characters are escaped;
+  identities colliding after escaping receive a distinguishing suffix.
+* Failures, errors and skips use the direct sidecar conventions, including
+  xfail as skipped and non-strict xpass as passed. A typed vector absence
+  or missing input names its reason. An absent worker is `missing`; an
+  unfinished worker can supply a finding, never a verified pass. Other
+  cases from it show `unfinished`. A skipped vector teardown cannot give
+  clean credit for a passing call.
+* One additional `pkcs11-check.plan` error appears for an incomplete
+  merge, worker diagnostic, failed vector requirement or failure counts
+  beyond the case ledger. It also records an unverified expected-failures
+  review or an observed improvement rejected by `--fail-on-now-passing`.
+  These conditions never change an individual case's outcome.
+  The XML case count is therefore the admitted count plus zero or one,
+  **not** necessarily the retained JSON outcome count.
+
+Gate on the merge exit, JSON and applicable coverage requirement. Neither
+a green XML display nor the unit-target verdict of `compare-results`
+proves that the same vector IDs were checked. A file can still pass after
+its selection shrinks or all its cases report explicit non-support.
+
 ## Inspect assignment size before dispatch
 
 ```sh

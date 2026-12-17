@@ -10,10 +10,11 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import ShardReceiptV2
 from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
 from pkcs11_check.core.vector_coverage import VectorAudit
@@ -21,7 +22,6 @@ from pkcs11_check.core.vector_partition import vector_id
 
 COVERAGE_FILE = "vector-coverage.jsonl"
 _INCOMPLETE = ("skipped", "unavailable", "unfinished", "missing")
-_FINDINGS = ("failed", "error", "crashed", "timeout", "crash_limited")
 
 
 def _encode(obj: dict[str, Any]) -> bytes:
@@ -81,7 +81,7 @@ def _unknown(nodeid: str, missing: bool) -> dict[str, Any]:
 def _status(counts: Counter[str], planned: int) -> str:
     if any(counts[s] for s in _INCOMPLETE):
         return "incomplete"
-    if any(counts[s] for s in _FINDINGS):
+    if any(counts[s] for s in MERGE_FAILURE_OUTCOMES):
         return "findings"
     if counts["xfailed"] or counts["xpassed"]:
         return "expected_deviations"
@@ -99,6 +99,8 @@ def write_vector_coverage(
     plan: ShardPlan,
     by_shard: dict[int, tuple[Path, ShardReceiptV2]],
     dispositions: list[dict[str, Any]],
+    *,
+    observe: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Bind the accepted attempt and enumerate even absent vector owners.
 
@@ -133,6 +135,8 @@ def write_vector_coverage(
                 if nodeid.partition("::")[0] not in declared:
                     continue
                 row = _unknown(nodeid, missing) if audited is None else audited[nodeid]
+                if observe is not None:
+                    observe(nodeid, row)
                 counts[row["state"]] += 1
                 attempted += int(row["attempted"] is True)
                 checked += int(row["checked"] is True)

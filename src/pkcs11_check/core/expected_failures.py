@@ -215,6 +215,15 @@ def _summary_allows(summary: Mapping[str, Any], needed: Counter[str]) -> bool:
     return type(summary.get("total")) is int and summary["total"] == total
 
 
+def review_problem(block: Mapping[str, Any], *, fail_on_now_passing: bool) -> str | None:
+    """Why an opt-in review blocks the run, independent of the raw outcomes."""
+    if block["status"] != "reviewed":
+        return "expected failures review unverified"
+    if fail_on_now_passing and any(c["decision"] == "now_passing" for c in block["cases"]):
+        return "expected failure now passing"
+    return None
+
+
 def review_report(policy: Policy, report: Path, summary: Mapping[str, Any]) -> dict[str, Any]:
     """Review the producing run's own stream. Not a verdict on the whole run.
 
