@@ -111,3 +111,61 @@ def test_worker_count_refusal_and_single_original_order() -> None:
     with pytest.raises(ValueError):
         sharding.plan_shards([], 0)
     assert sharding.plan_shards(["z", "a"], 1) == [["z", "a"]]
+
+
+@pytest.mark.parametrize(("k", "expected"), [(5, 54), (6, 45), (8, 88)])
+def test_cold_guard_changes_only_the_single_owner_cliff(k: int, expected: int) -> None:
+    tagged = ["nested/" + f for f in sharding.DEFAULT_HEAVY_BASENAMES[:5]]
+    names = [*tagged, *(f"test_plain_{i}.py" for i in range(264))]
+    members = {n: [n + "::test_one"] for n in names}
+    old, costs = reference(sorted(names), k, {}, sharding.DEFAULT_HEAVY_BASENAMES)
+    for mapping in (members, dict(reversed(members.items()))):
+        bins, weights, applied = sharding.place_planned_files(
+            mapping, k, duration_by_unit=None, guard_single_owner=True
+        )
+        assert weights == costs and applied == (k == 6)
+        assert sorted(n for row in bins for n in row) == sorted(names)
+        assert max(map(len, bins)) == expected
+        assert all(bins)
+        for i, row in enumerate(bins):
+            assert [n for n in row if n in tagged] == [n for n in old[i] if n in tagged]
+        if k == 6:
+            assert [sum(n not in tagged for n in row) for row in bins] == [44] * k
+            assert max(sum(costs[n] for n in row) for row in bins) == 704
+        else:
+            assert bins == old
+
+
+def test_cold_guard_prioritizes_the_original_owner_then_smaller_tagged_rosters() -> None:
+    # The old owner gets the largest ordinary stripe. The next stripe
+    # should go to the worker carrying just one tagged ID, not 10.
+    t, u = sorted(sharding.DEFAULT_HEAVY_BASENAMES[:2])
+    names = {t: 10, u: 1, "a": 1, "b": 8, "c": 7, "d": 1}
+    members = {f: [str(i) for i in range(n)] for f, n in names.items()}
+    bins, _, changed = sharding.place_planned_files(
+        members, 3, duration_by_unit=None, guard_single_owner=True
+    )
+    assert changed and bins == [[t, "a"], [u, "c"], ["b", "d"]]
+
+
+def test_cold_guard_does_not_rebalance_an_explicit_cost_or_sole_ordinary_file() -> None:
+    tagged = sharding.DEFAULT_HEAVY_BASENAMES[0]
+    for n in (0, 1, 2, 4):
+        members = {x: [x] for x in (tagged, *(str(i) for i in range(n)))}
+        prices = {f: 660.0 if f == tagged else 1.0 for f in members}
+        for k in range(1, len(members) + 1):
+            for enabled, history in (
+                (False, None),
+                (True, prices),
+                (True, dict.fromkeys(members, 0.0)),
+                (True, {tagged: 0.0}),
+            ):
+                old = reference(sorted(members), k, history or {}, sharding.DEFAULT_HEAVY_BASENAMES)
+                assert sharding.place_planned_files(
+                    members, k, duration_by_unit=history, guard_single_owner=enabled
+                ) == (*old, False)
+            if n < 2 or k == 1:
+                old = reference(sorted(members), k, {}, sharding.DEFAULT_HEAVY_BASENAMES)
+                assert sharding.place_planned_files(
+                    members, k, duration_by_unit=None, guard_single_owner=True
+                ) == (*old, False)

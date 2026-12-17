@@ -59,7 +59,7 @@ from pkcs11_check.core.shard_plan import (
     build_shard_plan,
     load_shard_plan,
 )
-from pkcs11_check.core.sharding import place_whole_files, plan_shards
+from pkcs11_check.core.sharding import place_planned_files, plan_shards
 from pkcs11_check.core.test_selection import (
     duration_by_unit_from_results,
     get_testcases_root,
@@ -621,7 +621,7 @@ def inspect_plan_command(
 
 
 def _cold_file_advisory(placement: list[list[str]]) -> str | None:
-    """Compare file counts, not times. Keep all existing placements intact."""
+    """Compare file counts, not times. Never change the proposed placement."""
     if not placement:
         return None
     sizes = [len(files) for files in placement]
@@ -675,7 +675,9 @@ def plan_shards_command(
         ),
     ),
     whole_files: bool = typer.Option(
-        False, "--whole-files", help="Keep whole-file placement even for declared vector cases"
+        False,
+        "--whole-files",
+        help="Use legacy whole-file LPT, without vector splitting or cold redistribution",
     ),
     duration_history: Path | None = typer.Option(
         None,
@@ -1001,6 +1003,8 @@ def _plan_shards_inner(
                 )
                 estimated_costs = None
 
+        guard_single_owner = not whole_files and not vector_files and history.status != "accepted"
+        spread = False
         # Per-shard recomposition (spec step 6): recollect each shard's scoped
         # targets under the same selection and prove exact recomposition
         # BEFORE anything is published.
@@ -1021,8 +1025,11 @@ def _plan_shards_inner(
                         f"shard count {shards} exceeds nonempty affinity groups "
                         f"{len(by_file)}; planned mode does not create empty shards"
                     )
-                placement, _ = place_whole_files(
-                    sorted(by_file), shards, duration_by_unit=estimated_costs
+                placement, _, spread = place_planned_files(
+                    by_file,
+                    shards,
+                    duration_by_unit=estimated_costs,
+                    guard_single_owner=guard_single_owner,
                 )
                 if history.status != "accepted":
                     advisory = _cold_file_advisory(placement)
@@ -1152,6 +1159,7 @@ def _plan_shards_inner(
             duration_history=history,
             planner_preflight_raw=preflight_raw,
             estimated_costs=estimated_costs,
+            guard_single_owner=guard_single_owner,
             vector_files=vector_files,
             vector_algorithm=vector_algorithm,
         )
@@ -1166,7 +1174,10 @@ def _plan_shards_inner(
         else:
             status = plan.duration_history.status
             basis = "file-duration-history" if status == "accepted" else "basename-hints"
-            console.print(f"whole-files: weights={basis} history={status}")
+            layout = "spread-single-owner" if spread else "lpt"
+            console.print(
+                f"whole-files: weights={basis} history={status} layout={layout}", soft_wrap=True
+            )
             console.print(f"selection_identity_sha256: {workload_sha256}", soft_wrap=True)
         for assignment in plan.shards:
             console.print(

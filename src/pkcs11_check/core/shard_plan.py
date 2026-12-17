@@ -43,7 +43,7 @@ from pkcs11_check.core.preflight import (
     CapabilityIdentityV1,
     observed_mechanism_flags,
 )
-from pkcs11_check.core.sharding import place_whole_files
+from pkcs11_check.core.sharding import place_planned_files
 
 SCHEMA = 1
 VECTOR_SCHEMA = 2
@@ -810,14 +810,16 @@ def build_shard_plan(
     duration_history: DurationHistory,
     planner_preflight_raw: bytes,
     estimated_costs: Mapping[str, float] | None = None,
+    guard_single_owner: bool = False,
     vector_files: tuple[str, ...] = (),
     vector_algorithm: str | None = None,
 ) -> ShardPlan:
     """Validate inputs and materialize a complete plan bundle at ``out_dir``.
 
     Writes via a staging sibling + rename; validation failures write
-    nothing. ``out_dir`` must not exist. Legacy placement reuses whole-file LPT. Explicit vector
-    declarations select schema 2 with count-based placement. Both
+    nothing. ``out_dir`` must not exist. The CLI can guard against a single
+    owner of all unpriced ordinary files. Explicit vector declarations
+    select schema 2 with count-based placement. Both
     contracts reject empty shards.
     """
     _require_sha256(runtime_equivalence_sha256, "runtime equivalence")
@@ -899,8 +901,11 @@ def build_shard_plan(
             heads = tuple(sorted({n.partition("::")[0] for n in nodes}))
             work.append((heads, nodes, float(len(nodes))))
     else:
-        placement, weights = place_whole_files(
-            list(members_by_file), num_shards, duration_by_unit=estimated_costs
+        placement, weights, _ = place_planned_files(
+            members_by_file,
+            num_shards,
+            duration_by_unit=estimated_costs,
+            guard_single_owner=guard_single_owner and duration_history.status != "accepted",
         )
         for group in placement:
             nodes = tuple(sorted(n for f in group for n in members_by_file[f]))

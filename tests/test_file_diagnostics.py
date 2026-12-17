@@ -76,10 +76,12 @@ def test_file_advisory_precedes_publication(
         printed(message, **kwargs)
 
     with patch.object(shard_cmd._err, "print", side_effect=before):
-        result = runner.invoke(app, _plan_args(env, out))
+        # Explicit compatibility mode keeps the original concentration and warning.
+        result = runner.invoke(app, _plan_args(env, out, "--whole-files"))
     assert result.exit_code == 0, result.output
     assert seen == [False]
     assert "peak_files=3/4" in result.stderr
+    assert "layout=lpt" in result.stdout
     plan = load_shard_plan(out)
     assert plan.shards[0].files == (name,)
     assert len(plan.shards[1].files) == 3
@@ -142,3 +144,58 @@ def test_file_weight_source_and_binding(
         assert all(s.estimated_cost == 0 for s in plan.shards)
     if profile == "nonzero":
         assert sorted(s.estimated_cost for s in plan.shards) == [3.0, 40.0]
+
+
+def test_cold_guard_proves_and_writes_the_same_scopes(_planner_env: dict[str, Path]) -> None:
+    env = _planner_env
+    name = DEFAULT_HEAVY_BASENAMES[0]
+    (env["tree"] / name).write_text("def test_only(): pass\n", encoding="ascii")
+    history = env["root"] / "history.json"
+    workload = ""
+    for status in ("absent", "ignored", "accepted"):
+        out = env["root"] / status
+        args = _plan_args(env, out)
+        if status != "absent":
+            history.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "selection_identity_sha256": workload if status == "accepted" else "0" * 64,
+                        "files": {
+                            name: 660.0,
+                            "test_alpha.py": 1.0,
+                            "test_beta.py": 1.0,
+                            "test_gamma.py": 1.0,
+                        },
+                    }
+                ),
+                encoding="ascii",
+            )
+            args.extend(("--duration-history", str(history)))
+        with patch.object(
+            shard_cmd, "collect_portable_shard_items", wraps=shard_cmd.collect_portable_shard_items
+        ) as collect:
+            result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        plan = load_shard_plan(out)
+        assert plan.duration_history.status == status
+        assert len(plan.admitted) == 5
+        assert sorted(n for s in plan.shards for n in s.nodeids) == list(plan.admitted)
+        scopes = [tuple(Path(f).name for f in c.args[0]) for c in collect.call_args_list]
+        assert scopes[-2:] == [s.files for s in plan.shards]
+        if status == "accepted":
+            assert plan.shards[0].files == (name,)
+            assert [s.estimated_cost for s in plan.shards] == [660, 3]
+            assert "layout=lpt" in result.stdout
+        else:
+            assert plan.shards[0].files == ("test_alpha.py", name)
+            assert plan.shards[1].files == ("test_beta.py", "test_gamma.py")
+            assert [s.estimated_cost for s in plan.shards] == [661, 2]
+            assert "layout=spread-single-owner" in result.stdout
+            assert "peak_files=" not in result.stderr
+        line = next(
+            s for s in result.stdout.splitlines() if s.startswith("selection_identity_sha256: ")
+        )
+        value = line.partition(": ")[2]
+        assert len(value) == 64 and (not workload or workload == value)
+        workload = value
