@@ -2374,13 +2374,17 @@ def merge_planned_shard_dirs(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
         if cases is not None:
-            problem = None
+            review_error: str | None = None
             if expected_policy is not None:
-                problem = review_problem(
+                review_error = review_problem(
                     merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
                 )
             cases.write(
-                staging / "junit.xml", plan, merged["summary"], plan_block, review_error=problem
+                staging / "junit.xml",
+                plan,
+                merged["summary"],
+                plan_block,
+                review_error=review_error,
             )
         publish_bundle(staging, output_dir)
     except BaseException:
