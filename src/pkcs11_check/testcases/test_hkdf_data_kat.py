@@ -1,16 +1,17 @@
-"""Strict RFC 5869 known-answer test for ``CKM_HKDF_DATA``."""
+"""Strict RFC 5869 known-answer tests for ``CKM_HKDF_DATA``."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check.raw.pack import mech_hkdf
-from pkcs11_check.raw.recipes import derive_key, destroy_quietly, read_attributes
+from pkcs11_check.raw.recipes import derive_key, destroy_quietly, import_secret_key, read_attributes
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
@@ -25,6 +26,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256,
     CKO_DATA,
     CKO_SECRET_KEY,
+    CKP_HKDF_TLS_TOKEN,
     CKR_ARGUMENTS_BAD,
     CKR_FUNCTION_FAILED,
     CKR_MECHANISM_INVALID,
@@ -234,6 +236,52 @@ def _wrong_value_record(
     return record
 
 
+@dataclass(frozen=True)
+class _InfoCase:
+    name: str
+    profile_literal: bool
+    info: bytes
+    answer: bytes
+
+
+# OASIS PKCS #11 Profiles v3.2 OS §5.6 item 7 vs RFC 8448 §3,
+# RFC 9001 Appendix A.1 and RFC 9369 Appendix A.1. Fixed public PRK
+# bytes(range(32)); SHA-256 expand-only, 12 output bytes. The RFCs
+# supply the protocol encodings, not the answers for this local PRK.
+_INFO_CASES = (
+    _InfoCase(
+        "oasis-iv",
+        True,
+        bytes.fromhex("000c746c7320697600"),
+        bytes.fromhex("509f20c69db1eafc418abd03"),
+    ),
+    _InfoCase(
+        "oasis-quic-iv",
+        True,
+        bytes.fromhex("000c746c73207175696320697600"),
+        bytes.fromhex("5af160fbc9120e740adb0495"),
+    ),
+    _InfoCase(
+        "ietf-tls13-iv",
+        False,
+        bytes.fromhex("000c08746c73313320697600"),
+        bytes.fromhex("2f41c846a431a163814bcd71"),
+    ),
+    _InfoCase(
+        "ietf-quic-v1-iv",
+        False,
+        bytes.fromhex("000c0d746c733133207175696320697600"),
+        bytes.fromhex("b5a994a325d611a996d7df60"),
+    ),
+    _InfoCase(
+        "ietf-quic-v2-iv",
+        False,
+        bytes.fromhex("000c0f746c7331332071756963763220697600"),
+        bytes.fromhex("ee842bc8fd496a925b823e4d"),
+    ),
+)
+
+
 class TestHKDFDataKAT:
     """Strict RFC5869 SHA-256 vector for CKM_HKDF_DATA."""
 
@@ -243,22 +291,99 @@ class TestHKDFDataKAT:
         if not rs.has_mechanism("HKDF_DATA"):
             pytest.skip("HKDF_DATA not supported")
 
-        expected = _rfc5869_sha256_okm()
+        _DataRun(_rfc5869_sha256_okm()).check(rs)
+
+    @pytest.mark.parametrize("case", _INFO_CASES, ids=[case.name for case in _INFO_CASES])
+    def test_hkdf_info(
+        self,
+        case: _InfoCase,
+        p11_raw_session: Any,
+        p11_interface_version: str,
+        request: pytest.FixtureRequest,
+    ) -> None:
+        """Separate conditional profile literals from optional protocol encodings.
+
+        A refusal describes this request, not the reason it was rejected.
+        In particular it never proves a pInfo-specific profile violation.
+        """
+        from pkcs11_check.testcases.test_profiles import _read_profile_ids_detailed
+
+        rs = p11_raw_session
+        run = _DataRun(case.answer, case)
+        claim = "not-queried"
+        listed: bool | None = None
+        try:
+            listed = bool(rs.has_mechanism("HKDF_DATA"))
+            if not listed:
+                pytest.skip("HKDF_DATA not supported")
+            run.stage = "profile-inventory"
+            if p11_interface_version == "2.40":
+                claim = "not-applicable"
+            else:
+                claim = "unknown"
+                pids, omitted = _read_profile_ids_detailed(rs)
+                if int(CKP_HKDF_TLS_TOKEN) in pids:
+                    claim = "observed"
+                elif not omitted:
+                    claim = "not-observed"
+
+            if case.profile_literal and claim != "observed":
+                pytest.skip(f"HKDF TLS Token profile claim: {claim}")
+            run.check(rs)
+        finally:
+            # Call-time raw log only. Missing rows, listed mechanisms and
+            # successful derivations are not evidence of a comparison.
+            request.node.user_properties.append(
+                (
+                    "pkcs11_hkdf_info_v1",
+                    {
+                        "case": case.name,
+                        "role": "profile-literal" if case.profile_literal else "interoperability",
+                        "pinfo_hex": case.info.hex(),
+                        "profile_id": int(CKP_HKDF_TLS_TOKEN),
+                        "profile_claim": claim,
+                        "mechanism_listed": listed,
+                        "stage": run.stage,
+                        "derive_rv": run.derive_rv,
+                        "compared": run.matched is not None,
+                        "matched": run.matched,
+                    },
+                )
+            )
+
+
+@dataclass
+class _DataRun:
+    """One independent request, sharing the existing strict readback oracle."""
+
+    expected: bytes
+    case: _InfoCase | None = None
+    stage: str = "mechanism-inventory"
+    derive_rv: int | None = None
+    matched: bool | None = None
+
+    def check(self, rs: Any) -> None:
+        expected = self.expected
+        self.stage = "base-import"
         base_key = 0
         derived = 0
         try:
             try:
-                base_key = import_secret_key_negotiated(
-                    rs,
-                    int(CKK_GENERIC_SECRET),
-                    RFC5869_IKM,
-                    attrs={
-                        CKA_DERIVE: True,
-                        CKA_TOKEN: False,
-                        CKA_SENSITIVE: False,
-                    },
-                    purpose="CKM_HKDF_DATA base-key provisioning",
-                )
+                attrs = {CKA_DERIVE: True, CKA_TOKEN: False, CKA_SENSITIVE: False}
+                if self.case is None:
+                    base_key = import_secret_key_negotiated(
+                        rs,
+                        int(CKK_GENERIC_SECRET),
+                        RFC5869_IKM,
+                        attrs=attrs,
+                        purpose="CKM_HKDF_DATA base-key provisioning",
+                    )
+                else:
+                    # Keep every profile and protocol input on the same
+                    # session-only template. Never retry with token storage.
+                    base_key = import_secret_key(
+                        rs.raw, rs.sh, CKK_GENERIC_SECRET, RFC5869_IKM, attrs=attrs
+                    )
             except CkrAssertionError as exc:
                 if exc.rv not in IMPORT_STORAGE_SHAPE_REJECTS:
                     raise
@@ -302,6 +427,7 @@ class TestHKDFDataKAT:
                     ),
                 )
 
+            self.stage = "base-readback"
             base_attrs = read_attributes(
                 rs.raw, rs.sh, base_key, [CKA_CLASS, CKA_KEY_TYPE, CKA_VALUE]
             )
@@ -389,14 +515,16 @@ class TestHKDFDataKAT:
                 base_readback_records_before,
             )
 
+            self.stage = "parameters"
             hkdf_param = mech_hkdf(
                 CKM_HKDF_DATA,
                 hash_mech=CKM_SHA256,
-                extract=True,
+                extract=self.case is None,
                 expand=True,
-                salt=RFC5869_SALT,
-                info=RFC5869_INFO,
+                salt=RFC5869_SALT if self.case is None else None,
+                info=RFC5869_INFO if self.case is None else self.case.info,
             )
+            self.stage = "derive"
             try:
                 derived = derive_key(
                     rs.raw,
@@ -410,7 +538,9 @@ class TestHKDFDataKAT:
                     },
                     mech_param=hkdf_param,
                 )
+                self.derive_rv = int(CKR_OK)
             except CkrAssertionError as exc:
+                self.derive_rv = exc.rv
                 if exc.rv not in _DERIVE_ERROR_RVS:
                     raise
                 C.xfail_as(
@@ -450,6 +580,7 @@ class TestHKDFDataKAT:
                     ),
                 )
 
+            self.stage = "derived-readback"
             derived_attrs = read_attributes(rs.raw, rs.sh, derived, [CKA_CLASS, CKA_VALUE])
             derived_readback_records_before = len(C.get_records())
             derived_class = _required_attribute(
@@ -502,11 +633,17 @@ class TestHKDFDataKAT:
                 [derived_class, derived_value],
                 derived_readback_records_before,
             )
-            if derived_value != expected:
+            self.stage = "comparison"
+            self.matched = derived_value == expected
+            if not self.matched:
                 C.raise_for_record(
                     _wrong_value_record(
                         derived_value,
-                        label="CKM_HKDF_DATA RFC5869 CKA_VALUE readback",
+                        label=(
+                            "CKM_HKDF_DATA RFC5869 CKA_VALUE readback"
+                            if self.case is None
+                            else f"CKM_HKDF_DATA {self.case.name} CKA_VALUE readback"
+                        ),
                         producer_operation="C_DeriveKey",
                         producer_mechanism="CKM_HKDF_DATA",
                         expected_value=expected,

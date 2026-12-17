@@ -61,6 +61,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.conftest import assert_correct, xfail_if_known_ckr
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["PKCS5_PBKD2"]
@@ -119,7 +120,7 @@ def _load_pbes2_vectors() -> list[tuple[str, dict[str, Any]]]:
         data = load_json_cached(path)
         prf = _PRF_MAP[prf_name]
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_prf"] = prf
                 test["_prf_name"] = prf_name
                 test["_key_bits"] = key_bits

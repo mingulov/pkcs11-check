@@ -139,13 +139,22 @@ def test_files_without_collected_ids_covers_star_test_py(tmp_path: Path) -> None
 class TestGuardCollector:
     """Stub-data guard collection: shared collector + stub recipe v1 (0.3.5)."""
 
-    def test_collects_2427_test_level_ids_zero_skips(self) -> None:
+    def test_collects_pinned_test_level_ids_zero_skips(self) -> None:
         from pkcs11_check.core.nodeids import STUB_RECIPE_VERSION, collect_guard_ids
 
         assert STUB_RECIPE_VERSION == 1
         repo_root = Path(__file__).resolve().parents[1]
         got = collect_guard_ids(repo_root=repo_root)
-        assert len(got.test_level_ids) == 2427
+        # One new declaration, but five separately selectable profile/protocol inputs.
+        assert len(got.test_level_ids) == 2428
+        info = "testcases/test_hkdf_data_kat.py::TestHKDFDataKAT::test_hkdf_info"
+        assert {nid for nid in got.ids if nodeids.test_level(nid) == info} == {
+            f"{info}[oasis-iv]",
+            f"{info}[oasis-quic-iv]",
+            f"{info}[ietf-tls13-iv]",
+            f"{info}[ietf-quic-v1-iv]",
+            f"{info}[ietf-quic-v2-iv]",
+        }
         assert got.skips == ()
         # ACVP files census: every test module under testcases/acvp/ collects
         # at least one id under the stub (21 on this tree; the on-disk
@@ -215,7 +224,7 @@ class TestGuardCollector:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
         default = collect_guard_ids(repo_root=repo_root)
         assert autoload_off == default
-        assert len(default.test_level_ids) == 2427
+        assert len(default.test_level_ids) == 2428
         assert default.skips == ()
         assert len(default.files_collected) == 21
 

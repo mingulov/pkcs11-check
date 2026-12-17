@@ -39,6 +39,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import reject_or_classify, xfail_if_known_ckr
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["DSA_SHA256"]
@@ -146,7 +147,7 @@ def _load_dsa_vectors() -> list[tuple[str, dict[str, Any]]]:
             is_p1363 = "p1363" in filename
             q = int.from_bytes(bytes.fromhex(group.get("publicKey", {}).get("q", "")), "big")
             q_len = (q.bit_length() + 7) // 8
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_mechanism"] = mechanism
                 test["_file"] = filename

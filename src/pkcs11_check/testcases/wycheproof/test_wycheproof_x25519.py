@@ -62,6 +62,7 @@ from pkcs11_check.testcases.wycheproof._key_decoders import (
     decode_xdh_private_bytes,
     decode_xdh_public_bytes,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["ECDH1_DERIVE"]
@@ -192,7 +193,7 @@ def _load_xdh_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
         data = load_json_cached(path)
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_oid"] = oid
                 test["_key_size"] = key_size

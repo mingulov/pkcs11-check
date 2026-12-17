@@ -64,6 +64,7 @@ from pkcs11_check.testcases.wycheproof._key_decoders import (
     ec_params_for_curve,
     ecdh_cofactor1_shared_x,
 )
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = pytest.mark.wycheproof
 REQUIRED_MECHANISMS = ["ECDH1_DERIVE"]
@@ -189,15 +190,13 @@ def _load_ecdh_vectors() -> list[tuple[str, dict[str, Any]]]:
             continue
         data = load_json_cached(path)
         for group in data["testGroups"]:
-            for test in group["tests"]:
+            for test in identified_rows(path, group["tests"]):
                 if _UNTESTABLE_FLAGS & set(test.get("flags", [])):
                     continue
                 test["_group"] = {k: v for k, v in group.items() if k != "tests"}
                 test["_curve"] = curve
                 test["_encoding"] = encoding_name
                 test["_file"] = filename
-                test["_source"] = f"wycheproof:{filename}"
-                test["_vector_id"] = f"tcId={test['tcId']}"
                 vec_id = f"{filename}:tc{test['tcId']}-{test['result']}"
                 fingerprint = _pkcs11_ecdh_fingerprint(test)
                 if fingerprint is not None:

@@ -58,6 +58,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [
     pytest.mark.wycheproof,
@@ -92,7 +93,7 @@ def _load_modulus_overflow_vectors() -> tuple[list[tuple[str, dict[str, Any]]], 
             continue
         data = load_json_cached(path)
         for group in data.get("testGroups", []):
-            for test in group.get("tests", []):
+            for test in identified_rows(path, group.get("tests", [])):
                 ek = test.get("ek")
                 if not ek:
                     continue

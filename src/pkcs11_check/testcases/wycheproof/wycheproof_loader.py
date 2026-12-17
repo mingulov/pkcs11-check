@@ -1,14 +1,13 @@
 """Wycheproof vector loader utility.
 
 Provides a unified interface for loading and flattening Wycheproof test vectors.
-The vectors are stored in the C2SP/wycheproof git submodule at:
-  vectors/wycheproof/testvectors_v1/
+Run ``pkcs11-check fetch-data wycheproof`` to populate the vendor data directory.
 
 Usage:
-    from pkcs11_check.testcases.wycheproof_loader import load_vectors, WYCHEPROOF_DIR
+    from pkcs11_check.testcases.wycheproof.wycheproof_loader import load_vectors
 
     vectors = load_vectors("aes_gcm_test.json")
-    # Returns list of dicts, each with _group metadata attached
+    # Each row includes _group, _source and the observed _vector_id if available.
 
 References:
     - https://github.com/C2SP/wycheproof
@@ -20,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 
 def load_vectors(filename: str) -> list[dict[str, Any]]:
@@ -37,10 +37,8 @@ def load_vectors(filename: str) -> list[dict[str, Any]]:
     vectors: list[dict[str, Any]] = []
     for group in data.get("testGroups", []):
         group_meta = {k: v for k, v in group.items() if k != "tests"}
-        for test in group.get("tests", []):
+        for test in identified_rows(path, group.get("tests", [])):
             test["_group"] = group_meta
-            test["_source"] = f"wycheproof:{filename}"
-            test["_vector_id"] = f"tcId={test.get('tcId')}"
             vectors.append(test)
     return vectors
 

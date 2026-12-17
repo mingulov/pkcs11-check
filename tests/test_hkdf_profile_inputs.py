@@ -52,6 +52,13 @@ _ROWS = [
         "b5a994a325d611a996d7df60",
         id="ietf-quic-v1-iv",
     ),
+    pytest.param(
+        False,
+        b"quicv2 iv",
+        "000c0f746c7331332071756963763220697600",
+        "ee842bc8fd496a925b823e4d",
+        id="ietf-quic-v2-iv",
+    ),
 ]
 
 
@@ -89,6 +96,11 @@ def test_profile_pinfo_packing_and_answer(
     manual = hmac.digest(_PRK, info + b"\x01", "sha256")[:_OUT_LEN]
     library = HKDFExpand(algorithm=hashes.SHA256(), length=_OUT_LEN, info=info).derive(_PRK)
     assert manual == library == bytes.fromhex(okm_hex)
+
+    # Product inputs are pinned independently of the local encoder above.
+    (case,) = [row for row in generic._INFO_CASES if row.info == info]
+    assert case.profile_literal is is_oasis
+    assert case.answer == manual
 
 
 def test_generic_hkdf_data_kat_stays_independent() -> None:

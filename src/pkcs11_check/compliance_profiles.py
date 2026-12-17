@@ -5,14 +5,13 @@ Each `ProfileRequirements` describes the *mandatory* functions, object
 classes, attributes, and mechanisms a conformant implementation of that
 profile must support.
 
-Source: docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/cs01/
-        pkcs11-profiles-v3.2-cs01.html  (sections 5.1–5.6).
+Source: https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/
+        pkcs11-profiles-v3.2-os.html  (sections 5.1–5.6).
 
-A module that advertises `CKO_PROFILE` with a given `CKA_PROFILE_ID`
-asserts conformance to the corresponding profile.  Verifying that
-conformance — that every mandated function is present in the function
-list, every mandated mechanism is in `C_GetMechanismList`, etc. — is
-the role of `TestProfileBehavioralConformance` in `test_profiles.py`.
+TestProfileBehavioralConformance checks inventory and selected behaviors.
+Presence of a mechanism does not establish parameter support. In particular,
+the HKDF TLS Token input literals in §5.6 and optional protocol encodings
+are separate positive controls in test_hkdf_data_kat.py.
 """
 
 from __future__ import annotations

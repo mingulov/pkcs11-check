@@ -33,6 +33,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._signature_policy import OP_NOT_OPERATIONAL_RVS
 from pkcs11_check.testcases.conftest import is_known_error, reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [pytest.mark.wycheproof, pytest.mark.pqc]
 REQUIRED_MECHANISMS = ["ML_DSA"]
@@ -46,7 +47,7 @@ def _load(filename: str) -> list[dict[str, Any]]:
     vectors = []
     for group in data.get("testGroups", []):
         meta = {k: v for k, v in group.items() if k != "tests"}
-        for test in group.get("tests", []):
+        for test in identified_rows(path, group.get("tests", [])):
             test["_group"] = meta
             vectors.append(test)
     return vectors

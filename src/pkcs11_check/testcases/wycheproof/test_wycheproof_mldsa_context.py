@@ -55,6 +55,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.conftest import reject_or_classify
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached
+from pkcs11_check.testcases.wycheproof._origin import identified_rows
 
 pytestmark = [pytest.mark.wycheproof, pytest.mark.pqc]
 
@@ -95,7 +96,7 @@ def _load_context_vectors() -> list[tuple[str, dict[str, Any]]]:
         for group in data.get("testGroups", []):
             priv = group.get("privateKey", "")
             pub = group.get("publicKey", "")
-            for test in group.get("tests", []):
+            for test in identified_rows(path, group.get("tests", [])):
                 ctx = test.get("ctx", "")
                 is_overlong = "InvalidContext" in test.get("flags", [])
                 if not ctx and not is_overlong:
