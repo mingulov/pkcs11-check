@@ -16,6 +16,7 @@ MODULE_OPTIONS = frozenset(
         "slot",
         "case_limit",
         "info_limit",
+        "info_mechanisms",
         "order",
         "fixture_store",
         "fixture",
@@ -57,8 +58,14 @@ def route(ctx: typer.Context) -> bool:
 
     try:
         selected = mechanism_ids(filters)
+        named = tuple(mechanism_ids(params.get("info_mechanisms") or [])) or None
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from None
+
+    if named and (module is None or params["active"] or "info_limit" in supplied or recover):
+        raise typer.BadParameter(
+            "--read-info requires a passive --module without --mechanism-info-limit or recovery."
+        )
 
     def show(d: Profile) -> None:
         from pkcs11_check.active.run import summary
@@ -84,10 +91,13 @@ def route(ctx: typer.Context) -> bool:
     if recover is not None:
         if supplied - ({"recover_journal", "output"} | display_options):
             raise typer.BadParameter("Read a journal on its own with --recover-journal.")
+        from pkcs11_check.active.metadata_schedule import UnsupportedJournalVersionError
         from pkcs11_check.active.recovery import recover as read
 
         try:
             d = read(recover)
+        except UnsupportedJournalVersionError as exc:
+            raise typer.BadParameter(str(exc)) from None
         except (ValueError, OSError, TypeError, KeyError, IndexError):
             raise typer.BadParameter("Not a readable bounded active journal.") from None
         if plan_info:
@@ -129,6 +139,7 @@ def route(ctx: typer.Context) -> bool:
             slot=params["slot"],
             ceiling=params["case_limit"],
             info_limit=params["info_limit"],
+            info_targets=named,
             strategy=params["order"],
             expected=params["module_digest"],
             fixture=params["fixture"],

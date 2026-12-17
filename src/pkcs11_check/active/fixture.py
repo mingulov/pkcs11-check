@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .elf import missing_dependencies
 from .isolation import FixtureUnavailableError
+from .metadata_schedule import encode
 from .schema import Pins
 
 ARCHLIB = Path("/usr/lib/x86_64-linux-gnu")
@@ -59,6 +60,7 @@ def command(
     prior_mask: int = 0,
     pinned: Pins = (),
     info_limit: int = 0,
+    info_targets: tuple[int, ...] | None = None,
 ) -> list[str]:
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise FixtureUnavailableError("unsupported-platform")
@@ -160,5 +162,5 @@ def command(
         expected,
         fixture,
         str(prior_mask),
-        str(info_limit),
+        encode(info_limit, info_targets),
     ]

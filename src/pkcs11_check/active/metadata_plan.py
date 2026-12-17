@@ -8,9 +8,8 @@ from collections.abc import Sequence
 
 from .highlights import name
 from .info import observation
+from .metadata_schedule import MAX_PREFIX as CAP
 from .schema import Document, Profile
-
-CAP = 16  # Current maximum ordinary --mechanism-info-limit; exact boundary tested.
 
 
 def plan(d: Profile, wanted: Sequence[int]) -> Document:
@@ -114,6 +113,10 @@ def summary(p: Document) -> list[str]:
             "All listed requests already have metadata. Unlisted requests remain unanswered."
         )
         return rows
+    rows.append(
+        f"Named selection would cover {len(p['remaining_listed_ids'])} unanswered listed "
+        "targets in this snapshot without incidental reads; no submission was made."
+    )
     rows.append("If this distinct inventory order recurs and earlier metadata reads succeed:")
     rows.append(
         f"  Existing prefix selector: {c['reads_for_reachable']} reads to reach the "

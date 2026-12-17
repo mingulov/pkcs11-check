@@ -7,6 +7,7 @@ from ctypes import byref
 
 from pkcs11_check.raw import types_std as ck
 
+from .metadata_schedule import choose as choose
 from .schema import Document, Emit, InfoRecord, Profile
 
 # Meanings scoped to CK_MECHANISM_INFO only. Generic CK_FLAGS names overlap across structures.
@@ -44,13 +45,6 @@ FLAG_SUFFIXES = (
 FLAGS = {int(getattr(ck, "CKF_" + s)): "CKF_" + s for s in FLAG_SUFFIXES}
 
 
-def choose(mechanisms: Sequence[int] | None, limit: int) -> list[int]:
-    if type(limit) is not int or not 0 <= limit <= 16:
-        raise ValueError("Mechanism information limit must be 0..16.")
-    # Deterministic for this inventory; the provider's order need not be stable across runs.
-    return list(dict.fromkeys(mechanisms or ()))[:limit]
-
-
 def flagged(value: int) -> tuple[list[str], int]:
     named = [name for mask, name in FLAGS.items() if mask & value]
     unmapped = value & ~sum(FLAGS)
@@ -58,9 +52,15 @@ def flagged(value: int) -> tuple[list[str], int]:
 
 
 def extract(
-    read: Callable[..., int], slot: int, mechanisms: Sequence[int], limit: int, emit: Emit
+    read: Callable[..., int],
+    slot: int,
+    mechanisms: Sequence[int],
+    limit: int,
+    emit: Emit,
+    *,
+    targets: Sequence[int] | None = None,
 ) -> bool:
-    for mid in choose(mechanisms, limit):
+    for mid in choose(mechanisms, limit, targets=targets):
         result = ck.CK_MECHANISM_INFO()
         emit(["info-enter", mid])
         rv = int(read(slot, mid, byref(result)))
@@ -85,7 +85,11 @@ def accept_event(kind: str, args: list[object], data: Profile) -> None:
     if kind == "info-enter":
         if len(args) != 1 or not uint(args[0]):
             raise ValueError("invalid bounded worker event")
-        expected = choose(data["advertised"], data["budget"]["mechanism_info_limit"])
+        expected = choose(
+            data["advertised"],
+            data["budget"]["mechanism_info_limit"],
+            targets=data["budget"].get("mechanism_info_ids"),
+        )
         need(len(ms) < len(expected) and args[0] == expected[len(ms)])
         need(not ms or ms[-1]["rv"] == 0)
         ms.append({"mechanism": args[0], "rv": None, "fields": None})

@@ -10,6 +10,12 @@ from pathlib import Path
 
 from pkcs11_check.core.characterization import codec
 
+from .metadata_schedule import (
+    JOURNAL_NAMED,
+    JOURNAL_V1,
+    UnsupportedJournalVersionError,
+    validate_targets,
+)
 from .receipt import Receipt, need
 from .schema import Profile
 
@@ -61,10 +67,19 @@ def recover(path: str | Path) -> Profile:
     head = codec.decode_value(lines[0])
     need(type(head) is list and len(head) == 2 and head[0] == "header")
     h = head[1]
-    need(
-        type(h) is dict
-        and h.get("schema", "prototype-v0") in ("prototype-v0", "pkcs11-check/active-journal/1")
-    )
+    need(type(h) is dict)
+    version = h.get("schema", "prototype-v0")
+    if version not in ("prototype-v0", JOURNAL_V1, JOURNAL_NAMED):
+        raise UnsupportedJournalVersionError(
+            "Unsupported active journal version; use a compatible reader."
+        )
+    targets = None
+    if version == JOURNAL_NAMED:
+        targets = validate_targets(h.get("info_targets"))
+        need(h.get("active") is False and h.get("continuation") is None)
+        need(type(h.get("info_limit")) is int and h["info_limit"] == len(targets))
+    else:
+        need("info_targets" not in h)
     need(type(h.get("run_id")) is str and str(uuid.UUID(h["run_id"])) == h["run_id"])
     need(
         type(h.get("active")) is bool and type(h.get("seconds")) is int and 1 <= h["seconds"] <= 300
@@ -93,6 +108,7 @@ def recover(path: str | Path) -> Profile:
         continuation=prior,
         origin=h.get("evidence_origin", "software-fixture"),
         info_limit=h.get("info_limit"),
+        info_targets=targets,
         active=h["active"],
         seconds=h["seconds"],
         ceiling=h["ceiling"],

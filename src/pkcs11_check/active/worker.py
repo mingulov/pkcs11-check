@@ -14,6 +14,7 @@ from pkcs11_check.raw.api import RawPKCS11
 
 from .catalog import CASES
 from .guard import base_checks, harden
+from .metadata_schedule import decode
 from .probes import collect
 
 
@@ -24,6 +25,9 @@ def main() -> None:
     limit, seconds, slot = map(int, (limit_s, seconds_s, slot_s))
     if strategy not in ("static", "breadth"):
         raise ValueError("unknown choice of case schedule")
+    info_limit, info_targets = decode(info_s)
+    if info_targets is not None and mode != "passive":
+        raise ValueError("Named metadata requires passive mode.")
     soft = fixture == "softhsm-readonly"
     base_checks(soft)
     # Capture only the typed channel; do not allow provider stdout/stderr into reports.
@@ -125,7 +129,8 @@ def main() -> None:
             fixture="standard" if soft else fixture,
             emit=emit,
             prior=prior,
-            info_limit=int(info_s),
+            info_limit=info_limit,
+            info_targets=info_targets,
         )
         emit(["done"])
     finally:

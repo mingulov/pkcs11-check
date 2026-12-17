@@ -101,7 +101,14 @@ def collect(
     emit: Emit,
     prior: Mapping[str, str] | None = None,
     info_limit: int = 0,
+    info_targets: tuple[int, ...] | None = None,
 ) -> None:
+    if info_targets is not None:
+        from .metadata_schedule import valid_limit
+
+        valid_limit(info_limit, info_targets)
+        if active:
+            raise ValueError("Named metadata requires passive mode.")
     if fixture == "nss-nodb":
         params = _NSSInit()
         params.flags = 2  # CKF_OS_LOCKING_OK, no custom lock callbacks
@@ -146,6 +153,13 @@ def collect(
         if info_limit and mechanisms:
             from .info import extract
 
-            extract(raw.C_GetMechanismInfo, slots[slot_index], mechanisms, info_limit, emit)
+            extract(
+                raw.C_GetMechanismInfo,
+                slots[slot_index],
+                mechanisms,
+                info_limit,
+                emit,
+                targets=info_targets,
+            )
     finally:
         emit(["finalize", int(raw.C_Finalize(None))])

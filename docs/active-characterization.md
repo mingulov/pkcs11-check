@@ -109,6 +109,29 @@ unasked IDs it would read, and named targets beyond the cap. It never pads an an
 request with unrelated work. These are counts of possible metadata reads, not elapsed
 times, validated operation support or a promise about another token or run.
 
+### Read only the named IDs on a disposable software fixture
+
+```sh
+pkcs11-check characterize --module "$MODULE" --read-info CKM_SHA256 \
+  --read-info CKM_AES_GCM --budget 5 --journal named.jsonl
+```
+
+This optional **passive** mode requests one to twelve distinct standard names or
+exact hexadecimal IDs. It calls `C_GetMechanismInfo` only for requested IDs actually
+listed by the selected present slot, in request order. No filler, fallback to another
+slot, sessions, key objects or crypto operations. Duplicate IDs (including name/number
+aliases), `--active`, and an explicit prefix limit are rejected. A non-OK return
+stops further metadata reads; missing returns remain unknown. A named ID absent from
+this listing is not submitted and is **not** labeled unsupported. A later listing
+can differ. The same isolated fixture prerequisites still apply.
+
+This new schedule uses `active-journal/2` and `active-receipts/2` only when explicitly
+requested. The header records the ordered IDs independently from attempts and outcomes.
+Existing prefix captures continue to use v1, unchanged. Older journal readers may
+reject v2 with a generic unsupported/unreadable message; do not strip the version
+or convert named events into prefix evidence. Try the [synthetic journal](../examples/active/named-metadata.journal.jsonl)
+with `--recover-journal` without any native provider.
+
 ## Provider configuration matters
 
 A software module may legitimately need a configuration that the empty, read-only fixture does not contain. The default does **not** import the host's provider configurations or token databases. In that case, keep the partial profile; an initialization refusal is not an unsupported mechanism.
@@ -140,6 +163,6 @@ The latter starts a **new** run using the prior module digest, slot index and fi
 
 ## What the receipt says
 
-See the [fully synthetic receipt](../examples/active/receipt.example.json). `pkcs11-check/active-receipts/1` is separate from historical native reports. Stable catalog IDs identify public workflows. A reported run UUID and run-local ordinal identify an attempt, not an authenticated deployment. Call order, nullable return values, known-answer provenance, and cleanup remain explicit. A case can be demonstrated, refused at a submitted operation, mismatched against its oracle, or inconclusive. An unattempted case has a reason and is never represented as a refusal. A finished six-case schedule does not mean every observed mechanism was tested.
+See the [fully synthetic receipt](../examples/active/receipt.example.json). The default `pkcs11-check/active-receipts/1` and opt-in named-metadata v2 are separate from historical native reports. Stable catalog IDs identify public workflows. A reported run UUID and run-local ordinal identify an attempt, not an authenticated deployment. Call order, nullable return values, known-answer provenance, and cleanup remain explicit. A case can be demonstrated, refused at a submitted operation, mismatched against its oracle, or inconclusive. An unattempted case has a reason and is never represented as a refusal. A finished six-case schedule does not mean every observed mechanism was tested.
 
 Offline CI can use the synthetic model, receipt, continuation and ELF tests by exact path. Real provider checks and fixture setup require separately reviewed lab authorization; do not broaden existing conformance selectors as a substitute.

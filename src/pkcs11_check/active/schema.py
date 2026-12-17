@@ -61,6 +61,7 @@ class Budget(TypedDict):
     case_limit: int
     strategy: Strategy
     mechanism_info_limit: NotRequired[int]
+    mechanism_info_ids: NotRequired[list[int]]
 
 
 class InfoRecord(TypedDict):

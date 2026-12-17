@@ -9,6 +9,7 @@ from typing import TypeGuard
 from pkcs11_check import __version__
 
 from .catalog import CASES, Case, plan
+from .metadata_schedule import RECEIPT_NAMED, RECEIPT_V1, valid_limit
 from .model import evaluate
 from .schema import Attempt, Continuation, Profile, Strategy
 
@@ -35,8 +36,14 @@ class Receipt:
         origin: str = "software-fixture",
         continuation: Continuation | None = None,
         info_limit: int | None = None,
+        info_targets: tuple[int, ...] | None = None,
     ) -> None:
         need(origin in ("software-fixture", "synthetic-example"))
+        if info_targets is not None:
+            need(not active and continuation is None)
+            if info_limit is None:
+                raise ValueError("Named schedule needs a bound.")
+            valid_limit(info_limit, info_targets)
         self.prior = {} if continuation is None else continuation["not_repeated"]
         self.by_id = {c.case_id: c for c in CASES}
         self.active, self.ceiling, self.strategy = active, ceiling, strategy
@@ -46,7 +53,7 @@ class Receipt:
         self.data: Profile = {
             "evidence_origin": origin,
             "catalog": "pkcs11-check/public-digest-abc/1",
-            "schema": "pkcs11-check/active-receipts/1",
+            "schema": RECEIPT_V1 if info_targets is None else RECEIPT_NAMED,
             "producer": {"name": "pkcs11-check", "version": __version__},
             "run_id": str(uuid.uuid4()),
             "module_sha256": digest,
@@ -67,6 +74,8 @@ class Receipt:
             need(type(info_limit) is int and 0 <= info_limit <= 16)
             self.data["budget"]["mechanism_info_limit"] = info_limit
             self.data["mechanism_info"] = []
+            if info_targets is not None:
+                self.data["budget"]["mechanism_info_ids"] = list(info_targets)
         if continuation is not None:
             self.data["continuation"] = continuation
         self.refresh()
@@ -264,7 +273,11 @@ class Receipt:
         from .info import choose
 
         rows = self.data["mechanism_info"]
-        planned = choose(self.data["advertised"], self.data["budget"]["mechanism_info_limit"])
+        planned = choose(
+            self.data["advertised"],
+            self.data["budget"]["mechanism_info_limit"],
+            targets=self.data["budget"].get("mechanism_info_ids"),
+        )
         return len(rows) == len(planned) and all(x["rv"] == 0 for x in rows)
 
     def end(self, reason: str) -> Profile:

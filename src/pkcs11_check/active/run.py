@@ -15,6 +15,7 @@ from typing import BinaryIO
 
 from .fixture import command
 from .isolation import FixtureUnavailableError
+from .metadata_schedule import JOURNAL_NAMED, JOURNAL_V1, validate_targets
 from .receipt import Receipt
 from .schema import Profile, Strategy
 
@@ -156,6 +157,7 @@ def run(
     resume_journal: Path | None = None,
     fixture_store: Path | None = None,
     info_limit: int = 0,
+    info_targets: tuple[int, ...] | None = None,
     accept_uncertain: bool = False,
 ) -> Profile:
     if not (1 <= seconds <= 300 and 0 <= slot <= 31 and 0 <= ceiling <= 6):
@@ -164,6 +166,11 @@ def run(
         raise ValueError("expected lowercase SHA-256")
     if type(info_limit) is not int or not 0 <= info_limit <= 16:
         raise ValueError("outside supported metadata limit")
+    if info_targets is not None:
+        if active or info_limit != 0 or resume_journal is not None:
+            raise ValueError("Named metadata reads need passive mode without a prefix limit.")
+        info_targets = validate_targets(info_targets)
+        info_limit = len(info_targets)
     continuation = None
     mask = 0
     if accept_uncertain and (resume_journal is None or not active):
@@ -197,11 +204,12 @@ def run(
         strategy=strategy,
         continuation=continuation,
         info_limit=info_limit,
+        info_targets=info_targets,
     )
     j = Journal(
         journal,
         dict(
-            schema="pkcs11-check/active-journal/1",
+            schema=JOURNAL_V1 if info_targets is None else JOURNAL_NAMED,
             run_id=report.data["run_id"],
             active=active,
             seconds=seconds,
@@ -212,6 +220,7 @@ def run(
             evidence_origin=report.data["evidence_origin"],
             info_limit=info_limit,
             continuation=continuation,
+            **({"info_targets": list(info_targets)} if info_targets is not None else {}),
         ),
     )
     reason = "worker-not-started"
@@ -244,6 +253,7 @@ def run(
                 mask,
                 pins,
                 info_limit=info_limit,
+                info_targets=info_targets,
             )
             reason = stream(args, start + seconds, dispatch, pass_fds=tuple(fd for fd, _ in pins))
         if not report.ready and reason == "worker-failed":
@@ -276,7 +286,7 @@ def summary(d: Profile, *, examples: bool = True) -> list[str]:
             else f"Advertised mechanisms: {len(advertised)}. Not proof of operation support."
         ),
     ]
-    from .highlights import inventory_sample, metadata_sample
+    from .highlights import inventory_sample, metadata_sample, named_coverage
     from .views import describe, table_lines
 
     minimal = describe(d, [])
@@ -284,6 +294,7 @@ def summary(d: Profile, *, examples: bool = True) -> list[str]:
     if examples:
         rows.extend(inventory_sample(d))
     rows.extend(table_lines(d))
+    rows.extend(named_coverage(d))
     if examples:
         rows.extend(metadata_sample(d))
     if totals["advertised_distinct"] is not None:
@@ -317,7 +328,7 @@ def summary(d: Profile, *, examples: bool = True) -> list[str]:
     timing = f"{elapsed} ms" if elapsed is not None else "elapsed time not recorded"
     rows.append(f"Run: {d['status']} ({d['stop_reason']}); {timing}.")
     pending = minimal["remaining_questions"]
-    if pending["state"] == "questions-available":
+    if pending["state"] == "questions-available" and "mechanism_info_ids" not in d["budget"]:
         opts = pending["candidates"]
         first = next((x for x in opts if x["dimension"] == "other-call-shape"), opts[0])
         rows.append(
@@ -326,6 +337,10 @@ def summary(d: Profile, *, examples: bool = True) -> list[str]:
         )
     elif pending["state"] in {"review-capture", "review-adverse-or-incomplete"}:
         rows.append("Review the incomplete or adverse observation before planning another run.")
-    if d["mode"] == "passive" and pending["state"] == "questions-available":
+    if (
+        d["mode"] == "passive"
+        and pending["state"] == "questions-available"
+        and "mechanism_info_ids" not in d["budget"]
+    ):
         rows.append("For public digest checks in this isolated software fixture, add --active.")
     return rows

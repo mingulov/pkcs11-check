@@ -40,6 +40,33 @@ def inventory_sample(d: Profile) -> list[str]:
     ]
 
 
+def named_coverage(d: Profile) -> list[str]:
+    targets = d["budget"].get("mechanism_info_ids")
+    if targets is None:
+        return []
+    started = {r["mechanism"] for r in d.get("mechanism_info", ())}
+    if d["advertised"] is None:
+        return [
+            f"Named metadata: {len(targets)} requested; inventory unknown; "
+            f"{len(started)} read starts recorded."
+        ]
+    listed = set(d["advertised"])
+    out = [
+        f"Named metadata: {len(targets)} requested, {sum(n in listed for n in targets)} listed, "
+        f"{len(started)} read starts recorded."
+    ]
+    for label, group in [
+        ("Not submitted (not listed here)", [n for n in targets if n not in listed]),
+        (
+            "Listed, without a recorded read start",
+            [n for n in targets if n in listed and n not in started],
+        ),
+    ]:
+        if group:
+            out.append(label + ": " + ", ".join(name(n) for n in group) + ".")
+    return out
+
+
 def metadata_sample(d: Profile) -> list[str]:
     received = d.get("mechanism_info")
     if not received:

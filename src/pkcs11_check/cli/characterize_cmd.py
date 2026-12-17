@@ -84,6 +84,17 @@ def characterize_command(
             help="Read public flags and raw key-size fields for up to N listed IDs.",
         ),
     ] = 0,
+    info_mechanisms: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--read-info",
+            rich_help_panel=MODULE_FIXTURE,
+            help=(
+                "Passively read metadata only for these exact advertised IDs in named order; "
+                "repeat up to 12. No prefix, operations or fallback reads."
+            ),
+        ),
+    ] = None,
     order: Annotated[
         Literal["static", "breadth"], typer.Option("--probe-order", rich_help_panel=MODULE_FIXTURE)
     ] = "breadth",

@@ -63,10 +63,14 @@ def describe(d: Profile, wanted: Sequence[int] | None = None) -> Document:
     from .remaining import remaining
 
     info = {r["mechanism"]: r for r in d.get("mechanism_info", ())}
-    planned = set(choose(advertised, d["budget"].get("mechanism_info_limit", 0)))
+    targets = d["budget"].get("mechanism_info_ids")
+    wanted_metadata = set(targets or ())
+    planned = set(choose(advertised, d["budget"].get("mechanism_info_limit", 0), targets=targets))
     rows = []
     selected = (
-        sorted(listed | attempted | {c.mechanism for c in CASES}) if wanted is None else wanted
+        sorted(listed | attempted | wanted_metadata | {c.mechanism for c in CASES})
+        if wanted is None
+        else wanted
     )
     for mid in selected:
         row: Document = {
@@ -85,6 +89,10 @@ def describe(d: Profile, wanted: Sequence[int] | None = None) -> Document:
             "workflows": [],
             "semantics": [],
         }
+        if mid in wanted_metadata and mid not in listed:
+            row["mechanism_info"] = {
+                "status": "inventory-unknown" if advertised is None else "not-submitted-unlisted"
+            }
         info_row = row["mechanism_info"]
         if info_row["status"] == "reported":
             info_row["range_reference"] = range_note(
