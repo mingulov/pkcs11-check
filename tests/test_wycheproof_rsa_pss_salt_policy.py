@@ -67,7 +67,6 @@ def _wire_verify(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> None:
     monkeypatch.setattr(pss, "verify_single", _verify)
     monkeypatch.setattr(pss, "destroy_quietly", lambda *_a, **_k: None)
     monkeypatch.setattr(pss, "get_session_info", lambda *_a, **_k: dict(_NEUTRAL_SESSION_INFO))
-    monkeypatch.setattr(pss, "_UNSUPPORTED_RSA_KEY_SIZES", set())
 
 
 def _reference_args(vec: dict[str, Any]) -> tuple[bytes, bytes, bytes, bytes, str, str]:

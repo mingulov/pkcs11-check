@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from pkcs11_check.classification import classify, set_params
+from pkcs11_check.classification import classify, set_params, xfail_as
 from pkcs11_check.raw.pack import mech_pss
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -52,7 +52,6 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA512_RSA_PKCS_PSS,
     CKM_SHA_1,
     CKR_ARGUMENTS_BAD,
-    CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_FAILED,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -61,8 +60,7 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OPERATION_ACTIVE,
-    CKR_TEMPLATE_INCOMPLETE,
-    CKR_TEMPLATE_INCONSISTENT,
+    CKR_OPERATION_NOT_VALIDATED,
 )
 from pkcs11_check.testcases._operability import (
     Operability,
@@ -76,8 +74,8 @@ from pkcs11_check.testcases._rsa_pss_operability import (
 )
 from pkcs11_check.testcases._signature_policy import signature_rejected_or_xfail
 from pkcs11_check.testcases.conftest import (
+    IMPORT_STORAGE_SHAPE_REJECTS,
     import_rsa_public_key_negotiated,
-    is_known_error,
     xfail_if_known_ckr,
 )
 from pkcs11_check.testcases.wycheproof._key_decoders import pkcs11_bigint_from_hex
@@ -86,16 +84,13 @@ pytestmark = pytest.mark.wycheproof
 
 from pkcs11_check.testcases.data import WYCHEPROOF_DIR, load_json_cached  # noqa: E402
 
-# Cache of RSA key sizes (in bits) that the module rejected on import.
-# Populated on first failure; subsequent tests with the same key size skip
-# immediately without attempting another C_CreateObject probe.
-_UNSUPPORTED_RSA_KEY_SIZES: set[int] = set()
-
-_RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS = (
+# A setup refusal describes one public key and one session, not every
+# present or future row with that byte width. Keep it local to this row.
+_PSS_IMPORT_REJECTIONS = (
+    *IMPORT_STORAGE_SHAPE_REJECTS,
     CKR_KEY_SIZE_RANGE,
-    CKR_ATTRIBUTE_VALUE_INVALID,
-    CKR_TEMPLATE_INCONSISTENT,
-    CKR_TEMPLATE_INCOMPLETE,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OPERATION_NOT_VALIDATED,
 )
 
 _RSA_PSS_RUNTIME_REJECT_CKRS = (
@@ -308,6 +303,27 @@ def _pss_valid_under_auto_salt(
         return None
 
 
+def _import_verify_key(rs: Any, modulus: bytes, exponent: bytes, name: str) -> int:
+    """Never infer a sibling row's applicability from a previous import."""
+    try:
+        return import_rsa_public_key_negotiated(rs, n=modulus, e=exponent, attrs={CKA_VERIFY: True})
+    except CkrAssertionError as exc:
+        if exc.rv not in _PSS_IMPORT_REJECTIONS:
+            raise
+        xfail_as(
+            "not_operational",
+            label=f"{name}:key-import",
+            operation="C_CreateObject",
+            inherit_mechanism=False,
+            actual=exc.rv,
+            summary=not_operational_reason(
+                f"{name}:key-import",
+                f"RSA {len(modulus) * 8}-bit: {ckr_name(exc.rv)}",
+            ),
+            detail={"consumer_operation": "C_Verify", "consumer_mechanism": f"CKM_{name}"},
+        )
+
+
 def _run_pss_verify_leg(
     rs: Any,
     pub_key: Any,
@@ -475,39 +491,11 @@ def test_rsa_pss(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) -> N
     key_bits = len(modulus) * 8
     set_params({"rsa_bits": str(key_bits), "hash": str(vec.get("_sha", ""))})
 
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                f"{name}:key-import",
-                f"RSA {key_bits}-bit key import refused (cached)",
-            ),
-        )
-
     # Decode + pack before importing the key: preparation failures
     # must never leak the imported session object.
     sig = bytes.fromhex(vec["sig"])
     pss_param = mech_pss(mechanism, hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
-    try:
-        pub_key = import_rsa_public_key_negotiated(
-            rs,
-            n=modulus,
-            e=exponent,
-            attrs={CKA_VERIFY: True},
-        )
-    except AssertionError as exc:
-        if not isinstance(exc, CkrAssertionError):
-            raise
-        # Only cache permanent key-size rejections, not transient errors.
-        if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                f"{name}:key-import",
-                f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
-            ),
-        )
+    pub_key = _import_verify_key(rs, modulus, exponent, name)
 
     _run_pss_verify_leg(
         rs,
@@ -573,38 +561,11 @@ def test_rsa_pss_raw(p11_module_session: Any, vec_id: str, vec: dict[str, Any]) 
     leg_id = f"{vec_id}[raw]"
     set_params({"rsa_bits": str(key_bits), "hash": str(vec.get("_sha", ""))})
 
-    if key_bits in _UNSUPPORTED_RSA_KEY_SIZES:
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                "RSA_PKCS_PSS:key-import",
-                f"RSA {key_bits}-bit key import refused (cached)",
-            ),
-        )
-
     # Decode + digest + pack before importing the key (cleanup ordering).
     sig = bytes.fromhex(vec["sig"])
     digest = raw_pss_digest(str(vec["_sha"]), msg)
     pss_param = mech_pss(int(CKM_RSA_PKCS_PSS), hash_mech=hash_mech, mgf=mgf, salt_len=s_len)
-    try:
-        pub_key = import_rsa_public_key_negotiated(
-            rs,
-            n=modulus,
-            e=exponent,
-            attrs={CKA_VERIFY: True},
-        )
-    except AssertionError as exc:
-        if not isinstance(exc, CkrAssertionError):
-            raise
-        if is_known_error(exc, _RSA_PUBLIC_IMPORT_UNSUPPORTED_CKRS):
-            _UNSUPPORTED_RSA_KEY_SIZES.add(key_bits)
-        classify(
-            "not_operational",
-            summary=not_operational_reason(
-                "RSA_PKCS_PSS:key-import",
-                f"RSA {key_bits}-bit: {ckr_name(exc.rv)}",
-            ),
-        )
+    pub_key = _import_verify_key(rs, modulus, exponent, "RSA_PKCS_PSS")
 
     _run_pss_verify_leg(
         rs,
