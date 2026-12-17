@@ -32,7 +32,9 @@ MARKER_DEFINITIONS: list[MarkerDef] = [
     MarkerDef("fips186_4_legacy", "Legacy compatibility test using FIPS 186-4-era vectors"),
     MarkerDef("full", "Full correctness profile"),
     MarkerDef("fuzz", "Fuzz or property-based test"),
-    MarkerDef("hardware", "Safe for real hardware HSMs"),
+    MarkerDef(
+        "hardware", "Candidate for isolated hardware tests, not authorization for shared tokens"
+    ),
     MarkerDef("hardware_only", "Requires real hardware or a hardware-specific feature"),
     MarkerDef(
         "independent_vector",

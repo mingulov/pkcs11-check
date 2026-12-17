@@ -25,6 +25,34 @@ broken local test code from being counted as provider evidence.
 uv run pkcs11-check test --module /path/to/module.so --pin 1234
 ```
 
+### Shared or network HSMs
+
+Run against a **dedicated, disposable test token or partition**. Use one
+independent store per concurrent worker and coordinate access to the
+server with its operator. A distinct worker ID, a different directory, or
+serializing commands does not isolate objects on a shared token.
+
+* `hardware` and `hardware_only` are registered pytest marker names, not
+  a shared-use allowlist or a guarantee of a nonempty selection. Inspect
+  the selected cases before scheduling work.
+* CLI `--destructive` (pytest `--p11-destructive`) enables tests marked
+  `destructive`. Leaving it off **does not make other tests read-only**.
+  For example, the access-level visibility matrix creates both session
+  and persistent objects. The token-copy test requests a persistent
+  source and expects a persistent copy. Neither example needs that marker.
+* Some fixture labels in the access and token-object tests have the form
+  `p11chk-<group>-<suffix>` (32 ASCII bytes). The CLI groups these by
+  invocation, not by a whole distributed plan. The suffix is fresh for
+  each object. Direct pytest without a run ID uses a local group. These
+  are incidental labels only: other tests may require exact values,
+  another naming convention, or no label.
+* Teardown is best effort. A refused operation, interrupted process, or
+  failed re-open can leave objects behind. The suite cannot guarantee
+  zero leftovers or a fixed storage budget. A prefix is **not** evidence
+  that a particular run owns an object. Do not delete by prefix. Use
+  the operator's normal inventory and reset policy for the isolated
+  test partition.
+
 ### SO PIN (CKU_SO tests)
 
 ```bash

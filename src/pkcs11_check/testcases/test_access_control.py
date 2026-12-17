@@ -56,6 +56,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     token_default_property,
 )
+from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     AES_KEYGEN_RUNTIME_REJECT_RVS,
     assert_correct,
@@ -170,7 +171,7 @@ class TestPrivateAttribute:
         pin_bytes = get_pin_bytes(p11_config)
         if pin_bytes is None:
             pytest.skip("No PIN configured")
-        label = f"pub-visible-{id(self)}"
+        label = new_object_label()
 
         # Create a non-private data object (logged in)
         skip_if_data_objects_unsupported(rs)
@@ -874,7 +875,7 @@ class TestCopyObject:
         skip_if_token_write_protected(rs.raw, rs.slot_id)
         key_h = _gen_access_control_aes_key(
             rs,
-            attrs={CKA_TOKEN: True, CKA_LABEL: "token-src"},
+            attrs={CKA_TOKEN: True, CKA_LABEL: new_object_label()},
         )
         try:
             attrs = read_attributes(rs.raw, rs.sh, key_h, [CKA_COPYABLE, CKA_TOKEN])
@@ -918,7 +919,7 @@ class TestCopyObject:
             copied_h = None
             try:
                 try:
-                    copied_h = copy_object(rs.raw, rs.sh, key_h, {CKA_LABEL: "token-copy"})
+                    copied_h = copy_object(rs.raw, rs.sh, key_h, {CKA_LABEL: new_object_label()})
                 except CkrAssertionError as exc:
                     _handle_copy_reject(
                         exc,
