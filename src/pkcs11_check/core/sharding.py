@@ -32,6 +32,7 @@ __all__ = [
     "plan_shards",
     "place_planned_files",
     "place_whole_files",
+    "place_weighted_files",
 ]
 
 
@@ -85,8 +86,17 @@ def place_whole_files(
     weights = estimate_unit_weights(
         units, duration_by_unit=duration_by_unit, heavy_basenames=heavy_basenames
     )
+    return place_weighted_files(units, num_shards, weights), weights
+
+
+def place_weighted_files(
+    units: list[str], num_shards: int, weights: Mapping[str, float]
+) -> list[list[str]]:
+    """Place files by one caller-supplied metric (e.g. counts, not estimated seconds)."""
+    if num_shards < 1:
+        raise ValueError("num_shards must be >= 1")
     if num_shards == 1:
-        return [list(units)], weights
+        return [list(units)]
     shards: list[list[str]] = [[] for _ in range(num_shards)]
     # Already a min-heap. (Current load, original index) preserves every
     # old tie, including zero weights, independent of heap storage order.
@@ -107,7 +117,7 @@ def place_whole_files(
         zero_items = [item for i in zero_bins for item in shards[i]]
         for offset, i in enumerate(zero_bins):
             shards[i] = zero_items[offset :: len(zero_bins)]
-    return shards, weights
+    return shards
 
 
 def place_planned_files(

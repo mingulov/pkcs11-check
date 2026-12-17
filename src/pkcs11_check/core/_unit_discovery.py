@@ -452,6 +452,7 @@ def _collect_and_repair_pairs(
     env: Mapping[str, str] | None,
     worker_effective: bool,
     require_parseable: bool,
+    skips_out: list[CollectedSkip] | None = None,
 ) -> list[tuple[str, str]]:
     """Authoritative collection plus repair, carrying proven owners (S44).
 
@@ -466,9 +467,11 @@ def _collect_and_repair_pairs(
         # helper child's collection shape is deterministic (GH #143).
         child_env.pop("PYTEST_ADDOPTS", None)
     shaped = _collection_args(pytest_args, reset_addopts=not worker_effective)
-    items, _skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
+    items, skips, completion = collect_pytest_items_authoritative(targets, shaped, env=child_env)
     if not completion.completed:
         raise AmbiguousCollectionError(_unknown_count_message(completion, targets))
+    if skips_out is not None:
+        skips_out.extend(skips)
     pairs = [(item.nodeid, item.file_path) for item in items]
     return repair_or_refuse_nodeids_with_files(pairs, targets, require_parseable=require_parseable)
 
@@ -513,13 +516,15 @@ def collect_pytest_nodeids_with_files(
     env: Mapping[str, str] | None = None,
     worker_effective: bool = False,
     require_parseable: bool = False,
+    skips_out: list[CollectedSkip] | None = None,
 ) -> list[tuple[str, str]]:
     """Collect (repaired id, proven file) pairs for the requested targets (S44).
 
     Same collection, completion gate, and repair as
     :func:`collect_pytest_nodeids`: the listing path filters on identity
     before projecting to printable ids, so it needs the owner each
-    repaired id came from.
+    repaired id came from. Pass ``skips_out`` to distinguish no matching
+    items from a skipped collector in the same pass.
     """
     return _collect_and_repair_pairs(
         targets,
@@ -527,6 +532,7 @@ def collect_pytest_nodeids_with_files(
         env=env,
         worker_effective=worker_effective,
         require_parseable=require_parseable,
+        skips_out=skips_out,
     )
 
 

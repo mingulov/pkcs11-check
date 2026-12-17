@@ -1440,6 +1440,7 @@ def merge_shard_dirs(
     *,
     testcases_root: Path | None = None,
     expected_plan: ShardPlan | None = None,
+    expected_count: int | None = None,
 ) -> dict[str, Any]:
     """Merge the artifact directories of N shard runs into ``output_dir``.
 
@@ -1452,7 +1453,21 @@ def merge_shard_dirs(
     published atomically. Without it, receipt-bearing planned dirs are
     refused -- they must go through the planned path, never silently
     merge as legacy shards.
+
+    Only for legacy runs, ``expected_count`` detects omitted input directories.
+    A matching count is not proof of shard identity or of a common selection.
     """
+    if expected_count is not None:
+        if expected_plan is not None:
+            raise ValueError("--expect cannot be combined with --plan")
+        if type(expected_count) is not int or expected_count < 1:
+            raise ValueError("--expect needs a positive integer")
+        if len(shard_dirs) > expected_count:
+            raise ValueError(
+                f"--expect {expected_count} legacy shard directories, got {len(shard_dirs)}"
+            )
+        if len({path.resolve() for path in shard_dirs}) != len(shard_dirs):
+            raise ValueError("--expect requires distinct shard directories")
     if expected_plan is not None:
         return merge_planned_shard_dirs(
             shard_dirs,
@@ -1461,7 +1476,11 @@ def merge_shard_dirs(
             testcases_root=testcases_root,
         )
     return _merge_shard_bundle(
-        shard_dirs, output_dir, testcases_root=testcases_root, planned_payloads=None
+        shard_dirs,
+        output_dir,
+        testcases_root=testcases_root,
+        planned_payloads=None,
+        expected_count=expected_count,
     )
 
 
@@ -1471,6 +1490,7 @@ def _merge_shard_bundle(
     *,
     testcases_root: Path | None,
     planned_payloads: Mapping[Path, dict[str, Any]] | None,
+    expected_count: int | None = None,
 ) -> dict[str, Any]:
     """Merge legacy inputs or the exact payloads accepted by planned reconciliation."""
     _reject_output_alias(shard_dirs, output_dir)
@@ -1486,6 +1506,10 @@ def _merge_shard_bundle(
     payload_dirs: list[Path] = []
     files_per_shard: list[int] = []
     warnings: list[str] = []
+    if expected_count is not None and len(shard_dirs) < expected_count:
+        warnings.append(
+            f"expected {expected_count} legacy shard directories, got {len(shard_dirs)}"
+        )
     for d in shard_dirs:
         payload = _load_shard_payload(
             d,
@@ -1598,6 +1622,8 @@ def _merge_shard_bundle(
         "dirs": [d.name for d in shard_dirs],
         "files_per_shard": files_per_shard,
     }
+    if expected_count is not None:
+        shard_meta["expected_count"] = expected_count
     if warnings:
         shard_meta["warnings"] = list(warnings)
     merged = merge_results_payloads(
