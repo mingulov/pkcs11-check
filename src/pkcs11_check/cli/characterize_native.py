@@ -47,6 +47,11 @@ def _native(args: list[str]) -> int:
     return int(result or 0)
 
 
+def _show_no_evidence(cases: list[tuple[str, str]]) -> None:
+    for label, _ in cases:
+        typer.echo(f"{label}: Collection: failed; feature: inconclusive")
+
+
 def run_native(
     *,
     module: Path | None,
@@ -132,6 +137,7 @@ def run_native(
             os.environ.pop("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", None)
         if not results.is_file() and not report.is_file():
             typer.echo("No native results were recorded; no capability is assumed.")
+            _show_no_evidence(cases)
             raise typer.Exit(code=rc or 2)
         export_rc = (
             _native(["evidence-export", str(report), str(ledger)]) if report.is_file() else 2
@@ -139,6 +145,7 @@ def run_native(
         admitted = ledger if export_rc in (0, 1) and ledger.is_file() else None
         if not results.is_file() and admitted is None:
             typer.echo("Neither a native summary nor a usable phase ledger was recorded.")
+            _show_no_evidence(cases)
             raise typer.Exit(code=rc or export_rc or 2)
         view = assess(
             results if results.is_file() else None,
@@ -146,11 +153,13 @@ def run_native(
             [Claim(label, n) for label, n in cases],
             selected_run=True,
             mechanism_questions=MECHANISM_QUESTIONS,
+            raw_report=report if admitted is not None else None,
         )
         for line in format_table(view):
             typer.echo(line)
         held = bool(view["ledger"] and view["ledger"]["holds"]) or any(
-            row["reported_cleanup_alert"] for row in view["rows"]
+            row["reported_cleanup_alert"] or row["collection_status"] == "failed"
+            for row in view["rows"]
         )
         raise typer.Exit(code=rc or export_rc or (2 if held or not results.is_file() else 0))
     except (ValueError, OSError) as exc:

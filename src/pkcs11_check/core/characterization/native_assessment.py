@@ -25,6 +25,11 @@ from pkcs11_check.core.characterization.coverage_facts import (
     membership,
     project_mechanism_lists,
 )
+from pkcs11_check.core.characterization.native_outcomes import (
+    RawFacts,
+    assess_observation,
+    read_observations,
+)
 from pkcs11_check.core.evidence import LedgerRow
 from pkcs11_check.core.evidence.admit import _check_occurrence_preserved
 from pkcs11_check.core.evidence.export import read_ledger_chunks
@@ -102,6 +107,7 @@ def assess(
     *,
     selected_run: bool = False,
     mechanism_questions: Sequence[str] = (),
+    raw_report: Path | None = None,
 ) -> dict[str, Any]:
     """The native exporter/reader remains the source of occurrence semantics."""
     require(0 < len(claims) <= MAX_SELECTED_CASES, "Provide one to twelve characterization cases.")
@@ -132,6 +138,8 @@ def assess(
     selected: dict[str, list[LedgerRow]] = {n: [] for n in nodes}
     holds: list[str] = []
     ledger_view = None
+    capture: dict[str, RawFacts] = {}
+    finalized = False
     if ledger is not None:
         ledger_hash = hashlib.sha256()
         size = 0
@@ -176,6 +184,13 @@ def assess(
             holds.append("unselected ledger observations")
         if selected_run and any(k != "passed" for k in finalization):
             holds.append("native finalization failure")
+        if selected_run and raw_report is not None:
+            try:
+                capture, finalized = read_observations(
+                    raw_report, header.raw_stream_sha256, header.raw_stream_bytes, set(nodes)
+                )
+            except ProfileError:
+                holds.append("unverified native raw observations")
         ledger_view = {
             "sha256": ledger_hash.hexdigest(),
             "reported_raw_sha256": header.raw_stream_sha256
@@ -217,8 +232,24 @@ def assess(
                 )
             )
         )
+        measurement: dict[str, Any] = {}
+        if selected_run:
+            axes = assess_observation(
+                node,
+                hits,
+                capture.get(node),
+                held=bool(holds) or cleanup_alert,
+                finalized=finalized,
+            )
+            measurement = {
+                "collection_status": axes.collection,
+                "feature_outcome": axes.feature,
+                "reported_ckr": axes.ckr,
+                "collection_detail": axes.detail,
+            }
         output.append(
             {
+                **measurement,
                 "label": claim.label,
                 "case_sha256": _case_digest(node),
                 "state": state,
@@ -337,6 +368,14 @@ def format_table(assessment: dict[str, Any]) -> list[str]:
     lines.append("")
     for row in assessment["rows"]:
         lines.append(f"{row['label']}: {_STATES[row['state']]}")
+        if "collection_status" in row:
+            detail = f" ({row['reported_ckr']})" if row["reported_ckr"] else ""
+            lines.append(
+                f"  Collection: {row['collection_status']}; feature: {row['feature_outcome']}"
+                + detail
+            )
+            if row["collection_detail"]:
+                lines.append(f"  {row['collection_detail']}")
         if row.get("reported_cleanup_alert"):
             lines.append("  Native results separately report a cleanup problem.")
         if ledger is None:

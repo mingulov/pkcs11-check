@@ -43,6 +43,7 @@ def test_no_results_preserves_native_failure(tmp_path: Path) -> None:
     assert args[0] == "test" and args[-1].endswith("characterization/probe_public_digest.py")
     assert args[args.index("--pin") + 1] == args[args.index("--so-pin") + 1] == ""
     assert "No native results" in r.output and "assumed" in r.output
+    assert "Collection: failed; feature: inconclusive" in r.output
 
 
 def test_used_directory_is_never_overwritten(tmp_path: Path) -> None:
