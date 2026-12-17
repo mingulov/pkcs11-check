@@ -55,6 +55,9 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Count the nonempty sample oracle on test_object.py. The four callers
 # of x509/test_search.py's exhausted miss now identify C_FindObjects and
 # prevent stale setup attribution (unresolved -> non-readback).
+# HKDF_DATA: move the existing generic oracle and four disposition sites
+# into the shared data check. Both readback helpers keep their 4 + 2 safe
+# states; the call identities (not their counts or classifications) change.
 _PINNED = CensusDigest(
     total=2464,
     candidate_total=1937,
@@ -76,8 +79,8 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="3dea95d749d9270f6b89946d10f02ffe524ed9e884ef90038e7a8dc2b9e06df6",
-    candidate_digest="3ac0870a1bf17385ae1f484a5eafd69318e084f14c86f203c2b01273ad6a26bb",
+    digest="e90d49f99ebb5ddf7d428ee844278b458a267d9eaaf387068d5ec9fed03a9881",
+    candidate_digest="e0a01a90aa1aad01b6761ce2f6cee20e805939e0e1c316028dfec2fc09f78c59",
     direct_emitter_census=(
         ("assert_correct", 284),
         ("classify", 591),

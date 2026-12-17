@@ -15,6 +15,7 @@ tests/test_dh_peer_encoding_contract.py
 tests/test_dss_signature_shape_contract.py
 tests/test_exponent_verify_contract.py
 tests/test_hash_pqc_input_contract.py
+tests/test_hkdf_profile_contract.py
 tests/test_hollow_artifact_contract.py
 tests/test_honest_region_contract.py
 tests/test_keygen_template_contract.py

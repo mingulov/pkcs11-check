@@ -146,6 +146,38 @@ The dominant `not_operational` pattern is an advertised **mechanism** (e.g. `CKM
 
 **Read the reasoned buckets, not the raw xfail total:** `honest_deviation`, `nonspec_reject`, in-range `not_operational`, and the `fail` list (`accepted_invalid`, `self_contradiction`, `wrong_result`, `crash`). Those are the findings.
 
+## HKDF inventories and input-specific checks
+
+Listing `CKM_HKDF_DATA` is not a derivation. The generic RFC 5869
+extract-and-expand check in `test_hkdf_data_kat.py` uses its own info value.
+The five `TestHKDFDataKAT::test_hkdf_info` cases instead hold the public
+32-byte input, SHA-256 expand-only operation, no salt, 12-byte output
+and session templates fixed. There is no token-storage fallback.
+
+* `oasis-iv` and `oasis-quic-iv` use the 9- and 14-byte literals from
+  [PKCS #11 Profiles v3.2 OS §5.6 item 7](https://docs.oasis-open.org/pkcs11/pkcs11-profiles/v3.2/os/pkcs11-profiles-v3.2-os.html#_Toc234413186).
+  These cases require an observed HKDF TLS Token claim. The rule concerns
+  rejection **because of** the info value. A refusal by itself does not
+  establish that cause.
+* `ietf-tls13-iv`, `ietf-quic-v1-iv` and `ietf-quic-v2-iv` use the 12-,
+  17- and 19-byte encodings in [TLS 1.3](https://www.rfc-editor.org/rfc/rfc8448.html#section-3),
+  [QUIC v1](https://www.rfc-editor.org/rfc/rfc9001.html#appendix-A.1) and
+  [QUIC v2](https://www.rfc-editor.org/rfc/rfc9369.html#appendix-A.1).
+  These are independent interoperability observations, not required
+  profile literals or end-to-end protocol tests. The expected results
+  are for this fixture, not the RFCs' original secrets.
+
+In `report.jsonl`, use each **call** record's
+`pkcs11_hkdf_info_v1` user property. It names the case, role, public
+info bytes and advertised profile state. An unreadable ID without a
+positive claim is `unknown`, not evidence of absence. A missing row
+(including preflight deselection) does not establish support or refusal.
+`stage` identifies the last phase entered; `derive_rv` is null without
+a confirmed return. Even a zero return does not establish comparison.
+`matched` is null before comparison, false for an actual byte mismatch
+and true for a match. Always retain the test verdict and cleanup
+diagnostics alongside this raw evidence.
+
 ## What `--ckr-strict` changes
 
 `pkcs11-check test --ckr-strict ...` (or pytest with `--ckr-strict`) only
