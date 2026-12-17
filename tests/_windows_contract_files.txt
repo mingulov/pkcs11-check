@@ -45,4 +45,5 @@ tests/test_windows_abi_crash.py
 tests/test_windows_abi_loading.py
 tests/test_wrap_kem_handle_contract.py
 tests/test_wycheproof_gcm_iv_contract.py
+tests/test_x2ratchet_setup_contract.py
 tests/test_xeddsa_positive_contract.py

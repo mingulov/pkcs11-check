@@ -33,4 +33,5 @@ tests/test_trusted_reject_contract.py
 tests/test_vector_cache_source_contract.py
 tests/test_wrap_kem_handle_contract.py
 tests/test_wycheproof_gcm_iv_contract.py
+tests/test_x2ratchet_setup_contract.py
 tests/test_xeddsa_positive_contract.py
