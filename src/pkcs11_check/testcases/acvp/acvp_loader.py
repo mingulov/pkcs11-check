@@ -160,6 +160,14 @@ def _is_valid_header_value(field: str, value: Any) -> bool:
     return False
 
 
+def require_explicit_test_passed(algorithm: str, tc_id: int, expected: dict[str, Any]) -> bool:
+    """Read a selected validation vector's Boolean expected outcome without guessing."""
+    outcome = expected.get("testPassed")
+    if not isinstance(outcome, bool):
+        raise ValueError(f"ACVP {algorithm} tcId={tc_id} requires a boolean testPassed")
+    return outcome
+
+
 def load_acvp_vectors(algorithm: str) -> list[dict[str, Any]]:
     """Load ACVP vectors for an algorithm.
 

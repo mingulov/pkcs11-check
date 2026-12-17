@@ -64,7 +64,11 @@ from pkcs11_check.testcases._signature_policy import (
     SIGNATURE_REJECT_RVS,
     signature_rejected_or_xfail,
 )
-from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_vectors
+from pkcs11_check.testcases.acvp.acvp_loader import (
+    ACVP_AVAILABLE,
+    load_acvp_vectors,
+    require_explicit_test_passed,
+)
 from pkcs11_check.testcases.conftest import (
     is_known_error,
     skip_unless_mechanism_flag,
@@ -530,6 +534,8 @@ def _load_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
         if not pk or not msg or not sig:
             continue
 
+        tc_id = inp["tcId"]
+        expected_pass = require_explicit_test_passed("SLH-DSA-sigVer-FIPS205", tc_id, exp)
         merged: dict[str, Any] = {
             "param_set": param_set,
             "param_name": param_name,
@@ -537,8 +543,8 @@ def _load_sigver_vectors() -> list[tuple[str, dict[str, Any]]]:
             "msg": bytes.fromhex(msg),
             "sig": bytes.fromhex(sig),
             "context": bytes.fromhex(ctx_hex) if ctx_hex else b"",
-            "expected_pass": exp.get("testPassed", True),
-            "tc_id": inp.get("tcId", 0),
+            "expected_pass": expected_pass,
+            "tc_id": tc_id,
         }
         vec_id = f"sigVer-{param_name}-tc{merged['tc_id']}"
         result.append((vec_id, merged))
