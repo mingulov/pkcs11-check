@@ -1,11 +1,7 @@
-"""True multipart streaming tests.
+"""One-shot size controls, including independent reference comparisons.
 
-Verifies that C_EncryptUpdate/C_DecryptUpdate and C_DigestUpdate
-produce correct results for data sizes that exceed single-call
-buffers. Cross-verifies against Python cryptography library.
-
-python-pkcs11 auto-splits into Update+Final calls internally,
-so we test by verifying correctness on various data sizes.
+Keep historical multipart IDs. Large inputs and size queries do not imply
+classic PKCS#11 Update/Final calls or reveal the provider's internal path.
 """
 
 from __future__ import annotations
@@ -71,7 +67,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.multipart
+pytestmark = [pytest.mark.multipart, pytest.mark.multipart_control]
 
 _STREAMING_RUNTIME_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -199,14 +195,14 @@ def _import_hmac_key(rs: Any, key_bytes: bytes) -> int:
 
 
 class TestMultipartEncrypt:
-    """Verify encrypt correctness at various sizes (triggers C_EncryptUpdate)."""
+    """Check one-shot encryption at various sizes."""
 
     @pytest.mark.parametrize("num_blocks", [1, 4, 16, 64, 256, 1024])
     def test_aes_ecb_multiblock_roundtrip(self, p11_raw_session: Any, num_blocks: int) -> None:
         """AES-ECB roundtrip with varying block counts."""
         rs = p11_raw_session
         _require_mechanism(rs, "AES_ECB")
-        key = _gen_aes_key_or_xfail(rs, purpose="AES-ECB streaming")
+        key = _gen_aes_key_or_xfail(rs, purpose="AES-ECB one-shot control")
         data = bytes(range(256)) * (num_blocks * 16 // 256 or 1)
         data = data[: num_blocks * 16]
         try:
@@ -244,10 +240,10 @@ class TestMultipartEncrypt:
             destroy_quietly(rs.raw, rs.sh, p11_key)
 
     def test_cbc_multiblock_roundtrip(self, p11_raw_session: Any) -> None:
-        """AES-CBC with 4KB data - exercises Update path."""
+        """One-shot AES-CBC round trip on 4 KiB."""
         rs = p11_raw_session
         _require_mechanism(rs, "AES_CBC")
-        key = _gen_aes_key_or_xfail(rs, purpose="AES-CBC streaming")
+        key = _gen_aes_key_or_xfail(rs, purpose="AES-CBC one-shot control")
         iv = b"\x00" * 16
         data = b"\x42" * 4096
         try:
@@ -276,7 +272,7 @@ class TestMultipartEncrypt:
 
 
 class TestMultipartDigest:
-    """Verify digest correctness for large data (triggers C_DigestUpdate)."""
+    """Check one-shot digests, including large inputs."""
 
     @pytest.mark.parametrize("size", [0, 1, 64, 1024, 65536, 1048576])
     def test_sha256_large_data_crossverify(self, p11_raw_session: Any, size: int) -> None:
@@ -305,10 +301,10 @@ class TestMultipartDigest:
 
 
 class TestMultipartSign:
-    """Verify sign correctness for large data (triggers C_SignUpdate)."""
+    """Check one-shot signing on large inputs."""
 
     def test_rsa_sign_large_data(self, p11_raw_session: Any) -> None:
-        """RSA sign 10KB data - hash computed internally via Update."""
+        """One-shot RSA sign and verify on 10 KiB."""
         rs = p11_raw_session
         _require_mechanism(rs, "SHA256_RSA_PKCS")
         pub, priv = _gen_rsa_keypair_or_xfail(rs)

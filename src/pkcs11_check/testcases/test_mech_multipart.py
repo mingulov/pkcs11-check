@@ -5,8 +5,8 @@ mech_digest_entry -- verifies that multi-part operations produce the same
 result as the equivalent single-part operation.
 
 Test patterns:
-- Encrypt: C_EncryptUpdate chunks -> C_EncryptFinal, result matches C_Encrypt
-- Decrypt: C_DecryptUpdate chunks -> C_DecryptFinal, result matches C_Decrypt
+- Deterministic, no parameters: compare multipart and one-shot encryption.
+- Other supported modes: multipart decryption recovers the one-shot input.
 - Sign: C_SignUpdate chunks -> C_SignFinal, result matches C_Sign (deterministic mechs)
 - Verify: C_VerifyUpdate chunks -> C_VerifyFinal, validates multipart sig
 - Digest: C_DigestUpdate chunks -> C_DigestFinal, result matches C_Digest
@@ -49,7 +49,11 @@ from pkcs11_check.testcases.mechanism_helpers import (
 # are unnumbered in the current spec, so they are detected by NAME rather than a made-up ID.
 _XOF_DIGEST_NAMES = frozenset({"CKM_SHAKE_128", "CKM_SHAKE_256"})
 
-pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.multipart]
+pytestmark = [
+    pytest.mark.mechanism_coverage,
+    pytest.mark.multipart,
+    pytest.mark.multipart_candidate,
+]
 
 
 # AES-XTS key type (doesn't support multipart on most implementations)
@@ -63,12 +67,15 @@ except ImportError:
 
 
 class TestMultipartEncrypt:
-    """C_EncryptUpdate chunks -> C_EncryptFinal matches C_Encrypt."""
+    """Compare one classic multipart direction per supported recipe."""
 
     def test_streaming_equals_single(
-        self, p11_module_session: RawSession, mech_multipart_encrypt_entry: MechEntry
+        self,
+        p11_module_session: RawSession,
+        mech_multipart_encrypt_entry: MechEntry,
+        request: pytest.FixtureRequest,
     ) -> None:
-        """Multi-part encrypt output must equal single-part encrypt for the same input."""
+        """Compare ciphertexts or check multipart decryption after one-shot encryption."""
         rs = p11_module_session
         entry = mech_multipart_encrypt_entry
         config = entry.config
@@ -87,23 +94,20 @@ class TestMultipartEncrypt:
             if mech_param == "SKIP":
                 pytest.skip(f"{entry.mech_name}: cannot build mech param generically")
 
-            # For deterministic mechanisms with no IV, multipart and single-part
-            # should produce identical ciphertext.  For non-deterministic, we just
-            # verify that multipart decrypts back to plaintext.
             mech_id = CKM(entry.mech_id)
-
-            # Single-part as reference -- multipart-encrypt probe key is intentional:
-            # this test's claim is the multipart capability, so the single-part call
-            # is gating setup; if it refuses, the multipart claim is not operational.
+            compare_encrypt = config.deterministic and mech_param is None
+            direction = "encrypt" if compare_encrypt else "decrypt"
+            # A refusal here says nothing about Update/Final availability.
+            setup = f"{entry.mech_name}:one-shot-encrypt-setup-for-multipart-{direction}"
             try:
                 ct_single = encrypt_single(
                     rs.raw, rs.sh, enc_key, mech_id, plaintext, mech_param=mech_param
                 )
             except AssertionError as exc:
-                if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:multipart-encrypt"):
+                if claim_refusal_passes(exc, rs, probe_key=setup):
                     return
 
-            if config.deterministic and mech_param is None:
+            if compare_encrypt:
                 # Multi-part must produce identical ciphertext
                 chunks = [plaintext[: len(plaintext) // 2], plaintext[len(plaintext) // 2 :]]
                 try:
@@ -115,14 +119,13 @@ class TestMultipartEncrypt:
                         exc, rs, probe_key=f"{entry.mech_name}:multipart-encrypt"
                     ):
                         return
-                assert ct_multi == ct_single, (
-                    f"{entry.mech_name}: multipart ciphertext differs from single-part"
-                )
+                actual, expected = ct_multi, ct_single
+                mismatch = f"{entry.mech_name}: multipart ciphertext differs from single-part"
             else:
-                # Non-deterministic: just verify roundtrip via decrypt
+                # Preserve both one-shot controls, including the AEAD sizing policy.
                 overhead = 16 if config.auth_tag_included else 0
                 try:
-                    ct_multi_enc = encrypt_single(
+                    one_shot_ct = encrypt_single(
                         rs.raw,
                         rs.sh,
                         enc_key,
@@ -133,9 +136,7 @@ class TestMultipartEncrypt:
                         retry_on_buffer_too_small=config.auth_tag_included,
                     )
                 except AssertionError as exc:
-                    if claim_refusal_passes(
-                        exc, rs, probe_key=f"{entry.mech_name}:multipart-encrypt"
-                    ):
+                    if claim_refusal_passes(exc, rs, probe_key=setup):
                         return
                 try:
                     pt = decrypt_multipart(
@@ -144,8 +145,8 @@ class TestMultipartEncrypt:
                         dec_key_handle,
                         mech_id,
                         [
-                            ct_multi_enc[: len(ct_multi_enc) // 2],
-                            ct_multi_enc[len(ct_multi_enc) // 2 :],
+                            one_shot_ct[: len(one_shot_ct) // 2],
+                            one_shot_ct[len(one_shot_ct) // 2 :],
                         ],
                         mech_param=mech_param,
                     )
@@ -154,9 +155,25 @@ class TestMultipartEncrypt:
                         exc, rs, probe_key=f"{entry.mech_name}:multipart-decrypt"
                     ):
                         return
-                assert pt == plaintext, (
-                    f"{entry.mech_name}: multipart decrypt mismatch after encrypt"
+                actual, expected = pt, plaintext
+                mismatch = f"{entry.mech_name}: multipart decrypt mismatch after encrypt"
+
+            # Record completed comparisons, including mismatches, before
+            # asserting. The property is not a verdict on the whole case.
+            request.node.user_properties.append(
+                (
+                    "pkcs11_multipart",
+                    {
+                        "schema": 1,
+                        "direction": direction,
+                        "comparison": "ciphertext-equality"
+                        if compare_encrypt
+                        else "plaintext-roundtrip",
+                        "matched": actual == expected,
+                    },
                 )
+            )
+            assert actual == expected, mismatch
         finally:
             destroy_quietly(rs.raw, rs.sh, enc_key)
             if dec_key is not None:

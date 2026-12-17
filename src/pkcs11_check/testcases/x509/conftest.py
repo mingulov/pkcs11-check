@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import functools
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 from cryptography import x509
@@ -12,6 +12,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 
 from pkcs11_check.classification import classify, xfail_as
+from pkcs11_check.raw.metadata_std import ATTR_NAMES
 from pkcs11_check.raw.recipes import (
     create_object,
     read_attributes,
@@ -41,6 +42,7 @@ from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_GENERAL_ERROR,
     CKR_KEY_HANDLE_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_TYPE_INVALID,
@@ -289,7 +291,9 @@ def verify_attribute_parity(
     """Compare PKCS#11 attributes against ground truth from cryptography.
 
     Returns a dict of {attribute_name: (matches, p11_val, expected_val, required)}.
-    'required' is based on the OASIS spec for CKC_X_509.
+    'required' is a readback check for the three supplied identity fields,
+    not an obligation to derive them from a certificate. The caller knows
+    whether the accepted template also supplied the optional SPKI.
     """
     cert = x509.load_der_x509_certificate(der_data)
     results: dict[str, Any] = {}
@@ -299,7 +303,7 @@ def verify_attribute_parity(
             return val.hex()
         return str(val)
 
-    # CKA_SUBJECT (Mandatory)
+    # CKA_SUBJECT (creation input)
     try:
         attrs = read_attributes(raw, sh, handle, [CKA_SUBJECT])
         p11_subject = attr_or_record(
@@ -330,7 +334,7 @@ def verify_attribute_parity(
             True,
         )
 
-    # CKA_ISSUER (Mandatory in v3.0+)
+    # CKA_ISSUER (supplied here; default empty)
     try:
         attrs = read_attributes(raw, sh, handle, [CKA_ISSUER])
         p11_issuer = attr_or_record(
@@ -361,7 +365,7 @@ def verify_attribute_parity(
             True,
         )
 
-    # CKA_SERIAL_NUMBER (Mandatory in v3.0+)
+    # CKA_SERIAL_NUMBER (supplied here; default empty)
     try:
         attrs = read_attributes(raw, sh, handle, [CKA_SERIAL_NUMBER])
         p11_serial = attr_or_record(
@@ -450,7 +454,7 @@ def verify_attribute_parity(
             raise
         results["END_DATE"] = (None, None, None, False)
 
-    # CKA_PUBLIC_KEY_INFO (v3.0+)
+    # CKA_PUBLIC_KEY_INFO (defined in 2.40; default empty)
     try:
         attrs = read_attributes(raw, sh, handle, [CKA_PUBLIC_KEY_INFO])
         p11_pk_info = attr_or_record(
@@ -506,7 +510,7 @@ def _build_cert_template(
         b = sn.to_bytes((sn.bit_length() + 8) // 8, "big", signed=True)
         tmpl[CKA_SERIAL_NUMBER] = b"\x02" + bytes([len(b)]) + b
 
-    # v3.0+ attributes
+    # Compatibility policy, not the edition that defined this field.
     if interface_version >= "3.0":
         try:
             tmpl[CKA_PUBLIC_KEY_INFO] = cert.public_key().public_bytes(
@@ -522,37 +526,59 @@ def _build_cert_template(
     return tmpl
 
 
+class CertImportAttempt(TypedDict):
+    """Only attribute names and the observed create result, never their values."""
+
+    supplied: list[str]
+    rv: int
+
+
+def _create_cert(
+    raw: Any, sh: int, template: dict[int, Any], attempts: list[CertImportAttempt] | None
+) -> int:
+    if attempts is None:
+        return create_object(raw, sh, template)
+    supplied = sorted(ATTR_NAMES.get(int(key), f"{key:#x}") for key in template)
+    try:
+        handle = create_object(raw, sh, template)
+    except CkrAssertionError as exc:
+        attempts.append({"supplied": supplied, "rv": exc.rv})
+        raise
+    attempts.append({"supplied": supplied, "rv": int(CKR_OK)})
+    return handle
+
+
 def import_cert_object(
     raw: Any,
     sh: int,
     der_data: bytes,
     interface_version: str = "2.40",
     extra_attrs: dict[int, Any] | None = None,
+    *,
+    attempts: list[CertImportAttempt] | None = None,
 ) -> int:
-    """Import a DER certificate into PKCS#11, handling v3.0+ attribute bugs.
+    """Import a DER certificate, optionally recording the actual templates.
 
-    Returns object handle.
-
-    Tries with full v3.0+ attributes first. If the module returns
-    CKR_ATTRIBUTE_VALUE_INVALID, retries with v3.0+ attrs stripped.
+    For a newer interface, retry CKR_ATTRIBUTE_VALUE_INVALID with the
+    legacy template policy. Neither the edition nor a retry proves which
+    attribute was rejected, supplied, or populated by the module.
     """
     from pkcs11_check.compliance import ComplianceLevel, note
 
     tmpl = _build_cert_template(der_data, interface_version, extra_attrs)
 
     try:
-        return create_object(raw, sh, tmpl)
+        return _create_cert(raw, sh, tmpl, attempts)
     except CkrAssertionError as e:
         if e.rv != int(CKR_ATTRIBUTE_VALUE_INVALID):
             raise
         if interface_version < "3.0":
             raise
-        # Retry with v3.0+ attributes stripped
         tmpl_v240 = _build_cert_template(der_data, "2.40", extra_attrs)
-        h = create_object(raw, sh, tmpl_v240)
+        h = _create_cert(raw, sh, tmpl_v240, attempts)
         note(
-            "Module claims v3.0+ but rejects v3.0+ cert attributes "
-            "(CKA_PUBLIC_KEY_INFO) - falling back to v2.40 template",
+            "C_CreateObject returned CKR_ATTRIBUTE_VALUE_INVALID on the initial certificate "
+            "template. The compatibility retry succeeded; the rejected field is unknown.",
             ComplianceLevel.VENDOR,
         )
         return h

@@ -1,4 +1,4 @@
-"""Tests for multi-part (streaming/chunked) PKCS#11 operations."""
+"""One-shot controls. Retain historical multipart IDs for comparisons."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from pkcs11_check.testcases.conftest import (
     xfail_if_known_ckr,
 )
 
-pytestmark = pytest.mark.multipart
+pytestmark = [pytest.mark.multipart, pytest.mark.multipart_control]
 
 _OPERATION_REJECT_RVS = (
     CKR_ARGUMENTS_BAD,
@@ -68,7 +68,7 @@ def _digest_or_xfail(rs: Any, mechanism: int, mech_name: str, data: bytes) -> by
 
 def _aes_key_for_multipart_smoke(rs: Any) -> int:
     _require_mechanism(rs, "AES_ECB")
-    return gen_aes_key_or_xfail(rs, 128, purpose="legacy multipart smoke")
+    return gen_aes_key_or_xfail(rs, 128, purpose="legacy one-shot smoke")
 
 
 def _encrypt_or_xfail(rs: Any, key: int, data: bytes) -> bytes:

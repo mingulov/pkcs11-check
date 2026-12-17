@@ -1,9 +1,7 @@
-"""Classification meta-tests for x509/test_core_ops v3.0 attr accept (Phase 5 P1a).
+"""Classify a rejected certificate template the same way on either interface.
 
-A v3.0+ module that cleanly rejects a v3.0 cert attribute with
-CKR_ATTRIBUTE_VALUE_INVALID / CKR_ATTRIBUTE_TYPE_INVALID is advertised-but-not-
-operational -> ``xfail`` (provider-incompleteness), not a hard ``fail``. A
-non-CKR error still propagates.
+A clean attribute rejection xfails without assigning a cause or a required
+edition. A non-CKR error still propagates.
 """
 
 from __future__ import annotations
