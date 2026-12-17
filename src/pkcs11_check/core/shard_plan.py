@@ -1458,14 +1458,29 @@ def _load_shard_plan_verified(
         # parsed tuple for byte-identical input within this load.
         raw = read(rel, MAX_ROSTER_BYTES)
         if parsed is None or raw != previous_raw:
-            previous_raw = raw
             parsed = _parse_roster_jsonl(raw, f"roster.{label}")
+        # Keep the latest bytes only. Leaving the first equal sidecar
+        # alive would retain two old buffers while reading the third.
+        previous_raw = raw
         # The parser proves canonical, sorted JSONL; read verified
         # the digest of exactly those bytes against the transport.
         if len(parsed) != ref["count"] or ref["sha256"] != entries[rel]["sha256"]:
             raise ShardPlanError(f"roster.{label}: sidecar ref digest/count mismatch")
         rosters[label] = parsed
-    del previous_raw, raw
+    del previous_raw, raw, parsed
+
+    # Only now allocate a per-load table. Keep any unknown IDs intact
+    # for the same relation errors; no item is filtered by this lookup.
+    eligible_ids = {n: n for n in rosters["eligible"]}
+    selected = rosters["selected"]
+    if selected is not rosters["eligible"]:
+        rosters["selected"] = tuple(eligible_ids.get(n, n) for n in selected)
+    if rosters["admitted"] is selected:
+        rosters["admitted"] = rosters["selected"]
+    else:
+        rosters["admitted"] = tuple(eligible_ids.get(n, n) for n in rosters["admitted"])
+    del selected
+
     excluded_raw = roster["excluded"]
     if not isinstance(excluded_raw, list):
         raise ShardPlanError("roster.excluded must be a list")
@@ -1475,7 +1490,7 @@ def _load_shard_plan_verified(
         nodeid = _validate_portable_nodeid(eobj["nodeid"], "roster.excluded")
         if not isinstance(eobj["reason"], str) or not eobj["reason"]:
             raise ShardPlanError(f"roster.excluded[{i}].reason must be non-empty string")
-        exclusions.append((nodeid, eobj["reason"]))
+        exclusions.append((eligible_ids.get(nodeid, nodeid), eobj["reason"]))
     if exclusions != sorted(exclusions):
         raise ShardPlanError("roster.excluded must be sorted by nodeid")
 
@@ -1544,7 +1559,12 @@ def _load_shard_plan_verified(
             raise ShardPlanError(f"{_shard_rel(i)}: files must be non-empty and sorted")
         if not isinstance(sobj["nodeids"], list):
             raise ShardPlanError(f"{_shard_rel(i)}: nodeids must be a list")
-        nodeids = _sorted_unique(sobj["nodeids"], _shard_rel(i))
+        # A non-string (possibly unhashable) is still rejected by the
+        # normal portable-ID validator, with its original diagnostic.
+        nodeids = _sorted_unique(
+            (eligible_ids.get(n, n) if isinstance(n, str) else n for n in sobj["nodeids"]),
+            rel,
+        )
         # Declared files must be exactly the roster's file heads: any node
         # outside its declared files (foreign/overlapping/unadmitted) is
         # refused here, never filtered out of the union check below.
@@ -1575,6 +1595,7 @@ def _load_shard_plan_verified(
         )
         for f in files:
             groups.append((f, tuple(members_by_head[f])))
+    del eligible_ids
 
     # Closed world: transport entries must be exactly the derived set --
     # no extra entries even when matching files exist on disk.

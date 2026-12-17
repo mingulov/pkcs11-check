@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pkcs11_check.core import shard_plan as sp
-from tests.test_shard_plan import _build, _reseal_plan_and_transport
+from tests.test_shard_plan import _build, _reseal_plan_and_transport, _reseal_transport
 
 
 def _equal(path: Path, shards: int = 2):
@@ -25,6 +25,16 @@ def _equal(path: Path, shards: int = 2):
         affinity_groups=groups,
         num_shards=shards,
     )
+
+
+def _assert_shared_ids(plan: sp.ShardPlan) -> None:
+    # Each value is independently verified. An admitted ID need not
+    # occupy a second string after its shard document has been read.
+    owners = {node: node for node in plan.eligible}
+    assert all(owners[n] is n for n in plan.selected)
+    assert all(owners[n] is n for n in plan.admitted)
+    assert all(owners[n] is n for n, _ in plan.exclusions)
+    assert all(owners[n] is n for shard in plan.shards for n in shard.nodeids)
 
 
 def test_build_serializes_equal_complete_rosters_once(
@@ -63,9 +73,11 @@ def test_read_authenticates_all_three_equal_sidecars_and_parses_once(
 
     monkeypatch.setattr(sp, "_read_bundle_file", counted_read)
     monkeypatch.setattr(sp, "_parse_roster_jsonl", counted_parse)
-    assert made == sp.load_shard_plan(path)
+    loaded = sp.load_shard_plan(path)
+    assert made == loaded
     assert {sp.ELIGIBLE_FILE, sp.SELECTED_FILE, sp.ADMITTED_FILE} <= set(reads)
     assert len(parses) == 1
+    _assert_shared_ids(loaded)
 
 
 def test_load_reuses_verified_transport_and_shard_digests(
@@ -106,6 +118,24 @@ def test_shard_ref_must_agree_with_verified_bytes(tmp_path: Path) -> None:
 
     _reseal_plan_and_transport(path, wrong_digest)
     with pytest.raises(sp.ShardPlanError, match="assignment sha256 mismatch"):
+        sp.load_shard_plan(path)
+
+
+def test_unhashable_shard_id_reaches_portable_id_validation(tmp_path: Path) -> None:
+    path = tmp_path / "bundle"
+    _equal(path)
+    name = "shards/0000.json"
+    file = path / name
+    data = json.loads(file.read_bytes())
+    data["nodeids"][0] = ["not a string"]
+    file.write_bytes(json.dumps(data, sort_keys=True, separators=(",", ":")).encode())
+
+    def update_ref(plan):
+        plan["assignment"]["shards"][0]["sha256"] = hashlib.sha256(file.read_bytes()).hexdigest()
+
+    _reseal_plan_and_transport(path, update_ref)
+    _reseal_transport(path, name)
+    with pytest.raises(sp.ShardPlanError, match="portable node-id must be a non-empty string"):
         sp.load_shard_plan(path)
 
 
@@ -208,6 +238,24 @@ def test_roster_handles_exact_control_and_parameter_bytes(tmp_path: Path) -> Non
     assert plan == sp.load_shard_plan(path)
 
 
+def test_equal_filtered_sidecars_still_share_a_tuple(tmp_path: Path) -> None:
+    ids = tuple(f"test_add.py::test_case[{i}]" for i in range(10))
+    path = tmp_path / "bundle"
+    made = _build(
+        path,
+        eligible=ids,
+        selected=ids[8:],
+        admitted=ids[8:],
+        exclusions={},
+        affinity_groups=(("test_add.py", ids[8:]),),
+        num_shards=1,
+    )
+    loaded = sp.load_shard_plan(path)
+    assert loaded == made
+    assert loaded.admitted is loaded.selected
+    _assert_shared_ids(loaded)
+
+
 def test_three_different_rosters_roundtrip(tmp_path: Path) -> None:
     ids = tuple(f"test_a.py::test_pair[{i}]" for i in range(3))
     path = tmp_path / "bundle"
@@ -220,4 +268,6 @@ def test_three_different_rosters_roundtrip(tmp_path: Path) -> None:
         affinity_groups=(("test_a.py", ids[2:]),),
         num_shards=1,
     )
-    assert made == sp.load_shard_plan(path)
+    loaded = sp.load_shard_plan(path)
+    assert made == loaded
+    _assert_shared_ids(loaded)
