@@ -43,6 +43,7 @@ def _planned_shard(
     null_hashes: tuple[str, ...] = (),
     started_only: bool = False,
     report_rows: list[dict[str, Any]] | None = None,
+    session_exitstatus: int | None = None,
     resource_id: str | None = None,
     report_tail_bytes: bytes = b"",
     raw_results: bytes | None = None,
@@ -78,10 +79,13 @@ def _planned_shard(
         (shard_dir / "outcomes.jsonl").write_bytes(raw_outcomes)
     if raw_diagnostics is not None:
         (shard_dir / "diagnostics.jsonl").write_bytes(raw_diagnostics)
+    finish: dict[str, Any] = {"$report_type": "SessionFinish"}
+    if session_exitstatus is not None:
+        finish["exitstatus"] = session_exitstatus
     if report_rows is not None:
         report_lines = [json.dumps({"$report_type": "SessionStart"})]
         report_lines += [json.dumps(r) for r in report_rows]
-        report_lines.append(json.dumps({"$report_type": "SessionFinish"}))
+        report_lines.append(json.dumps(finish))
         (shard_dir / "report.jsonl").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
     else:
         (shard_dir / "report.jsonl").write_text(
@@ -100,7 +104,7 @@ def _planned_shard(
                 + "\n"
                 for n in sorted(outcome_map)
             )
-            + json.dumps({"$report_type": "SessionFinish"})
+            + json.dumps(finish)
             + "\n",
             encoding="utf-8",
         )

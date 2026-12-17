@@ -51,6 +51,7 @@ from pkcs11_check.core.preflight import (
     capability_identity_v1,
     run_preflight_subprocess,
 )
+from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import shard_file_sha256
 from pkcs11_check.core.shard_plan import (
     DurationHistory,
@@ -74,18 +75,6 @@ console = Console()
 _NORECURSEDIRS_RESET = NORECURSEDIRS_RESET
 _err = Console(stderr=True)
 
-#: Merged-summary outcomes that fail the merge exit code. Passed, skipped,
-#: xfailed, and xpassed (non-strict default) are clean; timeout and
-#: crash_limited already force ``incomplete`` via run_is_incomplete, and are
-#: listed explicitly so the policy does not depend on that recomputation.
-_MERGE_FAILURE_OUTCOMES: tuple[str, ...] = (
-    "failed",
-    "error",
-    "crashed",
-    "timeout",
-    "crash_limited",
-)
-
 
 def _merge_exit_code(summary: Mapping[str, Any]) -> int:
     """Public exit code for a merged summary (CI1).
@@ -96,7 +85,7 @@ def _merge_exit_code(summary: Mapping[str, Any]) -> int:
     """
     if bool(summary.get("incomplete", False)):
         return 1
-    for key in _MERGE_FAILURE_OUTCOMES:
+    for key in MERGE_FAILURE_OUTCOMES:
         if int(summary.get(key, 0) or 0) > 0:
             return 1
     return 0
@@ -178,6 +167,7 @@ def _merge_planned_command(
     require_vectors: str | None = None,
     expect_receipts: Path | None = None,
     review: Review | None = None,
+    case_junit: bool = False,
 ) -> None:
     """Strict planned merge (CI5): precedence invalid(2, no publication)
     > worker-recorded 2/3 (2, diagnostic bundle) > findings/incomplete
@@ -196,9 +186,11 @@ def _merge_planned_command(
             plan=expected_plan,
             plan_dir=plan_dir,
             expected_policy=review.policy if review is not None else None,
+            fail_on_now_passing=review.fail_on_now_passing if review is not None else False,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
             expect_receipts=expect_receipts,
+            case_junit=case_junit,
         )
     except (
         PlannedMergeRefusedError,
@@ -282,6 +274,11 @@ def merge_shards_command(
         "--plan",
         help="Expected shard plan (plan.json); strict planned merge (CI5)",
     ),
+    case_junit: bool = typer.Option(
+        False,
+        "--case-junit",
+        help="Publish junit.xml for every admitted case in the merged bundle; requires --plan.",
+    ),
     expected_failures: Path | None = typer.Option(
         None,
         "--expected-failures",
@@ -325,8 +322,12 @@ def merge_shards_command(
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
             expect_receipts=expect_receipts,
+            case_junit=case_junit,
         )
         return
+    if case_junit:
+        console.print("[red]Error:[/red] --case-junit requires --plan")
+        raise typer.Exit(code=2)
     if expect_receipts is not None:
         console.print("[red]Error:[/red] --expect-receipts requires --plan")
         raise typer.Exit(code=2)

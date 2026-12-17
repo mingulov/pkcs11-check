@@ -28,6 +28,18 @@ RESULT_OUTCOME_KEYS: tuple[str, ...] = (
     "crash_limited",
 )
 
+#: Merged-summary outcomes that fail the merge exit code. Passed, skipped,
+#: xfailed, and xpassed (non-strict default) are clean; timeout and
+#: crash_limited already force ``incomplete`` via run_is_incomplete, and are
+#: listed explicitly so the policy does not depend on that recomputation.
+MERGE_FAILURE_OUTCOMES: tuple[str, ...] = (
+    "failed",
+    "error",
+    "crashed",
+    "timeout",
+    "crash_limited",
+)
+
 # Markers that identify a crash-safe child subprocess finding living *inside* a
 # test that pytest still recorded as outcome=="failed" (the security suite runs an
 # untrusted child; its crash/timeout is the finding). Matched case-insensitively.

@@ -9,7 +9,7 @@ from typing import Any
 
 import typer
 
-from pkcs11_check.core.expected_failures import Policy, load_policy, review_report
+from pkcs11_check.core.expected_failures import Policy, load_policy, review_problem, review_report
 
 
 @dataclass
@@ -47,7 +47,9 @@ class Review:
             "(raw outcomes unchanged)",
             err=True,
         )
-        return raw or int(self.fail_on_now_passing and decisions["now_passing"] > 0)
+        return raw or int(
+            review_problem(self.block, fail_on_now_passing=self.fail_on_now_passing) is not None
+        )
 
 
 def request_review(path: Path | None, *, fail_on_now_passing: bool) -> Review | None:
