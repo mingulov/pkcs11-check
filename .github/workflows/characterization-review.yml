@@ -19,3 +19,20 @@ jobs:
         run: |
           uv run --no-sync pkcs11-check characterize --list
           uv run --no-sync pkcs11-check characterize --disposable --list
+      - name: Require all Linux disposable transport tests to execute
+        run: |
+          uv run --no-sync pytest -q tests/test_characterization_capsule_transport.py \
+            --junitxml="$RUNNER_TEMP/characterization-transport.xml"
+          uv run --no-sync python - "$RUNNER_TEMP/characterization-transport.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          unsuccessful = [
+              case.attrib["name"] for case in cases
+              if any(case.find(tag) is not None for tag in ("skipped", "failure", "error"))
+          ]
+          if len(cases) != 10 or unsuccessful:
+              raise SystemExit(f"Expected 10 executed transport tests, saw {len(cases)}; "
+                               f"non-passing: {unsuccessful}")
+          PY
