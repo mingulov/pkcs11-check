@@ -491,12 +491,10 @@ def _patch_mlkem_common(monkeypatch: pytest.MonkeyPatch, destroyed: list[int]) -
     )
 
 
-def test_mlkem_encapsulate_missing_encap_secret_returns_before_decap_read_and_cleans_up(
+def test_mlkem_encapsulate_missing_both_secrets_reports_both_and_cleans_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A missing readback on the *encapsulated* secret disables the compare before the
-    decapsulated secret is even read; independent setup work (encap+decap operations
-    already performed) is still cleaned up."""
+    """Missing one readback does not hide an independent peer absence."""
     rs = _session(mechanisms={"ML_KEM"})
     destroyed: list[int] = []
     _patch_mlkem_common(monkeypatch, destroyed)
@@ -515,8 +513,10 @@ def test_mlkem_encapsulate_missing_encap_secret_returns_before_decap_read_and_cl
 
     assert set(destroyed) == {501, 502, 503, 504}
     records = C.get_records()
-    assert len(records) == 1
-    _assert_readback_record(records[0], reason="not_operational")
+    assert len(records) == 2
+    for record, role in zip(records, ("encapsulated", "decapsulated"), strict=True):
+        _assert_readback_record(record, reason="not_operational")
+        assert f" {role} shared-secret readback" in record.label
 
 
 def test_mlkem_encapsulate_missing_decap_secret_keeps_encap_evidence_and_skips_only_compare(
@@ -533,8 +533,11 @@ def test_mlkem_encapsulate_missing_decap_secret_keeps_encap_evidence_and_skips_o
     monkeypatch.setattr(mlkem_case, "encapsulate_key", lambda *_a, **_k: (505, b"\x00" * 8))
     monkeypatch.setattr(mlkem_case, "decapsulate_key", lambda *_a, **_k: 506)
 
-    def _fake_read_attributes(_raw: Any, _sh: int, handle: int, _attrs: Any) -> dict[int, Any]:
-        return {CKA_VALUE: b"shared-secret"} if handle == 505 else {}
+    def _fake_read_attributes(
+        _raw: Any, _sh: int, handle: int, _attrs: Any, *, verify_delivery: bool
+    ) -> dict[int, Any]:
+        assert verify_delivery
+        return {CKA_VALUE: b"s" * 32} if handle == 505 else {}
 
     monkeypatch.setattr(mlkem_case, "read_attributes", _fake_read_attributes)
 
@@ -551,6 +554,106 @@ def test_mlkem_encapsulate_missing_decap_secret_keeps_encap_evidence_and_skips_o
     records = C.get_records()
     assert len(records) == 1
     _assert_readback_record(records[0], reason="not_operational")
+
+
+@pytest.mark.parametrize(
+    ("encap_state", "decap_state", "expected_report", "expected_outcomes"),
+    [
+        ("missing", "missing", "skipped", ["xfail", "xfail"]),
+        ("missing", "device", "failed", ["xfail", "fail"]),
+        ("device", "unused", "failed", ["fail"]),
+        ("empty", "empty", "failed", ["fail", "fail"]),
+        ("empty", "unsupported", "failed", ["fail", "xfail"]),
+        ("correct", "unsupported", "skipped", ["xfail"]),
+        ("unsupported", "unused", "skipped", ["xfail"]),
+        ("unproved", "correct", "skipped", ["xfail"]),
+        ("unproved", "empty", "failed", ["xfail", "fail"]),
+        ("correct", "correct", "passed", []),
+        ("correct", "different", "failed", ["fail"]),
+    ],
+)
+def test_mlkem_pair_preserves_independent_readback_outcomes(
+    monkeypatch: pytest.MonkeyPatch,
+    encap_state: str,
+    decap_state: str,
+    expected_report: str,
+    expected_outcomes: list[str],
+) -> None:
+    from pkcs11_check._plugin_report_attach import _apply_recorded_outcome
+    from pkcs11_check.raw.recipes import AttrReadResult
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import CKA_VALUE, CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED
+
+    session = _session(mechanisms={"ML_KEM"})
+    read_calls: list[int] = []
+    destroyed: list[int] = []
+    _patch_mlkem_common(monkeypatch, destroyed)
+
+    monkeypatch.setattr(mlkem_case, "encapsulate_key", lambda *_a, **_k: (503, b"c" * 8))
+    monkeypatch.setattr(mlkem_case, "decapsulate_key", lambda *_a, **_k: 504)
+    # Known synthetic fixture bytes, never sourced from a module or a live key.
+    same = b"r" * 32
+    other = b"s" * 32
+
+    def read(_raw: Any, _sh: int, handle: int, _attrs: Any, **_options: Any) -> dict[int, Any]:
+        assert _options == {"verify_delivery": True}
+        read_calls.append(handle)
+        state = encap_state if handle == 503 else decap_state
+        if state == "missing":
+            return {}
+        if state in ("device", "unsupported"):
+            rv = CKR_DEVICE_ERROR if state == "device" else CKR_FUNCTION_NOT_SUPPORTED
+            raise CkrAssertionError("synthetic metadata return", int(rv), "C_GetAttributeValue")
+        if state == "unused":
+            pytest.fail("peer readback ran after an uncertain first call")
+        if state == "unproved":
+            unproved = AttrReadResult()
+            unproved[CKA_VALUE] = same
+            unproved.unproved_delivery.add(int(CKA_VALUE))
+            return unproved
+        return {CKA_VALUE: {"empty": b"", "correct": same, "different": other}[state]}
+
+    monkeypatch.setattr(mlkem_case, "read_attributes", read)
+    vector = {
+        "param_set": "ML-KEM-768",
+        "parameter_set": "ML-KEM-768",
+        "ek": b"e" * 16,
+        "dk": b"d" * 16,
+        "c": b"c" * 8,
+        "_source": "acvp:synthetic-ML-KEM",
+        "_vector_id": "tcId=42",
+    }
+    report = SimpleNamespace(outcome="passed", longrepr="")
+    try:
+        mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(session, "fixture-42", vector)
+    except pytest.xfail.Exception as exc:
+        report.outcome = "skipped"
+        report.wasxfail = str(exc)
+    except (AssertionError, pytest.fail.Exception) as exc:
+        report.outcome = "failed"
+        report.longrepr = str(exc)
+    records = list(C.get_records())
+    _apply_recorded_outcome(report, records)
+    assert report.outcome == expected_report
+    assert [r.outcome for r in records] == expected_outcomes
+    assert read_calls == ([503] if decap_state == "unused" else [503, 504])
+    assert sorted(destroyed) == [501, 502, 503, 504]
+    if report.outcome == "failed":
+        assert not hasattr(report, "wasxfail")
+    if decap_state == "different":
+        assert len(records) == 1 and records[0].reason == "wrong_result"
+    else:
+        assert all(r.operation == "C_GetAttributeValue" for r in records)
+    if decap_state == "unused":
+        assert records[0].detail == {"comparison": "not run", "unread_peer": "decapsulated"}
+    if encap_state == "unproved":
+        assert records[0].detail["unproved_delivery"] is True
+    if "device" in (encap_state, decap_state):
+        assert records[-1].actual_ckr == "CKR_DEVICE_ERROR"
+    if "unsupported" in (encap_state, decap_state):
+        assert records[-1].actual_ckr == "CKR_FUNCTION_NOT_SUPPORTED"
+    assert same[:16].hex() not in str(report.longrepr)
+    assert other[:16].hex() not in str(report.longrepr)
 
 
 def test_mlkem_decapsulate_missing_secret_skips_only_kat_compare_and_cleans_up(
