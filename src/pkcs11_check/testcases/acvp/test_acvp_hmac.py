@@ -9,7 +9,7 @@ Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
 
@@ -21,6 +21,7 @@ from pkcs11_check.raw.recipes import (
     destroy_quietly,
     sign_single,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_SENSITIVE,
     CKA_SIGN,
@@ -54,6 +55,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -61,7 +63,6 @@ from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE, load_acvp_ve
 from pkcs11_check.testcases.conftest import (
     assert_correct,
     import_secret_key_negotiated,
-    is_known_error,
     skip_unless_create_object_supported,
 )
 
@@ -117,9 +118,9 @@ _ALG_MAP: dict[str, tuple[int, int, str]] = {
 # Maximum vectors per algorithm (None = no limit)
 _MAX_PER_ALG: int | None = None
 
-# A recognized rejection permits trying the alternate key type. The code
-# alone cannot tell whether preparation or the operation failed.
-_HMAC_FALLBACK_REJECTIONS = (
+# The broad set remains eligible for the historical not-operational
+# verdict. It is not permission to repeat a potentially active operation.
+_HMAC_REPORTED_REJECTIONS = (
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
@@ -131,6 +132,14 @@ _HMAC_FALLBACK_REJECTIONS = (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
 )
+_HMAC_SETUP_RETRY_RVS = (
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+)
+_HMAC_INIT_RETRY_RVS = (CKR_KEY_SIZE_RANGE, CKR_KEY_TYPE_INCONSISTENT)
 
 
 def _hmac_key_type_candidates(key_type: int) -> tuple[int, ...]:
@@ -139,16 +148,43 @@ def _hmac_key_type_candidates(key_type: int) -> tuple[int, ...]:
     return (int(key_type), int(CKK_GENERIC_SECRET))
 
 
+def _hmac_setup_or_sign_refused(
+    vec: dict[str, Any],
+    exc: CkrAssertionError,
+    key_type: int,
+    *,
+    operation: str,
+    setup: bool,
+) -> NoReturn:
+    role = "import" if setup else "sign"
+    xfail_as(
+        "not_operational",
+        kind="crypto",
+        label=f"{vec['mech_display']}:{role}",
+        operation=operation,
+        expected=CKR_OK,
+        actual=exc.rv,
+        summary=(
+            f"{vec['mech_display']}:{operation} refused key type {key_type:#x} ({ckr_name(exc.rv)})"
+        ),
+        source=vec.get("_source"),
+        vector_id=vec.get("_vector_id"),
+        detail={"key_type": key_type, "reported_operation": exc.operation},
+    )
+
+
 def _sign_hmac_with_key_fallback(
-    rs: Any, vec: dict[str, Any], *, on_first_attempt: Callable[[], None] | None = None
+    rs: Any,
+    vec: dict[str, Any],
+    *,
+    on_first_attempt: Callable[[], None] | None = None,
+    on_negotiation: Callable[[str, int, int], None] | None = None,
 ) -> bytes:
-    """Import an HMAC key, trying the typed key first and GENERIC_SECRET second."""
-    key_setup_errors: list[str] = []
-    key_use_errors: list[str] = []
+    """Try another key type only after explicit clean setup or Init rejection."""
+    candidates = _hmac_key_type_candidates(vec["key_type"])
     operation_started = False
-    for key_type in _hmac_key_type_candidates(vec["key_type"]):
-        key = 0
-        errors = key_setup_errors
+    for i, key_type in enumerate(candidates):
+        can_retry = i + 1 < len(candidates)
         try:
             key = import_secret_key_negotiated(
                 rs,
@@ -161,51 +197,40 @@ def _sign_hmac_with_key_fallback(
                 },
                 purpose="ACVP HMAC key import",
             )
-            # A setup-only deviation has not exercised the operation. The
-            # typed and fallback attempts still belong to ONE logical ID.
+        except CkrAssertionError as exc:
+            if can_retry and exc.operation == "C_CreateObject" and exc.rv in _HMAC_SETUP_RETRY_RVS:
+                if on_negotiation is not None:
+                    on_negotiation("C_CreateObject", key_type, exc.rv)
+                continue
+            if exc.operation != "C_CreateObject" or exc.rv not in _HMAC_REPORTED_REJECTIONS:
+                raise
+            _hmac_setup_or_sign_refused(vec, exc, key_type, operation=exc.operation, setup=True)
+
+        try:
             if not operation_started and on_first_attempt is not None:
                 on_first_attempt()
             operation_started = True
-            errors = key_use_errors
             return sign_single(rs.raw, rs.sh, key, vec["mechanism"], vec["msg"])
-        except AssertionError as exc:
-            if not is_known_error(exc, _HMAC_FALLBACK_REJECTIONS):
+        except CkrAssertionError as exc:
+            if can_retry and exc.operation == "C_SignInit" and exc.rv in _HMAC_INIT_RETRY_RVS:
+                if on_negotiation is not None:
+                    on_negotiation("C_SignInit", key_type, exc.rv)
+                continue
+            # C_Sign (including its size query) and unowned stages may
+            # already have started an operation. Never reattempt them.
+            stage = exc.operation
+            if (
+                stage is None
+                or stage not in ("C_SignInit", "C_Sign")
+                or exc.rv not in _HMAC_REPORTED_REJECTIONS
+            ):
                 raise
-            errors.append(f"key_type=0x{key_type:x}: {exc}")
+            _hmac_setup_or_sign_refused(vec, exc, key_type, operation=stage, setup=False)
         finally:
             if key:
                 destroy_quietly(rs.raw, rs.sh, key)
 
-    if key_use_errors:
-        setup_detail = (
-            "; also failed during key setup: " + "; ".join(key_setup_errors)
-            if key_setup_errors
-            else ""
-        )
-        xfail_as(
-            "not_operational",
-            kind="crypto",
-            label=f"{vec['mech_display']}:sign",
-            summary=(
-                f"{vec['mech_display']} advertised but imported HMAC key was not accepted: "
-                + "; ".join(key_use_errors)
-                + setup_detail
-            ),
-            source=vec.get("_source"),
-            vector_id=vec.get("_vector_id"),
-        )
-    xfail_as(
-        "not_operational",
-        kind="crypto",
-        label=f"{vec['mech_display']}:import",
-        operation="C_CreateObject",
-        summary=(
-            f"{vec['mech_display']} advertised but HMAC key setup failed for typed and "
-            f"generic key types: {'; '.join(key_setup_errors)}"
-        ),
-        source=vec.get("_source"),
-        vector_id=vec.get("_vector_id"),
-    )
+    raise AssertionError("HMAC key fallback exhausted without a terminal outcome")
 
 
 def _load_hmac_vectors() -> list[tuple[str, dict[str, Any]]]:
@@ -331,7 +356,11 @@ _ALL_HMAC_VECTORS = _load_hmac_vectors()
 @pytest.mark.independent_vector
 @pytest.mark.parametrize("vec_id,vec", _ALL_HMAC_VECTORS, ids=[v[0] for v in _ALL_HMAC_VECTORS])
 def test_acvp_hmac(
-    p11_module_session: Any, vec_id: str, vec: dict[str, Any], p11_vector: VectorCase
+    p11_module_session: Any,
+    vec_id: str,
+    vec: dict[str, Any],
+    p11_vector: VectorCase,
+    request: pytest.FixtureRequest,
 ) -> None:
     """HMAC generation from NIST ACVP vectors.
 
@@ -346,7 +375,23 @@ def test_acvp_hmac(
     set_mechanism(vec["mech_display"], operation="C_Sign", expect_success=True)
 
     p11_vector.prepare()
-    mac = _sign_hmac_with_key_fallback(rs, vec, on_first_attempt=p11_vector.begin)
+    negotiation: list[dict[str, str | int]] = []
+
+    def note(stage: str, key_type: int, rv: int) -> None:
+        negotiation.append({"operation": stage, "key_type": key_type, "ckr": ckr_name(rv)})
+
+    try:
+        mac = _sign_hmac_with_key_fallback(
+            rs, vec, on_first_attempt=p11_vector.begin, on_negotiation=note
+        )
+    finally:
+        if negotiation:
+            request.node.user_properties.append(
+                (
+                    "pkcs11_acvp_hmac_key_negotiation_v1",
+                    {"schema": 1, "vector_id": vec_id, "refused_attempts": negotiation},
+                )
+            )
 
     # Compare truncated to expected (macLen is in bits)
     mac_len_bytes = vec["mac_len_bits"] // 8

@@ -70,14 +70,15 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # ACVP ML-KEM: retain each paired secret readback and require a proven comparison.
 # ML-KEM public/private key import: attribute zero handles to C_CreateObject.
 # Strict classifier census after stable SHA-512/t coverage.
+# ACVP HMAC: one typed refusal emitter now covers all non-retried stages.
 _PINNED = CensusDigest(
-    total=2472,
+    total=2471,
     candidate_total=1943,
     file_total=265,
     statuses=(
         ("explicit_mechanism_grouping", 782),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 529),
+        ("non_readback", 528),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 790),
         ("unsafe_inherited_readback", 0),
@@ -85,20 +86,20 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2113),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1729),
+        ("non_readback", 1728),
         ("safe_mechanism_free_readback", 3367),
-        ("unresolved", 2535),
+        ("unresolved", 2536),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="04d5d0f8ba1b526637b55dc38da4ba24ddd2f34b18d614dc556ba2e740df0e10",
-    candidate_digest="caa25ad5818d7bfe1c267021359f53274a2ba6fd33cf9f1f530206eed4e5b49a",
+    digest="48b9f60260c7b825e6240b8e9edfffd004fe910b04cb2b7e2f047f3458526135",
+    candidate_digest="f596800762ea40d53b25041d546c6245b752df0d84f8940cca6dcaeb246afffa",
     direct_emitter_census=(
         ("assert_correct", 287),
         ("classify", 588),
         ("fail_as", 491),
         ("record_as", 487),
-        ("xfail_as", 406),
+        ("xfail_as", 405),
     ),
 )
 
