@@ -2,10 +2,10 @@
 
 The AES-CBC known-answer test checks three fixed rows inside one item. When a
 provider refuses one row at C_EncryptInit, the record must say which row
-stopped (file + case id) and at which operation -- otherwise three different
-refusals collapse into one identical object. A sanctioned policy refusal on
-the same row still passes with its compliance note; it is not a comparison
-of all three answers. Ordinary local setup failures stay plain failures.
+was refused (file + case id) and at which operation, rather than collapsing
+different inputs. A sanctioned Init policy refusal retains its compliance
+note, leaves the grouped result incomplete, and must not suppress the other
+applicable rows. Ordinary local setup failures stay plain failures.
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ from pkcs11_check import classification, compliance
 from pkcs11_check.raw import recipes
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.testcases import mechanism_vectors, test_mech_encrypt
+from pkcs11_check.testcases import _import_negotiation, mechanism_vectors, test_mech_encrypt
 from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog
-from pkcs11_check.testcases.mechanism_selection import ENCRYPT_ROUNDTRIP
+from pkcs11_check.testcases.mechanism_selection import ENCRYPT_KAT, ENCRYPT_ROUNDTRIP
+from tests._skip_assert import assert_skips, assert_xfails
 
 _VECTORS = "aes_cbc.json"
 
@@ -120,12 +121,23 @@ def _clean_ledger() -> Any:
 def _refusal(mode: str, target: int) -> classification.Classification:
     probe = _ScriptedProvider(mode, target)
     if mode == "range":
-        with pytest.raises(pytest.xfail.Exception):
-            probe.run()
+        exc = assert_xfails(probe.run, match="advertised but not operational")
+        expected_checked = [size for size in (16, 24, 32) if size != target]
+        assert probe.started == [16, 24, 32]
+        assert probe.answered == expected_checked
+        assert "checked: " + ", ".join(probe.rows[size]["id"] for size in expected_checked) in str(
+            exc
+        )
         assert not compliance.get_notes()
         outcome, reason, ckr = ("xfail", "not_operational", ck.CKR_KEY_SIZE_RANGE)
     else:
-        probe.run()
+        exc = assert_skips(probe.run, match="known answer.*not checked")
+        expected_checked = [size for size in (16, 24, 32) if size != target]
+        assert probe.started == [16, 24, 32]
+        assert probe.answered == expected_checked
+        assert "checked: " + ", ".join(probe.rows[size]["id"] for size in expected_checked) in str(
+            exc
+        )
         (note,) = compliance.get_notes()
         assert "CKO_VALIDATION objects present: False" in note.description
         outcome, reason, ckr = ("pass", "sanctioned_refusal", ck.CKR_OPERATION_NOT_VALIDATED)
@@ -173,3 +185,114 @@ def test_local_setup_failure_is_not_a_refusal() -> None:
         probe.run()
     assert 24 not in probe.started and probe.started == probe.disposed
     assert not classification.get_records()
+
+
+class _RawGroupedEncrypt(_ScriptedProvider):
+    """Use the actual object, Init, output and cleanup recipes."""
+
+    def __init__(self, mode: str) -> None:
+        super().__init__("range" if mode in ("init", "init-then-wrong") else mode, 16)
+        self.case = mode
+        self.cancellations = 0
+
+    def C_CreateObject(self, session: int, attributes: Any, count: int, out: Any) -> int:  # noqa: N802
+        assert session == 7
+        size = next(attr.ulValueLen for attr in attributes[:count] if attr.type == ck.CKA_VALUE)
+        assert size in self.rows
+        out._obj.value = size
+        return int(ck.CKR_OK)
+
+    def C_EncryptInit(self, session: int, mech: Any, count: int) -> int:  # noqa: N802
+        rv = super().C_EncryptInit(session, mech, count)
+        if self.case == "uncertain-init" and count == self.target:
+            return int(ck.CKR_DEVICE_ERROR)
+        return rv
+
+    def C_Encrypt(  # noqa: N802
+        self, session: int, data: Any, size: int, output: Any, output_len: Any
+    ) -> int:
+        count = self.started[-1]
+        row = self.rows[count]
+        assert session == 7 and bytes(data[:size]).hex() == row["plaintext_hex"]
+        if self.case == "terminal" and count == self.target:
+            return int(ck.CKR_KEY_SIZE_RANGE)
+        ciphertext = bytes.fromhex(row["ciphertext_hex"])
+        output_len._obj.value = len(ciphertext)
+        if output is not None:
+            self.answered.append(count)
+            if (self.case == "wrong" and count == 16) or (
+                self.case == "init-then-wrong" and count == 32
+            ):
+                ciphertext = bytes([ciphertext[0] ^ 1]) + ciphertext[1:]
+            output[: len(ciphertext)] = ciphertext
+        return int(ck.CKR_OK)
+
+    def C_SessionCancel(self, session: int, flags: int) -> int:  # noqa: N802
+        assert session == 7 and flags == ck.CKF_ENCRYPT
+        self.cancellations += 1
+        return int(ck.CKR_OK)
+
+    def run(self, only: int | None = None) -> None:
+        assert only is None
+        catalog = MechanismCatalog.from_manifest(
+            SimpleNamespace(mechanism_info={"AES_CBC": {"flags": int(ck.CKF_ENCRYPT)}})
+        )
+        (entry,) = catalog.filter_for_scenario(ENCRYPT_KAT)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(_import_negotiation, "_IMPORT_SHAPE_WINNERS", {})
+            test_mech_encrypt.TestMechEncryptKAT().test_kat_vector(
+                SimpleNamespace(sh=7, raw=self), entry
+            )
+
+
+@pytest.mark.usefixtures("_clean_ledger")
+@pytest.mark.parametrize("mode", ["init-then-wrong", "wrong"])
+def test_grouped_raw_encrypt_keeps_wrong_output_and_other_applied_rows(mode: str) -> None:
+    probe = _RawGroupedEncrypt(mode)
+    target = 32 if mode == "init-then-wrong" else 16
+    with pytest.raises(pytest.fail.Exception, match="KAT ciphertext mismatch") as captured:
+        probe.run()
+    records = classification.get_records()
+    assert [(r.outcome, r.reason, r.operation, r.vector_id, r.actual_ckr) for r in records] == (
+        [
+            (
+                "xfail",
+                "not_operational",
+                "C_EncryptInit",
+                probe.rows[16]["id"],
+                "CKR_KEY_SIZE_RANGE",
+            ),
+            ("fail", "wrong_result", "C_Encrypt", probe.rows[32]["id"], None),
+        ]
+        if mode == "init-then-wrong"
+        else [("fail", "wrong_result", "C_Encrypt", probe.rows[16]["id"], None)]
+    )
+    assert f"wrong ciphertext: {probe.rows[target]['id']}" in str(captured.value)
+    assert "not run" not in str(captured.value)
+    assert probe.started == probe.disposed == [16, 24, 32]
+    assert probe.answered == ([24, 32] if mode == "init-then-wrong" else [16, 24, 32])
+
+
+@pytest.mark.usefixtures("_clean_ledger")
+@pytest.mark.parametrize(
+    ("mode", "stage", "rv", "cancellations"),
+    [
+        ("terminal", "C_Encrypt", "CKR_KEY_SIZE_RANGE", 1),
+        ("uncertain-init", "C_EncryptInit", "CKR_DEVICE_ERROR", 0),
+    ],
+)
+def test_grouped_raw_encrypt_names_rows_not_run_after_uncertain_state(
+    mode: str, stage: str, rv: str, cancellations: int
+) -> None:
+    probe = _RawGroupedEncrypt(mode)
+    exc = assert_xfails(probe.run, match="advertised but not operational")
+    untouched = ", ".join(probe.rows[size]["id"] for size in (24, 32))
+    assert f"not run: {untouched}" in str(exc)
+    (record,) = classification.get_records()
+    assert (record.operation, record.actual_ckr, record.vector_id) == (
+        stage,
+        rv,
+        probe.rows[16]["id"],
+    )
+    assert probe.started == probe.disposed == [16]
+    assert probe.answered == [] and probe.cancellations == cancellations

@@ -63,16 +63,18 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Separate stateful RNG: the same-slot C_GetTokenInfo return check adds
 # one conservatively unresolved external helper call, with no emitter change.
 # Public-only PSS fixture: explicitly assert the stored-C_Verify result.
+# Grouped Encrypt retains a template refusal before later independent known answers.
+# Grouped Encrypt records a genuine Init deviation and a wrong answer independently.
 _PINNED = CensusDigest(
-    total=2463,
-    candidate_total=1935,
+    total=2465,
+    candidate_total=1937,
     file_total=264,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 311),
-        ("unresolved", 786),
+        ("unresolved", 788),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -80,17 +82,17 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1727),
         ("safe_mechanism_free_readback", 3368),
-        ("unresolved", 2527),
+        ("unresolved", 2529),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="e857c03c3cdafd1091702ebe692aa7b2a964b2622572fe4e862ab0dc1d466887",
-    candidate_digest="776de9e1b09c5b842587494cd848190ea3e571ec1eff6b718e3463b3ec124eeb",
+    digest="6b28243243466fdf6a4c0b89474c0b08ab8f2dda7f04473299f45bd15deb1d55",
+    candidate_digest="f76935641edefb6dfdf7a2b0f14cce384681c7e8a50be9482520e245c00a9c17",
     direct_emitter_census=(
         ("assert_correct", 285),
-        ("classify", 587),
+        ("classify", 586),
         ("fail_as", 490),
-        ("record_as", 482),
+        ("record_as", 485),
         ("xfail_as", 406),
     ),
 )

@@ -22,6 +22,7 @@ from pkcs11_check.testcases.mechanism_registry import MechConfig
 ScenarioName = Literal[
     "wrap_roundtrip",
     "encrypt_roundtrip",
+    "encrypt_kat",
     "sign_verify_roundtrip",
     "multipart_encrypt_roundtrip",
     "multipart_sign_verify_roundtrip",
@@ -30,6 +31,7 @@ ScenarioName = Literal[
 
 WRAP_ROUNDTRIP: ScenarioName = "wrap_roundtrip"
 ENCRYPT_ROUNDTRIP: ScenarioName = "encrypt_roundtrip"
+ENCRYPT_KAT: ScenarioName = "encrypt_kat"
 SIGN_VERIFY_ROUNDTRIP: ScenarioName = "sign_verify_roundtrip"
 MULTIPART_ENCRYPT_ROUNDTRIP: ScenarioName = "multipart_encrypt_roundtrip"
 MULTIPART_SIGN_VERIFY_ROUNDTRIP: ScenarioName = "multipart_sign_verify_roundtrip"
@@ -216,6 +218,45 @@ def encrypt_roundtrip(entry: _EntryLike) -> SelectionDecision:
     return _select_required_flags(entry, ENCRYPT_ROUNDTRIP, int(CKF_ENCRYPT) | int(CKF_DECRYPT))
 
 
+def encrypt_kat(entry: _EntryLike) -> SelectionDecision:
+    """Admit Encrypt-only entries with a usable symmetric packaged answer."""
+    decision = _select_required_flags(entry, ENCRYPT_KAT, int(CKF_ENCRYPT))
+    if decision.rejected or int(entry.flags) & int(CKF_DECRYPT):
+        # Keep established both-direction node IDs unchanged. The body still
+        # distinguishes the absence of a packaged reference answer.
+        return decision
+    config = entry.config
+    if (
+        config is not None
+        and not config.is_keypair
+        and config.key_type is not None
+        and config.vector_file
+    ):
+        from pkcs11_check.testcases.mechanism_vectors import (
+            is_encrypt_kat_vector,
+            load_positive_vectors,
+        )
+
+        if any(
+            is_encrypt_kat_vector(row, int(entry.mech_id))
+            for row in load_positive_vectors(config.vector_file)
+        ):
+            return decision
+    return SelectionDecision(
+        scenario=ENCRYPT_KAT,
+        selected=False,
+        reasons=(
+            *decision.reasons,
+            SelectionReason(
+                code="no_usable_encrypt_vector",
+                field="vector_file",
+                expected="matching positive symmetric plaintext/ciphertext row",
+                actual=config.vector_file if config is not None else None,
+            ),
+        ),
+    )
+
+
 def sign_verify_roundtrip(entry: _EntryLike) -> SelectionDecision:
     """Select mechanisms that support sign and verify semantics."""
 
@@ -372,6 +413,8 @@ def select_for_scenario(
         return wrap_roundtrip(entry)
     if scenario == ENCRYPT_ROUNDTRIP:
         return encrypt_roundtrip(entry)
+    if scenario == ENCRYPT_KAT:
+        return encrypt_kat(entry)
     if scenario == SIGN_VERIFY_ROUNDTRIP:
         return sign_verify_roundtrip(entry)
     if scenario == MULTIPART_ENCRYPT_ROUNDTRIP:

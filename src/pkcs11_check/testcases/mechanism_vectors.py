@@ -81,3 +81,15 @@ def is_rsa_public_verify_vector(row: Mapping[str, Any]) -> bool:
         and all(isinstance(row.get(k), str) and row[k] for k in ("n_hex", "e_hex", "signature_hex"))
         and isinstance(row.get("input_hex"), str)
     )
+
+
+def is_encrypt_kat_vector(row: Mapping[str, Any], mech_id: int) -> bool:
+    """A matching symmetric encryption known answer (empty plaintext is allowed)."""
+    key = row.get("key_hex")
+    return (
+        vector_row_matches_mechanism(row, mech_id)
+        and isinstance(key, str)
+        and bool(key)
+        and isinstance(row.get("plaintext_hex"), str)
+        and isinstance(row.get("ciphertext_hex"), str)
+    )
