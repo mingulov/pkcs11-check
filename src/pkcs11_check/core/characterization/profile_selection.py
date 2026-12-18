@@ -8,8 +8,10 @@ import os
 import re
 import tempfile
 from collections import defaultdict
-from collections.abc import Mapping
-from pathlib import Path
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path, PurePath
 from typing import Any
 
 from pkcs11_check.core.characterization.codec import (
@@ -32,6 +34,33 @@ _NODE = re.compile(
     r"testcases/(?:characterization|characterization_disposable)/probe_\w+\.py::[^\x00-\x1f\x7f]+"
 )
 _MAX_NODE_BYTES = 64 * 1024
+
+
+_NATIVE_PYTEST_ROOT_ARGS: ContextVar[tuple[str, ...]] = ContextVar(
+    "profile_native_pytest_root_args", default=()
+)
+
+
+@contextmanager
+def profile_pytest_root(testcases_root: PurePath, invocation_dir: PurePath) -> Iterator[None]:
+    """Anchor Profile node identities when pytest cannot relate different Windows drives."""
+    args: tuple[str, ...] = ()
+    if (
+        testcases_root.drive
+        and invocation_dir.drive
+        and testcases_root.drive.casefold() != invocation_dir.drive.casefold()
+    ):
+        args = (f"--rootdir={testcases_root.parent}",)
+    token = _NATIVE_PYTEST_ROOT_ARGS.set(args)
+    try:
+        yield
+    finally:
+        _NATIVE_PYTEST_ROOT_ARGS.reset(token)
+
+
+def native_profile_pytest_root_args() -> tuple[str, ...]:
+    """Return only the internal Profile's optional root binding, never a caller flag."""
+    return _NATIVE_PYTEST_ROOT_ARGS.get()
 
 
 def _profile_node(node: str) -> str:
