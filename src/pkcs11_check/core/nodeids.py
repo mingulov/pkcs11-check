@@ -7,7 +7,7 @@ byte-identical. ``testcases_tail`` cuts layout-invariant
 ``testcases/``-rooted tails; ``test_level`` strips parametrization
 (spec R1: path brackets legal, selector brackets cut). This module is
 the collect/load/validate authority for the node-id guard:
-``collect_guard_ids`` runs the pinned collection (stub recipe v1,
+``collect_guard_ids`` runs the pinned collection (versioned stub recipe,
 selection scrubbed, plugins explicit, cache disabled), ``ROSTER_*`` +
 ``canonical_roster_stem`` define the roster shape, ``load_rosters``
 validates every committed roster, and ``resolve_tag_commit`` binds
@@ -441,20 +441,42 @@ def test_level(nodeid: str) -> str:
     return f"{path}::{selector.split('[', 1)[0]}"
 
 
-STUB_RECIPE_VERSION = 1
+STUB_RECIPE_VERSION = 2
+
+# The only two vector-backed leaves introduced by v2. These exact standard
+# empty-message answers exercise the real-byte selector, never a NOTSET row.
+_STUB_SHA512_EMPTY = {
+    "SHA2-512-224-1.0": "6ed0dd02806fa89e25de060c19d3ac86cabb87d6a0ddd05c333b84f4",
+    "SHA2-512-256-1.0": "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a",
+}
 
 
-def build_stub_tree(tmp_path: Path) -> Path:
-    """Create the stub recipe v1 skeleton under ``tmp_path`` and return it.
+def build_stub_tree(tmp_path: Path, *, stub_revision: int = STUB_RECIPE_VERSION) -> Path:
+    """Build a pinned local catalog fixture, not a downloaded runtime corpus.
 
-    Recipe v1 is the minimal fileless tree under which every ACVP module
-    collects: empty ``acvp/gen-val/json-files/`` subdirs (the loader gate is
-    ``ACVP_DIR.exists()``; with no vector files every loader returns ``[]``
-    and each module collects its non-vector tests). If a future tree needs
-    more skeleton, bump STUB_RECIPE_VERSION and record it in the roster
-    inputs -- never silently extend v1.
+    Revision 1 stays fileless for historical source trees. Revision 2 adds
+    one real, valid paired empty-message case for each of two newly optional
+    leaves. Those leaves still collect nothing if their real corpus is absent.
+    Future fixture changes must revise the recipe rather than alter old inputs.
     """
-    (tmp_path / "acvp" / "gen-val" / "json-files").mkdir(parents=True, exist_ok=True)
+    if type(stub_revision) is not int or stub_revision not in (1, 2):
+        raise ValueError(f"unsupported stub recipe revision: {stub_revision!r}")
+    root = tmp_path / "acvp" / "gen-val" / "json-files"
+    root.mkdir(parents=True, exist_ok=True)
+    if stub_revision == 1:
+        return tmp_path
+
+    for algorithm, answer in _STUB_SHA512_EMPTY.items():
+        directory = root / algorithm
+        directory.mkdir(exist_ok=True)
+        for stem, tests in (
+            ("prompt", [{"tcId": 1, "len": 0, "msg": "00"}]),
+            ("expectedResults", [{"tcId": 1, "md": answer}]),
+        ):
+            fixture = {"testGroups": [{"tgId": 1, "testType": "AFT", "tests": tests}]}
+            (directory / f"{stem}.json").write_bytes(
+                (json.dumps(fixture, separators=(",", ":")) + "\n").encode("utf-8")
+            )
     return tmp_path
 
 
@@ -641,11 +663,13 @@ def load_rosters(glob_pattern: str) -> dict[str, set[str]]:
     return rosters
 
 
-def collect_guard_ids(*, repo_root: Path) -> GuardCollection:
+def collect_guard_ids(
+    *, repo_root: Path, stub_revision: int = STUB_RECIPE_VERSION
+) -> GuardCollection:
     """Collect the tree's test ids under the pinned guard inputs.
 
     Wraps the existing structured collector (core/collection.py) with: a
-    fresh temp-dir stub data tree (recipe v1), cache disabled, ``-o
+    fresh temporary fixture tree with the selected stub revision, cache disabled, ``-o
     addopts=``, selection env scrubbed, the in-suite plugin set loaded
     explicitly via ``-p`` with autoload off, and nothing excluded
     (``include_disabled=True`` semantics: the collector has no disabled
@@ -659,7 +683,7 @@ def collect_guard_ids(*, repo_root: Path) -> GuardCollection:
     from pkcs11_check.core.collection import collect_pytest_items_with_skips
 
     with tempfile.TemporaryDirectory(prefix="pkcs11-guard-stub-") as td:
-        stub = build_stub_tree(Path(td))
+        stub = build_stub_tree(Path(td), stub_revision=stub_revision)
         items, skips = collect_pytest_items_with_skips(
             ["src/pkcs11_check/testcases"],
             _guard_collection_args(),
