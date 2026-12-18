@@ -14,6 +14,8 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKF_SIGN,
+    CKF_VERIFY,
     CKR_OPERATION_NOT_VALIDATED,
     CKR_SESSION_HANDLE_INVALID,
 )
@@ -98,6 +100,7 @@ def _kat_entry() -> SimpleNamespace:
     return SimpleNamespace(
         mech_id=0x2,
         mech_name="CKM_TEST_SIGN",
+        flags=int(CKF_SIGN | CKF_VERIFY),
         config=SimpleNamespace(
             input_constraint=None,
             param_recipe=SimpleNamespace(style="none"),
