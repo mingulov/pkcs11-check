@@ -7,7 +7,9 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from pkcs11_check.core.nodeids import testcases_tail as _case_tail
 from tests._plain_cli_runner import strip_ansi
+from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 
 _DIGEST = "testcases/characterization/probe_public_digest.py"
 _SINGLE = f"{_DIGEST}::test_sha256_abc_single"
@@ -142,10 +144,7 @@ def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Pat
         assert args[args.index("--pin") + 1] == ""
         assert args[args.index("--so-pin") + 1] == ""
         assert len(args[args.index("--") + 1 :]) == 2
-        assert {n.split("testcases/")[1] for n in args[-2:]} == {
-            _CTS.split("testcases/")[1],
-            _SINGLE.split("testcases/")[1],
-        }
+        assert {_case_tail(n) for n in args[-2:]} == {_CTS, _SINGLE}
         (run / "report.jsonl").write_bytes(raw)
         return 7
 
@@ -194,7 +193,7 @@ def test_disposable_flag_does_not_expand_a_read_only_target(tmp_path: Path):
         )
     assert result.exit_code == 7, (result.output, result.exception)
     args = native.call_args.args[0]
-    assert "--profile-disposable-receipt" not in args and args[-1].endswith(_SINGLE)
+    assert "--profile-disposable-receipt" not in args and _case_tail(args[-1]) == _SINGLE
 
 
 def test_profile_refuses_inherited_selection_before_collecting(monkeypatch):
@@ -239,10 +238,7 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     guard = tmp_path / "audit"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text(
-        "import os,sys\n"
-        "def reject(event,args):\n"
-        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
-        "sys.addaudithook(reject)\n",
+        PROFILE_PROVIDER_AUDIT,
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))

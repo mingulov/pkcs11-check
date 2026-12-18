@@ -82,7 +82,8 @@ def test_shake_derivation_with_independent_aes_effect(
     if not session.has_mechanism("CKM_AES_ECB"):
         pytest.skip("CKM_AES_ECB not advertised; SHAKE effect not attempted")
     key_bytes_host = host_expand(_PUBLIC_INPUT).digest(key_bytes)
-    encryptor = Cipher(algorithms.AES(key_bytes_host), modes.ECB()).encryptor()
+    # Independent one-block oracle over public deterministic input.
+    encryptor = Cipher(algorithms.AES(key_bytes_host), modes.ECB()).encryptor()  # nosec B305
     expected = encryptor.update(_PUBLIC_BLOCK) + encryptor.finalize()
     base = obs.import_handle(
         disposable_objects,

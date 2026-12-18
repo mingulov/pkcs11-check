@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import pkcs11_check
+from pkcs11_check.core.nodeids import testcases_tail as _case_tail
 from pkcs11_check.raw.types_std import CKS_RO_USER_FUNCTIONS
 
 # Only this exact, non-executable input can reach the test-only fake raw loader.
@@ -144,7 +145,14 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         if auth == "worker-raised":
             assert "Profile USER session setup could not be verified" in saved
         assert ('"pkcs11_profile_user_setup_failed", true' in saved) is not lost_worker
-        assert selected in saved and selected.replace("[128]", "[192]") not in saved
+        reported = {
+            _case_tail(node)
+            for line in saved.splitlines()
+            if isinstance(row := json.loads(line), dict)
+            for key in ("nodeid", "target")
+            if isinstance(node := row.get(key), str)
+        }
+        assert selected in reported and selected.replace("[128]", "[192]") not in reported
         summary = json.loads((out / "results.json").read_text(encoding="utf-8"))
         assert summary["summary"]["incomplete"] is True
         assert summary["execution_limit"] == {
@@ -192,7 +200,7 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         if row.get("$report_type") == "TestReport" and row.get("when") == "call"
     ]
     assert len(calls) == 1 and calls[0]["outcome"] == "passed"
-    assert calls[0]["nodeid"].endswith(selected)
+    assert _case_tail(calls[0]["nodeid"]) == selected
     (measurement,) = [
         value for name, value in calls[0]["user_properties"] if name == "pkcs11_characterization_v2"
     ]

@@ -104,7 +104,8 @@ def test_full_bundled_aes_and_cts_expected_bytes_are_independent() -> None:
         data = bytes.fromhex(vector["plaintext_hex"])
         expected = bytes.fromhex(vector["ciphertext_hex"])
         if mode == "ecb":
-            ctx = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+            # One public block from the published ECB known-answer fixture.
+            ctx = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
             actual = ctx.update(data) + ctx.finalize()
         elif mode == "cbc":
             actual = cbc(key, bytes.fromhex(params["iv_hex"]), data)

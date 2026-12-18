@@ -173,12 +173,17 @@ def test_functional_smoke_policy_is_gating(job: str) -> None:
         for s in jobs[job]["steps"]
         if "test_encrypt or test_sign or test_digest" in s.get("run", "")
     ]
+    (step,) = steps
     if job == "smoke-nss-arm64":
-        info, step = steps
+        nss_steps = jobs[job]["steps"]
+        (info,) = [
+            s for s in nss_steps if s.get("name") == "Record NSS package metadata (informational)"
+        ]
+        assert nss_steps.index(info) < nss_steps.index(step)
         assert info.get("continue-on-error") is True
+        assert "dpkg-query -W" in info["run"] and "libsoftokn3" in info["run"]
+        assert "pkcs11-check test" not in info["run"]
         assert "check_smoke_results.py" not in info["run"]
-    else:
-        (step,) = steps
     assert not jobs[job].get("continue-on-error") and not step.get("continue-on-error")
     assert "if" not in step
     run = step["run"]

@@ -15,6 +15,7 @@ from pkcs11_check.cli.app import app
 from pkcs11_check.core import file_runner
 from pkcs11_check.raw.api import RawPKCS11
 from tests._plain_cli_runner import PlainCliRunner
+from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 from tests.test_profile_command import _inert_preflight
 from tests.test_provider_profile_report import _cli
 
@@ -38,10 +39,7 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
     guard = tmp_path / "audit"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text(
-        "import os,sys\n"
-        "def reject(event,args):\n"
-        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
-        "sys.addaudithook(reject)\n",
+        PROFILE_PROVIDER_AUDIT,
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))
@@ -186,10 +184,7 @@ def test_implicit_breadth_order_reaches_two_families_before_budget_stops_real_wo
     guard = tmp_path / "audit"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text(
-        "import os,sys\n"
-        "def reject(event,args):\n"
-        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
-        "sys.addaudithook(reject)\n",
+        PROFILE_PROVIDER_AUDIT,
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))

@@ -48,6 +48,32 @@ def _open_flags() -> int:
     )
 
 
+def _module_path_stat(path: Path) -> os.stat_result:
+    info = path.stat(follow_symlinks=False)
+    if os.name != "nt" or not stat.S_ISREG(info.st_mode):
+        return info
+
+    # CPython's Windows path stat aliases ctime to birthtime, while fstat
+    # reports the handle's actual metadata change time (CPython #157671).
+    # Keep the full descriptor stamp, and tie it to the same regular path
+    # before and after opening using their shared file identity and size/mtime.
+    fd = os.open(path, _open_flags())
+    try:
+        opened = os.fstat(fd)
+        later = path.stat(follow_symlinks=False)
+    finally:
+        os.close(fd)
+    if (
+        not stat.S_ISREG(opened.st_mode)
+        or not stat.S_ISREG(later.st_mode)
+        or not opened.st_ino
+        or _stat_tuple(info) != _stat_tuple(later)
+        or _stat_tuple(info)[:4] != _stat_tuple(opened)[:4]
+    ):
+        raise AdmissionError("The selected profile module changed during verification.")
+    return opened
+
+
 def _module_identity(module: Path) -> tuple[Path, str, tuple[int, ...]]:
     try:
         path = module.resolve(strict=True)
@@ -60,7 +86,12 @@ def _module_identity(module: Path) -> tuple[Path, str, tuple[int, ...]]:
             digest = hashlib.file_digest(handle, "sha256").hexdigest()
             after = os.fstat(handle.fileno())
         stamp = _stat_tuple(before)
-        if stamp != _stat_tuple(after) or stamp != _stat_tuple(path.stat(follow_symlinks=False)):
+        current = _module_path_stat(path)
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or stamp != _stat_tuple(after)
+            or stamp != _stat_tuple(current)
+        ):
             raise AdmissionError("The selected profile module changed during verification.")
         return path, digest, stamp
     except OSError as exc:
@@ -78,7 +109,7 @@ class DisposableAdmission:
 
     def check_unchanged(self) -> None:
         try:
-            current = self.module.stat(follow_symlinks=False)
+            current = _module_path_stat(self.module)
         except OSError as exc:
             raise AdmissionError("The selected profile module changed or is missing.") from exc
         if not stat.S_ISREG(current.st_mode) or _stat_tuple(current) != self._stamp:

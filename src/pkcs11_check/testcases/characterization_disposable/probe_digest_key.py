@@ -21,6 +21,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_INDIGESTIBLE,
     CKR_OK,
 )
+from pkcs11_check.testcases.characterization._digest import _require_digest_mechanism
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -69,7 +70,7 @@ def test_sha256_digest_session_key_public_known_answer(
         import_key_encoding="generic-secret",
         call_shape="sequence",
     )
-    obs.no_operation_if_unadvertised(session)
+    _require_digest_mechanism(session, CKM_SHA256)
     if "C_DigestKey" not in session.raw.available_function_names():
         pytest.skip("C_DigestKey is unavailable; session-key digest not attempted")
     key = obs.import_handle(

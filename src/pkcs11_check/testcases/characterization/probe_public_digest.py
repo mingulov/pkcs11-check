@@ -3,7 +3,10 @@
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import digest_multipart, digest_single
 from pkcs11_check.raw.types_std import CKM_SHA256
-from pkcs11_check.testcases.characterization._digest import observe_digest
+from pkcs11_check.testcases.characterization._digest import (
+    _require_digest_mechanism,
+    observe_digest,
+)
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 
 # RFC 6234 section 8.5, SHA256 test 1. No test keys, PINs or token objects.
@@ -16,6 +19,7 @@ def test_sha256_abc_single(
 ) -> None:
     """One-shot SHA-256 of exactly three public octets."""
     s = p11_public_raw_session
+    _require_digest_mechanism(s, CKM_SHA256)
     observe_digest(
         s,
         record_property,
