@@ -24,8 +24,8 @@ TESTCASES_ROOT = pathlib.Path(__file__).resolve().parents[1] / "src/pkcs11_check
 # 0.3.7: +1 read_required_attribute child required-attribute read (guarded).
 # 0310-R5: +1 DSA import-coherence leak grade read (guarded).
 # 0310-finalfix: +1 ACVP keygen leak grade read (guarded).
-# ML-KEM paired readbacks share one guarded helper: two uses, one source site.
-EXPECTED_ATTR_OR_RECORD_SITES = 472
+# ML-KEM pair and standalone answer share one strictly guarded source site.
+EXPECTED_ATTR_OR_RECORD_SITES = 471
 
 
 def _unguarded_sites() -> tuple[dict[str, list[int]], int]:

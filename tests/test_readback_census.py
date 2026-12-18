@@ -71,12 +71,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # ML-KEM public/private key import: attribute zero handles to C_CreateObject.
 # Strict classifier census after stable SHA-512/t coverage.
 # ACVP HMAC: one typed refusal emitter now covers all non-retried stages.
+# ACVP ML-KEM: credit a standalone comparison only after checked CKA_VALUE delivery.
 _PINNED = CensusDigest(
-    total=2471,
-    candidate_total=1943,
+    total=2472,
+    candidate_total=1944,
     file_total=265,
     statuses=(
-        ("explicit_mechanism_grouping", 782),
+        ("explicit_mechanism_grouping", 783),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 313),
@@ -84,18 +85,18 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2113),
+        ("explicit_mechanism_grouping", 2114),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1728),
-        ("safe_mechanism_free_readback", 3367),
+        ("safe_mechanism_free_readback", 3364),
         ("unresolved", 2536),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="48b9f60260c7b825e6240b8e9edfffd004fe910b04cb2b7e2f047f3458526135",
-    candidate_digest="f596800762ea40d53b25041d546c6245b752df0d84f8940cca6dcaeb246afffa",
+    digest="9cb163a259bc1fae8a366e8ad68a8ba810e7d8db7d95474b4474a765738b9084",
+    candidate_digest="6594f9bf8a275b4085bfa31ee6860d22a55a58c50a661b5b9a1e192c9e842b11",
     direct_emitter_census=(
-        ("assert_correct", 287),
+        ("assert_correct", 288),
         ("classify", 588),
         ("fail_as", 491),
         ("record_as", 487),

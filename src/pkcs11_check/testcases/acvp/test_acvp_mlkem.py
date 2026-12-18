@@ -197,7 +197,7 @@ class TestMlKemKeyGen:
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
 
-def _read_pair_secret(
+def _read_shared_secret(
     session: Any,
     handle: int,
     vec_id: str,
@@ -205,9 +205,10 @@ def _read_pair_secret(
     role: str,
     *,
     pending_peer: str | None = None,
+    comparison: str = "pair comparison",
 ) -> bytes | None:
-    """Retain each actual read before another one can fail."""
-    label = f"{vec_id}: ML-KEM {role} shared-secret readback; pair comparison not run"
+    """Record any unavailable or malformed readback; return only a proved value."""
+    label = f"{vec_id}: ML-KEM {role} shared-secret readback; {comparison} not run"
     try:
         attrs = read_attributes(session.raw, session.sh, handle, [CKA_VALUE], verify_delivery=True)
     except CkrAssertionError as exc:
@@ -390,10 +391,10 @@ class TestMlKemEncapsulate:
                 raise
             evidence["decapsulation"] = "performed"
 
-            encap_secret = _read_pair_secret(
+            encap_secret = _read_shared_secret(
                 rs, secret_handle, vec_id, vec, "encapsulated", pending_peer="decapsulated"
             )
-            decap_secret = _read_pair_secret(rs, decap_handle, vec_id, vec, "decapsulated")
+            decap_secret = _read_shared_secret(rs, decap_handle, vec_id, vec, "decapsulated")
             if encap_secret is None or decap_secret is None:
                 return
             evidence["secret_comparison"] = (
@@ -449,42 +450,43 @@ class TestMlKemDecapsulate:
             _skip_if_mlkem_capability_reject(exc, param_set, "private-key import")
 
         try:
-            # Get the mechanism for decapsulation
-            mech = get_mlkem_mechanism(param_set)
+            try:
+                mech = get_mlkem_mechanism(param_set)
+                decap_handle = decapsulate_key(
+                    rs.raw,
+                    rs.sh,
+                    priv_key,
+                    mech,
+                    vec["c"],
+                    attrs=_SECRET_KEY_ATTRS,
+                )
+                assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
+            except AssertionError as exc:
+                _xfail_if_mlkem_runtime_reject(exc, vec_id)
+                raise
 
-            # Decapsulate to recover shared secret
-            decap_handle = decapsulate_key(
-                rs.raw,
-                rs.sh,
-                priv_key,
-                mech,
-                vec["c"],
-                attrs=_SECRET_KEY_ATTRS,
-            )
-
-            assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
-
-            # Validate recovered shared secret matches expected value
+            # The fixed corpus loader admits only rows with an expected answer.
+            # Keep the old observation-only path for a caller without one.
             if "k" in vec:
-                secret_attrs = read_attributes(rs.raw, rs.sh, decap_handle, [CKA_VALUE])
-                secret_value = attr_or_record(
-                    secret_attrs,
-                    CKA_VALUE,
-                    label=f"{vec_id}: ML-KEM decapsulated shared-secret readback",
-                    reason="not_operational",
-                    inherit_mechanism=False,
+                secret = _read_shared_secret(
+                    rs,
+                    decap_handle,
+                    vec_id,
+                    vec,
+                    "decapsulated",
+                    comparison="known-answer comparison",
                 )
-                if secret_value is MISSING_ATTRIBUTE:
-                    # Cannot compare against the known answer; the oracle for
-                    # this vector is disabled, not passed.
+                if secret is None:
                     return
-                assert secret_value == vec["k"], (
-                    f"{vec_id}: shared secret mismatch: "
-                    f"expected {vec['k'][:16].hex()}..., got {secret_value[:16].hex()}..."
+                assert_correct(
+                    actual=secret,
+                    expected=vec["k"],
+                    label=f"{vec_id}: ML-KEM decapsulated shared secret",
+                    operation="C_DecapsulateKey",
+                    mechanism="ML_KEM",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
                 )
-
-        except AssertionError as exc:
-            _xfail_if_mlkem_runtime_reject(exc, vec_id)
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_key)
             destroy_quietly(rs.raw, rs.sh, decap_handle)
