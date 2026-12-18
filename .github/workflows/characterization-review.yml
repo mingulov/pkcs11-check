@@ -1,0 +1,21 @@
+name: Characterization review (no providers)
+on:
+  pull_request:
+    branches: [review-characterization-pr-base]
+permissions:
+  contents: read
+jobs:
+  provider-free:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+      - run: uv sync --frozen --extra dev
+      - name: Unit tests with synthetic data only
+        run: uv run --no-sync pytest -q tests/test_characterization_*.py tests/test_characterize.py tests/test_characterize_*.py
+      - name: Dedicated provider-free collection
+        run: |
+          uv run --no-sync pkcs11-check characterize --list
+          uv run --no-sync pkcs11-check characterize --disposable --list
