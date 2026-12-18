@@ -41,7 +41,8 @@ this suite before fixture setup until a reviewed disposable capsule is available
 
 ```sh
 pkcs11-check-report characterize --report first-run/report.jsonl --results-json first-run/results.json
-pkcs11-check-report characterize --report first-run/report.jsonl --json > first-run-profile.json
+pkcs11-check-report characterize --report first-run/report.jsonl \
+  --results-json first-run/results.json --json > first-run-profile.json
 ```
 
 Use the separate reporter on the original raw log. The native run command does
@@ -60,14 +61,14 @@ present, along with `state.json` and `policy.json` if written. Keep these files
 private if they identify a provider or deployment. The machine-readable profile
 above is emitted to stdout and saved only by the explicit shell redirection.
 
-The optional `--results-json` companion supplies independent native summary
-diagnostics; omit it if the summary was not written. Native `results.json` has
-native outcomes and counters, not the external v2 profile. Its `call_counters`,
-when present, count recorded C-function entries and returns. They can include
-init, setup, cleanup, and retries; a function entry need not have returned a
-CKR. They do not count characterization observations or prove operation
-support. A single measured multipart digest, for example, can make several
-native calls while contributing one comparison to the external report.
+The optional `--results-json` companion adds an independent breakdown of recorded
+C-function entries and returns by native bucket and module. Omit it if the summary
+was not written. Native `results.json` contains native outcomes and counters, not
+the external v2 profile. Counts can include initialization, setup, cleanup and
+retries; an entry may have no recorded return. They are not observation counts
+or proof of support. For example, a measured multipart digest can make several
+native calls while contributing one comparison to the external report. Keep
+results and derived profiles private if the operation mix is sensitive.
 
 A nonzero native exit does not erase raw observations that were already
 written. Inspect the raw log when it exists even if the native command did not
