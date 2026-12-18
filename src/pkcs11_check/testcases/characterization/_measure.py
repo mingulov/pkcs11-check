@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from typing import Literal
 
+from pkcs11_check.core.characterization.profile_auth import profile_user_authenticated
 from pkcs11_check.raw.types_std import (
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_FUNCTION_REJECTED,
@@ -34,6 +35,10 @@ def emit(
     comparison: Comparison = "not_applicable",
 ) -> None:
     """Attach the public measurement fact to the native pytest call report."""
+    if profile_user_authenticated():
+        context = {**context, "user_authenticated": True}
+        if context.get("fixture") == "public_serial_session":
+            context["fixture"] = "user_ro_serial_session"
     record_property(
         OBSERVATION_PROPERTY,
         {

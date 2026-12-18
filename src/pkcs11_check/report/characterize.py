@@ -29,6 +29,10 @@ from pkcs11_check.core.characterization.native_profile import (
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 _PROGRAM = "pkcs11-check-report profile"
+_EXECUTION_LIMIT_LABELS = {
+    "profile_budget": "budget",
+    "profile_authentication": "authentication",
+}
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -48,14 +52,15 @@ def _execution_limit(payload: dict[str, Any], summary: dict[str, Any]) -> dict[s
     if "execution_limit" not in payload:
         return None
     limit = payload["execution_limit"]
+    reason = limit.get("reason") if isinstance(limit, dict) else None
+    kind = _EXECUTION_LIMIT_LABELS.get(reason) if isinstance(reason, str) else None
     require(
-        isinstance(limit, dict)
-        and limit.get("reason") == "profile_budget"
+        kind is not None
         and count(limit.get("unstarted_units"))
         and summary.get("incomplete") is True,
-        "Malformed native execution_limit budget diagnostic.",
+        f"Malformed native execution_limit {kind or 'budget'} diagnostic.",
     )
-    return {"reason": "profile_budget", "unstarted_units": limit["unstarted_units"]}
+    return {"reason": reason, "unstarted_units": limit["unstarted_units"]}
 
 
 def _results_summary(path: Path) -> tuple[dict[str, Any], list[str]]:
@@ -181,10 +186,11 @@ def _render_text(profiles: dict[str, dict[str, Any] | None], matrix: list[dict[s
             if diagnostic["reported_summary"].get("incomplete") is True:
                 print("Native results summary reports incomplete (binding unverified).")
             if "execution_limit" in diagnostic:
-                unstarted = diagnostic["execution_limit"]["unstarted_units"]
+                limit = diagnostic["execution_limit"]
+                kind = _EXECUTION_LIMIT_LABELS[limit["reason"]]
                 print(
-                    "Profile budget diagnostic (binding unverified): "
-                    f"{unstarted} execution unit(s) reported unstarted."
+                    f"Profile {kind} diagnostic (binding unverified): "
+                    f"{limit['unstarted_units']} execution unit(s) reported unstarted."
                 )
             for line in format_call_counters(diagnostic["call_counters"]):
                 print(line)

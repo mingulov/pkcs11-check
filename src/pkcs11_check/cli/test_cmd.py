@@ -81,6 +81,10 @@ from pkcs11_check.core.call_counters import (
     RUN_ID_ENV,
     CounterPersistenceError,
 )
+from pkcs11_check.core.characterization.profile_auth import (
+    PROFILE_USER_PYTEST_OPTION,
+    native_profile_user,
+)
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
     CollectedSkip,
@@ -4847,6 +4851,7 @@ def test_command(
             shard_runtime_equivalence_sha256,
         )
     )
+    profile_user = native_profile_user()
     if profile_disposable_receipt is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
             AdmissionError,
@@ -4894,7 +4899,9 @@ def test_command(
             )
             module = accepted.module
             profile_disposable_receipt = profile_disposable_receipt.absolute()
-            pin = so_pin = ""  # Explicitly suppress ambient creds in existing child setup.
+            if not profile_user:
+                pin = ""  # No profile USER purpose: suppress ambient credentials.
+            so_pin = ""
         except AdmissionError as exc:
             typer.echo(f"Disposable profile admission refused: {exc}", err=True)
             raise typer.Exit(code=2) from exc
@@ -5951,12 +5958,13 @@ def test_command(
                     pin=effective_pin.encode("utf-8", "surrogateescape"),
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
+                    fresh_public_session=profile_user,
                 )
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
-            if login_probe.status == "pin_incorrect":
+            if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
                     f"[red]✗[/red] PIN incorrect for slot {slot} — run `pkcs11-check doctor`"
                 )
@@ -6080,6 +6088,16 @@ def test_command(
                 raise typer.Exit(
                     code=_resume_exit_code(state_file, 1) if resume and not prior_refused else 1
                 )
+            if profile_user and login_probe.status != "ok":
+                # In Profile, do not begin any worker after denied or unknown
+                # authentication. Do not retry the configured credential.
+                known_refusals = {"pin_incorrect", "pin_locked", "token_not_recognized"}
+                label = login_probe.status if login_probe.status in known_refusals else "unverified"
+                console.print(
+                    f"[red]Profile USER login refused ({label}) for slot {slot}.[/red] "
+                    "No profiling cases started."
+                )
+                raise typer.Exit(2)
             if login_probe.status == "error":
                 # The detail can carry child stderr (provider bytes): escape
                 # it like every other hostile value (R18-4 class).
@@ -6139,6 +6157,8 @@ def test_command(
             vendor_mechanism=vendor_mechanism,
             profile_disposable_receipt=profile_disposable_receipt,
         )
+        if profile_user:
+            pytest_args.append(PROFILE_USER_PYTEST_OPTION)
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
         # C2: report_config, the artifact guard, the counters dir, the

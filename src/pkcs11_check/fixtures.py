@@ -948,9 +948,29 @@ def p11_raw_session(
 
 @pytest.fixture
 def p11_public_raw_session(
-    p11_module: P11Module, p11_config: P11TestConfig
+    p11_module: P11Module, p11_config: P11TestConfig, request: pytest.FixtureRequest
 ) -> Generator[RawSession]:
-    """Open a serial read-only session without logging in; never log out borrowed state."""
+    """Use the ordinary public fixture unless a dedicated Profile requests USER."""
+    from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
+
+    if profile_user_fixture_enabled(request.config):
+        from pkcs11_check.core.test_selection import get_testcases_root
+        from pkcs11_check.testcases.characterization import probe_files
+
+        root = get_testcases_root()
+        case_file = request.node.path.resolve()
+        if case_file.is_relative_to(root / "characterization") and case_file in probe_files(root):
+            from pkcs11_check.testcases.characterization._profile_session import profile_ro_session
+
+            with profile_ro_session(
+                p11_module,
+                p11_config,
+                authenticated=True,
+                fixture_name="p11_public_raw_session",
+                request=request,
+            ) as session:
+                yield session
+            return
     yield from _raw_session_lifetime(p11_module, p11_config, public_only=True)
 
 

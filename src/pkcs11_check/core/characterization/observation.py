@@ -45,6 +45,7 @@ _BOOLEAN_FIELDS = {
     "observed_serial",
     "observed_rw",
     "slot_consistent",
+    "user_authenticated",
 }
 _SYMBOL_FIELDS = {
     "profile",

@@ -264,7 +264,9 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
 
     monkeypatch.setattr(profile_cmd, "_native", add_sibling_and_invoke)
     run = tmp_path / "output"
-    result = CliRunner().invoke(app, ["profile", "--module", str(inert), "--run-dir", str(run)])
+    result = CliRunner().invoke(
+        app, ["profile", "--module", str(inert), "--pin", "", "--run-dir", str(run)]
+    )
     assert result.exit_code == 0, (result.output, result.exception)
     assert os.environ["P11TEST_PIN"] == "fake-uppercase-pin"
     assert os.environ["p11test_so_pin"] == "fake-lowercase-pin"

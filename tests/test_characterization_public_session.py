@@ -37,14 +37,23 @@ def test_shared_open_owns_only_its_login(monkeypatch, public) -> None:
         assert logged.call_args_list == [call(raw, 4, CKU_USER, b"inert-example")]
 
 
-def test_public_fixture_closes_without_logging_out(monkeypatch) -> None:
+@pytest.mark.parametrize("profile_flag", [False, True])
+def test_ordinary_public_fixture_closes_without_logging_out(
+    monkeypatch, tmp_path, profile_flag
+) -> None:
+    from pkcs11_check.core.characterization.profile_auth import PROFILE_USER_PYTEST_OPTION
+
+    request = Mock()
+    request.config.getoption.return_value = profile_flag
+    request.config.invocation_params.args = (PROFILE_USER_PYTEST_OPTION,) if profile_flag else ()
+    request.node.path = tmp_path / "test_ordinary.py"
     raw = Mock(call_log={})
     config = SimpleNamespace(rv_trace=False)
     opened = Mock(return_value=(raw, 4, 17, False))
     closed = Mock()
     monkeypatch.setattr(fixtures, "_open_or_reinit", opened)
     monkeypatch.setattr(fixtures, "_teardown_session", closed)
-    session = fixtures.p11_public_raw_session.__wrapped__(Mock(), config)
+    session = fixtures.p11_public_raw_session.__wrapped__(Mock(), config, request)
     value = next(session)
     assert value.sh == 4 and value.slot_id == 17
     assert opened.call_args.kwargs == {"public_only": True}

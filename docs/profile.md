@@ -51,12 +51,24 @@ and disposable configuration, not a tool verification of the device, token,
 provider dependencies, configuration or sandbox. A private transient receipt
 pins module path and bytes, slot index, requested interface and session-object
 scope; exact node targets separately restrict the run. Receipt removal is
-best effort; do not reuse a receipt left by an interrupted run. The added cases only
-use their own session objects in read-only public serial sessions without
-login, and can record refusal as measured behavior. Profiling never provisions
-a module or token, borrows a PIN or runs external provisioning/recovery. The
-normal runner and configured isolation handle tests; file isolation is not a
-security sandbox. `--timeout` is a **per-test** timeout. An optional
+best effort; do not reuse a receipt left by an interrupted run. The added
+cases create and use only case-owned public session objects, and can record
+refusal as measured behavior. Profiling never provisions a module or token
+or runs external provisioning/recovery.
+
+Standalone profiling runs in public read-only sessions when no USER PIN
+is configured. When one is configured, it uses the usual precedence:
+`--pin` over `P11TEST_PIN` over `pin` in `pkcs11_check.toml`. Prefer existing
+configuration to putting a PIN on your shell command line. The selected
+cases then use fresh read-only serial USER sessions; a verified USER state
+is identified in their observations. SO PIN is never used. A refused login
+preflight starts no cases. A failed or unverified setup in an authenticated
+native worker stops later units without assigning them a behavior result.
+Login may be token-wide; use an authorized test token without unrelated
+concurrent sessions. Planned read-only shards remain public-only.
+
+The normal runner and configured isolation handle tests; file isolation is
+not a security sandbox. `--timeout` is a **per-test** timeout. An optional
 `--budget 300` caps dispatch and supervised native worker wait against one
 monotonic allowance, starting before profile selection. With no budget the
 full selected roster has no aggregate limit. Existing native preflight,

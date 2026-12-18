@@ -18,6 +18,7 @@ import sys
 import warnings
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pkcs11_check.core.crash_codes import (
     crash_detail_name,
@@ -31,6 +32,9 @@ from pkcs11_check.core.preflight import (
     preflight_child_env,
 )
 
+if TYPE_CHECKING:
+    from pkcs11_check.raw.api import RawPKCS11
+
 
 @dataclass(frozen=True)
 class LoginProbe:
@@ -43,7 +47,68 @@ class LoginProbe:
     returncode: int | None = None
 
 
-def probe_login(module: Path, interface: str, slot: int, pin: bytes) -> LoginProbe:
+def _probe_profile_login(raw: RawPKCS11, slot: int, pin: bytes) -> LoginProbe:
+    """One strict login on verified public RO state; owned cleanup only."""
+    from pkcs11_check.core.characterization.profile_auth import (
+        ProfileAuthenticationError,
+        attempt_profile_user_login,
+        cleanup_profile_session,
+        require_profile_ro_state,
+    )
+    from pkcs11_check.raw.bootstrap import get_slot_ids
+    from pkcs11_check.raw.types_std import (
+        CK_NOTIFY,
+        CKF_SERIAL_SESSION,
+        CKR_OK,
+        CKR_PIN_INCORRECT,
+        CKR_PIN_LOCKED,
+        CKR_TOKEN_NOT_RECOGNIZED,
+    )
+
+    slot_ids = get_slot_ids(raw, token_present=True)
+    if not 0 <= slot < len(slot_ids):
+        return LoginProbe("error", "Profile slot no longer has a present token.")
+    slot_id = slot_ids[slot]
+    sess = ctypes.c_ulong(0)
+    rv = raw.C_OpenSession(slot_id, int(CKF_SERIAL_SESSION), None, CK_NOTIFY(), ctypes.byref(sess))
+    if rv == CKR_TOKEN_NOT_RECOGNIZED:
+        return LoginProbe("token_not_recognized", "C_OpenSession returned CKR_TOKEN_NOT_RECOGNIZED")
+    if rv != CKR_OK:
+        return LoginProbe("error", f"C_OpenSession returned 0x{rv:08x}")
+
+    owns_login = False
+    result = LoginProbe("error", "Profile USER state was not verified.")
+    try:
+        rv = attempt_profile_user_login(raw, sess.value, slot_id, pin)
+        if rv == CKR_OK:
+            owns_login = True
+            require_profile_ro_state(raw, sess.value, slot_id, authenticated=True)
+            result = LoginProbe("ok")
+        else:
+            status = {
+                int(CKR_PIN_INCORRECT): "pin_incorrect",
+                int(CKR_PIN_LOCKED): "pin_locked",
+                int(CKR_TOKEN_NOT_RECOGNIZED): "token_not_recognized",
+            }.get(rv, "error")
+            result = LoginProbe(status, f"C_Login returned 0x{rv:08x}")
+    except ProfileAuthenticationError as exc:
+        result = LoginProbe("error", str(exc))
+    except Exception as exc:
+        if ctypes_access_violation_code(exc) is not None:
+            raise
+        result = LoginProbe("error", "Profile USER preflight could not be verified.")
+    finally:
+        try:
+            cleanup_profile_session(raw, sess.value, owns_login=owns_login)
+        except ProfileAuthenticationError as exc:
+            if result.status == "ok":
+                result = LoginProbe("error", str(exc))
+    return result
+
+
+def probe_login(
+    module: Path, interface: str, slot: int, pin: bytes, *, fresh_public_session: bool = False
+) -> LoginProbe:
     """Open a session and attempt a single C_Login, mapping the result."""
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.bootstrap import get_slot_ids
@@ -58,7 +123,17 @@ def probe_login(module: Path, interface: str, slot: int, pin: bytes) -> LoginPro
     )
 
     raw = RawPKCS11.from_lib(str(module), interface=interface)
-    raw.C_Initialize(None)
+    initialized = raw.C_Initialize(None)
+    if fresh_public_session:
+        if initialized != CKR_OK:
+            return LoginProbe("error", f"Fresh C_Initialize returned 0x{initialized:08x}")
+        try:
+            result = _probe_profile_login(raw, slot, pin)
+        finally:
+            finalized = raw.C_Finalize(None)
+        if finalized != CKR_OK and result.status == "ok":
+            return LoginProbe("error", f"Profile C_Finalize returned 0x{finalized:08x}")
+        return result
     try:
         slot_ids = get_slot_ids(raw, token_present=True)
         if slot >= len(slot_ids):
@@ -153,6 +228,7 @@ def run_login_probe_subprocess(
     pin: bytes,
     timeout: int,
     counters: PreflightCounters | None = None,
+    fresh_public_session: bool = False,
 ) -> LoginProbe:
     """Run the login probe in a fresh subprocess (crash survival).
 
@@ -175,6 +251,8 @@ def run_login_probe_subprocess(
         "--slot",
         str(slot),
     ]
+    if fresh_public_session:
+        cmd.append("--fresh-public-session")
     process = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -263,7 +341,11 @@ def run_login_probe_subprocess(
                 _scrub_pin_text(str(payload.get("detail", "")), pin),
                 returncode,
             )
-    detail = err.strip()[-200:] or "no probe result"
+    detail = (
+        "Profile login probe returned no verified diagnostic."
+        if fresh_public_session
+        else err.strip()[-200:] or "no probe result"
+    )
     _retain("error", detail)
     return LoginProbe("error", detail, returncode)
 
@@ -273,6 +355,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--module", required=True)
     parser.add_argument("--interface", default="auto")
     parser.add_argument("--slot", type=int, default=0)
+    parser.add_argument("--fresh-public-session", action="store_true")
     return parser.parse_args()
 
 
@@ -280,7 +363,13 @@ def main() -> None:
     """Subprocess entry point: probe and print the result as one JSON line."""
     args = _parse_args()
     pin = os.environ.get("P11TEST_PIN", "").encode("utf-8", "surrogateescape")
-    result = probe_login(Path(args.module), interface=args.interface, slot=args.slot, pin=pin)
+    result = probe_login(
+        Path(args.module),
+        interface=args.interface,
+        slot=args.slot,
+        pin=pin,
+        fresh_public_session=args.fresh_public_session,
+    )
     sys.stdout.write(json.dumps(asdict(result)) + "\n")
 
 

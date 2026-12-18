@@ -11,12 +11,13 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
+from pydantic import SecretStr
 
 from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.cli.characterize_native import _native
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
-from pkcs11_check.core.characterization.shard_scope import public_profile_credentials
+from pkcs11_check.core.characterization.profile_auth import profile_user_credentials
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
@@ -214,6 +215,10 @@ def profile_command(
     match: Annotated[
         str | None, typer.Option(help="Narrow the selection with a pytest -k expression.")
     ] = None,
+    pin: Annotated[
+        str | None,
+        typer.Option("--pin", help="USER PIN (prefer the existing native configuration)."),
+    ] = None,
     slot: Annotated[int, typer.Option(min=0, help="Present-token slot index (not raw ID).")] = 0,
     interface: Annotated[InterfaceChoice, typer.Option()] = "auto",
     run_dir: Annotated[
@@ -234,8 +239,8 @@ def profile_command(
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
     if list_only and budget is not None:
         raise typer.BadParameter("--budget applies to a profile run, not to --list.")
-    if list_only and (module is not None or run_dir is not None):
-        raise typer.BadParameter("--list does not take a module or an artifact directory.")
+    if list_only and (module is not None or run_dir is not None or pin is not None):
+        raise typer.BadParameter("--list does not take a module, artifact directory, or PIN.")
     if not list_only and module is None:
         raise typer.BadParameter(
             "--module is required to run; use --list for provider-free selection."
@@ -281,8 +286,13 @@ def profile_command(
                 "Profile budget exhausted before native dispatch; no provider started."
             )
         # The configured provider is supplied by the operator. Profiling never
-        # provisions objects externally or borrows login/KEK configuration.
-        cfg = P11TestConfig(module=module, pin=None, so_pin=None)
+        # provisions objects externally or uses SO/KEK settings.
+        cfg = (
+            P11TestConfig(module=module, pin=SecretStr(pin), so_pin=None)
+            if pin is not None
+            else P11TestConfig(module=module, so_pin=None)
+        )
+        user_pin = cfg.pin.get_secret_value() if cfg.pin is not None else None
         if (
             cfg.wrap_key_value is not None
             or cfg.allow_external_provision
@@ -308,6 +318,7 @@ def profile_command(
                     "selected": len(cases),
                     "read_only_selected": public_count,
                     "session_object_selected": object_count,
+                    "credential_scope": "user" if user_pin else "public",
                     **({"worker_budget_seconds": budget} if budget is not None else {}),
                     "roster_sha256": hashlib.sha256(roster).hexdigest(),
                 },
@@ -322,7 +333,7 @@ def profile_command(
         if receipt is not None:
             create_disposable_receipt(receipt, module=module, slot=slot, interface=interface)
         try:
-            with profile_deadline(deadline), public_profile_credentials():
+            with profile_deadline(deadline), profile_user_credentials(user_pin):
                 if (remaining := seconds_remaining()) is not None and remaining <= 0:
                     raise ValueError(
                         "Profile budget exhausted before native dispatch; no provider started."
@@ -336,8 +347,7 @@ def profile_command(
                         interface,
                         "--slot",
                         str(slot),
-                        "--pin",
-                        "",
+                        *([] if user_pin else ["--pin", ""]),
                         "--so-pin",
                         "",
                         "--isolation",

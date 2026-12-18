@@ -11,7 +11,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from xml.etree import ElementTree as ET  # nosec B405
 
 if TYPE_CHECKING:
@@ -354,6 +354,7 @@ def write_isolated_json_report(
     disabled_baseline: Mapping[str, Any] | None = None,
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
+    profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     payload = _build_isolated_json_payload(
@@ -367,6 +368,7 @@ def write_isolated_json_report(
         disabled_baseline=disabled_baseline,
         run=run,
         profile_unstarted_units=profile_unstarted_units,
+        profile_limit_reason=profile_limit_reason,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -390,6 +392,7 @@ def _build_isolated_json_payload(
     disabled_baseline: Mapping[str, Any] | None = None,
     run: dict[str, Any] | None = None,
     profile_unstarted_units: int = 0,
+    profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
 ) -> dict[str, Any]:
     details = per_unit_details or {}
 
@@ -697,7 +700,7 @@ def _build_isolated_json_payload(
     }
     if profile_unstarted_units:
         payload["execution_limit"] = {
-            "reason": "profile_budget",
+            "reason": profile_limit_reason,
             "unstarted_units": profile_unstarted_units,
         }
     if selection is not None:

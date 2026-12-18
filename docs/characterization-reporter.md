@@ -82,19 +82,24 @@ compliance verdict. The text view keeps these separate:
   A timeout does not erase observations already written or complete an attempt
   without the remaining phases.
 
-## Read an optional budget diagnostic
+## Read an optional execution-limit diagnostic
 
-A native `results.json` can report that its summary is incomplete and provide
-an `execution_limit` with reason `profile_budget` and an `unstarted_units`
-count. The reporter exposes those two whitelisted fields under
+A native `results.json` can report an incomplete summary and an
+`execution_limit` with a reason and an `unstarted_units` count. The saved
+profile displays `profile_budget` and `profile_authentication` as separate
+diagnostics. Only the reason and count are projected under
 `diagnostic_summary.execution_limit`; the companion binding stays unverified.
+
 The count is in native execution units, not cases or provider calls. No
-provider outcome is assigned to those units. An observed native timeout or
+provider outcome is assigned to those units. Authentication does not establish
+provider support or reveal the PIN or exception details. A native timeout or
 incomplete framing does not, by itself, establish why a run stopped. The
-diagnostic does not assert a hard wall-clock limit or a complete run roster.
-Complete session framing in the retained log can coexist with an incomplete
-native summary; neither status changes the other.
-When the field is absent, the reporter does not infer a budget stop. A malformed
+budget diagnostic does not assert a hard wall-clock limit, and neither
+diagnostic establishes a complete roster. Complete session framing in the
+retained log can coexist with an incomplete native summary; neither status
+changes the other.
+
+When the field is absent, the reporter does not infer a reason. A malformed
 or inconsistent diagnostic is omitted with exit 2, without erasing independently
 valid call receipts or counters.
 

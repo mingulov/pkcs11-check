@@ -401,6 +401,14 @@ def pytest_addoption(parser: Any) -> None:
         default=None,
         help="Native handoff from explicit disposable profile selection",
     )
+    from pkcs11_check.core.characterization.profile_auth import PROFILE_USER_PYTEST_OPTION
+
+    group.addoption(
+        PROFILE_USER_PYTEST_OPTION,
+        action="store_true",
+        default=False,
+        help="Profile-native handoff for a USER-authenticated read-only session.",
+    )
     group.addoption(
         "--p11-module",
         dest="p11_module",
@@ -610,6 +618,11 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register pkcs11-check custom markers and per-session stash state."""
+    from pkcs11_check.core.characterization.profile_auth import profile_user_fixture_enabled
+
+    if profile_user_fixture_enabled(config):
+        config.option.showlocals = False
+
     if config.getoption("p11_profile_disposable_receipt", default=None) is not None:
         from pkcs11_check.core.characterization.disposable_admission import (
             AdmissionError,

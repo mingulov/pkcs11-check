@@ -1,4 +1,4 @@
-"""Observe the negotiated read-only session, without logging in or inspecting objects."""
+"""Observe the negotiated read-only session without inspecting objects."""
 
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import get_session_info
