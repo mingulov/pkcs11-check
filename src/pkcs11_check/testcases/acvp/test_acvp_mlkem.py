@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import classify, record_as
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import (
     decapsulate_key,
@@ -26,6 +27,7 @@ from pkcs11_check.raw.recipes import (
     import_pqc_public_key,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_DECAPSULATE,
@@ -51,6 +53,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_PARAMETER_SET_NOT_SUPPORTED,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -63,7 +66,7 @@ from pkcs11_check.testcases.acvp._mlkem_helpers import (
     load_mlkem_keygen_vectors,
 )
 from pkcs11_check.testcases.acvp.acvp_loader import ACVP_AVAILABLE
-from pkcs11_check.testcases.conftest import is_known_error, xfail_if_known_ckr
+from pkcs11_check.testcases.conftest import assert_correct, is_known_error, xfail_if_known_ckr
 
 pytestmark = [pytest.mark.kat, pytest.mark.acvp, pytest.mark.pqc]
 
@@ -192,6 +195,66 @@ class TestMlKemKeyGen:
             destroy_quietly(rs.raw, rs.sh, priv_key)
 
 
+def _read_pair_secret(
+    session: Any,
+    handle: int,
+    vec_id: str,
+    vector: dict[str, Any],
+    role: str,
+    *,
+    pending_peer: str | None = None,
+) -> bytes | None:
+    """Retain each actual read before another one can fail."""
+    label = f"{vec_id}: ML-KEM {role} shared-secret readback; pair comparison not run"
+    try:
+        attrs = read_attributes(session.raw, session.sh, handle, [CKA_VALUE], verify_delivery=True)
+    except CkrAssertionError as exc:
+        classify(
+            "not_operational" if exc.rv == CKR_FUNCTION_NOT_SUPPORTED else "unclassified",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            expected=CKR_OK,
+            actual=exc.rv,
+            source=vector.get("_source"),
+            vector_id=vector.get("_vector_id"),
+            detail={"comparison": "not run", "unread_peer": pending_peer},
+            summary=f"{label}: {ckr_name(exc.rv)}",
+        )
+        raise
+
+    secret = attr_or_record(
+        attrs,
+        CKA_VALUE,
+        label=label,
+        reason="not_operational",
+        inherit_mechanism=False,
+        strict_delivery=True,
+    )
+    if secret is MISSING_ATTRIBUTE:
+        return None
+    # Even two equal empty values cannot witness a 32-byte ML-KEM key.
+    if not isinstance(secret, bytes) or len(secret) != 32:
+        record_as(
+            "wrong_result",
+            kind="metadata",
+            label=label,
+            operation="C_GetAttributeValue",
+            inherit_mechanism=False,
+            source=vector.get("_source"),
+            vector_id=vector.get("_vector_id"),
+            detail={
+                "expected_bytes": 32,
+                "observed_bytes": len(secret) if isinstance(secret, bytes) else None,
+                "comparison": "not run",
+            },
+            summary=f"{label}: expected a 32-byte value",
+        )
+        return None
+    return secret
+
+
 class TestMlKemEncapsulate:
     """ML-KEM encapsulation tests using ACVP vectors."""
 
@@ -287,43 +350,24 @@ class TestMlKemEncapsulate:
                         attrs=_SECRET_KEY_ATTRS,
                     )
                     assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
-
-                    # Both sides must produce the same shared secret
-                    encap_attrs = read_attributes(rs.raw, rs.sh, secret_handle, [CKA_VALUE])
-                    decap_attrs = read_attributes(rs.raw, rs.sh, decap_handle, [CKA_VALUE])
-                    encap_secret = attr_or_record(
-                        encap_attrs,
-                        CKA_VALUE,
-                        label=f"{vec_id}: ML-KEM encapsulated shared-secret readback",
-                        reason="not_operational",
-                        inherit_mechanism=False,
-                    )
-                    if encap_secret is MISSING_ATTRIBUTE:
-                        # Cannot compare; the encap/decap oracle for this vector is
-                        # disabled, not passed. Independent cleanup still runs below.
-                        return
-                    decap_secret = attr_or_record(
-                        decap_attrs,
-                        CKA_VALUE,
-                        label=f"{vec_id}: ML-KEM decapsulated shared-secret readback",
-                        reason="not_operational",
-                        inherit_mechanism=False,
-                    )
-                    if decap_secret is MISSING_ATTRIBUTE:
-                        return
-                    encap_preview = (
-                        encap_secret[:16].hex() if isinstance(encap_secret, bytes) else "?"
-                    )
-                    decap_preview = (
-                        decap_secret[:16].hex() if isinstance(decap_secret, bytes) else "?"
-                    )
-                    assert encap_secret == decap_secret, (
-                        f"{vec_id}: encap/decap shared secret mismatch: "
-                        f"encap={encap_preview}... decap={decap_preview}..."
-                    )
-
                 except AssertionError as exc:
                     _xfail_if_mlkem_runtime_reject(exc, vec_id)
+
+                encap_secret = _read_pair_secret(
+                    rs, secret_handle, vec_id, vec, "encapsulated", pending_peer="decapsulated"
+                )
+                decap_secret = _read_pair_secret(rs, decap_handle, vec_id, vec, "decapsulated")
+                if encap_secret is None or decap_secret is None:
+                    return
+                assert_correct(
+                    actual=decap_secret,
+                    expected=encap_secret,
+                    label=f"{vec_id}: ML-KEM encapsulate/decapsulate shared-secret agreement",
+                    operation="C_DecapsulateKey",
+                    mechanism="ML_KEM",
+                    source=vec.get("_source"),
+                    vector_id=vec.get("_vector_id"),
+                )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
             destroy_quietly(rs.raw, rs.sh, priv_key)

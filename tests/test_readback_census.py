@@ -67,34 +67,35 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Grouped Encrypt records a genuine Init deviation and a wrong answer independently.
 # Grouped Verify/MAC retain one call deviation and compare later safe answers.
 # The census observes four new caller states, with no unsafe-state changes.
+# ACVP ML-KEM: retain each paired secret readback and require a proven comparison.
 _PINNED = CensusDigest(
-    total=2466,
-    candidate_total=1938,
+    total=2469,
+    candidate_total=1941,
     file_total=264,
     statuses=(
-        ("explicit_mechanism_grouping", 780),
+        ("explicit_mechanism_grouping", 781),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
-        ("safe_mechanism_free_readback", 311),
+        ("safe_mechanism_free_readback", 313),
         ("unresolved", 789),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2108),
+        ("explicit_mechanism_grouping", 2109),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1727),
-        ("safe_mechanism_free_readback", 3368),
+        ("safe_mechanism_free_readback", 3367),
         ("unresolved", 2533),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="bca445f0b22226c6ff988869ff78d1970e48dcf396ab1edfc844f5df7622ba0d",
-    candidate_digest="5daaf811b081654ec3bf5a65658f48fa638a82897a6dc00efe9bb8991bc50920",
+    digest="49b66618ddf99ce3367490195017574aeb1b9d04c615e07a445ee307848d3902",
+    candidate_digest="f17281f903caa4c0e544e121b20c520b7dc9225a6963636a29edf591457e1fa1",
     direct_emitter_census=(
-        ("assert_correct", 285),
-        ("classify", 586),
+        ("assert_correct", 286),
+        ("classify", 587),
         ("fail_as", 490),
-        ("record_as", 486),
+        ("record_as", 487),
         ("xfail_as", 406),
     ),
 )
