@@ -173,6 +173,7 @@ def test_dsa_prehash_tampered_data_clean_signature_reject_passes(
         raise CkrAssertionError(
             "Unexpected CK_RV CKR_SIGNATURE_INVALID",
             int(CKR_SIGNATURE_INVALID),
+            operation="C_Verify",
         )
 
     rs = _session_with_mechanisms("DSA_SHA1")
