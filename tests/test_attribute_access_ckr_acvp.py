@@ -509,7 +509,9 @@ def test_mlkem_encapsulate_missing_both_secrets_reports_both_and_cleans_up(
         "dk": b"\x02" * 16,
         "c": b"\x00" * 8,
     }
-    mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(rs, "tc-1", vec)
+    rs.has_mechanism_flag = lambda *_args: True
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(rs, "tc-1", vec, request)
 
     assert set(destroyed) == {501, 502, 503, 504}
     records = C.get_records()
@@ -548,7 +550,9 @@ def test_mlkem_encapsulate_missing_decap_secret_keeps_encap_evidence_and_skips_o
         "dk": b"\x02" * 16,
         "c": b"\x00" * 8,
     }
-    mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(rs, "tc-2", vec)
+    rs.has_mechanism_flag = lambda *_args: True
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(rs, "tc-2", vec, request)
 
     assert set(destroyed) == {501, 502, 505, 506}
     records = C.get_records()
@@ -625,7 +629,11 @@ def test_mlkem_pair_preserves_independent_readback_outcomes(
     }
     report = SimpleNamespace(outcome="passed", longrepr="")
     try:
-        mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(session, "fixture-42", vector)
+        session.has_mechanism_flag = lambda *_args: True
+        request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+        mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(
+            session, "fixture-42", vector, request
+        )
     except pytest.xfail.Exception as exc:
         report.outcome = "skipped"
         report.wasxfail = str(exc)
@@ -656,6 +664,158 @@ def test_mlkem_pair_preserves_independent_readback_outcomes(
         assert records[-1].actual_ckr == "CKR_FUNCTION_NOT_SUPPORTED"
     assert same[:16].hex() not in str(report.longrepr)
     assert other[:16].hex() not in str(report.longrepr)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_calls", "expected_outcome", "expected_shape", "expected_comparison"),
+    [
+        (
+            "both",
+            ["info:enc", "public", "enc", "info:dec", "private", "dec", "read", "read"],
+            "passed",
+            "checked",
+            "matched",
+        ),
+        (
+            "private-refused",
+            ["info:enc", "public", "enc", "info:dec", "private"],
+            "skipped",
+            "checked",
+            "not run",
+        ),
+        (
+            "private-unexpected",
+            ["info:enc", "public", "enc", "info:dec", "private"],
+            "failed",
+            "checked",
+            "not run",
+        ),
+        ("encap-only", ["info:enc", "public", "enc", "info:dec"], "skipped", "checked", "not run"),
+        ("decap-only", ["info:enc"], "skipped", "not run", "not run"),
+        ("no-private-data", ["info:enc", "public", "enc"], "passed", "checked", "not run"),
+        ("wrong-shape", ["info:enc", "public", "enc"], "failed", "wrong shape", "not run"),
+        ("info-refused", ["info:enc"], "failed", "not run", "not run"),
+        ("zero-public", ["info:enc", "public"], "failed", "not run", "not run"),
+        (
+            "zero-private",
+            ["info:enc", "public", "enc", "info:dec", "private"],
+            "failed",
+            "checked",
+            "not run",
+        ),
+    ],
+)
+def test_mlkem_public_shape_does_not_depend_on_private_import(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    expected_calls: list[str],
+    expected_outcome: str,
+    expected_shape: str,
+    expected_comparison: str,
+) -> None:
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import (
+        CKA_VALUE,
+        CKF_DECAPSULATE,
+        CKF_ENCAPSULATE,
+        CKR_DEVICE_ERROR,
+        CKR_TEMPLATE_INCONSISTENT,
+    )
+
+    calls: list[str] = []
+    destroyed: list[int] = []
+    session = _session(mechanisms={"ML_KEM"})
+    request = SimpleNamespace(node=SimpleNamespace(user_properties=[]))
+    _patch_mlkem_common(monkeypatch, destroyed)
+
+    def flags(name: str, flag: int) -> bool:
+        assert name == "ML_KEM"
+        if flag == CKF_ENCAPSULATE:
+            calls.append("info:enc")
+            if mode == "info-refused":
+                raise CkrAssertionError(
+                    "fixture inventory refusal", int(CKR_DEVICE_ERROR), "C_GetMechanismInfo"
+                )
+            return mode != "decap-only"
+        assert flag == CKF_DECAPSULATE
+        calls.append("info:dec")
+        return mode != "encap-only"
+
+    def public(*_args: Any, **_kwargs: Any) -> int:
+        calls.append("public")
+        return 0 if mode == "zero-public" else 511
+
+    def private(*_args: Any, **_kwargs: Any) -> int:
+        calls.append("private")
+        if mode in ("private-refused", "private-unexpected"):
+            rv = CKR_TEMPLATE_INCONSISTENT if mode == "private-refused" else CKR_DEVICE_ERROR
+            raise CkrAssertionError("fixture private import", int(rv), "C_CreateObject")
+        return 0 if mode == "zero-private" else 512
+
+    def enc(*_args: Any, **_kwargs: Any) -> tuple[int, bytes]:
+        calls.append("enc")
+        return 513, (b"c" if mode == "wrong-shape" else b"c" * 8)
+
+    def dec(*_args: Any, **_kwargs: Any) -> int:
+        calls.append("dec")
+        return 514
+
+    def read(*_args: Any, **_kwargs: Any) -> dict[int, Any]:
+        calls.append("read")
+        return {CKA_VALUE: b"r" * 32}
+
+    session.has_mechanism_flag = flags
+    monkeypatch.setattr(mlkem_case, "import_pqc_public_key", public)
+    monkeypatch.setattr(mlkem_case, "import_pqc_private_key", private)
+    monkeypatch.setattr(mlkem_case, "encapsulate_key", enc)
+    monkeypatch.setattr(mlkem_case, "decapsulate_key", dec)
+    monkeypatch.setattr(mlkem_case, "read_attributes", read)
+    vec = {
+        "param_set": "ML-KEM-768",
+        "parameter_set": "ML-KEM-768",
+        "ek": b"e" * 16,
+        "c": b"c" * 8,
+    }
+    if mode != "no-private-data":
+        vec["dk"] = b"d" * 16
+
+    outcome = "passed"
+    try:
+        mlkem_case.TestMlKemEncapsulate().test_mlkem_encapsulate(
+            session, "fixture-shape", vec, request
+        )
+    except (pytest.fail.Exception, AssertionError):
+        outcome = "failed"
+    except pytest.skip.Exception:
+        outcome = "skipped"
+
+    assert calls == expected_calls
+    captured = dict(request.node.user_properties)
+    evidence = captured["pkcs11_mlkem_encapsulation_v1"]
+    assert evidence["schema"] == 1 and evidence["vector"] == "fixture-shape"
+    assert evidence["encapsulation_shape"] == expected_shape
+    assert evidence["secret_comparison"] == expected_comparison
+    assert outcome == expected_outcome
+    assert (513 in destroyed) is ("enc" in expected_calls)
+    if mode in ("zero-public", "zero-private"):
+        (failure,) = C.get_records()
+        assert (failure.reason, failure.kind, failure.outcome, failure.operation) == (
+            "wrong_result",
+            "metadata",
+            "fail",
+            "C_CreateObject",
+        )
+        assert failure.mechanism is None
+        assert failure.detail == {"role": mode.removeprefix("zero-"), "handle": "zero"}
+    if mode == "zero-public":
+        assert evidence["public_import"] == "zero handle"
+    if mode == "zero-private":
+        assert evidence["private_import"] == "zero handle"
+    if mode in ("private-refused", "private-unexpected"):
+        assert evidence["private_import_ckr"] == (
+            "CKR_TEMPLATE_INCONSISTENT" if mode == "private-refused" else "CKR_DEVICE_ERROR"
+        )
+        assert evidence["decapsulation"] == "not run"
 
 
 def test_mlkem_decapsulate_missing_secret_skips_only_kat_compare_and_cleans_up(
