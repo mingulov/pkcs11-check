@@ -101,6 +101,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -875,8 +876,52 @@ def _is_binary_literal(mode: str | None) -> bool:
     return mode is not None and ("b" in mode or ":" in mode)
 
 
-def _attr_name(func: ast.expr) -> str | None:
-    return func.attr if isinstance(func, ast.Attribute) else None
+_CallFamily = Literal[
+    "path_text", "builtin_open", "fdopen", "tempfile", "popen", "member_open", "subprocess"
+]
+
+
+def _call_identity(func: ast.expr) -> tuple[_CallFamily, str] | None:
+    """The sole syntactic dispatch for potentially relevant file I/O calls."""
+    if isinstance(func, ast.Name):
+        name = func.id
+        if name == "open":
+            return "builtin_open", name
+    elif isinstance(func, ast.Attribute):
+        name = func.attr
+        if name in _PATH_TEXT_METHODS:
+            return "path_text", name
+        if name == "open":
+            return "member_open", name
+    else:
+        return None
+    if name == "fdopen":
+        return "fdopen", name
+    if name in _TEMPFILE_FUNCS:
+        return "tempfile", name
+    if name == "popen":
+        return "popen", name
+    if name in _SUBPROCESS_FUNCS:
+        return "subprocess", name
+    return None
+
+
+def _io_candidates(tree: ast.Module) -> list[tuple[ast.Call, _CallFamily, str]]:
+    """Keep the analyzer's existing breadth-first ordering and exact encoding rule."""
+    candidates: list[tuple[ast.Call, _CallFamily, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        identity = _call_identity(node.func)
+        if identity is None:
+            continue
+        encoding = _kwarg(node, "encoding")
+        if encoding is not None and not (
+            isinstance(encoding.value, ast.Constant) and encoding.value.value is None
+        ):
+            continue
+        candidates.append((node, *identity))
+    return candidates
 
 
 def _simple_name(expr: ast.expr) -> str | None:
@@ -1088,8 +1133,12 @@ def _flags_text(state: str, mode: str | None) -> bool:
 
 def offenders_in(source: str, label: str) -> list[str]:
     """Return `label:line  reason` for every implicit-encoding text call."""
-    found: list[str] = []
     tree = ast.parse(source)
+    candidates = _io_candidates(tree)
+    if not candidates:
+        return []
+
+    found: list[str] = []
     (
         bindings,
         tainted,
@@ -1104,22 +1153,13 @@ def offenders_in(source: str, label: str) -> list[str]:
         except_owner,
         try_exempts,
     ) = _collect_bindings(tree)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+    for node, family, name in candidates:
         call_pos = _node_pos(node)
         if any(start <= call_pos <= end for start, end in unevaluated):
             # Inside an annotation Python never evaluates: the call
             # cannot execute, so it never flags.
             continue
-        encoding = _kwarg(node, "encoding")
-        if encoding is not None and not (
-            isinstance(encoding.value, ast.Constant) and encoding.value.value is None
-        ):
-            continue
         scope_id = call_scope.get(id(node), id(tree))
-        attr = _attr_name(node.func)
-        name = node.func.id if isinstance(node.func, ast.Name) else attr
         receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
         receiver_name = receiver.id if isinstance(receiver, ast.Name) else None
         # A receiver name bound as a comprehension target is the loop
@@ -1130,9 +1170,9 @@ def offenders_in(source: str, label: str) -> list[str]:
             comp_shadows, scope_id, receiver_name, call_pos
         )
 
-        if attr in _PATH_TEXT_METHODS:
-            found.append(f"{label}:{node.lineno}  .{attr}() without encoding=")
-        elif isinstance(node.func, ast.Name) and name == "open":
+        if family == "path_text":
+            found.append(f"{label}:{node.lineno}  .{name}() without encoding=")
+        elif family == "builtin_open":
             # Builtin open(file, mode): mode is second; a missing mode means
             # text mode, so it needs an encoding unless the mode is binary.
             state, mode = _resolved_mode(
@@ -1150,7 +1190,7 @@ def offenders_in(source: str, label: str) -> list[str]:
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  open() in text mode without encoding=")
-        elif attr == "fdopen" or (isinstance(node.func, ast.Name) and name == "fdopen"):
+        elif family == "fdopen":
             # os.fdopen(fd, mode): same text-by-default contract as builtin open.
             state, mode = _resolved_mode(
                 literal_bindings,
@@ -1167,22 +1207,21 @@ def offenders_in(source: str, label: str) -> list[str]:
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  fdopen() in text mode without encoding=")
-        elif (
-            attr in _TEMPFILE_FUNCS and receiver_name == "tempfile" and not receiver_shadowed
-        ) or (isinstance(node.func, ast.Name) and name in _TEMPFILE_FUNCS):
+        elif family == "tempfile" and (
+            receiver is None or (receiver_name == "tempfile" and not receiver_shadowed)
+        ):
             # tempfile factories default to binary ('w+b'), so only a KNOWN
             # text mode without an encoding flags; an absent or unknown mode
             # stays clean. Mode position follows the callee (first for
             # NamedTemporaryFile/TemporaryFile, second for
             # SpooledTemporaryFile); a mode= kwarg wins for all.
-            func = attr if isinstance(node.func, ast.Attribute) else name
             state, mode = _resolved_mode(
                 literal_bindings,
                 taint_events,
                 comp_shadows,
                 post_events,
                 node,
-                _TEMPFILE_MODE_INDEX[func or ""],
+                _TEMPFILE_MODE_INDEX[name],
                 scope_id,
                 scope_parent,
                 class_scopes,
@@ -1191,8 +1230,8 @@ def offenders_in(source: str, label: str) -> list[str]:
             )
             if state == "known" and mode is not None and not _is_binary_literal(mode):
                 found.append(f"{label}:{node.lineno}  tempfile() in text mode without encoding=")
-        elif (attr == "popen" and receiver_name == "os" and not receiver_shadowed) or (
-            isinstance(node.func, ast.Name) and name == "popen"
+        elif family == "popen" and (
+            receiver is None or (receiver_name == "os" and not receiver_shadowed)
         ):
             # os.popen(cmd, mode): text default ('r') like builtin open, and
             # it takes no encoding at all, so every text read flags.
@@ -1211,7 +1250,7 @@ def offenders_in(source: str, label: str) -> list[str]:
             )
             if _flags_text(state, mode):
                 found.append(f"{label}:{node.lineno}  popen() in text mode without encoding=")
-        elif attr == "open" and receiver is not None:
+        elif family == "member_open" and receiver is not None:
             if receiver_name in _BYTES_MODULES and not receiver_shadowed:
                 # gzip/bz2/lzma .open(file, mode): binary unless mode says text.
                 state, mode = _resolved_mode(
@@ -1305,7 +1344,7 @@ def offenders_in(source: str, label: str) -> list[str]:
                 )
                 if state == "known" and mode is not None and not _is_binary_literal(mode):
                     found.append(f"{label}:{node.lineno}  .open() in text mode without encoding=")
-        elif attr in _SUBPROCESS_FUNCS or name in _SUBPROCESS_FUNCS:
+        elif family == "subprocess":
             asks_text = any(
                 k.arg in _TEXT_FLAGS and isinstance(k.value, ast.Constant) and k.value.value
                 for k in node.keywords
@@ -2555,3 +2594,34 @@ def test_detector_lazy_genexp_general_path_unknown() -> None:
     seen, error = _attempt(nested_gen)
     assert error is None and seen == ["rb"]
     assert offenders_in(nested_gen, "clean.py") == []
+
+
+def test_guard_indexes_bindings_only_with_a_live_io_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed = 0
+    original = _collect_bindings
+
+    def second_pass(tree: ast.Module):
+        nonlocal observed
+        observed += 1
+        return original(tree)
+
+    monkeypatch.setitem(globals(), "_collect_bindings", second_pass)
+    for harmless in (
+        "model.render(data)",
+        "open('note', encoding='utf-8')",
+        "fmt.open('a', encoding=ENCODING)",
+    ):
+        assert offenders_in(harmless, "fixture.py") == []
+    assert observed == 0
+
+    assert offenders_in("Path('a').read_text()", "fixture.py") == [
+        "fixture.py:1  .read_text() without encoding="
+    ]
+    assert observed == 1
+
+
+def test_guard_still_parses_source_without_io_candidates() -> None:
+    with pytest.raises(SyntaxError):
+        offenders_in("not parseable )", "fixture.py")
