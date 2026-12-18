@@ -1,0 +1,137 @@
+# Provider Behavior Profile
+
+Use `pkcs11-check info` for the module's reported inventory,
+`pkcs11-check profile` to measure selected behavior, and `pkcs11-check test`
+for ordinary conformance. These are separate commands. Profile uses the
+existing native runner; it does not change ordinary `test` selection or its
+verdict. `--quick` is a fixed sample, not a different kind of evidence.
+
+Preview public, read-only measurements without loading a provider:
+
+```sh
+pkcs11-check profile --list
+pkcs11-check profile --quick --list
+pkcs11-check profile --full --list
+pkcs11-check profile --list \
+  --target testcases/characterization/probe_public_digest.py \
+  --ignore testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2
+```
+
+With no explicit targets, the default is the full eligible read-only roster.
+`--target` accepts exact dedicated files or node IDs, including those printed
+by `--list`. Repeat it to select several. `--ignore` subtracts an exact file or
+node; `--match` intersects with the native pytest keyword expression. None
+adds unrelated cases. Every selected case is sent as an exact node ID, even
+when the selection covers an entire file.
+
+`pkcs11-check profile --disposable --list` adds session-object candidates to
+the listing. It does not admit them or measure anything. `--quick` selects a
+representative subset of the chosen scope, rather than a different objective.
+With disposable selection it adds a case each for AES-GCM encrypt/decrypt,
+CTS recognition, public HMAC, signature creation and verification, session
+key generation, derive, wrap and unwrap. These samples do not imply broader
+mechanism support.
+
+To take a small first measurement on an authorized, already configured module,
+select the intended token index. Explicit empty `--pin ''` keeps this example
+public even if a USER PIN is configured elsewhere:
+
+```sh
+pkcs11-check profile --quick --module /path/to/authorized-test-module.so \
+  --slot 0 --pin '' --run-dir new-profile-run
+pkcs11-check-report profile --report new-profile-run/report.jsonl \
+  --results-json new-profile-run/results.json
+```
+
+Omit `--quick` to select the full eligible read-only roster. Keep the report
+and summary from the same run; the reporter displays a supplied summary as
+an independent diagnostic, not as proof that it is bound to the raw log.
+
+Only on an already configured, authorized **disposable** target, the operator
+can add the session-object cases to the read-only roster:
+
+```sh
+pkcs11-check profile --module /path/to/authorized-disposable-module.so --slot 0 \
+  --interface 2.40 --disposable --run-dir new-disposable-profile
+```
+
+Select the verified present-token slot **index**; the directory must not
+exist. A run selecting session-object cases requires explicit `--slot` and
+file/test isolation. The opt-in is the operator's assertion of authorization
+and disposable configuration, not a tool verification of the device, token,
+provider dependencies, configuration or sandbox. A private transient receipt
+pins module path and bytes, slot index, requested interface and session-object
+scope; exact node targets separately restrict the run. Receipt removal is
+best effort; do not reuse a receipt left by an interrupted run. The added
+cases create and use only case-owned public session objects, and can record
+refusal as measured behavior. Profiling never provisions a module or token
+or runs external provisioning/recovery.
+
+Standalone profiling runs in public read-only sessions when no USER PIN
+is configured. When one is configured, it uses the usual precedence:
+`--pin` over `P11TEST_PIN` over `pin` in `pkcs11_check.toml`. Prefer existing
+configuration to putting a PIN on your shell command line. The selected
+cases then use fresh read-only serial USER sessions; a verified USER state
+is identified in their observations. SO PIN is never used. A refused login
+preflight starts no cases. A failed or unverified setup in an authenticated
+native worker stops later units without assigning them a behavior result.
+Login may be token-wide; use an authorized test token without unrelated
+concurrent sessions. Planned read-only shards remain public-only.
+
+The normal runner and configured isolation handle tests; file isolation is
+not a security sandbox. `--timeout` is a **per-test** timeout. An optional
+`--budget 300` caps dispatch and supervised native worker wait against one
+monotonic allowance, starting before profile selection. With no budget the
+full selected roster has no aggregate limit. Existing native preflight,
+authoritative collection, process cleanup and reporting can overrun the
+allowance; it is not a hard wall-clock limit or a five-minute coverage claim.
+A budget-limited active worker can leave native timeout/partial evidence,
+which does not diagnose the provider or record a separate cause if the last
+worker timed out. If planned native units could not start, the run exits
+nonzero and the native summary marks incomplete with an `execution_limit`
+count. Unstarted measurements have no provider outcome.
+
+The new run directory records a *planned* selection (`case-nodeids.txt`,
+`profile-selection.json`), and the unchanged artifacts the native runner
+managed to write (`report.jsonl`, `results.json`, and state/policy if present).
+A plan is not evidence that a case ran. The CLI warns when exact planned identities
+have no matching native phase record; that is not evidence of non-support.
+Preserve raw evidence privately even on a nonzero native exit. The separate
+`pkcs11-check-report` command reads saved
+reports without a provider; see the [reporter guide](characterization-reporter.md).
+A measured mismatch or refusal is distinct from whether the test collected
+its evidence successfully. Missing or partial evidence is unknown.
+
+## Read-only profile files in an existing native shard plan
+
+On equivalent **separate authorized** resources, an explicit whole-file plan
+can select packaged read-only profile files rather than ordinary conformance
+files. This is the existing verified native sharding path; use its corpus,
+equivalence and worker-admission requirements. Do not invent the equivalence
+digest. Session-object admission is not part of this planner opt-in.
+
+```sh
+pkcs11-check plan-shards --module "$MODULE" --slot 0 \
+  --runtime-equivalence-sha256 "$RUNTIME_SHA256" --shards 2 --whole-files \
+  --profile-target testcases/characterization/probe_public_digest.py \
+  --profile-target testcases/characterization/probe_public_platform.py --out plan
+
+# Run each worker on its own equivalent resource. Set INDEX, ATTEMPT and
+# RESOURCE_ID for that worker, and use a separate output directory.
+pkcs11-check test --module "$MODULE" --slot 0 --pin '' --so-pin '' \
+  --runtime-equivalence-sha256 "$RUNTIME_SHA256" --shard-plan plan \
+  --shard-index "$INDEX" --shard-attempt-id "$ATTEMPT" \
+  --shard-resource-id "$RESOURCE_ID" --isolation file --recover-mode off \
+  --output json --output-file "shard-${INDEX}/results.json"
+
+pkcs11-check merge-shards --plan plan --output merged shard-0 shard-1
+```
+
+Normal disabled-baseline and sharding checks still apply; `--match` can narrow
+case membership. Profile plans reject mixed or disposable rosters and explicit
+nonempty worker PINs. The dedicated planner and worker suppress inherited
+PIN/SO settings and pass explicit empty values to pytest so they do not borrow
+credentials from configuration. With zero `--profile-target` flags the
+planner retains its ordinary discovery. Keep the plan and original shard directories as well as
+the separate merge. A missing shard is incomplete even if the native merge
+can produce partial artifacts; foreign or duplicate inputs are refused.

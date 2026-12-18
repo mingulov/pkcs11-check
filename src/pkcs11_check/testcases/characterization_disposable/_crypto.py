@@ -1,0 +1,226 @@
+"""Common observation and owned-session-object handling for disposable cases."""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+
+import pytest
+
+from pkcs11_check.fixtures import RawSession, _record_fixture_cleanup
+from pkcs11_check.raw.recipes import destroy_quietly
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import (
+    CKM,
+    CKR_ACTION_PROHIBITED,
+    CKR_ARGUMENTS_BAD,
+    CKR_ATTRIBUTE_TYPE_INVALID,
+    CKR_ATTRIBUTE_VALUE_INVALID,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_DATA_LEN_RANGE,
+    CKR_ENCRYPTED_DATA_INVALID,
+    CKR_ENCRYPTED_DATA_LEN_RANGE,
+    CKR_KEY_FUNCTION_NOT_PERMITTED,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_INVALID,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_SESSION_READ_ONLY,
+    CKR_TEMPLATE_INCOMPLETE,
+    CKR_TEMPLATE_INCONSISTENT,
+    CKR_USER_NOT_LOGGED_IN,
+)
+from pkcs11_check.testcases.characterization._measure import (
+    EXPLICIT_REFUSALS,
+    Behavior,
+    Comparison,
+    PublicFields,
+    RecordProperty,
+    emit,
+)
+
+_REFUSALS = EXPLICIT_REFUSALS | {
+    int(CKR_ACTION_PROHIBITED),
+    int(CKR_KEY_FUNCTION_NOT_PERMITTED),
+    int(CKR_SESSION_READ_ONLY),
+    int(CKR_USER_NOT_LOGGED_IN),
+}
+_OP_REJECTIONS = {
+    int(CKR_ARGUMENTS_BAD),
+    int(CKR_BUFFER_TOO_SMALL),
+    int(CKR_DATA_LEN_RANGE),
+    int(CKR_KEY_SIZE_RANGE),
+    int(CKR_KEY_TYPE_INCONSISTENT),
+    int(CKR_MECHANISM_INVALID),
+    int(CKR_MECHANISM_PARAM_INVALID),
+}
+_IMPORT_REJECTIONS = _OP_REJECTIONS | {
+    int(CKR_ATTRIBUTE_TYPE_INVALID),
+    int(CKR_ATTRIBUTE_VALUE_INVALID),
+    int(CKR_TEMPLATE_INCOMPLETE),
+    int(CKR_TEMPLATE_INCONSISTENT),
+}
+_TEMPLATE_STAGES = {
+    "C_CreateObject",
+    "C_GenerateKey",
+    "C_GenerateKeyPair",
+    "C_DeriveKey",
+    "C_UnwrapKey",
+}
+_KEY_FIELDS = frozenset(
+    ("key_bits", "key_usage", "key_encoding", "curve", "point_encoding", "parameter_set")
+)
+
+
+@dataclass
+class OwnedObjects:
+    """Track only newly returned handles, never existing/borrowed token objects."""
+
+    session: RawSession
+    _handles: list[int] = field(default_factory=list)
+
+    def add(self, create: Callable[[], int]) -> int:
+        handle = create()
+        if handle <= 0 or handle in self._handles:
+            raise RuntimeError("Module did not return a new session-object handle")
+        self._handles.append(handle)
+        return handle
+
+    def add_pair(self, create: Callable[[], tuple[int, int]]) -> tuple[int, int]:
+        public, private = create()
+        if public == private or any(
+            handle <= 0 or handle in self._handles for handle in (public, private)
+        ):
+            raise RuntimeError("Module did not return distinct new session-object handles")
+        self._handles.extend((public, private))
+        return public, private
+
+    def close(self) -> None:
+        errors = []
+        for handle in reversed(self._handles):
+            rv = destroy_quietly(self.session.raw, self.session.sh, handle)
+            _record_fixture_cleanup("destroy_object", rv, fixture_name="disposable_objects")
+            if rv != CKR_OK:
+                errors.append(rv)
+        self._handles.clear()
+        if errors:
+            raise RuntimeError(
+                "Cleanup could not confirm destruction of every owned session object"
+            )
+
+
+@pytest.fixture
+def disposable_objects(
+    p11_characterization_disposable_session: RawSession,
+) -> Iterator[OwnedObjects]:
+    """The runner's separately validated fixture is required; no fallback is possible."""
+    objects = OwnedObjects(p11_characterization_disposable_session)
+    try:
+        yield objects
+    finally:
+        objects.close()
+
+
+@dataclass
+class CryptoObservation:
+    operation: str
+    mechanism: CKM
+    parameters: PublicFields
+    oracle_id: str
+    record_property: RecordProperty
+    call_shape: str = "single"
+    import_key_encoding: str | None = None
+
+    def context(self, stage: str, facts: PublicFields | None = None) -> PublicFields:
+        return {
+            "profile": "disposable",
+            "fixture": "disposable_serial_session",
+            "call_shape": self.call_shape,
+            "advertised": True,
+            "returned_stage": stage,
+            **(facts or {}),
+        }
+
+    def complete(
+        self,
+        *,
+        comparison: Comparison,
+        facts: PublicFields | None = None,
+        stage: str | None = None,
+    ) -> None:
+        emit(
+            self.record_property,
+            operation=self.operation,
+            mechanism=str(self.mechanism),
+            parameters=self.parameters,
+            context=self.context(stage or self.operation, facts),
+            ckr=int(CKR_OK),
+            behavior="returned",
+            oracle_id=self.oracle_id,
+            comparison=comparison,
+        )
+
+    def refusal_if_measured(
+        self,
+        rv: int,
+        stage: str,
+        *,
+        facts: PublicFields | None = None,
+        comparison: Comparison = "not_applicable",
+        extra_rejections: tuple[int, ...] = (),
+    ) -> bool:
+        is_import = stage == "C_CreateObject"
+        rejections = _IMPORT_REJECTIONS if stage in _TEMPLATE_STAGES else _OP_REJECTIONS
+        if stage == "C_Decrypt":
+            rejections = rejections | {
+                int(CKR_ENCRYPTED_DATA_INVALID),
+                int(CKR_ENCRYPTED_DATA_LEN_RANGE),
+            }
+        behavior: Behavior
+        if rv in _REFUSALS:
+            behavior = "refused"
+        elif rv in rejections or rv in extra_rejections:
+            behavior = "rejected"
+        else:
+            return False
+        # A failed prerequisite is not evidence that the planned crypto call was attempted.
+        params = (
+            {key: value for key, value in self.parameters.items() if key in _KEY_FIELDS}
+            if is_import
+            else self.parameters
+        )
+        context = self.context(stage, facts)
+        if is_import:
+            if self.import_key_encoding is not None:
+                # The actual import representation can differ from crypto inputs.
+                params["key_encoding"] = self.import_key_encoding
+            # Advertisement was checked for the intended crypto mechanism,
+            # not for object creation, which is the only observed action here.
+            context.pop("advertised")
+            context["call_shape"] = "single"
+        emit(
+            self.record_property,
+            operation=stage if is_import else self.operation,
+            mechanism=None if is_import else str(self.mechanism),
+            parameters=params,
+            context=context,
+            ckr=rv,
+            behavior=behavior,
+            oracle_id=None if is_import else self.oracle_id,
+            comparison=comparison,
+        )
+        return True
+
+    def import_handle(self, objects: OwnedObjects, create: Callable[[], int]) -> int:
+        try:
+            return objects.add(create)
+        except CkrAssertionError as exc:
+            if not self.refusal_if_measured(int(exc.rv), "C_CreateObject"):
+                raise
+            # The import returned a meaningful CKR. The planned crypto
+            # measurement did not happen, so only the prerequisite has a receipt.
+            pytest.skip("Session-object prerequisite not met; planned operation not attempted")
+
+    def no_operation_if_unadvertised(self, session: RawSession) -> None:
+        name = str(self.mechanism)
+        if not session.has_mechanism(name):
+            pytest.skip(f"{name} not advertised; operation not attempted")

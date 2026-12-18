@@ -129,6 +129,14 @@ Use `--output junit --output-file ./reports/results.xml` for JUnit XML instead
 (for CI). The output directory is taken from the `--output-file` path, so point it
 wherever you want the files created.
 
+### Profile a configured test module
+
+`pkcs11-check profile --list` previews dedicated measurements without a provider.
+On an authorized, already configured test module, `pkcs11-check profile` writes
+native run evidence. `pkcs11-check-report profile --report report.jsonl` reads
+that evidence offline as a Provider Behavior Profile. See the [Profile
+guide](docs/profile.md) for run options and interpretation limits.
+
 ### Files a run creates
 
 A default `pkcs11-check test` run writes these entries in the current

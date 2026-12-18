@@ -1,0 +1,63 @@
+"""Run the explicitly reviewed provider-free Profile CI meta-test files."""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+
+_PORTABLE = (
+    "tests/test_raw_constants.py",
+    "tests/test_cli_selection_contract.py",
+    "tests/test_config.py",
+    "tests/test_test_selection.py",
+    "tests/test_report_input_boundaries.py",
+    "tests/test_report_digest_labels.py",
+    "tests/test_profile_command.py",
+    "tests/test_provider_profile_report.py",
+    "tests/test_provider_profile_budget_report.py",
+    "tests/test_characterization_native_counters.py",
+    "tests/test_characterization_native_profile.py",
+)
+_PROFILE = (
+    "tests/test_characterization_cases.py",
+    "tests/test_characterization_disposable_crypto.py",
+    "tests/test_characterization_disposable_workflows.py",
+    "tests/test_characterization_mldsa_sign.py",
+    "tests/test_characterization_profile_cli_owner_e2e.py",
+    "tests/test_characterization_profile_receipt_cleanup.py",
+    "tests/test_characterization_public_platform.py",
+    "tests/test_characterization_public_pss_vectors.py",
+    "tests/test_characterization_public_session.py",
+    "tests/test_characterization_sp800_effect.py",
+    "tests/test_characterization_suite.py",
+    "tests/test_profile_budget.py",
+    "tests/test_profile_disposable_admission.py",
+    "tests/test_profile_native_shards.py",
+    "tests/test_profile_user_auth_preflight.py",
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--scope", choices=("profile", "portable"), default="profile")
+    opts = parser.parse_args()
+    files = _PORTABLE if opts.scope == "portable" else (*_PORTABLE, *_PROFILE)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "--tb=short",
+            "--timeout=60",
+            "-o",
+            "addopts=",
+            *files,
+        ],
+        check=False,
+    ).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

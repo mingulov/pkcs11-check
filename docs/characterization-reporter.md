@@ -1,0 +1,161 @@
+# Read a Provider Behavior Profile
+
+The read-only reporter consumes the `report.jsonl` written by ordinary pytest
+and the PKCS#11 runner in its independent profile mode. It does not import a
+provider, load an archived characterization profile, infer a capability from a
+missing test, or assess compliance. There is no separate runtime or report
+transport.
+
+```sh
+pkcs11-check-report profile --report first=first/report.jsonl
+pkcs11-check-report profile \
+  --report first=first/report.jsonl --report second=second/report.jsonl \
+  --results-json first=first/results.json --json > comparison.json
+```
+
+A single report can omit the label. With multiple reports provide distinct
+labels. Labels are display names, not an authenticated provider, token or
+deployment identity. The same exact raw report bytes cannot supply two profiles.
+Supply one original artifact per label, not a combination of an original and an
+aggregate that already includes it.
+
+For a native merged report, supply the matching native results summary, or use
+`--merged` when you only have the merged raw log. Today's native merge does not
+persist independently verifiable shard boundaries in the raw log. Therefore the
+reporter retains the actual passed call properties in a merged artifact without
+combining separate phases to claim a completed attempt. It counts call rows
+and retained receipts separately in this mode. In JSON, `phase_binding: call-only`
+means that rows under the existing `attempts` key do not establish distinct
+attempts. For complete per-attempt observations, retain and inspect original shard logs. A supplied summary is
+reported with its own exact byte SHA-256 and `binding: unverified`; its
+counters cannot change the call evidence of the associated label.
+
+- The profile keeps native phase outcomes, exact source SHA-256 and phase line
+  numbers. It retains a written passed-call observation when teardown is absent
+  or failed. Exact native cleanup receipts that the teardown attributes to the
+  same case are shown separately. No cleanup receipt does not prove cleanup.
+  An unwrapped failed call can retain a valid property first present in that
+  call, when its setup and call share an exact recorded scope. That is a
+  partial literal observation, not a passed collection or an explanation for
+  the failure. There is nothing to recover if no call record was written.
+  A skipped call can retain an exact prerequisite import refusal from a
+  passed setup in the same recorded segment. That is a `C_CreateObject`
+  result only; the planned crypto case remains skipped/unmeasured. An
+  unbound merge cannot establish that scope and does not promote the receipt.
+  It does not reuse matching node IDs across session/unit boundaries.
+- Record properties copied to pytest teardown are not counted again. Duplicate
+  property payloads inside the same call are reported separately and counted
+  once; distinct attempts and conflicting observations are retained. The counts
+  describe occurrences, not independent samples.
+- The matrix compares only the recorded operation, mechanism, exact input
+  tuple, context, and planned public oracle ID. A null cell means not observed,
+  never unsupported. Conflicting observed CKRs or exact output classifications
+  survive as distinct values. Advertisements and results stay separate.
+- Raw parsing streams without a whole-report or case-count cap. A single
+  oversized/malformed record is marked invalid, and adjacent fragments are not
+  joined across it. Optional `results.json` diagnostics are parsed as JSON,
+  retained only as whitelisted counters. Keep the original artifacts privately.
+- A zero reporter exit means reporting completed. It says nothing about whether
+  the native run finished, whether the provider behaved correctly, or whether
+  observation collection succeeded. If one requested input cannot be read,
+  valid observations from other inputs and explicit per-input errors still
+  appear, with exit 2. A broken companion summary never drops valid raw call
+  observations, but the reporter does not join that input's phases.
+
+## Read behavior without overstating completeness
+
+A profile is a measurement objective. A smoke selection can make the input
+smaller; it does not change the meaning of the evidence or make the output a
+compliance verdict. The text view keeps these separate:
+
+- **Collection** describes the recorded pytest phases. A recorded attempt
+  without an observation does not say whether the intended operation ran.
+  A passed call can carry a measured mismatch or an explicit refusal.
+- **Behavior** is the exact recorded comparison, return code, stage where
+  known, and observed facts for one input tuple. A match refers to the recorded
+  oracle, not the whole mechanism. If no observation exists for the tuple
+  under a supplied label, behavior is unknown.
+- **Advertisement** is reported separately from behavior. An inventory entry
+  or a call count is not evidence that a specific input or workflow works.
+- **Selection coverage** is unknown without a run-bound plan. The reporter
+  does not infer a held case, deliberate exclusion, or work not reached at
+  the deadline from a skip, an absent case, or a filename. It does not claim
+  that an unsupplied shard exists or that the set of supplied shards is complete.
+  A timeout does not erase observations already written or complete an attempt
+  without the remaining phases.
+
+## Read an optional execution-limit diagnostic
+
+A native `results.json` can report an incomplete summary and an
+`execution_limit` with a reason and an `unstarted_units` count. The saved
+profile displays `profile_budget` and `profile_authentication` as separate
+diagnostics. Only the reason and count are projected under
+`diagnostic_summary.execution_limit`; the companion binding stays unverified.
+
+The count is in native execution units, not cases or provider calls. No
+provider outcome is assigned to those units. Authentication does not establish
+provider support or reveal the PIN or exception details. A native timeout or
+incomplete framing does not, by itself, establish why a run stopped. The
+budget diagnostic does not assert a hard wall-clock limit, and neither
+diagnostic establishes a complete roster. Complete session framing in the
+retained log can coexist with an incomplete native summary; neither status
+changes the other.
+
+When the field is absent, the reporter does not infer a reason. A malformed
+or inconsistent diagnostic is omitted with exit 2, without erasing independently
+valid call receipts or counters.
+
+## Read the native call counters
+
+With `--results-json`, the text view adds a separate C-function section. In
+`--json` it is under each profile's `diagnostic_summary.call_counters`. Each
+reported function shows recorded entries, recorded returns by exact numeric CKR
+(`0` is `CKR_OK`), and the difference as **no recorded return**. That difference
+does not say why a return was not recorded. Calls can come from the test,
+setup/teardown, session provisioning, module initialization, or preflight.
+A function missing from a bucket does not mean it is unsupported.
+
+- `complete` means the supplied summary reports complete counter collection.
+  It does not certify that the native run finished or that each entry has a
+  recorded return.
+- `incomplete` preserves the recorded counts without treating them as the full
+  count. `unknown` means completeness was not reported and cannot be established.
+  Neither state turns a recorded zero into proof that nothing ran.
+- `absent` means the companion contains no counter block; it does not mean zero.
+  `malformed` means the counter aggregate could not be used. The reporter exits
+  with code 2 and keeps any separately valid raw observations.
+
+The reporter displays the supplied aggregate, not a reconstruction from rounds
+or processes. It does not sum or compare counters across inputs, identify
+overlapping runs, or use counters as evidence in the observation matrix.
+The totals are native diagnostics: they do not prove which call belonged to a
+given observation, which parameters were used, or which output was correct.
+
+Module numbers are local to one summary; they are not identities. The reporter
+does not copy module names, return-code labels from the input, unlisted function
+names, process/round identities, or per-mechanism fields from the counter block.
+Raw artifacts can still contain identifying details, and the derived output
+still reveals operation usage, counts, and source fingerprints. Review it
+before sharing.
+
+## At-source observation property
+
+Call `record_property("pkcs11_characterization_v2", receipt)` inside an opt-in
+characterization case after a reliably recorded result. All seven fields are
+required. `operation` is the C function naming the intended question (e.g.
+`C_DigestFinal` for a multipart digest); a factual error stage may be recorded
+separately. `mechanism` is a standard name, literal lower-case hex mechanism ID,
+or null. `parameters` and `context` contain only allowlisted public test shape
+fields. `ckr` is the native unsigned integer value, not a guessed mapping.
+`behavior` is `returned`, `refused`, or `rejected`. `oracle` is null for
+questions without an oracle; otherwise record the fixed public vector/invariant
+ID and `match`, `mismatch` or `not_applicable`. For an early refusal preserve the
+planned oracle ID with `not_applicable` so it can be compared to the same question.
+
+Report no raw keys, PINs, output bytes, pointers or deployment data. Keep
+measurement success distinct from provider behavior: a clean mismatch or
+explicit refusal passes pytest and remains visible as such in the profile.
+Skip unmet prerequisites; preserve actual infrastructure failures, crashes,
+and timeouts. An oracle comparison is the test's recorded comparison, not
+an independent recomputation by the reporter. CKR and observed flags are exact
+JSON integers; readers that use binary64 must parse them with a lossless adapter.

@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cache, wraps
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Literal
 
 from rich.console import Console
 
@@ -434,6 +434,10 @@ from pkcs11_check.core._unit_discovery import (
     validate_subprocess_per_test_expansion as validate_subprocess_per_test_expansion,
 )
 from pkcs11_check.core.call_counters import ISOLATION_ENV, RUN_ID_ENV
+from pkcs11_check.core.characterization.profile_auth import (
+    native_profile_user,
+    profile_user_setup_unverified,
+)
 from pkcs11_check.core.cleanup_evidence import (
     CLEANUP_EVIDENCE_ENV,
     KIND_MODULE_FINALIZE,
@@ -448,6 +452,7 @@ from pkcs11_check.core.collection_errors import (
 )
 from pkcs11_check.core.nodeids import literal_pytest_target, normalize_nodeid
 from pkcs11_check.core.process_observation import build_process_observation
+from pkcs11_check.core.profile_budget import ProfileBudgetExpiredError, seconds_remaining
 from pkcs11_check.core.recovery import (
     Liveness,
     RecoveryConfig,
@@ -1765,6 +1770,8 @@ def _run_subprocess_tee(
     With ``quiet_unit_display`` (U6), internal chatter lines are withheld
     from live display; capture stays byte-complete either way.
     """
+    if (remaining := seconds_remaining()) is not None and remaining <= 0:
+        raise ProfileBudgetExpiredError
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -1831,10 +1838,12 @@ def _run_subprocess_tee(
         thread.start()
         threads.append(thread)
 
-    deadline = time.monotonic() + timeout
+    remaining = seconds_remaining()
+    wait_timeout = float(timeout) if remaining is None else min(float(timeout), max(0.0, remaining))
+    deadline = time.monotonic() + wait_timeout
     timed_out = False
     try:
-        proc.wait(timeout=timeout)
+        proc.wait(timeout=wait_timeout)
     except subprocess.TimeoutExpired:
         # The child is still running at the deadline -- a genuine timeout. Kill
         # the whole tree (F-022) and reap it (never leave a zombie behind, R5),
@@ -2975,6 +2984,8 @@ def _write_final_reports(
     parent_provenance_record: dict[str, Any],
     console: Console,
     on_summary_saved: Callable[[], None] | None = None,
+    profile_unstarted_units: int = 0,
+    profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget",
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Write report.jsonl/coverage/quality/results from durable record sources.
 
@@ -3132,6 +3143,8 @@ def _write_final_reports(
                     owner_aliases=owner_aliases,
                     selection=report_config.selection if report_config else None,
                     disabled_baseline=report_config.disabled_baseline if report_config else None,
+                    profile_unstarted_units=profile_unstarted_units,
+                    profile_limit_reason=profile_limit_reason,
                 )
                 if on_summary_saved is not None:
                     # JX3: the canonical summary is durable -- commit now,
@@ -3497,8 +3510,22 @@ def _run_isolated_pytest_units_impl(
         1 if collection_failure_present else 0,
     )
     index = 0
+    profile_unstarted = 0
+    profile_limit_reason: Literal["profile_budget", "profile_authentication"] = "profile_budget"
+    stop_profile_user = False
+    authenticated_profile = native_profile_user()
     try:
         while index < len(units) or (recovery_enabled and recovery_assessed < len(state.results)):
+            if stop_profile_user:
+                profile_limit_reason = "profile_authentication"
+                profile_unstarted = sum(unit in pending_units for unit in units[index:])
+                exit_code = max(exit_code, 1)
+                console.print(
+                    "[yellow]Profile USER setup not verified:[/yellow] "
+                    f"{profile_unstarted} native units were not started; "
+                    "retaining partial artifacts."
+                )
+                break
             # -- Crashing-daemon recovery (between-unit look-back) --
             # Feed every result completed since the last check to the controller, in order, BEFORE
             # running the next unit. A confirmed daemon death triggers wait/restart + re-probe here,
@@ -3561,6 +3588,9 @@ def _run_isolated_pytest_units_impl(
             if unit not in pending_units:
                 index += 1
                 continue
+
+            if (remaining := seconds_remaining()) is not None and remaining <= 0:
+                raise ProfileBudgetExpiredError
 
             unit_granularity = _effective_granularity(unit, granularity)
             executed_units.add(unit)
@@ -3712,6 +3742,11 @@ def _run_isolated_pytest_units_impl(
                         **outer_tee_kwargs,
                     )
                     status = _status_from_returncode(returncode)
+                    if authenticated_profile:
+                        stop_profile_user = (
+                            unit_jsonl_path is None
+                            or profile_user_setup_unverified(unit_jsonl_path, unit)
+                        )
                     if unit_jsonl_path is not None:
                         ensure_failed_collection_report(
                             unit_jsonl_path,
@@ -3725,6 +3760,11 @@ def _run_isolated_pytest_units_impl(
                     duration_s = time.monotonic() - start
                     status = "timeout"
                     returncode = _TIMEOUT_RETURN_CODE
+                    if authenticated_profile:
+                        stop_profile_user = (
+                            unit_jsonl_path is None
+                            or profile_user_setup_unverified(unit_jsonl_path, unit)
+                        )
                     if unit_jsonl_path is not None:
                         _collect_counters_for_attempt(
                             unit, unit_jsonl_path, status, returncode, timed_out=True
@@ -3750,6 +3790,7 @@ def _run_isolated_pytest_units_impl(
                     if (
                         granularity == "mixed"
                         and unit_granularity == "file"
+                        and not stop_profile_user
                         and not stop_on_failure
                     ):
                         to_deselect: set[str] = set(unit_disabled_nodeids)
@@ -4329,6 +4370,7 @@ def _run_isolated_pytest_units_impl(
                     if (
                         granularity == "mixed"
                         and unit_granularity == "file"
+                        and not stop_profile_user
                         and not stop_on_failure
                     ):
                         # Iterative deselect: re-run the file repeatedly,
@@ -4907,6 +4949,15 @@ def _run_isolated_pytest_units_impl(
                     _unlink_cleanup_sidecar(unit_jsonl_path)
                 if prior_cache_snapshot is not None:
                     prior_cache_snapshot.unlink(missing_ok=True)
+    except ProfileBudgetExpiredError:
+        # Only exact profile delegation sets the deadline. None of the
+        # remaining targets acquires a made-up skip or provider outcome.
+        profile_unstarted = sum(unit in pending_units for unit in units[index:])
+        exit_code = max(exit_code, 1)
+        console.print(
+            f"[yellow]Profile budget exhausted:[/yellow] "
+            f"{profile_unstarted} native units were not started; retaining partial artifacts."
+        )
     finally:
         merged_details, reports_incomplete = _write_final_reports(
             per_unit_details=per_unit_details,
@@ -4920,6 +4971,8 @@ def _run_isolated_pytest_units_impl(
             parent_provenance_record=parent_provenance_record,
             console=console,
             on_summary_saved=on_summary_saved,
+            profile_unstarted_units=profile_unstarted,
+            profile_limit_reason=profile_limit_reason,
         )
 
     if exit_code == 0 and reports_incomplete and report_config is None:

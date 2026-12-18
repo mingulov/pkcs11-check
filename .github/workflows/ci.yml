@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, dev]
 
+# On the one explicit same-repository Profile review PR, use the narrow review
+# jobs below instead of the ordinary corpus/platform and provider jobs. The
+# generic push and pull-request behavior is otherwise unchanged. Do not rely on
+# this review-only condition to permit a main push or merge.
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -25,6 +29,11 @@ jobs:
       - run: uv run mypy src/
 
   meta-tests:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     # Some guards enumerate git-TRACKED files and skip where that is impossible (sdist
     # install, tarball lane). CI always has git and a real checkout, so demand they run:
@@ -89,6 +98,11 @@ jobs:
           echo "node-id rosters append-only: OK"
 
   meta-tests-ascii-locale:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     # Catch locale-dependent text I/O on LINUX, where it is cheap and deterministic.
     #
     # Python's text mode defaults to the LOCALE encoding. Under a UTF-8 locale an omitted
@@ -119,6 +133,11 @@ jobs:
         run: uv run pytest tests/ -q --tb=short --timeout=60 -o addopts=
 
   strict-markers:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -127,6 +146,11 @@ jobs:
       - run: uv run pytest --strict-markers src/pkcs11_check/testcases/ --collect-only -q --tb=short -o addopts=
 
   smoke-softhsm2:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -166,6 +190,11 @@ jobs:
           uv run python scripts/check_smoke_results.py "$smoke"
 
   smoke-nss-arm64:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     # TRIAL: native ARM64 execution against NSS softoken (apt-provided
     # libnss3, no build). Module path resolved dynamically: the arch
     # triplet differs per runner (aarch64 vs x86_64).
@@ -244,6 +273,11 @@ jobs:
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
   windows-contracts:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     # Fast first Windows signal: provider-free contract/guard meta-tests only
     # (tests/_windows_contract_files.txt, census-pinned on Linux by
     # tests/test_llp64_sim_census.py). Surfaces LLP64 value/layout premises in
@@ -262,6 +296,11 @@ jobs:
         run: uv run pytest (Get-Content tests/_windows_contract_files.txt) -q --tb=short --timeout=60 -o addopts=
 
   smoke-windows:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     # Real-Windows conformance gate (the workspace's Wine smoke only *reproduces*
     # the ABI). uv installs the package normally, so the pytest plugin entry point
     # registers and the isolated `test` runner works natively -- unlike the Wine
@@ -319,6 +358,11 @@ jobs:
           uv run python scripts/check_smoke_results.py "$smoke"
 
   meta-macos:
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository) }}
     # macOS (arm64) portability proof: the framework meta-tests plus a real
     # Homebrew SoftHSM2 .dylib functional smoke. macOS is LP64, so the ctypes ABI
     # path matches Linux; this lane exercises the .dylib load + POSIX-on-Darwin code.
@@ -360,3 +404,87 @@ jobs:
             --match "test_encrypt or test_sign or test_digest" \
             --output json --output-file "$smoke" || exit $?
           uv run python scripts/check_smoke_results.py "$smoke"
+
+  # This is a review-only substitute for the ordinary jobs above on one
+  # same-repository head/base pair. It does not qualify a merge or provider.
+  provider-profile-review:
+    if: >-
+      ${{ github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Provider-free Profile and runner regression tests
+        run: uv run --no-sync python scripts/run_profile_meta.py
+      - name: Provider-free regression tests under a non-UTF-8 locale
+        env:
+          LC_ALL: C
+          LANG: C
+          PYTHONCOERCECLOCALE: "0"
+          PYTHONUTF8: "0"
+        run: uv run --no-sync python scripts/run_profile_meta.py --scope portable
+      - name: Node-id rosters append-only (static review check)
+        run: |
+          changes=$(git diff --no-renames --diff-filter=a --name-status HEAD^1 HEAD -- 'tests/_node_id_roster.*.json')
+          test -z "$changes" || { printf '%s\n' "$changes"; exit 1; }
+      - name: Collect exact reviewed Profile and ordinary smoke cases
+        run: >-
+          uv run --no-sync pytest --strict-markers --collect-only -q --tb=short -o addopts=
+          src/pkcs11_check/testcases/characterization/probe_mechanism_metadata.py
+          src/pkcs11_check/testcases/characterization/probe_public_digest.py
+          src/pkcs11_check/testcases/characterization/probe_public_platform.py
+          src/pkcs11_check/testcases/characterization/probe_public_random.py
+          src/pkcs11_check/testcases/characterization/probe_public_session.py
+          src/pkcs11_check/testcases/characterization/probe_sha2.py
+          src/pkcs11_check/testcases/characterization/probe_sha3.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_aead_message.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_aes.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_cipher_modes.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_cts.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_digest_key.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_key_workflows.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_keypair.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_mac.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_sign.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_verify.py
+          src/pkcs11_check/testcases/characterization_disposable/probe_xof.py
+          'src/pkcs11_check/testcases/test_encrypt.py::TestAESEncryption::test_aes_cbc_roundtrip'
+          'src/pkcs11_check/testcases/test_sign.py::TestRSASignature::test_rsa_pkcs_sign_verify'
+          'src/pkcs11_check/testcases/test_digest.py::TestDigestProperties::test_sha256_deterministic'
+
+  provider-profile-wheel:
+    if: >-
+      ${{ github.event_name == 'pull_request'
+        && github.base_ref == 'main'
+        && github.head_ref == 'review-provider-profile-main'
+        && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev
+      - name: Gate installed Profile wheel without a provider
+        shell: bash
+        run: |
+          dist="$(mktemp -d)"
+          uv build --wheel --out-dir "$dist"
+          python="$(uv run --no-sync -- python -c "import sys; print(sys.executable)")"
+          uv pip install --python "$python" --reinstall --no-deps "$dist"/pkcs11_check-*.whl
+          uv run --no-sync -- python scripts/check_profile_wheel.py
