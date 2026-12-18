@@ -56,6 +56,7 @@ own tag.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -234,6 +235,37 @@ def _run_worktree_guard(worktree: Path) -> tuple[bool, str, str]:
     return (True, verdict, (proc.stdout + proc.stderr)[-2000:])
 
 
+def _stub_revision_for_worktree(worktree: Path) -> int:
+    """Read the target source's literal recipe without importing that source."""
+    path = worktree / "src" / "pkcs11_check" / "core" / "nodeids.py"
+    try:
+        source = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return 1  # pre-guard tag
+    try:
+        body = ast.parse(source, filename=str(path)).body
+    except SyntaxError as exc:
+        raise ValueError(f"unreadable tagged stub recipe marker: {exc}") from exc
+    values = []
+    for statement in body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "STUB_RECIPE_VERSION" for t in targets):
+            values.append(statement.value)
+    if not values:
+        return 1  # tree predating the version marker
+    value = values[0]
+    if len(values) != 1 or not isinstance(value, ast.Constant) or type(value.value) is not int:
+        raise ValueError("tagged stub recipe marker must be one literal integer")
+    if not 1 <= value.value <= nodeids.STUB_RECIPE_VERSION:
+        raise ValueError(f"unsupported tagged stub recipe version: {value.value}")
+    return value.value
+
+
 def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     testcases = worktree / "src" / "pkcs11_check" / "testcases"
     if not testcases.is_dir():
@@ -247,7 +279,11 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
     # already resolved to this tree.)
     os.environ["PYTHONPATH"] = str(worktree / "src")
 
-    got = nodeids.collect_guard_ids(repo_root=worktree)
+    try:
+        stub_revision = _stub_revision_for_worktree(worktree)
+    except (OSError, ValueError) as exc:
+        return _refuse(str(exc))
+    got = nodeids.collect_guard_ids(repo_root=worktree, stub_revision=stub_revision)
     if got.skips:
         return _refuse(f"collection at {tag} has {len(got.skips)} skip(s): {sorted(got.skips)}")
     bare = nodeids.files_without_collected_ids(set(got.ids), testcases)
@@ -282,7 +318,7 @@ def _collect_and_write(tag: str, commit: str, worktree: Path, out: Path) -> int:
         "tag": tag,
         "inputs": {
             "data_dir": "stub",
-            "stub_revision": nodeids.STUB_RECIPE_VERSION,
+            "stub_revision": stub_revision,
             "module": None,
             "include_disabled": True,
             "collector": "pytest --collect-only",

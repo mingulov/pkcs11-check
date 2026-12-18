@@ -137,15 +137,15 @@ def test_files_without_collected_ids_covers_star_test_py(tmp_path: Path) -> None
 
 
 class TestGuardCollector:
-    """Stub-data guard collection: shared collector + stub recipe v1 (0.3.5)."""
+    """Stub-data guard collection: shared collector and versioned fixture."""
 
     def test_collects_pinned_test_level_ids_zero_skips(self) -> None:
         from pkcs11_check.core.nodeids import STUB_RECIPE_VERSION, collect_guard_ids
 
-        assert STUB_RECIPE_VERSION == 1
+        assert STUB_RECIPE_VERSION == 2
         repo_root = Path(__file__).resolve().parents[1]
         got = collect_guard_ids(repo_root=repo_root)
-        assert len(got.test_level_ids) == 2429
+        assert len(got.test_level_ids) == 2431
         stateful = "testcases/test_stateful.py::"
         assert {nid for nid in got.ids if nid.startswith(stateful)} == {
             f"{stateful}test_generate_use_destroy_cycle",
@@ -162,11 +162,25 @@ class TestGuardCollector:
             f"{info}[ietf-quic-v1-iv]",
             f"{info}[ietf-quic-v2-iv]",
         }
+        assert {
+            nid
+            for nid in got.ids
+            if nid.startswith(
+                (
+                    "testcases/acvp/test_acvp_sha512_224.py::",
+                    "testcases/acvp/test_acvp_sha512_256.py::",
+                )
+            )
+        } == {
+            f"testcases/acvp/test_acvp_sha512_{bits}.py::test_acvp_sha512_{bits}"
+            f"[SHA2-512-{bits}-1.0-tc1]"
+            for bits in (224, 256)
+        }
         assert got.skips == ()
         # ACVP files census: every test module under testcases/acvp/ collects
-        # at least one id under the stub (21 on this tree; the on-disk
+        # at least one id under the stub (23 on this tree; the on-disk
         # cross-check below trips loudly if the subtree gains/loses a module).
-        assert len(got.files_collected) == 21
+        assert len(got.files_collected) == 23
         acvp_root = repo_root / "src" / "pkcs11_check" / "testcases" / "acvp"
         on_disk = frozenset(
             "testcases/acvp/" + path.relative_to(acvp_root).as_posix()
@@ -177,8 +191,8 @@ class TestGuardCollector:
     def test_stub_tree_is_deterministic_and_fileless(self, tmp_path: Path) -> None:
         from pkcs11_check.core.nodeids import build_stub_tree
 
-        first = build_stub_tree(tmp_path / "a")
-        second = build_stub_tree(tmp_path / "b")
+        first = build_stub_tree(tmp_path / "a", stub_revision=1)
+        second = build_stub_tree(tmp_path / "b", stub_revision=1)
         assert first == tmp_path / "a"
         assert second == tmp_path / "b"
         expected = frozenset({Path("acvp"), Path("acvp/gen-val"), Path("acvp/gen-val/json-files")})
@@ -231,9 +245,9 @@ class TestGuardCollector:
         monkeypatch.delenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD")
         default = collect_guard_ids(repo_root=repo_root)
         assert autoload_off == default
-        assert len(default.test_level_ids) == 2429
+        assert len(default.test_level_ids) == 2431
         assert default.skips == ()
-        assert len(default.files_collected) == 21
+        assert len(default.files_collected) == 23
 
 
 # --- 0.3.8 Task 2 slice 1: literal target transport ---
