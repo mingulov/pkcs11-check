@@ -38,12 +38,16 @@ def test_absent_or_empty_group_never_selects_normal_tests(tmp_path: Path) -> Non
 def test_pytest_default_collection_does_not_import_opt_in_files(tmp_path: Path) -> None:
     # Use inert mirror files only: never collect the real ordinary corpus here.
     ordinary = tmp_path / "test_existing.py"
-    ordinary.write_text("def test_existing(): raise AssertionError('collection only')\n")
+    ordinary.write_text(
+        "def test_existing(): raise AssertionError('collection only')\n", encoding="utf-8"
+    )
     group = tmp_path / "characterization"
     group.mkdir()
-    (group / "probe_public_digest.py").write_text("raise AssertionError('opt-in file imported!')\n")
+    (group / "probe_public_digest.py").write_text(
+        "raise AssertionError('opt-in file imported!')\n", encoding="utf-8"
+    )
     ini = tmp_path / "pytest.ini"
-    ini.write_text("[pytest]\n")
+    ini.write_text("[pytest]\n", encoding="utf-8")
     seen: list[str] = []
 
     class Observe:

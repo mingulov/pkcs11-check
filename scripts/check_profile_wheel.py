@@ -32,7 +32,15 @@ def _check(condition: bool, message: str) -> None:
 
 def main() -> None:
     dist = distribution("pkcs11-check")
-    install = json.loads(dist.read_text("direct_url.json") or "{}")
+    direct_url = next(
+        (
+            entry
+            for entry in dist.files or []
+            if entry.name == "direct_url.json" and entry.parent.name.endswith(".dist-info")
+        ),
+        None,
+    )
+    install = json.loads(direct_url.locate().read_text(encoding="utf-8") if direct_url else "{}")
     _check(
         install.get("url", "").endswith(".whl") and "archive_info" in install,
         "Install the local wheel explicitly (not an editable checkout).",
@@ -51,11 +59,19 @@ def main() -> None:
             "LANG": "C.UTF-8",
             "PYTHONPATH": tmp,
             "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONIOENCODING": "utf-8",
         }
 
         def run(*args: str | Path, expect: int = 0) -> subprocess.CompletedProcess[str]:
             out = subprocess.run(
-                args, cwd=cwd, env=env, text=True, capture_output=True, timeout=90, check=False
+                args,
+                cwd=cwd,
+                env=env,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=90,
+                check=False,
             )
             _check(
                 out.returncode == expect,

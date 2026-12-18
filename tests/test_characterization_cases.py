@@ -102,10 +102,11 @@ def test_dedicated_digest_receipt_and_pytest_outcome(
     }
     child = subprocess.run(
         [sys.executable, "-B", "-c", _CHILD, case, str(log), str(config)],
-        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONIOENCODING": "utf-8"},
         cwd=Path(probe_public_digest.__file__).parent,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=20,
         check=False,
     )

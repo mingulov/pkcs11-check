@@ -100,13 +100,18 @@ def _native_child(tmp_path: Path, mode: str, *, addopts: str = ""):
 
     module = tmp_path / "inert-module"
     module.write_bytes(b"not a provider")
-    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     receipt, log, attempts = (
         tmp_path / name for name in ("receipt.json", "report.jsonl", "calls.json")
     )
     interface = "3.0" if mode.startswith("aead-") else "2.40"
     create_disposable_receipt(receipt, module=module, slot=0, interface=interface)
-    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONDONTWRITEBYTECODE="1")
+    env = dict(
+        os.environ,
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONIOENCODING="utf-8",
+    )
     env["PYTEST_ADDOPTS"] = addopts.format(receipt=receipt)
     env["P11TEST_PIN"] = env["P11TEST_SO_PIN"] = ""
     source = Path(__file__).with_name("profile_disposable_native_child.py")
@@ -122,11 +127,16 @@ def _native_child(tmp_path: Path, mode: str, *, addopts: str = ""):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=30,
     )
-    events = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    native = json.loads(attempts.read_text()) if attempts.exists() else {}
+    events = (
+        [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        if log.exists()
+        else []
+    )
+    native = json.loads(attempts.read_text(encoding="utf-8")) if attempts.exists() else {}
     return child, events, native.get("totals", {}), native.get("cases", {})
 
 

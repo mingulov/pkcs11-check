@@ -61,7 +61,7 @@ def test_profile_builds_exact_native_invocation_and_preserves_partial_artifacts(
             ],
         )
     assert result.exit_code == 7, (result.output, result.exception)
-    assert (run / "case-nodeids.txt").read_text().splitlines() == [_SINGLE]
+    assert (run / "case-nodeids.txt").read_text(encoding="utf-8").splitlines() == [_SINGLE]
     assert (run / "report.jsonl").read_bytes() == raw
     assert "1 of 1 planned cases have no matching native phase record" in result.output
 
@@ -131,7 +131,7 @@ def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Pat
 
     run = tmp_path / "run"
     inert = tmp_path / "inert"
-    inert.write_text("Non-ELF placeholder; no load attempted.")
+    inert.write_text("Non-ELF placeholder; no load attempted.", encoding="utf-8")
     raw = b'{"$report_type":"SessionStart"}\n'
 
     def fake_native(args):
@@ -172,7 +172,7 @@ def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Pat
     assert result.exit_code == 7, (result.output, result.exception)
     assert (run / "report.jsonl").read_bytes() == raw
     assert not (run / ".profile-disposable-receipt.json").exists()
-    planned = json.loads((run / "profile-selection.json").read_text())
+    planned = json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
     assert (planned["read_only_selected"], planned["session_object_selected"]) == (1, 1)
 
 
@@ -284,5 +284,5 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     assert os.environ["P11TEST_PIN"] == "fake-uppercase-pin"
     assert os.environ["p11test_so_pin"] == "fake-lowercase-pin"
     assert not unintended.exists()
-    report = (run / "report.jsonl").read_text()
+    report = (run / "report.jsonl").read_text(encoding="utf-8")
     assert "::test_selected" in report and "::test_added_after_planning" not in report

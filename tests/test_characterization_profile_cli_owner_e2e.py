@@ -62,6 +62,7 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         P11_INERT_TRACE=str(trace_path),
         P11_INERT_AUTH_MODE=auth,
         PYTHONDONTWRITEBYTECODE="1",
+        PYTHONIOENCODING="utf-8",
     )
     pin = "fixture-correct-not-an-actual-pin"
     wrong = "fixture-rejected-not-an-actual-pin"
@@ -70,9 +71,11 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
     # Exercise mixed-case env plus a lower-precedence TOML value.
     if credential_source in {"env", "cli"}:
         controlled["p11test_pin"] = wrong if auth == "wrong" or credential_source == "cli" else pin
-        (tmp_path / "pkcs11_check.toml").write_text(f'pin = "{so}"\n')
+        (tmp_path / "pkcs11_check.toml").write_text(f'pin = "{so}"\n', encoding="utf-8")
     if credential_source == "toml":
-        (tmp_path / "pkcs11_check.toml").write_text(f'pin = "{pin}"\nso_pin = "{so}"\n')
+        (tmp_path / "pkcs11_check.toml").write_text(
+            f'pin = "{pin}"\nso_pin = "{so}"\n', encoding="utf-8"
+        )
     if credential_source == "cli":
         override = ["--pin", pin]
     controlled["p11test_so_pin"] = so
@@ -111,11 +114,12 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         env=controlled,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
         timeout=90,
     )
     assert trace_path.is_file(), (run.stdout, run.stderr)
-    records = [json.loads(line) for line in trace_path.read_text().splitlines()]
+    records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
     probe_pids = {row["pid"] for row in records if row.get("role") == "login_preflight"}
     probe = [row for row in records if row["pid"] in probe_pids]
     assert not ({row["call"] for row in records} & {"C_CloseAllSessions", "C_InitToken"})
@@ -135,13 +139,13 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         assert sum(row["call"] == "C_Login" for row in workers) == 1
         assert sum(row["call"] == "C_CloseSession" for row in workers) == (0 if lost_worker else 1)
         assert not ({row["call"] for row in workers} & {"C_Logout", "C_CreateObject", "C_Encrypt"})
-        saved = (out / "report.jsonl").read_text()
+        saved = (out / "report.jsonl").read_text(encoding="utf-8")
         assert "unexpected fixture authentication exception" not in saved
         if auth == "worker-raised":
             assert "Profile USER session setup could not be verified" in saved
         assert ('"pkcs11_profile_user_setup_failed", true' in saved) is not lost_worker
         assert selected in saved and selected.replace("[128]", "[192]") not in saved
-        summary = json.loads((out / "results.json").read_text())
+        summary = json.loads((out / "results.json").read_text(encoding="utf-8"))
         assert summary["summary"]["incomplete"] is True
         assert summary["execution_limit"] == {
             "reason": "profile_authentication",
@@ -154,7 +158,7 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         workers = [row for row in records if row["pid"] not in probe_pids]
         assert sum(row["call"] == "C_Login" for row in workers) == 2
         assert sum(row["call"] == "C_Logout" for row in workers) == 2
-        raw = (out / "report.jsonl").read_text()
+        raw = (out / "report.jsonl").read_text(encoding="utf-8")
         assert "pkcs11_profile_user_setup_failed" not in raw
         call_statuses = {
             row["nodeid"].split("::")[-1]: row["outcome"]
@@ -166,7 +170,9 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
             "test_aes_cts_variant[128]": "failed",
             "test_aes_cts_variant[192]": "passed",
         }
-        assert "execution_limit" not in json.loads((out / "results.json").read_text())
+        assert "execution_limit" not in json.loads(
+            (out / "results.json").read_text(encoding="utf-8")
+        )
         return
     if auth not in {"public", "good"}:
         assert run.returncode == 2, (run.stdout, run.stderr)
@@ -177,7 +183,9 @@ def test_profile_cli_uses_only_owned_user_authentication_with_inert_callbacks(
         assert not (out / "results.json").exists()
         return
     assert run.returncode == 0, (run.stdout, run.stderr)
-    events = [json.loads(line) for line in (out / "report.jsonl").read_text().splitlines()]
+    events = [
+        json.loads(line) for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     calls = [
         row
         for row in events

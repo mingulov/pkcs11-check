@@ -33,10 +33,12 @@ def _cli(tmp_path: Path, command: str, *args: str | Path) -> subprocess.Complete
         env={
             **os.environ,
             "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONIOENCODING": "utf-8",
             "PYTHONPATH": str(checkout / "src"),
         },
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
     )
 

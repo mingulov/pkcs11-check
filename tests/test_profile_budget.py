@@ -30,17 +30,19 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
         "         context={'profile':'common', 'fixture':'public_serial_session',\n"
         "                  'call_shape':'single', 'returned_stage':'C_GetInfo',\n"
         "                  'cryptoki_major':2, 'cryptoki_minor':40})\n"
-        "def test_second():\n    raise AssertionError('not admitted after budget')\n"
+        "def test_second():\n    raise AssertionError('not admitted after budget')\n",
+        encoding="utf-8",
     )
     module = tmp_path / "inert"
-    module.write_text("Non-ELF placeholder; no native load requested.")
+    module.write_text("Non-ELF placeholder; no native load requested.", encoding="utf-8")
     guard = tmp_path / "audit"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text(
         "import os,sys\n"
         "def reject(event,args):\n"
         "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
-        "sys.addaudithook(reject)\n"
+        "sys.addaudithook(reject)\n",
+        encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.setattr(profile_cmd, "get_testcases_root", lambda: folder.parent)
@@ -75,11 +77,11 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
     assert [n.split("::")[-1] for n in children] == ["test_first"]
     assert "budget exhausted" in result.output.lower()
     assert "1 of 2 planned cases have no matching native phase record" in result.output
-    assert (out / "case-nodeids.txt").read_text().splitlines() == [
+    assert (out / "case-nodeids.txt").read_text(encoding="utf-8").splitlines() == [
         "testcases/characterization/probe_example.py::test_first",
         "testcases/characterization/probe_example.py::test_second",
     ]
-    report = (out / "report.jsonl").read_text()
+    report = (out / "report.jsonl").read_text(encoding="utf-8")
     assert "::test_first" in report and "::test_second" not in report
     observations = [
         value
@@ -92,7 +94,7 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
     assert len(observations) == 1
     assert observations[0]["operation"] == "C_GetInfo"
     assert observations[0]["behavior"] == "returned"
-    results = json.loads((out / "results.json").read_text())
+    results = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert results["execution_limit"] == {"reason": "profile_budget", "unstarted_units": 1}
     summary = results["summary"]
     assert summary["passed"] == 1 and summary["failed"] == 0
@@ -228,20 +230,20 @@ def test_implicit_breadth_order_reaches_two_families_before_budget_stops_real_wo
     assert result.exit_code == 1, (result.output, result.exception)
     actual = [
         row["nodeid"].partition("::")[2]
-        for line in (out / "report.jsonl").read_text().splitlines()
+        for line in (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
         if (row := json.loads(line)).get("$report_type") == "TestReport"
         and row.get("when") == "call"
         and row.get("outcome") == "passed"
     ]
     assert actual == ["test_first_family[1]", "test_later_family"]
-    planned = (out / "case-nodeids.txt").read_text().splitlines()
+    planned = (out / "case-nodeids.txt").read_text(encoding="utf-8").splitlines()
     assert [row.partition("::")[2] for row in planned] == [
         "test_first_family[1]",
         "test_later_family",
         "test_other_recipe",
         "test_first_family[2]",
     ]
-    assert json.loads((out / "results.json").read_text())["execution_limit"] == {
+    assert json.loads((out / "results.json").read_text(encoding="utf-8"))["execution_limit"] == {
         "reason": "profile_budget",
         "unstarted_units": 2,
     }

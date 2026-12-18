@@ -540,5 +540,5 @@ class CaseCalls:
 
 rc = pytest.main(argv, plugins=[CaseCalls()])
 assert not any((_OPEN, _HANDLES, _VALUES, _DIGESTS, _AEAD, _XOF_AES, _EC_PAIRS, _EC_SIGN, _CIPHER))
-_ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}))
+_ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}), encoding="utf-8")
 raise SystemExit(int(rc))

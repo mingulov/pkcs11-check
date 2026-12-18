@@ -23,7 +23,7 @@ _RUNTIME = "b" * 64  # explicitly synthetic, no claim of provider equivalence
 def _recorded_operations(path: Path) -> set[str]:
     return {
         value["operation"]
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
         if (row := json.loads(line)).get("$report_type") == "TestReport"
         and row.get("when") == "call"
         for name, value in row.get("user_properties", [])
@@ -57,7 +57,7 @@ def test_native_profile_partition_keeps_originals_and_reports_absent_shard(
 ):
     """No provider native library is built or loaded in either worker."""
     root, module = _planner_env["tree"], _planner_env["module"]
-    module.write_text("A synthetic module identity, deliberately not an ELF.")
+    module.write_text("A synthetic module identity, deliberately not an ELF.", encoding="utf-8")
     folder = root / "characterization"
     folder.mkdir()
     tests = {
@@ -86,7 +86,9 @@ def test_native_profile_partition_keeps_originals_and_reports_absent_shard(
     )
     monkeypatch.setenv("PYTHONPATH", str(safe) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.chdir(_planner_env["root"])
-    Path("pkcs11_check.toml").write_text('pin="fake-toml"\nso_pin="fake-so-toml"\n')
+    Path("pkcs11_check.toml").write_text(
+        'pin="fake-toml"\nso_pin="fake-so-toml"\n', encoding="utf-8"
+    )
     monkeypatch.setenv("P11TEST_PIN", "fake-env")
     monkeypatch.setenv("p11test_so_pin", "fake-lower-case-env")
 
@@ -209,7 +211,8 @@ def test_native_profile_partition_keeps_originals_and_reports_absent_shard(
     assert all(len(ops) == 1 for ops in operations)
     for out, assignment in zip(runs, resolved.shards, strict=True):
         outcome_ids = {
-            json.loads(line)["nodeid"] for line in (out / "outcomes.jsonl").read_text().splitlines()
+            json.loads(line)["nodeid"]
+            for line in (out / "outcomes.jsonl").read_text(encoding="utf-8").splitlines()
         }
         assert outcome_ids == set(assignment.nodeids)
         assert not any(
@@ -237,7 +240,7 @@ def test_native_profile_partition_keeps_originals_and_reports_absent_shard(
     assert _recorded_operations(complete / "report.jsonl") == set.union(*operations)
     salvage = _planner_env["root"] / "salvage"
     assert merge(salvage, runs[:1]) == 1
-    data = json.loads((salvage / "results.json").read_text())
+    data = json.loads((salvage / "results.json").read_text(encoding="utf-8"))
     assert data["shards"]["plan"]["missing_shard_ids"] == [1]
     assert _recorded_operations(salvage / "report.jsonl") == operations[0]
     assert [(out / "report.jsonl").read_bytes() for out in runs] == raw
@@ -259,7 +262,7 @@ def test_profile_plan_rejects_nonfiles_before_preflight(_planner_env, monkeypatc
     monkeypatch.setattr(shard_cmd, "get_testcases_root", lambda: root)
     folder = root / "characterization"
     folder.mkdir()
-    (folder / "probe_real.py").write_text("def test_real(): pass\n")
+    (folder / "probe_real.py").write_text("def test_real(): pass\n", encoding="utf-8")
     calls = []
 
     def never_preflight(*_args, **_kwargs):

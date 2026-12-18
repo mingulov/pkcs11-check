@@ -345,10 +345,11 @@ def test_native_crypto_receipt_carries_literal_return_and_precise_stage(
     }
     child = subprocess.run(
         [sys.executable, "-B", "-c", _CHILD, case, str(log), str(config)],
-        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONIOENCODING": "utf-8"},
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=20,
         check=False,
     )

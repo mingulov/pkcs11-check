@@ -174,13 +174,14 @@ raise SystemExit(pytest.main([
 ]))
 """
     ini = tmp_path / "pytest.ini"
-    ini.write_text("[pytest]\n")
+    ini.write_text("[pytest]\n", encoding="utf-8")
     env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("P11TEST_", "PKCS11_CHECK_", "PYTEST_"))
     }
     env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     for scenario, expected_rc, expected_collection, operation in (
         ("version", 0, "passed", "C_GetInfo"),
         ("closefail", 1, "failed", "C_OpenSession"),
@@ -190,6 +191,7 @@ raise SystemExit(pytest.main([
             [sys.executable, "-B", "-c", child, scenario, str(report), str(ini)],
             env=env,
             text=True,
+            encoding="utf-8",
             capture_output=True,
             timeout=30,
         )

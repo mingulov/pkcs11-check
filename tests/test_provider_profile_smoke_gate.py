@@ -119,6 +119,7 @@ def test_profile_smoke_requires_own_exact_measured_answer(
         [sys.executable, str(script), suite, str(profile)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=15,
     )
     assert assessed.returncode == (0 if condition == "good" else 1), (

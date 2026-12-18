@@ -214,6 +214,7 @@ def test_real_pytest_and_native_shard_merge_feeds_saved_cli(tmp_path: Path):
         **os.environ,
         "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONIOENCODING": "utf-8",
         "PYTHONPATH": str(checkout / "src"),
     }
     source_dir = tmp_path / "characterization"
@@ -263,6 +264,7 @@ def test_real_pytest_and_native_shard_merge_feeds_saved_cli(tmp_path: Path):
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=30,
         )
         assert pytest_run.returncode == 0, (pytest_run.stdout, pytest_run.stderr)
@@ -287,6 +289,7 @@ def test_real_pytest_and_native_shard_merge_feeds_saved_cli(tmp_path: Path):
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=30,
     )
     assert cli.returncode == 0, (cli.stdout, cli.stderr)

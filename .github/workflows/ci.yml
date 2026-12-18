@@ -221,6 +221,16 @@ jobs:
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-384]
           src/pkcs11_check/testcases/test_dsa_complete.py::TestDSAPrehash::test_sign_verify_roundtrip[SHA3-512]
           EOF
+          # Ubuntu 26.04 ARM's libnss3 3.120 (2:3.120-1ubuntu2.2):
+          # these positive EdDSA C_Sign calls return CKR_ARGUMENTS_BAD instead of CKR_OK.
+          # Recheck on package upgrades; these exclusions belong only to this smoke lane.
+          if [ "$(dpkg-query -W -f='${Version}' libnss3:arm64)" = '2:3.120-1ubuntu2.2' ]; then
+            cat >> /tmp/nss-smoke-disabled.txt <<'EOF'
+          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_sign_verify_roundtrip
+          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSASignVerify::test_signature_length
+          src/pkcs11_check/testcases/test_eddsa.py::TestEdDSACrossVerify::test_sign_p11_verify_crypto
+          EOF
+          fi
           smoke="$(mktemp -d)/results.json"
           P11TEST_DISABLED_TESTS_FILE=/tmp/nss-smoke-disabled.txt uv run pkcs11-check test \
             --module "$MOD" \
