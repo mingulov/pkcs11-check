@@ -25,6 +25,13 @@ from typing import Final
 _RECIPES_MODULE: Final = "pkcs11_check.raw.recipes"
 _ATTRIBUTE_HELPER_MODULE: Final = "pkcs11_check.testcases._attribute_values"
 _CLASSIFICATION_MODULE: Final = "pkcs11_check.classification"
+_PROFILE_ATTR_MODULE: Final = (
+    "pkcs11_check.testcases.characterization_disposable._attribute_observation"
+)
+_PROFILE_ATTR_PROBES: Final = (
+    "/src/pkcs11_check/testcases/characterization_disposable/probe_key_workflows.py",
+    "/src/pkcs11_check/testcases/characterization_disposable/probe_keypair.py",
+)
 _KNOWN_MODULES: Final = frozenset(
     {_RECIPES_MODULE, _ATTRIBUTE_HELPER_MODULE, _CLASSIFICATION_MODULE}
 )
@@ -402,6 +409,15 @@ class _Analyzer:
                 )
         return sorted(self.violations.values())
 
+    def _is_profile_attr_predicate(self, module: str, name: str) -> bool:
+        # Recognize a boolean observation only at the two probes that explicitly
+        # own absence. This grants no mapping access or value-presence proof.
+        return (
+            module == _PROFILE_ATTR_MODULE
+            and name == "profile_attr_is_delivered"
+            and ("/" + self.path.replace("\\", "/")).endswith(_PROFILE_ATTR_PROBES)
+        )
+
     def _index_module(self, tree: ast.Module) -> None:
         self.functions.clear()
         self.function_ids_by_node.clear()
@@ -431,6 +447,8 @@ class _Analyzer:
                         bindings[bound] = f"module:{imported_module}"
                     elif module == _RECIPES_MODULE and alias.name == "read_attributes":
                         bindings[bound] = "direct"
+                    elif self._is_profile_attr_predicate(module, alias.name):
+                        bindings[bound] = "refusal-rv"
                     elif module == _ATTRIBUTE_HELPER_MODULE:
                         if alias.name == "attr_or_record":
                             bindings[bound] = "helper"
@@ -1927,6 +1945,8 @@ class _Analyzer:
                     state.bindings[bound] = f"module:{imported_module}"
                 elif module == _RECIPES_MODULE and alias.name == "read_attributes":
                     state.bindings[bound] = "direct"
+                elif self._is_profile_attr_predicate(module, alias.name):
+                    state.bindings[bound] = "refusal-rv"
                 elif module == _ATTRIBUTE_HELPER_MODULE:
                     if alias.name == "attr_or_record":
                         state.bindings[bound] = "helper"

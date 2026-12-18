@@ -27,6 +27,12 @@ _EXPLICIT_REJECTIONS = frozenset(
 )
 
 
+def _require_digest_mechanism(session: RawSession, mechanism: CKM) -> None:
+    name = str(mechanism)
+    if not session.has_mechanism(name):
+        pytest.skip(f"{name} not advertised for this slot; operation not attempted")
+
+
 def observe_digest(
     session: RawSession,
     record_property: RecordProperty,
@@ -40,9 +46,8 @@ def observe_digest(
     run_digest: Callable[[], bytes],
 ) -> None:
     """Record match, mismatch, or an exact received CKR; never change pytest's verdict."""
+    _require_digest_mechanism(session, mechanism)
     name = str(mechanism)
-    if not session.has_mechanism(name):
-        pytest.skip(f"{name} not advertised for this slot; operation not attempted")
 
     operation = "C_Digest" if shape == "single" else "C_DigestFinal"
     stages: tuple[str, ...] = ("C_DigestInit", operation)

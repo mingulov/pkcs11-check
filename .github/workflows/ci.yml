@@ -181,6 +181,11 @@ jobs:
             sleep 30
           done
       - run: uv sync --frozen --extra dev
+      - name: Record NSS package metadata (informational)
+        continue-on-error: true
+        run: |
+          dpkg-query -W -f='${Version}\n' libnss3
+          dpkg -L libnss3 | grep '/libsoftokn3\.so$'
       - name: NSS smoke (known findings deselected)
         run: |
           MOD="$(dpkg -L libnss3 | grep 'libsoftokn3\.so$' | head -n 1)"

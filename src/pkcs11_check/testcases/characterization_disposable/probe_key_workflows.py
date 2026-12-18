@@ -70,7 +70,16 @@ from pkcs11_check.raw.types_std import (
     CKR_WRAPPING_KEY_SIZE_RANGE,
     CKR_WRAPPING_KEY_TYPE_INCONSISTENT,
 )
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    delivery_unproved,
+    refusal_for,
+)
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
+from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    profile_attr_is_delivered,
+)
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -124,7 +133,8 @@ def _check_aes_effect(
     objects: OwnedObjects, obs: CryptoObservation, key: int, expected_key: bytes
 ) -> None:
     def expected_ciphertext() -> bytes:
-        verifier = Cipher(algorithms.AES(expected_key), modes.ECB()).encryptor()
+        # Single public reference block, not a mode for general encryption.
+        verifier = Cipher(algorithms.AES(expected_key), modes.ECB()).encryptor()  # nosec B305
         return verifier.update(_BLOCK) + verifier.finalize()
 
     _check_known_aes_block(objects, obs, key, expected_ciphertext)
@@ -472,26 +482,47 @@ def test_aes_session_keygen_and_readback_public_attributes(
     fields = (CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE)
     attrs = read_attributes(s.raw, s.sh, key, fields, raw_bool=True, verify_delivery=True)
     facts: PublicFields = {"completed_steps": 1}
-    if not all(name in attrs and name not in attrs.unproved_delivery for name in fields):
-        observed_refusals = {
-            refusal.ckr
-            for name, refusal in attrs.refusals.items()
-            if name in fields
-            and refusal.capacity is None
-            and not refusal.malformed
-            and refusal.leaked_len is None
-        }
-        if len(observed_refusals) == 1 and obs.refusal_if_measured(
-            observed_refusals.pop(),
-            "C_GetAttributeValue",
-            facts=facts,
-            extra_rejections=(int(CKR_ATTRIBUTE_TYPE_INVALID), int(CKR_ATTRIBUTE_SENSITIVE)),
-        ):
-            return
+    values: dict[int, object] = {}
+    for name in fields:
+        # Unproved values belong to Profile's observation below, not to
+        # conformance verdict arbitration. Only decode proved deliveries.
+        if not profile_attr_is_delivered(attrs, name):
+            continue
+        value = attr_or_record(
+            attrs,
+            name,
+            label="generated AES key metadata",
+            inherit_mechanism=False,
+            strict_delivery=True,
+        )
+        if value is not MISSING_ATTRIBUTE:
+            values[name] = value
+    missing = [name for name in fields if name not in values]
+    if missing:
+        clean_rvs: list[int] = []
+        for name in missing:
+            refusal = refusal_for(attrs, name)
+            if (
+                refusal is not None
+                and refusal.capacity is None
+                and refusal.paired_ckr is None
+                and not refusal.malformed
+                and refusal.leaked_len is None
+                and not delivery_unproved(attrs, name)
+            ):
+                clean_rvs.append(refusal.ckr)
+        if len(clean_rvs) == len(missing) and len(set(clean_rvs)) == 1:
+            if obs.refusal_if_measured(
+                clean_rvs[0],
+                "C_GetAttributeValue",
+                facts=facts,
+                extra_rejections=(int(CKR_ATTRIBUTE_TYPE_INVALID), int(CKR_ATTRIBUTE_SENSITIVE)),
+            ):
+                return
         obs.complete(comparison="not_applicable", facts=facts)
         raise RuntimeError("Could not verify required AES key metadata delivery")
-    value_len = attrs[CKA_VALUE_LEN]
-    key_type = attrs[CKA_KEY_TYPE]
+    value_len = values[CKA_VALUE_LEN]
+    key_type = values[CKA_KEY_TYPE]
     if (
         type(value_len) is not int
         or value_len in (CK_UNAVAILABLE_INFORMATION, CK_UNAVAILABLE_INFORMATION_32)
@@ -513,15 +544,15 @@ def test_aes_session_keygen_and_readback_public_attributes(
         (CKA_SENSITIVE, "observed_sensitive"),
         (CKA_EXTRACTABLE, "observed_extractable"),
     ):
-        value = attrs[name]
+        value = values[name]
         if type(value) is int and value in (0, 1):
             facts[fact] = bool(value)
     correct = (
         value_len == bits // 8
         and key_type == CKK_AES
-        and attrs[CKA_TOKEN] == 0
-        and attrs[CKA_SENSITIVE] == 1
-        and attrs[CKA_EXTRACTABLE] == 0
+        and values[CKA_TOKEN] == 0
+        and values[CKA_SENSITIVE] == 1
+        and values[CKA_EXTRACTABLE] == 0
     )
     obs.complete(
         comparison="match" if correct else "mismatch", facts=facts, stage="C_GetAttributeValue"

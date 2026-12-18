@@ -238,6 +238,8 @@ def test_real_pytest_and_native_shard_merge_feeds_saved_cli(tmp_path: Path):
         shard = tmp_path / f"shard-{i}"
         shard.mkdir()
         report = shard / "report.jsonl"
+        profile_pytest_ini = tmp_path / "isolated-profile.ini"
+        profile_pytest_ini.write_text("[pytest]\n", encoding="utf-8")
         pytest_run = subprocess.run(
             [
                 sys.executable,
@@ -245,7 +247,7 @@ def test_real_pytest_and_native_shard_merge_feeds_saved_cli(tmp_path: Path):
                 "pytest",
                 "-q",
                 "-c",
-                "/dev/null",
+                str(profile_pytest_ini),
                 "--rootdir",
                 str(tmp_path),
                 "-p",

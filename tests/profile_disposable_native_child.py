@@ -318,7 +318,8 @@ class InertRaw(RawPKCS11):
                 if _MODE == "xof-effect-refusal":
                     return ck.CKR_FUNCTION_NOT_SUPPORTED
                 key = _VALUES[_XOF_AES.pop(args[0])]
-                enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+                # One public reference block in the deterministic fixture.
+                enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
                 _write_output(args, enc.update(ctypes.string_at(args[1], args[2])) + enc.finalize())
             elif name in {"C_Encrypt", "C_Decrypt"} and _MODE == "cipher-match":
                 handle, mech = _CIPHER.pop(args[0])

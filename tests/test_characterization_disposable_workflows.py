@@ -205,7 +205,8 @@ class WorkflowDouble:
         assert s == 3 and self.initialized is not None and n == 16
         fields, key = self.objects[self.initialized[1]]
         assert fields[CKA_EXTRACTABLE] == b"\x00"
-        encrypt = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+        # One public reference block in the deterministic fixture.
+        encrypt = Cipher(algorithms.AES(key), modes.ECB()).encryptor()  # nosec B305
         self.operations.append("encrypt")
         return self._write(encrypt.update(bytes(data[:n])) + encrypt.finalize(), out, length)
 

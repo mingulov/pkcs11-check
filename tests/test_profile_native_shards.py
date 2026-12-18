@@ -14,6 +14,7 @@ from pkcs11_check.core import preflight
 from pkcs11_check.core.shard_plan import load_shard_plan
 from pkcs11_check.raw.api import RawPKCS11
 from tests._plain_cli_runner import PlainCliRunner
+from tests._profile_provider_audit import PROFILE_PROVIDER_AUDIT
 from tests.test_profile_command import _inert_preflight
 from tests.test_shard_planner import _planner_env as _planner_env
 
@@ -78,10 +79,7 @@ def test_native_profile_partition_keeps_originals_and_reports_absent_shard(
     safe = _planner_env["root"] / "audit"
     safe.mkdir()
     (safe / "sitecustomize.py").write_text(
-        "import os,sys\n"
-        "def reject(event,args):\n"
-        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
-        "sys.addaudithook(reject)\n",
+        PROFILE_PROVIDER_AUDIT,
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(safe) + os.pathsep + os.environ.get("PYTHONPATH", ""))
