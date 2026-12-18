@@ -11,6 +11,7 @@ import pytest
 
 from pkcs11_check import classification as C  # noqa: N812
 from pkcs11_check._vector_effect import VectorCase
+from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKK_GENERIC_SECRET,
@@ -60,61 +61,46 @@ def test_advertised_hmac_runtime_general_error_is_xfail(
     monkeypatch: pytest.MonkeyPatch,
     hmac: ModuleType,
 ) -> None:
-    """Generic runtime rejection after advertised HMAC support is an xfail finding.
+    """Keep the typed terminal XFAIL and never replace it with a second key attempt."""
+    imported = []
 
-    Pins the full classification record, not just the raised outcome type: a
-    reason/kind/label swap that kept the same ``pytest.xfail.Exception`` type would
-    otherwise pass silently.
-    """
+    def provision(_rs: Any, key_type: int, *_args: Any, **_kwargs: Any) -> int:
+        imported.append(key_type)
+        return 1
 
     def _sign_general_error(*_args: Any, **_kwargs: Any) -> bytes:
-        raise CkrAssertionError("Unexpected CK_RV CKR_GENERAL_ERROR", int(CKR_GENERAL_ERROR))
+        raise CkrAssertionError(
+            "Unexpected CK_RV CKR_GENERAL_ERROR", int(CKR_GENERAL_ERROR), "C_Sign"
+        )
 
-    monkeypatch.setattr(hmac, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(hmac, "import_secret_key_negotiated", provision)
     monkeypatch.setattr(hmac, "sign_single", _sign_general_error)
     monkeypatch.setattr(hmac, "destroy_quietly", lambda *_args: None)
 
-    with pytest.raises(pytest.xfail.Exception, match="advertised but imported HMAC key"):
+    with pytest.raises(pytest.xfail.Exception, match="C_Sign refused"):
         hmac._sign_hmac_with_key_fallback(_HmacSession(), _hmac_vec())
 
-    records = C.get_records()
-    assert len(records) == 1
-    record = records[0]
-    assert record.reason == "not_operational"
-    assert record.outcome == "xfail"
-    assert record.severity == "LOW"
-    assert record.kind == "crypto"
+    (record,) = C.get_records()
+    assert (record.reason, record.outcome, record.severity, record.kind) == (
+        "not_operational",
+        "xfail",
+        "LOW",
+        "crypto",
+    )
     assert record.label == "SHA256_HMAC:sign"
-    assert record.summary.startswith(
-        "SHA256_HMAC advertised but imported HMAC key was not accepted:"
-    )
-    # Both the typed HMAC key type and the GENERIC_SECRET fallback were tried and
-    # both hit the same clean rejection -- the fallback loop itself is exercised,
-    # not just its final outcome.
-    assert f"key_type=0x{int(CKK_SHA256_HMAC):x}: Unexpected CK_RV CKR_GENERAL_ERROR" in (
-        record.summary
-    )
-    assert f"key_type=0x{int(CKK_GENERIC_SECRET):x}: Unexpected CK_RV CKR_GENERAL_ERROR" in (
-        record.summary
-    )
-    assert record.operation is None
-    assert record.mechanism is None
-    assert record.expected_ckr is None
-    assert record.actual_ckr is None
-    assert record.spec_ref == ""
-    assert record.source is None
-    assert record.vector_id is None
-    assert record.params is None
-    assert record.detail is None
+    assert record.operation == "C_Sign" and record.actual_ckr == "CKR_GENERAL_ERROR"
+    assert record.expected_ckr == ["CKR_OK"]
+    assert record.detail == {"key_type": int(CKK_SHA256_HMAC), "reported_operation": "C_Sign"}
+    assert imported == [int(CKK_SHA256_HMAC)]
 
 
 @pytest.mark.parametrize(
     ("typed", "fallback", "rv"),
     [
-        ("setup", "setup", CKR_GENERAL_ERROR),
+        ("setup", "setup", CKR_TEMPLATE_INCOMPLETE),
         ("sign", "sign", CKR_KEY_SIZE_RANGE),
         ("setup", "sign", CKR_KEY_SIZE_RANGE),
-        ("sign", "setup", CKR_GENERAL_ERROR),
+        ("sign", "setup", CKR_KEY_SIZE_RANGE),
     ],
 )
 def test_hmac_rejection_is_attributed_to_the_observed_phase(
@@ -128,7 +114,9 @@ def test_hmac_rejection_is_attributed_to_the_observed_phase(
     def reject(where: str, kind: int) -> None:
         trace.append((where, kind))
         if phases[kind] == where:
-            raise CkrAssertionError(f"{where} rejection", int(rv))
+            raise CkrAssertionError(
+                f"{where} rejection", int(rv), "C_SignInit" if where == "sign" else "C_CreateObject"
+            )
 
     def prepare(_session: Any, kind: int, *_args: Any, **_kwargs: Any) -> int:
         reject("setup", kind)
@@ -147,8 +135,10 @@ def test_hmac_rejection_is_attributed_to_the_observed_phase(
     monkeypatch.setattr(hmac, "sign_single", sign)
     monkeypatch.setattr(hmac, "destroy_quietly", lambda _raw, _sh, k: trace.append(("close", k)))
     vec = dict(_hmac_vec(), _source="generated", _vector_id="tcId=42")
+    node = SimpleNamespace(user_properties=[])
+    request = SimpleNamespace(node=node)
     with pytest.raises(pytest.xfail.Exception):
-        hmac.test_acvp_hmac(session, "generated-tc42", vec, case)
+        hmac.test_acvp_hmac(session, "generated-tc42", vec, case, request)
 
     assert trace == [
         (step, k)
@@ -161,12 +151,22 @@ def test_hmac_rejection_is_attributed_to_the_observed_phase(
     (record,) = C.get_records()
     assert (record.reason, record.outcome) == ("not_operational", "xfail")
     assert (record.source, record.vector_id) == ("generated", "tcId=42")
-    assert record.operation == ("C_Sign" if attempted else "C_CreateObject")
-    assert record.label == ("SHA256_HMAC:sign" if attempted else "SHA256_HMAC:import")
-    assert ("advertised but imported HMAC key" in record.summary) is attempted
-    assert ("also failed during key setup" in record.summary) is (typed != fallback)
-    for kind, phase in phases.items():
-        assert f"key_type=0x{kind:x}: {phase} rejection" in record.summary
+    assert record.operation == ("C_SignInit" if fallback == "sign" else "C_CreateObject")
+    assert record.label == ("SHA256_HMAC:sign" if fallback == "sign" else "SHA256_HMAC:import")
+    assert record.actual_ckr == hmac.ckr_name(rv)
+    ((name, receipt),) = node.user_properties
+    assert name == "pkcs11_acvp_hmac_key_negotiation_v1"
+    assert receipt == {
+        "schema": 1,
+        "vector_id": "generated-tc42",
+        "refused_attempts": [
+            {
+                "operation": "C_SignInit" if typed == "sign" else "C_CreateObject",
+                "key_type": int(CKK_SHA256_HMAC),
+                "ckr": hmac.ckr_name(rv),
+            }
+        ],
+    }
 
 
 @pytest.mark.parametrize("rejected", ["setup", "sign", None])
@@ -179,7 +179,11 @@ def test_successful_hmac_fallback_observes_first_operation_once(
     def step(phase: str, kind: int) -> None:
         trace.append((phase, kind))
         if kind == typed and phase == rejected:
-            raise CkrAssertionError("synthetic rejection", int(CKR_KEY_SIZE_RANGE))
+            raise CkrAssertionError(
+                "synthetic rejection",
+                int(CKR_KEY_SIZE_RANGE),
+                "C_SignInit" if phase == "sign" else "C_CreateObject",
+            )
 
     def prepare(_session: Any, kind: int, *_args: Any, **_kwargs: Any) -> int:
         step("setup", kind)
@@ -230,4 +234,111 @@ def test_hmac_unexpected_error_is_never_an_expected_rejection(
     with pytest.raises(AssertionError, match="unrecognized failure"):
         hmac._sign_hmac_with_key_fallback(_HmacSession(), _hmac_vec())
     assert close == ([] if where == "setup" else [7])
+    assert not C.get_records()
+
+
+@pytest.mark.parametrize(
+    ("phase", "ckr", "permitted"),
+    [
+        ("C_Sign", ck.CKR_DEVICE_ERROR, False),
+        ("C_Sign", ck.CKR_FUNCTION_FAILED, False),
+        ("C_Sign", ck.CKR_GENERAL_ERROR, False),
+        ("C_SignInit", ck.CKR_GENERAL_ERROR, False),
+        ("C_CreateObject", ck.CKR_GENERAL_ERROR, False),
+        ("C_SignInit", ck.CKR_KEY_TYPE_INCONSISTENT, True),
+        ("C_CreateObject", ck.CKR_TEMPLATE_INCONSISTENT, True),
+    ],
+)
+def test_acvp_hmac_retries_only_proved_clean_key_shape(
+    monkeypatch: pytest.MonkeyPatch, hmac: ModuleType, phase: str, ckr: int, permitted: bool
+) -> None:
+    trace: list[tuple[str] | tuple[str, int]] = []
+    rs = SimpleNamespace(raw=object(), sh=17)
+    vector = {
+        "key_type": ck.CKK_SHA256_HMAC,
+        "key": b"test fixture",
+        "msg": b"fixed positive input",
+        "mech_display": "SHA256_HMAC",
+        "mechanism": ck.CKM_SHA256_HMAC,
+        "_source": "positive-fixture",
+        "_vector_id": "tcId=17",
+    }
+
+    def refuse(stage: str, handle: int) -> None:
+        if handle == 4 and phase == stage:
+            raise CkrAssertionError("inert fixture return", int(ckr), stage)
+
+    def import_key(active: Any, kind: int, key: bytes, **kw: Any) -> int:
+        assert active is rs and key == vector["key"]
+        assert kw["attrs"][ck.CKA_SIGN] is True
+        handle = 4 if kind == ck.CKK_SHA256_HMAC else 5
+        trace.append(("import", handle))
+        refuse("C_CreateObject", handle)
+        return handle
+
+    def sign(raw: Any, sh: int, key: int, mechanism: int, data: bytes) -> bytes:
+        assert raw is rs.raw and sh == 17
+        assert mechanism == vector["mechanism"] and data == vector["msg"]
+        trace.append(("sign", key))
+        refuse(phase if phase.startswith("C_Sign") else "C_Sign", key)
+        return b"fixture-correct-tag"
+
+    monkeypatch.setattr(hmac, "import_secret_key_negotiated", import_key)
+    monkeypatch.setattr(hmac, "sign_single", sign)
+    monkeypatch.setattr(
+        hmac, "destroy_quietly", lambda _r, _sh, key: trace.append(("release", key))
+    )
+    C.clear()
+    try:
+
+        def begin() -> None:
+            trace.append(("first-attempt",))
+
+        if permitted:
+            assert (
+                hmac._sign_hmac_with_key_fallback(rs, vector, on_first_attempt=begin)
+                == b"fixture-correct-tag"
+            )
+            assert trace.count(("first-attempt",)) == 1
+            assert ("import", 5) in trace and trace[-1] == ("release", 5)
+        else:
+            with pytest.raises(pytest.xfail.Exception):
+                hmac._sign_hmac_with_key_fallback(rs, vector, on_first_attempt=begin)
+            expected: list[tuple[str] | tuple[str, int]] = [("import", 4)]
+            if phase != "C_CreateObject":
+                expected.extend([("first-attempt",), ("sign", 4), ("release", 4)])
+            assert trace == expected
+            (rec,) = C.get_records()
+            assert rec.reason == "not_operational" and rec.operation == phase
+            assert rec.actual_ckr == hmac.ckr_name(ckr)
+            assert rec.vector_id == "tcId=17" and rec.source == "positive-fixture"
+    finally:
+        C.clear()
+
+
+@pytest.mark.parametrize("phase", ["setup", "sign"])
+def test_hmac_never_invents_a_terminal_operation(
+    monkeypatch: pytest.MonkeyPatch, hmac: ModuleType, phase: str
+) -> None:
+    refusal = CkrAssertionError("fixture without an operation receipt", int(CKR_KEY_SIZE_RANGE))
+    imports: list[int] = []
+    closed: list[int] = []
+
+    def prepare(_session: Any, kind: int, *_args: Any, **_kwargs: Any) -> int:
+        imports.append(kind)
+        if phase == "setup":
+            raise refusal
+        return 7
+
+    def sign(*_args: Any) -> bytes:
+        raise refusal
+
+    monkeypatch.setattr(hmac, "import_secret_key_negotiated", prepare)
+    monkeypatch.setattr(hmac, "sign_single", sign)
+    monkeypatch.setattr(hmac, "destroy_quietly", lambda _raw, _sh, key: closed.append(key))
+    with pytest.raises(CkrAssertionError) as outcome:
+        hmac._sign_hmac_with_key_fallback(_HmacSession(), _hmac_vec())
+    assert outcome.value is refusal
+    assert imports == [int(CKK_SHA256_HMAC)]
+    assert closed == ([] if phase == "setup" else [7])
     assert not C.get_records()
