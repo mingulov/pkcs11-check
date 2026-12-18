@@ -24,6 +24,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     SELECTION_FILE,
     SELECTION_SCHEMA,
     bind_selection,
+    profile_pytest_root,
 )
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import testcases_tail
@@ -370,7 +371,11 @@ def profile_command(
         if receipt is not None:
             create_disposable_receipt(receipt, module=module, slot=slot, interface=interface)
         try:
-            with profile_deadline(deadline), profile_user_credentials(user_pin):
+            with (
+                profile_deadline(deadline),
+                profile_user_credentials(user_pin),
+                profile_pytest_root(root, Path.cwd()),
+            ):
                 if (remaining := seconds_remaining()) is not None and remaining <= 0:
                     raise ValueError(
                         "Profile budget exhausted before native dispatch; no provider started."
