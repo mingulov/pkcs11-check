@@ -51,6 +51,7 @@ def declarations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
 def test_declaration_records_the_terminal_comparison(
     declarations: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
     name: str,
     answers: list[object],
     outcome: str,
@@ -97,7 +98,10 @@ def test_declaration_records_the_terminal_comparison(
 
     def invoke() -> None:
         try:
-            run(session, "synthetic", fields, case)
+            if name == "hmac":
+                run(session, "synthetic", fields, case, request=request)
+            else:
+                run(session, "synthetic", fields, case)
         except (pytest.skip.Exception, pytest.xfail.Exception) as exc:
             pytest.fail(f"unexpected non-verdict: {exc}")
 
