@@ -1,9 +1,10 @@
 name: Installed Provider Profile smoke
 
 on:
+  push:
+    branches: [main, dev]
   pull_request:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -14,11 +15,6 @@ defaults:
 
 jobs:
   profile-softhsm2:
-    if: >-
-      ${{ github.repository == 'mingulov/pkcs11-check'
-        && github.event.number == 243
-        && github.head_ref == 'review-provider-profile-main'
-        && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
@@ -69,11 +65,6 @@ jobs:
           .venv/bin/python scripts/check_profile_smoke.py softhsm "$work/profile.json"
 
   profile-nss:
-    if: >-
-      ${{ github.repository == 'mingulov/pkcs11-check'
-        && github.event.number == 243
-        && github.head_ref == 'review-provider-profile-main'
-        && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-26.04
     timeout-minutes: 12
     steps:
