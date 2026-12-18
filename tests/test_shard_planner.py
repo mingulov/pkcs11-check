@@ -27,6 +27,12 @@ from pkcs11_check.core.shard_plan import SelectionIdentity, load_shard_plan
 from pkcs11_check.provenance import corpus_receipt_v1
 from pkcs11_check.testcases.data import include_selection_hash
 from tests._plain_cli_runner import PlainCliRunner
+from tests._planner_child_sources import (
+    ACVP_ECDH_BRIDGE_SOURCE,
+    ED25519_VECTOR_SOURCE,
+    HMAC_VECTOR_SHAPE_SOURCE,
+    RSA_PSS_GLOB_SOURCE,
+)
 
 runner = PlainCliRunner()
 
@@ -1076,9 +1082,7 @@ def test_plan_shards_wycheproof_literal_requires_file(
     pkg = tree / "wycheproof"
     pkg.mkdir()
     (pkg / "test_wycheproof_ed25519.py").write_text(
-        "from pkcs11_check.testcases.data import WYCHEPROOF_DIR\n\n"
-        'VECTOR = WYCHEPROOF_DIR / "ed25519_test.json"\n\n\n'
-        "def test_wp_stub():\n    assert VECTOR\n",
+        ED25519_VECTOR_SOURCE,
         encoding="utf-8",
     )
     out = _planner_env["root"] / "plan"
@@ -1165,8 +1169,7 @@ def test_witness_follows_data_independent_source(
 def test_witness_wycheproof_only_inside_acvp(_planner_env: dict[str, Path]) -> None:
     _add_acvp_stub(
         _planner_env["tree"],
-        "from pkcs11_check.testcases.data import WYCHEPROOF_DIR\n"
-        'def test_only():\n    assert (WYCHEPROOF_DIR / "ecdh_secp256r1_test.json").exists()\n',
+        ACVP_ECDH_BRIDGE_SOURCE,
     )
     out = _planner_env["root"] / "plan"
     missing = runner.invoke(app, _plan_args(_planner_env, out))
@@ -1277,9 +1280,7 @@ def test_plan_shards_wycheproof_hmac_bypass_not_demanded(
     pkg = tree / "wycheproof"
     pkg.mkdir()
     (pkg / "test_wycheproof_hmac.py").write_text(
-        "from pkcs11_check.testcases.data import WYCHEPROOF_DIR\n\n"
-        'FILES = ["hmac_sha256_test.json", "hmac_sha512_test.json"]\n\n\n'
-        "def test_wp_hmac_stub():\n    assert WYCHEPROOF_DIR and FILES\n",
+        HMAC_VECTOR_SHAPE_SOURCE,
         encoding="utf-8",
     )
     wp_dir = _planner_env["corpus"] / "wycheproof" / "testvectors_v1"
@@ -1513,9 +1514,7 @@ def test_plan_shards_rsa_pss_empty_content_refuses(
     pkg = tree / "wycheproof"
     pkg.mkdir()
     (pkg / "test_wycheproof_rsa_pss.py").write_text(
-        "from pkcs11_check.testcases.data import WYCHEPROOF_DIR\n\n"
-        'GLOB = list(WYCHEPROOF_DIR.glob("rsa_pss_*"))\n\n\n'
-        "def test_wp_pss_stub():\n    assert GLOB is not None\n",
+        RSA_PSS_GLOB_SOURCE,
         encoding="utf-8",
     )
     wp_dir = _planner_env["corpus"] / "wycheproof" / "testvectors_v1"

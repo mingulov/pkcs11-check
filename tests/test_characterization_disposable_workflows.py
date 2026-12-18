@@ -2,6 +2,7 @@
 
 import ctypes
 import hashlib
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +22,7 @@ from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
 
 from pkcs11_check.core._unit_discovery import discover_pytest_units
 from pkcs11_check.core.test_selection import get_testcases_root
-from pkcs11_check.raw.recipes import AttrReadResult
+from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
 from pkcs11_check.raw.types_std import (
     CK_ECDH1_DERIVE_PARAMS,
     CK_UNAVAILABLE_INFORMATION,
@@ -51,6 +52,7 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_PSS,
     CKM_SHA256_KEY_DERIVATION,
     CKM_SHA256_RSA_PKCS_PSS,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -292,7 +294,9 @@ def test_key_workflow_uses_owned_handles_and_checks_independent_effect(
         assert value["context"]["completed_steps"] == (1 if effect_missing else 2)
 
 
-@pytest.mark.parametrize("shape", ("match", "not_session", "unavailable_length"))
+@pytest.mark.parametrize(
+    "shape", ("match", "not_session", "unavailable_length", "unproved_token", "explicit_refusal")
+)
 def test_keygen_metadata_never_queries_secret_and_keeps_unknown_width(
     monkeypatch: pytest.MonkeyPatch, shape: str
 ):
@@ -315,22 +319,38 @@ def test_keygen_metadata_never_queries_secret_and_keeps_unknown_width(
                 CKA_EXTRACTABLE: 0,
             }
         )
+        if shape == "unproved_token":
+            result.unproved_delivery.add(CKA_TOKEN)
+        if shape == "explicit_refusal":
+            del result[CKA_TOKEN]
+            result.refusals[CKA_TOKEN] = AttrRefusal(int(CKR_ATTRIBUTE_TYPE_INVALID))
         return result
 
     monkeypatch.setattr(probe_key_workflows, "read_attributes", attrs)
     values: list[dict[str, Any]] = []
+    expected_error = {
+        "unproved_token": "Could not verify required AES key metadata delivery",
+        "unavailable_length": "Could not interpret required AES key metadata",
+    }.get(shape)
     try:
-        probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
-            objects, lambda _, value: values.append(value), 128
-        )
+        with pytest.raises(RuntimeError, match=expected_error) if expected_error else nullcontext():
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
     finally:
         objects.close()
     [value] = values
     assert raw.operations == ["generate", "destroy"]
     assert value["operation"] == "C_GenerateKey"
-    if shape == "unavailable_length":
+    if expected_error:
         assert value["oracle"]["comparison"] == "not_applicable"
+        assert value["context"]["returned_stage"] == "C_GenerateKey"
+        assert value["context"]["completed_steps"] == 1
         assert "observed_key_bits" not in value["context"]
+    elif shape == "explicit_refusal":
+        assert value["context"]["returned_stage"] == "C_GetAttributeValue"
+        assert value["behavior"] == "rejected" and value["ckr"] == int(CKR_ATTRIBUTE_TYPE_INVALID)
+        assert value["oracle"]["comparison"] == "not_applicable"
     else:
         assert value["context"]["observed_key_bits"] == 128
         assert value["context"]["observed_token"] == (shape == "not_session")

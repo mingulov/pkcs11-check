@@ -562,3 +562,20 @@ def test_extended_cipher_profiles_execute_all_pinned_positive_cases(tmp_path: Pa
         for end in ("C_Encrypt", "C_Decrypt")
     }
     assert counts["C_DestroyObject"] == counts["C_CreateObject"] == counts["C_CloseSession"] == 26
+
+
+def test_aes_keygen_records_partial_evidence_if_metadata_was_not_delivered(tmp_path: Path) -> None:
+    from pkcs11_check.core.characterization.observation import valid_observation
+
+    child, events, counts, _ = _native_child(tmp_path, "keygen-attribute-undelivered")
+    assert child.returncode == 1, (child.stdout, child.stderr)
+    (case,) = [row for row in events if row.get("when") == "call"]
+    assert case["outcome"] == "failed"
+    (obs,) = [
+        value for key, value in case["user_properties"] if key == "pkcs11_characterization_v2"
+    ]
+    assert valid_observation(obs)
+    assert obs["operation"] == obs["context"]["returned_stage"] == "C_GenerateKey"
+    assert obs["ckr"] == 0 and obs["context"]["completed_steps"] == 1
+    assert obs["oracle"]["comparison"] == "not_applicable"
+    assert counts["C_GenerateKey"] == counts["C_DestroyObject"] == counts["C_CloseSession"] == 1

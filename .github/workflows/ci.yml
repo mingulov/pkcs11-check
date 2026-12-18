@@ -198,7 +198,7 @@ jobs:
     # TRIAL: native ARM64 execution against NSS softoken (apt-provided
     # libnss3, no build). Module path resolved dynamically: the arch
     # triplet differs per runner (aarch64 vs x86_64).
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.1.0

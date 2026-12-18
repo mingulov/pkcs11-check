@@ -26,6 +26,7 @@ _ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
 _MODE = sys.argv[6]
 _INTERFACE = "3.0" if _MODE.startswith("aead-") else "2.40"
 _CALLS: Counter[str] = Counter()
+_AES_KEY_METADATA: dict[int, dict[int, bytes]] = {}
 _TRACE: dict[str, list[str]] = {}
 _CURRENT: str | None = None
 _MECHANISMS = sorted(
@@ -199,6 +200,19 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
+                if name == "C_GenerateKey":
+                    public_attrs = {
+                        int(ck.CKA_VALUE_LEN),
+                        int(ck.CKA_TOKEN),
+                        int(ck.CKA_SENSITIVE),
+                        int(ck.CKA_EXTRACTABLE),
+                    }
+                    _AES_KEY_METADATA[handle] = {
+                        int(entry.type): ctypes.string_at(entry.pValue, entry.ulValueLen)
+                        for entry in attrs[: args[count]]
+                        if int(entry.type) in public_attrs
+                    }
+                    _AES_KEY_METADATA[handle][int(ck.CKA_KEY_TYPE)] = bytes(ck.CK_ULONG(ck.CKK_AES))
                 if (
                     _MODE.startswith(("digest-", "aead-", "xof-", "cipher-"))
                     and name == "C_CreateObject"
@@ -229,6 +243,7 @@ class InertRaw(RawPKCS11):
             elif name == "C_DestroyObject":
                 assert _HANDLES.pop(args[1]) == args[0]
                 _VALUES.pop(args[1], None)
+                _AES_KEY_METADATA.pop(args[1], None)
                 _EC_PAIRS.pop(args[1], None)
             elif name in (
                 "C_EncryptInit",
@@ -362,6 +377,19 @@ class InertRaw(RawPKCS11):
                     assert entry.ulValueLen >= len(der)
                     ctypes.memmove(entry.pValue, der, len(der))
                 entry.ulValueLen = len(der)
+            elif name == "C_GetAttributeValue" and args[1] in _AES_KEY_METADATA:
+                session, handle, ptr, count = args
+                assert _HANDLES[handle] == session
+                metadata = _AES_KEY_METADATA[handle]
+                for attr in ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[:count]:
+                    value = metadata[attr.type]
+                    if attr.pValue:
+                        assert attr.ulValueLen >= len(value)
+                        if not (
+                            _MODE == "keygen-attribute-undelivered" and attr.type == ck.CKA_TOKEN
+                        ):
+                            ctypes.memmove(attr.pValue, value, len(value))
+                    attr.ulValueLen = len(value)
             elif name == "C_GetAttributeValue":
                 return ck.CKR_ATTRIBUTE_TYPE_INVALID
             elif name == "C_Finalize":
@@ -459,6 +487,11 @@ elif _MODE.startswith("digest-"):
     argv.append(str(_ROOT / "probe_digest_key.py"))
 elif _MODE == "cipher-match":
     argv.append(str(_ROOT / "probe_cipher_modes.py"))
+elif _MODE == "keygen-attribute-undelivered":
+    argv.append(
+        str(_ROOT / "probe_key_workflows.py")
+        + "::test_aes_session_keygen_and_readback_public_attributes[128]"
+    )
 elif _MODE.startswith("keypair-"):
     keypair = str(_ROOT / "probe_keypair.py")
     if _MODE != "keypair-match":

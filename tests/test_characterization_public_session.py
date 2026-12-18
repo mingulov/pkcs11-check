@@ -59,3 +59,41 @@ def test_ordinary_public_fixture_closes_without_logging_out(
     assert opened.call_args.kwargs == {"public_only": True}
     session.close()
     closed.assert_called_once_with(raw, 4, False, fixture_name="p11_public_raw_session")
+
+
+@pytest.mark.parametrize(
+    ("authenticated", "state_name", "expected"),
+    [
+        (False, "CKS_RO_PUBLIC_SESSION", "match"),
+        (False, "CKS_RO_USER_FUNCTIONS", "mismatch"),
+        (True, "CKS_RO_USER_FUNCTIONS", "match"),
+        (True, "CKS_RO_PUBLIC_SESSION", "mismatch"),
+    ],
+)
+def test_profile_observes_session_state_without_hiding_mismatch(
+    monkeypatch, authenticated, state_name, expected
+) -> None:
+    from pkcs11_check.core.characterization.profile_auth import profile_user_measurement
+    from pkcs11_check.raw import types_std
+    from pkcs11_check.testcases.characterization import probe_public_session
+
+    state = int(getattr(types_std, state_name))
+    monkeypatch.setattr(
+        probe_public_session,
+        "get_session_info",
+        lambda raw, sh: {"flags": CKF_SERIAL_SESSION, "slot_id": 17, "state": state},
+    )
+    target = Mock(slot_id=17)
+    record = Mock()
+    with profile_user_measurement(authenticated):
+        probe_public_session.test_public_session_info(target, record)
+    record.assert_called_once()
+    assert record.call_args.args[0] == "pkcs11_characterization_v2"
+    fact = record.call_args.args[1]
+    assert fact["behavior"] == "returned"
+    assert fact["context"]["session_state"] == state
+    assert fact["context"].get("user_authenticated", False) is authenticated
+    assert fact["oracle"] == {
+        "id": "pkcs11-ro-session-slot-flags-state-v2",
+        "comparison": expected,
+    }

@@ -77,8 +77,10 @@ cases create and use only case-owned public session objects, and can record
 refusal as measured behavior. Profiling never provisions a module or token
 or runs external provisioning/recovery.
 
-Standalone profiling runs in public read-only sessions when no USER PIN
-is configured. When one is configured, it uses the usual precedence:
+If no USER PIN is configured, Profile requests a public read-only serial session
+and does not log in. The session-state probe measures the state the provider
+actually returns; other public probes do not independently verify it. When a
+USER PIN is configured, Profile uses the usual precedence:
 `--pin` over `P11TEST_PIN` over `pin` in `pkcs11_check.toml`. Prefer existing
 configuration to putting a PIN on your shell command line. The selected
 cases then use fresh read-only serial USER sessions; a verified USER state

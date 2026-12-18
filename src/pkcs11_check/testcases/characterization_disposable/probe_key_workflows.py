@@ -489,7 +489,7 @@ def test_aes_session_keygen_and_readback_public_attributes(
         ):
             return
         obs.complete(comparison="not_applicable", facts=facts)
-        return
+        raise RuntimeError("Could not verify required AES key metadata delivery")
     value_len = attrs[CKA_VALUE_LEN]
     key_type = attrs[CKA_KEY_TYPE]
     if (
@@ -500,7 +500,7 @@ def test_aes_session_keygen_and_readback_public_attributes(
         or not 0 <= key_type < 2**64
     ):
         obs.complete(comparison="not_applicable", facts=facts)
-        return
+        raise RuntimeError("Could not interpret required AES key metadata")
     facts.update(
         {
             "completed_steps": 2,

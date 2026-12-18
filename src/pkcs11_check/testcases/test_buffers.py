@@ -46,6 +46,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     classify_negative_rv,
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
@@ -211,7 +212,13 @@ class TestSignBufferSizes:
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"")
             assert len(sig) == 256
-            verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"", sig)
+            assert_correct(
+                actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"", sig),
+                expected=True,
+                label="empty-data RSA signature",
+                operation="C_Verify",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -222,7 +229,13 @@ class TestSignBufferSizes:
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, b"X")
-            verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"X", sig)
+            assert_correct(
+                actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, b"X", sig),
+                expected=True,
+                label="single-byte RSA signature",
+                operation="C_Verify",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
@@ -234,7 +247,13 @@ class TestSignBufferSizes:
         try:
             data = b"E" * 100_000
             sig = sign_single(rs.raw, rs.sh, priv, CKM_SHA256_RSA_PKCS, data)
-            verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
+            assert_correct(
+                actual=verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig),
+                expected=True,
+                label="100KB RSA signature",
+                operation="C_Verify",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, pub)
             destroy_quietly(rs.raw, rs.sh, priv)
