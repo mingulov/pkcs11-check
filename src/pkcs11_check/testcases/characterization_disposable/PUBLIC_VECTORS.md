@@ -44,6 +44,16 @@ The optional workflow slice also includes:
 * RSA-PSS and ECDSA SHA-3 signing in both message and host-digest shapes, plus
   Ed25519/Ed448 signing. Each uses an ephemeral host test key and independently
   verifies returned signatures in the host, never through the module under test.
+* One pure ML-DSA-65 Sign case uses a fresh host-generated test seed and one
+  fixed nonempty public context. It imports the session signing key via
+  `CKA_SEED`, never as an expanded `CKA_VALUE`. The
+  [PKCS #11 v3.2 specification](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.pdf#page=450)
+  permits tokens to reject a seed-only template. Such a rejection is only an
+  import result, not a result for Sign. The
+  [host verifier](https://cryptography.io/en/51.0.0/hazmat/primitives/asymmetric/mldsa/)
+  checks the exact returned signature against the same message and context;
+  no module Verify or fallback is used. Observation records omit seed and
+  signature bytes; this case does not cover other parameter sets or contexts.
 * RFC 3394 AES wrap and independent external-vector unwrap, full-width SHA-256
   derivation, and P-256 ECDH (CKD_NULL, uncompressed peer point, full output).
   Unwrap and derivation check the resulting opaque key by using public AES

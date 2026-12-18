@@ -111,6 +111,7 @@ class CryptoObservation:
     oracle_id: str
     record_property: RecordProperty
     call_shape: str = "single"
+    import_key_encoding: str | None = None
 
     def context(self, stage: str, facts: PublicFields | None = None) -> PublicFields:
         return {
@@ -172,6 +173,9 @@ class CryptoObservation:
         )
         context = self.context(stage, facts)
         if is_import:
+            if self.import_key_encoding is not None:
+                # The actual import representation can differ from crypto inputs.
+                params["key_encoding"] = self.import_key_encoding
             # Advertisement was checked for the intended crypto mechanism,
             # not for object creation, which is the only observed action here.
             context.pop("advertised")
