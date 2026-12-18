@@ -1016,3 +1016,115 @@ def test_rsa_keygen_missing_all_three_attributes_fails_hard_on_the_first_and_cle
     assert records[0].reason == "wrong_result"
     assert records[0].outcome == "fail"
     assert records[0].kind == "metadata"
+
+
+@pytest.mark.parametrize(
+    "delivery, expected_reason, expected_operation",
+    [
+        ("match", None, None),
+        ("unproved-match", "not_operational", "C_GetAttributeValue"),
+        ("malformed-width", "wrong_result", "C_GetAttributeValue"),
+        ("different", "wrong_result", "C_DecapsulateKey"),
+        ("unavailable", "not_operational", "C_GetAttributeValue"),
+        ("device", "oracle", "C_GetAttributeValue"),
+    ],
+)
+def test_mlkem_standalone_answer_requires_proved_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+    delivery: str,
+    expected_reason: str | None,
+    expected_operation: str | None,
+) -> None:
+    from pkcs11_check._plugin_report_attach import _apply_recorded_outcome
+    from pkcs11_check.raw.recipes import AttrReadResult
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import CKA_VALUE, CKR_DEVICE_ERROR, CKR_FUNCTION_NOT_SUPPORTED
+
+    expected = b"D" * 32
+    vec = {
+        "param_set": "ML-KEM-768",
+        "parameter_set": "ML-KEM-768",
+        "dk": b"K" * 16,
+        "c": b"C" * 8,
+        "k": expected,
+    }
+    calls: list[tuple[int, bool | None]] = []
+    closed: list[int] = []
+    monkeypatch.setattr(mlkem_case, "import_pqc_private_key", lambda *_a, **_k: 507)
+    monkeypatch.setattr(mlkem_case, "decapsulate_key", lambda *_a, **_k: 508)
+
+    def read(_raw: Any, _sh: int, handle: int, attrs: list[int], **options: Any) -> Any:
+        assert attrs == [CKA_VALUE]
+        calls.append((handle, options.get("verify_delivery")))
+        if delivery in {"unavailable", "device"}:
+            rv = CKR_FUNCTION_NOT_SUPPORTED if delivery == "unavailable" else CKR_DEVICE_ERROR
+            raise CkrAssertionError(
+                "fixture reported a read return", int(rv), "C_GetAttributeValue"
+            )
+        delivered = {
+            "match": expected,
+            "unproved-match": expected,
+            "malformed-width": b"",
+            "different": b"E" * 32,
+        }[delivery]
+        result = AttrReadResult()
+        result[CKA_VALUE] = delivered
+        if delivery == "unproved-match":
+            result.unproved_delivery.add(CKA_VALUE)
+        return result
+
+    monkeypatch.setattr(mlkem_case, "read_attributes", read)
+    monkeypatch.setattr(
+        mlkem_case, "destroy_quietly", lambda _raw, _sh, handle: closed.append(handle)
+    )
+
+    failure: BaseException | None = None
+    try:
+        mlkem_case.TestMlKemDecapsulate().test_mlkem_decapsulate(
+            _session(mechanisms={"ML_KEM"}), "fixture-only", vec
+        )
+    except (AssertionError, pytest.fail.Exception, pytest.xfail.Exception) as exc:
+        failure = exc
+
+    assert closed == [507, 508]
+    records = C.get_records()
+    if expected_reason is None:
+        assert failure is None
+        assert records == []
+    else:
+        assert [(r.reason, r.operation) for r in records] == [(expected_reason, expected_operation)]
+        record = records[0]
+        if expected_operation == "C_GetAttributeValue":
+            assert record.mechanism is None
+            assert "known-answer comparison not run" in record.label
+        if delivery == "unproved-match":
+            assert record.detail is not None and record.detail["unproved_delivery"] is True
+            assert failure is None
+        elif delivery == "unavailable":
+            assert isinstance(failure, pytest.xfail.Exception)
+            assert record.actual_ckr == "CKR_FUNCTION_NOT_SUPPORTED"
+        elif delivery == "device":
+            assert isinstance(failure, pytest.fail.Exception)
+            assert record.actual_ckr == "CKR_DEVICE_ERROR"
+            assert record.expected_ckr == ["CKR_OK"]
+            assert record.severity == "HIGH"
+            assert record.outcome == "fail"
+        elif delivery == "different":
+            assert isinstance(failure, pytest.fail.Exception)
+            assert record.kind == "crypto"
+        else:
+            assert failure is None
+        text = str(failure) + repr(records)
+        assert expected[:16].hex() not in text
+        assert (b"E" * 16).hex() not in text
+    assert calls == [(508, True)]
+    # For an omitted comparison there is no exception in the test body. Prove
+    # that the ordinary reporter cannot present the result as a KAT pass.
+    if failure is None:
+        report = SimpleNamespace(outcome="passed", longrepr=None)
+        _apply_recorded_outcome(report, records)
+        terminal = {"match": "passed", "unproved-match": "skipped", "malformed-width": "failed"}
+        assert report.outcome == terminal[delivery]
+        assert hasattr(report, "wasxfail") == (delivery == "unproved-match")
+        if delivery == "malformed-width":
+            assert "expected a 32-byte value" in report.longrepr
