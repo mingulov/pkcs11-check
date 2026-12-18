@@ -470,7 +470,13 @@ class TestGOST28147MAC:
                 mac = sign_single(rs.raw, rs.sh, key, CKM_GOST28147_MAC, _TWO_BLOCKS)
                 assert mac is not None
                 assert len(mac) > 0
-                verify_single(rs.raw, rs.sh, key, CKM_GOST28147_MAC, _TWO_BLOCKS, mac)
+                assert_correct(
+                    actual=verify_single(rs.raw, rs.sh, key, CKM_GOST28147_MAC, _TWO_BLOCKS, mac),
+                    expected=True,
+                    label="GOST 28147 MAC roundtrip",
+                    operation="C_Verify",
+                    mechanism="CKM_GOST28147_MAC",
+                )
 
             _try_or_xfail(_do, "CKM_GOST28147_MAC not operational")
         finally:
@@ -576,7 +582,13 @@ class TestGOSTR3410Signature:
                 sig = sign_single(rs.raw, rs.sh, priv, CKM_GOSTR3410, _HASH_SIZE_DATA)
                 assert sig is not None
                 assert len(sig) > 0
-                verify_single(rs.raw, rs.sh, pub, CKM_GOSTR3410, _HASH_SIZE_DATA, sig)
+                assert_correct(
+                    actual=verify_single(rs.raw, rs.sh, pub, CKM_GOSTR3410, _HASH_SIZE_DATA, sig),
+                    expected=True,
+                    label="raw GOST R 34.10 signature",
+                    operation="C_Verify",
+                    mechanism="CKM_GOSTR3410",
+                )
 
             _try_or_xfail(_do, "CKM_GOSTR3410 sign/verify not operational")
         finally:
@@ -605,13 +617,19 @@ class TestGOSTR3410Signature:
                 )
                 assert sig is not None
                 assert len(sig) > 0
-                verify_single(
-                    rs.raw,
-                    rs.sh,
-                    pub,
-                    CKM_GOSTR3410_WITH_GOSTR3411,
-                    data,
-                    sig,
+                assert_correct(
+                    actual=verify_single(
+                        rs.raw,
+                        rs.sh,
+                        pub,
+                        CKM_GOSTR3410_WITH_GOSTR3411,
+                        data,
+                        sig,
+                    ),
+                    expected=True,
+                    label="hashed GOST R 34.10 signature",
+                    operation="C_Verify",
+                    mechanism="CKM_GOSTR3410_WITH_GOSTR3411",
                 )
 
             _try_or_xfail(_do, "CKM_GOSTR3410_WITH_GOSTR3411 sign/verify not operational")
@@ -697,7 +715,13 @@ class TestGOSTR3411Digest:
                 mac = sign_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data)
                 assert mac is not None
                 assert len(mac) > 0
-                verify_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data, mac)
+                assert_correct(
+                    actual=verify_single(rs.raw, rs.sh, key, CKM_GOSTR3411_HMAC, data, mac),
+                    expected=True,
+                    label="GOST R 34.11 HMAC roundtrip",
+                    operation="C_Verify",
+                    mechanism="CKM_GOSTR3411_HMAC",
+                )
 
             _try_or_xfail(_do, "CKM_GOSTR3411_HMAC not operational")
         finally:

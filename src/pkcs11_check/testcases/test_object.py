@@ -561,7 +561,13 @@ class TestKeyImportExport:
                 )
                 raise
             try:
-                verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig)
+                assert_correct(
+                    actual=verify_single(rs.raw, rs.sh, imported, CKM_SHA256_RSA_PKCS, data, sig),
+                    expected=True,
+                    label="imported RSA public key signature",
+                    operation="C_Verify",
+                    mechanism="CKM_SHA256_RSA_PKCS",
+                )
             finally:
                 destroy_quietly(rs.raw, rs.sh, imported)
         finally:
