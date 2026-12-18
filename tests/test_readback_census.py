@@ -72,12 +72,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Strict classifier census after stable SHA-512/t coverage.
 # ACVP HMAC: one typed refusal emitter now covers all non-retried stages.
 # ACVP ML-KEM: credit a standalone comparison only after checked CKA_VALUE delivery.
+# AES-GCM message reporting keeps three typed decryption prerequisites independent.
 _PINNED = CensusDigest(
-    total=2472,
-    candidate_total=1944,
+    total=2473,
+    candidate_total=1945,
     file_total=265,
     statuses=(
-        ("explicit_mechanism_grouping", 783),
+        ("explicit_mechanism_grouping", 784),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 313),
@@ -85,7 +86,7 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2114),
+        ("explicit_mechanism_grouping", 2117),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1728),
         ("safe_mechanism_free_readback", 3364),
@@ -93,14 +94,14 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="9cb163a259bc1fae8a366e8ad68a8ba810e7d8db7d95474b4474a765738b9084",
-    candidate_digest="6594f9bf8a275b4085bfa31ee6860d22a55a58c50a661b5b9a1e192c9e842b11",
+    digest="431047ad6c9cb7284dca839ea18b8b8f8d186ed0fb7f7348708476be4877e2ed",
+    candidate_digest="b133c1b40e57ca27ecda67388a9e521256b97796f689825b9291037f28809f86",
     direct_emitter_census=(
         ("assert_correct", 288),
         ("classify", 588),
         ("fail_as", 491),
         ("record_as", 487),
-        ("xfail_as", 405),
+        ("xfail_as", 406),
     ),
 )
 

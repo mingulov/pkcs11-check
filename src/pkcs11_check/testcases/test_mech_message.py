@@ -14,11 +14,11 @@ import ctypes
 import os
 from ctypes import byref
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import classify, xfail_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import mech_bytes, mech_simple
 from pkcs11_check.raw.recipes import destroy_quietly, read_attributes, to_ubyte_buf
@@ -1113,6 +1113,17 @@ class TestRegistryMessageBadParameters:
                 destroy_quietly(rs.raw, rs.sh, verify_key)
 
 
+def _xfail_missing_gcm_decrypt_function(operation: str) -> NoReturn:
+    xfail_as(
+        "not_operational",
+        kind="lifecycle",
+        label="AES_GCM message roundtrip",
+        operation=operation,
+        mechanism="AES_GCM",
+        summary=f"{operation} unavailable; GCM roundtrip not run",
+    )
+
+
 class TestMessageEncrypt:
     """v3.0 C_MessageEncrypt* API tests."""
 
@@ -1205,12 +1216,15 @@ class TestMessageEncrypt:
             destroy_quietly(rs.raw, rs.sh, key)
 
     @pytest.mark.needs_function("C_MessageEncryptInit")
-    def test_message_encrypt_decrypt_aes_gcm(self, p11_module_session: RawSession) -> None:
+    def test_message_encrypt_decrypt_aes_gcm(
+        self, p11_module_session: RawSession, request: pytest.FixtureRequest
+    ) -> None:
         """Single-message AES-GCM encrypt/decrypt roundtrip via message-based API.
 
         Verifies the full CK_GCM_MESSAGE_PARAMS packing path through
         C_MessageEncryptInit / C_EncryptMessage / C_MessageEncryptFinal and
-        the matching decrypt side.
+        the matching decrypt side, when applicable. Encrypt shape is a separate
+        observation; it never substitutes for a plaintext agreement result.
 
         Reference: PKCS#11 v3.2 (Message-based encryption functions).
         """
@@ -1239,14 +1253,44 @@ class TestMessageEncrypt:
             if not hasattr(rs.raw, fname):
                 pytest.skip(f"{fname} not available on this module")
 
-        key = gen_aes_key(
-            rs.raw,
-            rs.sh,
-            256,
-            attrs={CKA_TOKEN: False, CKA_ENCRYPT: True, CKA_DECRYPT: True},
-        )
+        decrypt_advertised = bool(info["flags"] & int(CKF_MESSAGE_DECRYPT))
+        missing_decrypt_func: str | None = None
+        if decrypt_advertised:
+            available = rs.raw.available_function_names()
+            missing_decrypt_func = next(
+                (
+                    name
+                    for name in (
+                        "C_MessageDecryptInit",
+                        "C_DecryptMessage",
+                        "C_MessageDecryptFinal",
+                    )
+                    if name not in available
+                ),
+                None,
+            )
+
+        evidence: dict[str, str | bool | int | None] = {
+            "schema": 1,
+            "encryption": "not run",
+            "encryption_shape": "not run",
+            "decryption_advertised": decrypt_advertised,
+            "missing_decrypt_function": missing_decrypt_func,
+            "decryption": "not run",
+            "agreement": "not run",
+        }
+        request.node.user_properties.append(("pkcs11_message_aes_gcm_roundtrip_v1", evidence))
+
+        # gen_aes_key defaults an omitted CKA_DECRYPT to True.
+        attrs = {
+            CKA_TOKEN: False,
+            CKA_ENCRYPT: True,
+            CKA_DECRYPT: decrypt_advertised and missing_decrypt_func is None,
+        }
+        key = gen_aes_key(rs.raw, rs.sh, 256, attrs=attrs)
         try:
             # --- Encrypt side ---
+            evidence["encryption"] = "attempted"
             init_iv = os.urandom(12)
             init_mech = mech_gcm_message(CKM_AES_GCM, init_iv, tag_bits=128)
             rv = rs.raw.C_MessageEncryptInit(rs.sh, init_mech.byref(), key)
@@ -1309,18 +1353,25 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageEncryptFinal(rs.sh)
             assert rv == CKR_OK, f"C_MessageEncryptFinal failed: 0x{rv:08x}"
 
+            evidence["encryption"] = "performed"
+            evidence["encryption_shape"] = (
+                "checked" if ciphertext and ciphertext != plaintext else "wrong_result"
+            )
             assert len(ciphertext) > 0
             assert ciphertext != plaintext
 
             # --- Decrypt side ---
-            if not (info["flags"] & int(CKF_MESSAGE_DECRYPT)):
-                # Encrypt validated; decrypt flag not advertised -- acceptable.
-                return
+            if not decrypt_advertised:
+                pytest.skip("CKF_MESSAGE_DECRYPT not advertised; GCM roundtrip not run")
+            if missing_decrypt_func == "C_MessageDecryptInit":
+                _xfail_missing_gcm_decrypt_function("C_MessageDecryptInit")
+            if missing_decrypt_func == "C_DecryptMessage":
+                _xfail_missing_gcm_decrypt_function("C_DecryptMessage")
+            if missing_decrypt_func == "C_MessageDecryptFinal":
+                _xfail_missing_gcm_decrypt_function("C_MessageDecryptFinal")
+            assert missing_decrypt_func is None, "unknown GCM message-decrypt API prerequisite"
 
-            for fname in ("C_MessageDecryptInit", "C_DecryptMessage", "C_MessageDecryptFinal"):
-                if not hasattr(rs.raw, fname):
-                    pytest.skip(f"{fname} not available on this module")
-
+            evidence["decryption"] = "attempted"
             dec_init_iv = os.urandom(12)
             dec_init_mech = mech_gcm_message(CKM_AES_GCM, dec_init_iv, tag_bits=128)
             rv = rs.raw.C_MessageDecryptInit(rs.sh, dec_init_mech.byref(), key)
@@ -1374,7 +1425,10 @@ class TestMessageEncrypt:
             rv = rs.raw.C_MessageDecryptFinal(rs.sh)
             assert rv == CKR_OK, f"C_MessageDecryptFinal failed: 0x{rv:08x}"
 
-            assert bytes(pt_out_buf[: pt_out_len.value]) == plaintext
+            evidence["decryption"] = "performed"
+            decoded = bytes(pt_out_buf[: pt_out_len.value])
+            evidence["agreement"] = "matched" if decoded == plaintext else "different"
+            assert decoded == plaintext
         finally:
             destroy_quietly(rs.raw, rs.sh, key)
 
