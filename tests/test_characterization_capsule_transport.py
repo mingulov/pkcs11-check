@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from rich.text import Text
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
@@ -21,6 +22,12 @@ pytestmark = pytest.mark.skipif(
     sys.platform != "linux",
     reason="Linux sealed memfd rehearsal",
 )
+
+
+def _plain_message(output: str) -> str:
+    # Rich styles option flags and can wrap a phrase inside its error panel.
+    plain = Text.from_ansi(output).plain.replace("│", " ")
+    return " ".join(plain.split())
 
 
 @contextmanager
@@ -70,7 +77,7 @@ def test_real_file_seals_do_not_depend_on_python_exporting_constants(
 def test_native_checks_never_mix_synthetic_and_provider_modes(args: list[str]) -> None:
     result = CliRunner().invoke(app, ["characterize", *args])
     assert result.exit_code == 2, result.output
-    assert "Transport check accepts only --disposable" in result.output
+    assert "Transport check accepts only --disposable" in _plain_message(result.output)
     assert "verified" not in result.output
 
 
@@ -140,5 +147,5 @@ def test_kernel_refusal_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_fcntl, "fcntl", unsupported_add)
     result = CliRunner().invoke(app, ["characterize", "--disposable", "--check-transport"])
     assert result.exit_code == 2, result.output
-    assert "unavailable on this host" in result.output
+    assert "unavailable on this host" in _plain_message(result.output)
     assert "verified" not in result.output
