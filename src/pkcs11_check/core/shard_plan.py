@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import io
 import json
 import math
 import os
@@ -700,21 +701,27 @@ def _sorted_unique(nodeids: Iterable[Any], label: str) -> tuple[str, ...]:
     return tuple(sorted(items))
 
 
+_ROSTER_STRING_ENCODER = json.JSONEncoder(ensure_ascii=False)
+
+
+def _roster_jsonl_line(nodeid: str) -> str:
+    # Encode one string value with canonical JSON escaping and fixed framing.
+    return '{"nodeid":' + _ROSTER_STRING_ENCODER.encode(nodeid) + "}\n"
+
+
 def _roster_jsonl_bytes(nodeids: Sequence[str]) -> bytes:
-    return "".join(
-        json.dumps(
-            {"nodeid": n},
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        + "\n"
-        for n in nodeids
-    ).encode("utf-8")
+    stream = io.BytesIO()
+    write = stream.write
+    for nodeid in nodeids:
+        write(_roster_jsonl_line(nodeid).encode("utf-8"))
+    return stream.getvalue()
 
 
 def _node_digest(nodeids: Sequence[str]) -> str:
-    return _sha256_hex(_roster_jsonl_bytes(sorted(nodeids)))
+    digest = hashlib.sha256()
+    for nodeid in sorted(nodeids):
+        digest.update(_roster_jsonl_line(nodeid).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _validate_relations(
