@@ -274,18 +274,38 @@ def _has_usable_mac_vector(entry: _EntryLike) -> bool:
     )
 
 
-def mac_kat(entry: _EntryLike) -> SelectionDecision:
-    """Select mechanisms whose MAC answer the KAT body can attempt one-way.
+def _has_usable_rsa_public_verify_vector(entry: _EntryLike) -> bool:
+    config = entry.config
+    if config is None or not config.is_keypair or not config.vector_file:
+        return False
+    from pkcs11_check.testcases.mechanism_vectors import (
+        is_rsa_public_verify_vector,
+        load_positive_vectors,
+        vector_row_matches_mechanism,
+    )
 
-    Two-way mechanisms select exactly as under ``sign_verify_roundtrip``;
-    a sign-only mechanism additionally selects when it has a usable
-    symmetric-MAC vector row. Sign-only asymmetric mechanisms stay out
-    (their KAT needs verify), as do sign-only symmetric mechanisms with
-    an empty or unusable fixture -- each with its own reason code.
+    return any(
+        vector_row_matches_mechanism(row, int(entry.mech_id)) and is_rsa_public_verify_vector(row)
+        for row in load_positive_vectors(config.vector_file)
+    )
+
+
+def mac_kat(entry: _EntryLike) -> SelectionDecision:
+    """Select mechanisms whose known-answer operation is available.
+
+    Two-way entries retain the traditional KAT admission. A sign-only entry
+    needs a usable symmetric MAC row. A verify-only entry needs a stored
+    RSA public verification answer. Neither broadens the round-trip selector.
     """
 
     decision = _select_required_flags(entry, MAC_KAT, int(CKF_SIGN))
     if decision.rejected:
+        if (
+            not _is_info_refused(decision)
+            and int(entry.flags) & int(CKF_VERIFY)
+            and _has_usable_rsa_public_verify_vector(entry)
+        ):
+            return _select_required_flags(entry, MAC_KAT, int(CKF_VERIFY))
         return decision
     if int(entry.flags) & int(CKF_VERIFY):
         return decision

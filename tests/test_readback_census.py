@@ -62,16 +62,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # two import dispositions with one shared, explicit C_CreateObject site.
 # Separate stateful RNG: the same-slot C_GetTokenInfo return check adds
 # one conservatively unresolved external helper call, with no emitter change.
+# Public-only PSS fixture: explicitly assert the stored-C_Verify result.
 _PINNED = CensusDigest(
-    total=2462,
-    candidate_total=1934,
+    total=2463,
+    candidate_total=1935,
     file_total=264,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 311),
-        ("unresolved", 785),
+        ("unresolved", 786),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -79,14 +80,14 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1727),
         ("safe_mechanism_free_readback", 3368),
-        ("unresolved", 2526),
+        ("unresolved", 2527),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="adea0f35ba2235f5028c8927ab9e60e06b01dbcd16fb2c825ba0460877dee806",
-    candidate_digest="41a2cc4b61e990200a85d7e6487ae9fd76d5e29cb287b541adc4505d0cc1bcd3",
+    digest="e857c03c3cdafd1091702ebe692aa7b2a964b2622572fe4e862ab0dc1d466887",
+    candidate_digest="776de9e1b09c5b842587494cd848190ea3e571ec1eff6b718e3463b3ec124eeb",
     direct_emitter_census=(
-        ("assert_correct", 284),
+        ("assert_correct", 285),
         ("classify", 587),
         ("fail_as", 490),
         ("record_as", 482),
