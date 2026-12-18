@@ -127,7 +127,7 @@ def test_mldsa_cross_context_signature_reject_is_accepted(monkeypatch: Any) -> N
         calls += 1
         if calls == 1:
             return True
-        raise CkrAssertionError("signature mismatch", int(CKR_SIGNATURE_INVALID))
+        raise CkrAssertionError("signature mismatch", int(CKR_SIGNATURE_INVALID), "C_Verify")
 
     monkeypatch.setattr(mldsa_context, "verify_single", _verify)
 
