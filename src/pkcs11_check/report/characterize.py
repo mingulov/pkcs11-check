@@ -17,6 +17,10 @@ from pkcs11_check.core.characterization.codec import (
     open_regular,
     require,
 )
+from pkcs11_check.core.characterization.native_counters import (
+    format_call_counters,
+    summarize_call_counters,
+)
 from pkcs11_check.core.characterization.native_profile import (
     compare_profiles,
     format_profile,
@@ -39,7 +43,7 @@ def _paths(values: list[str], flag: str) -> dict[str, Path]:
     return inputs
 
 
-def _results_summary(path: Path) -> dict[str, Any]:
+def _results_summary(path: Path) -> tuple[dict[str, Any], str | None]:
     """Only these counters are safe to project from an explicitly supplied summary.
 
     This optional companion is parsed as one JSON document, but only selected
@@ -62,13 +66,22 @@ def _results_summary(path: Path) -> dict[str, Any]:
     }
     if type(summary.get("incomplete")) is bool:
         reported["incomplete"] = summary["incomplete"]
+    counter_error = None
+    try:
+        counters = summarize_call_counters(payload)
+    except ProfileError as exc:
+        # A bad counter block does not invalidate the other native fields or
+        # the independently supplied report.jsonl.
+        counters = {"status": "malformed"}
+        counter_error = str(exc)
     return {
         "sha256": hashlib.sha256(raw).hexdigest(),
         "bytes": len(raw),
         "binding": "unverified",
         "reported_merged": isinstance(payload.get("shards"), dict),
         "reported_summary": reported,
-    }
+        "call_counters": counters,
+    }, counter_error
 
 
 def _cell(cell: dict[str, Any] | None) -> str:
@@ -87,7 +100,13 @@ def main(args: list[str]) -> int:
         allow_abbrev=False,
     )
     parser.add_argument("--report", metavar="[LABEL=]PATH", action="append", required=True)
-    parser.add_argument("--results-json", metavar="[LABEL=]PATH", action="append", default=[])
+    parser.add_argument(
+        "--results-json",
+        metavar="[LABEL=]PATH",
+        action="append",
+        default=[],
+        help="Show independent native outcome and C-function counter diagnostics",
+    )
     parser.add_argument(
         "--merged",
         action="store_true",
@@ -111,10 +130,15 @@ def main(args: list[str]) -> int:
         companion_failed = False
         if label in companions:
             try:
-                companion = _results_summary(companions[label])
+                companion, counter_error = _results_summary(companions[label])
             except ProfileError as exc:
                 input_errors.append({"label": label, "artifact": "results.json", "error": str(exc)})
                 companion_failed = True
+            else:
+                if counter_error is not None:
+                    input_errors.append(
+                        {"label": label, "artifact": "results.json", "error": counter_error}
+                    )
         try:
             profile = profile_report(
                 report,
@@ -165,6 +189,9 @@ def main(args: list[str]) -> int:
                 print("Native report unavailable; behavior unknown.")
             else:
                 print(*format_profile(view), sep="\n")
+                if "diagnostic_summary" in view:
+                    for line in format_call_counters(view["diagnostic_summary"]["call_counters"]):
+                        print(line)
         print("Exact observed parameter tuples (unknown means no recorded evidence):")
         for row in matrix:
             print(json.dumps(row["scope"], sort_keys=True, ensure_ascii=True))

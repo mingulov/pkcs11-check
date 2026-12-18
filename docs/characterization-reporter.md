@@ -15,7 +15,7 @@ pkcs11-check-report characterize \
 
 A single report can omit the label. With multiple reports provide distinct
 labels. Labels are display names, not an authenticated provider, token or
-deployment identity. The same exact artifact bytes cannot supply two profiles.
+deployment identity. The same exact raw report bytes cannot supply two profiles.
 Supply one original artifact per label, not a combination of an original and an
 aggregate that already includes it.
 
@@ -48,13 +48,46 @@ counters cannot change the call evidence of the associated label.
 - Raw parsing streams without a whole-report or case-count cap. A single
   oversized/malformed record is marked invalid, and adjacent fragments are not
   joined across it. Optional `results.json` diagnostics are parsed as JSON,
-  retained only as whitelisted counters. Keep the original raw logs privately.
+  retained only as whitelisted counters. Keep the original artifacts privately.
 - A zero reporter exit means reporting completed. It says nothing about whether
   the native run finished, whether the provider behaved correctly, or whether
   observation collection succeeded. If one requested input cannot be read,
   valid observations from other inputs and explicit per-input errors still
   appear, with exit 2. A broken companion summary never drops valid raw call
   observations, but the reporter does not join that input's phases.
+
+## Read the native call counters
+
+With `--results-json`, the text view adds a separate C-function section. In
+`--json` it is under each profile's `diagnostic_summary.call_counters`. Each
+reported function shows recorded entries, recorded returns by exact numeric CKR
+(`0` is `CKR_OK`), and the difference as **no recorded return**. That difference
+does not say why a return was not recorded. Calls can come from the test,
+setup/teardown, session provisioning, module initialization, or preflight.
+A function missing from a bucket does not mean it is unsupported.
+
+- `complete` means the supplied summary reports complete counter collection.
+  It does not certify that the native run finished or that each entry has a
+  recorded return.
+- `incomplete` preserves the recorded counts without treating them as the full
+  count. `unknown` means completeness was not reported and cannot be established.
+  Neither state turns a recorded zero into proof that nothing ran.
+- `absent` means the companion contains no counter block; it does not mean zero.
+  `malformed` means the counter aggregate could not be used. The reporter exits
+  with code 2 and keeps any separately valid raw observations.
+
+The reporter displays the supplied aggregate, not a reconstruction from rounds
+or processes. It does not sum or compare counters across inputs, identify
+overlapping runs, or use counters as evidence in the observation matrix.
+The totals are native diagnostics: they do not prove which call belonged to a
+given observation, which parameters were used, or which output was correct.
+
+Module numbers are local to one summary; they are not identities. The reporter
+does not copy module names, return-code labels from the input, unlisted function
+names, process/round identities, or per-mechanism fields from the counter block.
+Raw artifacts can still contain identifying details, and the derived output
+still reveals operation usage, counts, and source fingerprints. Review it
+before sharing.
 
 ## At-source observation property
 
