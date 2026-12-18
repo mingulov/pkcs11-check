@@ -77,6 +77,8 @@ class CaseReport:
             problems.append("worker diagnostic")
         if block.get("vector_requirement", {}).get("satisfied") is False:
             problems.append("vector requirement not satisfied")
+        if block.get("vector_checks", {}).get("satisfied") is False:
+            problems.append("positive vector checks not confirmed")
         for status in MERGE_FAILURE_OUTCOMES:
             if count := max(0, summary.get(status, 0) - outcomes[status]):
                 problems.append(f"additional {status}: {count}")

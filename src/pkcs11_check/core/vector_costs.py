@@ -12,42 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from pkcs11_check.core.shard_plan import ShardPlan, load_shard_plan
-from pkcs11_check.core.vector_receipts import COVERAGE_FILE, _records
-
-_ELIGIBLE = ("checked", "partial_applicability", "no_applicable")
+from pkcs11_check.core.vector_receipts import COVERAGE_FILE, _records, accepted_vector_measurement
 
 
 def _ignored(reason: str) -> dict[str, Any]:
     return {"schema": 1, "status": "ignored", "reason": reason}
-
-
-def _clean(source: ShardPlan, block: dict[str, Any], summary: Any) -> bool:
-    coverage = block.get("vector_coverage")
-    return (
-        isinstance(coverage, dict)
-        and coverage["schema"] == 1
-        and block.get("vector_requirement", {}).get("satisfied", True) is True
-        and coverage["accounting_complete"] is True
-        and coverage["status"] in _ELIGIBLE
-        and isinstance(summary, dict)
-        and summary.get("incomplete") is False
-        and summary.get("total") == len(source.admitted)
-        and summary.get("passed", 0) + summary.get("skipped", 0) == len(source.admitted)
-        and not block["missing_shard_ids"]
-        and not block["nonterminal_shard_ids"]
-        and not block["excluded_shard_ids"]
-        and not block["unaccounted_nodeids"]
-        and len(block["shards"]) == len(source.shards)
-        and all(
-            d["shard_id"] == i
-            and d["included"]
-            and d["state"] == "completed"
-            and d["worker_exit_code"] == 0
-            and d["public_exit_class"] == "clean"
-            and not d["unaccounted_count"]
-            for i, d in enumerate(block["shards"])
-        )
-    )
 
 
 @dataclass
@@ -96,7 +65,7 @@ def project_vector_costs_v1(
     summary: Any,
 ) -> dict[str, Any]:
     """Project historical vector call envelopes, never forecast wall time."""
-    if not _clean(source, block, summary):
+    if not accepted_vector_measurement(source, block, summary):
         return _ignored("unaccepted-source")
     try:
         target = load_shard_plan(target_path)

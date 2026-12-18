@@ -255,6 +255,65 @@ after a terminal comparison and before reporting a mismatch. Do not add
 a marker just to obtain more shards. Keep stateful sequences and cleanup
 obligations inside their original semantic unit.
 
+### Preserve positive vector IDs across layouts
+
+The same checked count can hide an exchange of IDs. To require that every
+previously positive vector remains positive, first choose a trusted,
+complete planned run. This optional gate does not train a schedule or
+exclude any cases from future runs.
+
+```sh
+pkcs11-check merge-shards --plan old-plan --record-vector-checks \
+  --output baseline old-worker
+pkcs11-check merge-shards --plan new-plan \
+  --preserve-vector-checks baseline/vector-checks.json \
+  --record-vector-checks --output current new-worker-0 new-worker-1
+```
+
+The first command requires at least one positive vector. Both require
+clean, completed workers, accepted vector accounting and any other
+requested policies to pass. A positive is an individual checked vector
+with passed setup, call **and** teardown. A typed absence is not a
+positive. Use `--require-vectors applicable` as well for a per-file floor,
+or `all` to require every vector. A partial but clean first run sets
+obligations only for its positives, not for the whole corpus.
+
+The second plan may change the assignment, number of workers or vector
+layout, **not** the declared inputs. Scope binds the other plan fields,
+including module, runtime equivalence, capability and observed flags,
+product tree and version, exact corpus receipt, selectors and rosters.
+An absent or ignored file-timing receipt does not change this scope:
+vector plans never use file timings, although their transport still
+records receipt provenance. Do not compare providers, upgrades,
+different datasets or different selections with this gate. Keep both
+plans to diagnose a scope difference. Use a separate output directory;
+a reference inside the destination is refused.
+
+* `results.json` → `shards.plan.vector_checks` reports `status`,
+  `satisfied`, `scope_sha256` and the input/output file digests
+  (`reference_sha256`, `recorded_sha256`, null if not used or not saved).
+  A compatible reference adds `reference_positive` to each row of
+  `vector-coverage.jsonl`. Compare by full `nodeid`, not row position.
+* Only a compatible clean comparison measures `retained`, `lost` and
+  `gained`; otherwise they are null. `lost` fails even when gains
+  offset the count. `incompatible` means the declared scope changed;
+  `unaccepted` means the current evidence or another gate did not
+  qualify. A seed with no positives gets `no-positive`. These return
+  1 unless a stronger error applies; malformed references return 2.
+  They never rewrite a worker verdict.
+* `recorded` and `preserved` satisfy the gate. Only successful recording
+  writes `vector-checks.json`. With both options it includes gains,
+  so adopting the new reference also protects them. Keep the prior
+  reference immutable until you explicitly choose a successor.
+
+The schema-1 reference binds source plan, transport and coverage digests.
+Its lower-case hex mask uses bit `i % 8` of byte `i // 8` for the ith ID
+of the sorted **admitted** roster (zero-based, ordinary and padding
+bits clear). The self-digest covers canonical JSON without the
+`sha256` field. It detects corruption, not substitution by an untrusted
+issuer. Preserve the verified source artifacts separately; the bitmap
+is a policy, not a replacement for evidence.
+
 ### JUnit for one planned run
 
 ```sh
@@ -279,8 +338,8 @@ intact; a later successful merge without this option removes the old XML.
   cases from it show `unfinished`. A skipped vector teardown cannot give
   clean credit for a passing call.
 * One additional `pkcs11-check.plan` error appears for an incomplete
-  merge, worker diagnostic, failed vector requirement or failure counts
-  beyond the case ledger. It also records an unverified expected-failures
+  merge, worker diagnostic, failed vector requirement, unsatisfied
+  vector checks or failure counts beyond the case ledger. It also records an unverified expected-failures
   review or an observed improvement rejected by `--fail-on-now-passing`.
   These conditions never change an individual case's outcome.
   The XML case count is therefore the admitted count plus zero or one,

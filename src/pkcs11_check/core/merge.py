@@ -2214,6 +2214,8 @@ def merge_planned_shard_dirs(
     plan_dir: Path | None = None,
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
+    record_vector_checks: bool = False,
+    preserve_vector_checks: Path | None = None,
     expect_receipts: Path | None = None,
     expected_policy: Policy | None = None,
     fail_on_now_passing: bool = False,
@@ -2237,6 +2239,18 @@ def merge_planned_shard_dirs(
     from pkcs11_check.core.receipt_index import receipt_set
 
     _reject_planned_output_alias(shard_dirs, output_dir)
+    checks = None
+    if record_vector_checks or preserve_vector_checks is not None:
+        from pkcs11_check.core.vector_checks import VectorChecks
+
+        if preserve_vector_checks is not None:
+            _reject_planned_output_alias([preserve_vector_checks], output_dir)
+        try:
+            checks = VectorChecks(
+                plan, preserve=preserve_vector_checks, record=record_vector_checks
+            )
+        except (OSError, ValueError, RecursionError) as exc:
+            raise PlannedMergeRefusedError(f"vector checks refused: {exc}") from exc
     if expect_receipts is not None:
         _reject_planned_output_alias([expect_receipts], output_dir)
     if expected_policy is not None:
@@ -2404,6 +2418,7 @@ def merge_planned_shard_dirs(
                     plan,
                     by_shard,
                     dispositions,
+                    checks=checks,
                     observe=cases.observe_vector if cases is not None else None,
                 )
             except (
@@ -2423,25 +2438,35 @@ def merge_planned_shard_dirs(
             summary = merged.get("summary")
             if isinstance(summary, dict):
                 summary["incomplete"] = True
+        if expected_policy is not None:
+            merged["expected_failures"] = review_report(
+                expected_policy, staging / "report.jsonl", merged["summary"]
+            )
+        review_error: str | None = None
+        if expected_policy is not None and (checks is not None or cases is not None):
+            review_error = review_problem(
+                merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
+            )
+        if checks is not None:
+            from pkcs11_check.core.vector_receipts import accepted_vector_measurement
+
+            plan_block["vector_checks"] = checks.finish(
+                staging,
+                plan_block["vector_coverage"],
+                accepted=review_error is None
+                and accepted_vector_measurement(plan, plan_block, merged["summary"]),
+            )
+        # A failed explicit positive-retention gate cannot seed cost evidence.
         if project_vector_costs is not None:
             from pkcs11_check.core.vector_costs import project_vector_costs_v1
 
             plan_block["vector_cost_projection"] = project_vector_costs_v1(
                 staging, plan, project_vector_costs, plan_block, merged.get("summary")
             )
-        if expected_policy is not None:
-            merged["expected_failures"] = review_report(
-                expected_policy, staging / "report.jsonl", merged["summary"]
-            )
         (staging / "results.json").write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
         if cases is not None:
-            review_error: str | None = None
-            if expected_policy is not None:
-                review_error = review_problem(
-                    merged["expected_failures"], fail_on_now_passing=fail_on_now_passing
-                )
             cases.write(
                 staging / "junit.xml",
                 plan,
