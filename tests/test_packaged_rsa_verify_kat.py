@@ -95,13 +95,23 @@ def test_packaged_pss_verifies_with_public_inputs_alone(
 
 def test_packaged_pss_real_verify_failure_remains_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     (entry,) = _catalog(_PSS, _SIGN | _VERIFY).filter_for_scenario(MAC_KAT)
-    events = _allow_only_public_verify(monkeypatch, verified=False)
+    events = _allow_only_public_verify(monkeypatch)
+    original = sign.verify_single
+
+    def wrong_first(
+        raw: Any, session: int, key: int, mechanism: int, data: bytes, sig: bytes, **kwargs: Any
+    ) -> bool:
+        accepted = original(raw, session, key, mechanism, data, sig, **kwargs)
+        return accepted and bool(data)
+
+    monkeypatch.setattr(sign, "verify_single", wrong_first)
     classification.clear()
     try:
-        with pytest.raises(pytest.fail.Exception, match="KAT verify failed"):
+        with pytest.raises(pytest.fail.Exception, match="KAT verify failed") as failure:
             sign.TestMechSignKAT().test_kat_vector(
                 SimpleNamespace(raw=object(), sh=29), entry, None
             )
+        assert "checked: rsa_pss_sha256_1, rsa_pss_sha256_2" in str(failure.value)
         (record,) = classification.get_records()
         assert (record.reason, record.operation, record.source, record.vector_id) == (
             "wrong_result",
@@ -111,7 +121,7 @@ def test_packaged_pss_real_verify_failure_remains_failure(monkeypatch: pytest.Mo
         )
     finally:
         classification.clear()
-    assert events == ["public import", "verify", "public release"]
+    assert events == ["public import", "verify", "public release"] * 3
 
 
 @pytest.mark.parametrize(
@@ -162,13 +172,186 @@ def test_packaged_pss_policy_refusal_is_not_a_passing_kat(
             sign.TestMechSignKAT().test_kat_vector(
                 SimpleNamespace(raw=object(), sh=29), entry, None
             )
-        (record,) = classification.get_records()
-        assert (record.reason, record.operation, record.actual_ckr, record.vector_id) == (
-            "sanctioned_refusal",
-            "C_VerifyInit",
-            "CKR_OPERATION_NOT_VALIDATED",
-            "rsa_pss_sha256_0",
-        )
+        assert [
+            (record.reason, record.operation, record.actual_ckr, record.vector_id)
+            for record in classification.get_records()
+        ] == [
+            ("sanctioned_refusal", "C_VerifyInit", "CKR_OPERATION_NOT_VALIDATED", row["id"])
+            for row in load_positive_vectors("rsa_pss_sha256.json")
+        ]
     finally:
         classification.clear()
-    assert events == ["public import", "policy refusal", "public release"]
+    assert events == ["public import", "policy refusal", "public release"] * 3
+
+
+@pytest.mark.parametrize(
+    ("phase", "later_wrong"),
+    [("C_VerifyInit", False), ("C_VerifyInit", True), ("C_Verify", False)],
+    ids=["clean-init", "later-wrong-answer", "terminal-unknown"],
+)
+def test_packaged_pss_independent_message_disposition(
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    later_wrong: bool,
+) -> None:
+    from pkcs11_check.testcases import _capability_claims
+    from tests._skip_assert import assert_skips
+
+    (entry,) = _catalog(_PSS, _VERIFY).filter_for_scenario(MAC_KAT)
+    events = _allow_only_public_verify(monkeypatch)
+    reference_call = sign.verify_single
+    seen: list[int] = []
+
+    def fixture_verify(
+        raw: Any, session: int, key: int, mech: int, data: bytes, sig: bytes, **kwargs: Any
+    ) -> bool:
+        seen.append(len(data))
+        if not data:
+            events.append("policy refusal")
+            raise CkrAssertionError(
+                "typed policy refusal", int(ck.CKR_OPERATION_NOT_VALIDATED), phase
+            )
+        accepted = reference_call(raw, session, key, mech, data, sig, **kwargs)
+        return False if later_wrong and len(data) == 245 else accepted
+
+    monkeypatch.setattr(sign, "verify_single", fixture_verify)
+    monkeypatch.setattr(_capability_claims, "_validation_objects_present", lambda _: "False")
+    body = sign.TestMechSignKAT().test_kat_vector
+    rs = SimpleNamespace(raw=object(), sh=29)
+    if later_wrong:
+        try:
+            with pytest.raises(
+                pytest.fail.Exception, match="KAT verify failed for rsa_pss_sha256_2"
+            ):
+                body(rs, entry, None)
+        except pytest.skip.Exception as exc:
+            pytest.fail(f"earlier refusal hid later comparison: {exc}")
+        note, failure = classification.get_records()
+        assert failure.reason == "wrong_result" and failure.vector_id == "rsa_pss_sha256_2"
+    else:
+        exc = assert_skips(body, rs, entry, None, match="known answer.*not checked")
+        assert "rsa_pss_sha256_1" in str(exc) and "rsa_pss_sha256_2" in str(exc)
+        assert ("not run" if phase == "C_Verify" else "checked") in str(exc)
+        (note,) = classification.get_records()
+    assert (note.reason, note.operation, note.source, note.vector_id) == (
+        "sanctioned_refusal",
+        phase,
+        "rsa_pss_sha256.json",
+        "rsa_pss_sha256_0",
+    )
+    assert seen == ([0] if phase == "C_Verify" else [0, 5, 245])
+    assert events[:3] == ["public import", "policy refusal", "public release"]
+    assert events[3:] == (
+        [] if phase == "C_Verify" else ["public import", "verify", "public release"] * 2
+    )
+
+
+@pytest.mark.parametrize("phase", ["C_VerifyInit", "C_Verify"])
+def test_packaged_pss_genuine_refusal_keeps_known_independent_results(
+    monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    from tests._skip_assert import assert_xfails
+
+    (entry,) = _catalog(_PSS, _VERIFY).filter_for_scenario(MAC_KAT)
+    events = _allow_only_public_verify(monkeypatch)
+    original = sign.verify_single
+    seen: list[int] = []
+    status = ck.CKR_MECHANISM_PARAM_INVALID if phase == "C_VerifyInit" else ck.CKR_FUNCTION_FAILED
+
+    def verify(
+        raw: Any, session: int, key: int, mechanism: int, data: bytes, sig: bytes, **kwargs: Any
+    ) -> bool:
+        seen.append(len(data))
+        if not data:
+            events.append("ordinary operation refusal")
+            raise CkrAssertionError("typed genuine refusal", int(status), phase)
+        return original(raw, session, key, mechanism, data, sig, **kwargs)
+
+    monkeypatch.setattr(sign, "verify_single", verify)
+    exc = assert_xfails(
+        sign.TestMechSignKAT().test_kat_vector,
+        SimpleNamespace(raw=object(), sh=29),
+        entry,
+        None,
+        match="advertised but not operational",
+    )
+    assert seen == ([0, 5, 245] if phase == "C_VerifyInit" else [0])
+    label = "checked" if phase == "C_VerifyInit" else "not run"
+    assert f"{label}: rsa_pss_sha256_1, rsa_pss_sha256_2" in str(exc)
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation, record.source, record.vector_id) == (
+        "not_operational",
+        phase,
+        "rsa_pss_sha256.json",
+        "rsa_pss_sha256_0",
+    )
+    assert events[:3] == ["public import", "ordinary operation refusal", "public release"]
+    assert events[3:] == (
+        ["public import", "verify", "public release"] * 2 if phase == "C_VerifyInit" else []
+    )
+
+
+@pytest.mark.parametrize("stop_at", [0, 1], ids=["shared-key-first", "after-wrong-answer"])
+@pytest.mark.parametrize("unavailable", [False, True], ids=["refused", "no-create"])
+def test_packaged_pss_import_refusal_cannot_hide_prior_wrong_answer(
+    monkeypatch: pytest.MonkeyPatch, stop_at: int, unavailable: bool
+) -> None:
+    from tests._skip_assert import assert_skips, assert_xfails
+
+    (entry,) = _catalog(_PSS, _VERIFY).filter_for_scenario(MAC_KAT)
+    actual_import = sign.import_rsa_public_key_negotiated
+    events = _allow_only_public_verify(monkeypatch, verified=False)
+    public_import = sign.import_rsa_public_key_negotiated
+    calls = 0
+
+    def import_then_refuse(*args: Any, **kwargs: Any) -> int:
+        nonlocal calls
+        step = calls
+        calls += 1
+        if step == stop_at:
+            events.append("typed public import refusal")
+            rv = ck.CKR_FUNCTION_NOT_SUPPORTED if unavailable else ck.CKR_TEMPLATE_INCONSISTENT
+            raw = SimpleNamespace(C_CreateObject=lambda *_: rv)
+            return actual_import(SimpleNamespace(raw=raw, sh=29), **kwargs)
+        return public_import(*args, **kwargs)
+
+    monkeypatch.setattr(sign, "import_rsa_public_key_negotiated", import_then_refuse)
+    body = sign.TestMechSignKAT().test_kat_vector
+    rs = SimpleNamespace(raw=object(), sh=29)
+    classification.clear()
+    try:
+        if stop_at == 0:
+            exc = (
+                assert_skips(
+                    body, rs, entry, None, match="Module does not implement C_CreateObject"
+                )
+                if unavailable
+                else assert_xfails(body, rs, entry, None, match="advertised but not operational")
+            )
+            assert "not run: rsa_pss_sha256_1, rsa_pss_sha256_2" in str(exc)
+        else:
+            try:
+                body(rs, entry, None)
+            except (pytest.xfail.Exception, pytest.skip.Exception):
+                pytest.fail("a later setup refusal hid an earlier wrong verification result")
+            except pytest.fail.Exception as exc:
+                assert "not run: rsa_pss_sha256_2" in str(exc)
+            else:
+                pytest.fail("no terminal wrong answer was reported")
+        records = classification.get_records()
+        assert [r.reason for r in records] == (["wrong_result"] if stop_at else []) + (
+            [] if unavailable else ["not_operational"]
+        )
+        if not unavailable:
+            setup = records[-1]
+            assert (setup.operation, setup.actual_ckr, setup.source, setup.vector_id) == (
+                "C_CreateObject",
+                "CKR_TEMPLATE_INCONSISTENT",
+                "rsa_pss_sha256.json",
+                f"rsa_pss_sha256_{stop_at}",
+            )
+    finally:
+        classification.clear()
+    assert events == ["public import", "verify", "public release"] * stop_at + [
+        "typed public import refusal",
+    ]

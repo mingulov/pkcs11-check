@@ -65,16 +65,18 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Public-only PSS fixture: explicitly assert the stored-C_Verify result.
 # Grouped Encrypt retains a template refusal before later independent known answers.
 # Grouped Encrypt records a genuine Init deviation and a wrong answer independently.
+# Grouped Verify/MAC retain one call deviation and compare later safe answers.
+# The census observes four new caller states, with no unsafe-state changes.
 _PINNED = CensusDigest(
-    total=2465,
-    candidate_total=1937,
+    total=2466,
+    candidate_total=1938,
     file_total=264,
     statuses=(
         ("explicit_mechanism_grouping", 780),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 528),
         ("safe_mechanism_free_readback", 311),
-        ("unresolved", 788),
+        ("unresolved", 789),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -82,17 +84,17 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1727),
         ("safe_mechanism_free_readback", 3368),
-        ("unresolved", 2529),
+        ("unresolved", 2533),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="6b28243243466fdf6a4c0b89474c0b08ab8f2dda7f04473299f45bd15deb1d55",
-    candidate_digest="f76935641edefb6dfdf7a2b0f14cce384681c7e8a50be9482520e245c00a9c17",
+    digest="bca445f0b22226c6ff988869ff78d1970e48dcf396ab1edfc844f5df7622ba0d",
+    candidate_digest="5daaf811b081654ec3bf5a65658f48fa638a82897a6dc00efe9bb8991bc50920",
     direct_emitter_census=(
         ("assert_correct", 285),
         ("classify", 586),
         ("fail_as", 490),
-        ("record_as", 485),
+        ("record_as", 486),
         ("xfail_as", 406),
     ),
 )

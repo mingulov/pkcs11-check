@@ -1097,7 +1097,7 @@ def verify_single(
     """
     mech = _resolve_mech(mechanism, mech_param)
     rv = _init_or_recover(raw, session, lambda: raw.C_VerifyInit(session, mech.byref(), key))
-    expect_rv(rv, CKR_OK)
+    expect_rv(rv, CKR_OK, operation="C_VerifyInit")
 
     data_buf = to_ubyte_buf(data)
     sig_buf = to_ubyte_buf(signature)
@@ -1112,7 +1112,7 @@ def verify_single(
     # Unexpected CKR: the operation may still be active (C_Verify did not
     # complete). Cancel before surfacing the wrong-code finding.
     try:
-        expect_rv(rv, CKR_OK)
+        expect_rv(rv, CKR_OK, operation="C_Verify")
     except BaseException:
         _cancel_operation(raw, session, int(CKF_VERIFY))
         raise
