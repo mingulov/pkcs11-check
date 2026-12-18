@@ -52,6 +52,14 @@ def characterize_command(
             help="Preview separately scoped disposable cases; execution is not yet admitted.",
         ),
     ] = False,
+    check_transport: Annotated[
+        bool,
+        typer.Option(
+            "--check-transport",
+            rich_help_panel=LIVE,
+            help="With --disposable: exercise the inert Linux worker channel; no provider.",
+        ),
+    ] = False,
     slot: Annotated[
         int,
         typer.Option(min=0, rich_help_panel=LIVE, help="Present-token slot index, as for test."),
@@ -231,6 +239,22 @@ def characterize_command(
     supplied = {
         n for n in ctx.params if getattr(ctx.get_parameter_source(n), "name", None) == "COMMANDLINE"
     }
+    if check_transport:
+        if supplied != {"disposable", "check_transport"} or not disposable:
+            raise typer.BadParameter(
+                "Transport check accepts only --disposable and --check-transport."
+            )
+        from pkcs11_check.core.characterization.disposable_transport import (
+            CapsuleTransportError,
+            check_synthetic_transport,
+        )
+
+        try:
+            check_synthetic_transport()
+        except CapsuleTransportError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        typer.echo("same-instance synthetic transport verified; execution remains held")
+        return
     if module is not None or list_only:
         if supplied - native_flags:
             raise typer.BadParameter(
