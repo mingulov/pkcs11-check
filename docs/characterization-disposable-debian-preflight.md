@@ -30,12 +30,15 @@ fallback to a newer package, different distro or current `PATH`.
 Success ends with `verified-provider-inputs-runtime-held`. That output is
 byte verification, not a real run. Static dependency analysis does not
 establish runtime resolution for a Python process that already mapped
-libc, libcrypto or other shared libraries. An actual launcher first needs
-an independently pinned, co-staged framework and Python runtime closure,
-including the exact interpreter and its extension and wheel dependencies.
-It must bind the fresh disposable token state to that same namespace,
-prevent all shared library fallback, keep bootstrap-only test PINs inside,
-and make the native guard verify those facts before releasing any held
-case. Do not pass this package's module path to the generic runner as a
-substitute. The real branch remains held; there is no owner real-run
-command in this checkpoint.
+libc, libcrypto or other shared libraries. See the separate
+[owner-run fixture](characterization-owner-softhsm.md) for the exact
+reviewed Debian and wheel runtime and its additional containment checks.
+Do not supply this module path to the generic characterization runner as a
+substitute.
+
+For development (no native module), the separate bare-root inert test uses
+`unshare`, bubblewrap and a test-built static stand-in. It verifies new
+mount, user, PID, IPC, UTS and network namespaces; no host filesystem or
+hardware path; no capabilities; network socket refusal; sealed read-only
+inputs; and an initially empty private token directory that receives only
+one test marker. This is not proof of the missing Python/runtime closure.
