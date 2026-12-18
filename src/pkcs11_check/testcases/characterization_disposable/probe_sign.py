@@ -7,27 +7,40 @@ from typing import Literal
 import pytest
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa, utils
+from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, mldsa, padding, rsa, utils
 
 from pkcs11_check.raw.pack import PackedMechanism, mech_simple
-from pkcs11_check.raw.pack_mechanisms import mech_eddsa, mech_pss
-from pkcs11_check.raw.recipes import import_ec_private_key, import_rsa_private_key, sign_single
+from pkcs11_check.raw.pack_mechanisms import mech_eddsa, mech_pss, mech_sign_context
+from pkcs11_check.raw.recipes import (
+    create_object,
+    import_ec_private_key,
+    import_rsa_private_key,
+    sign_single,
+)
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKA_CLASS,
     CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
+    CKA_PARAMETER_SET,
     CKA_PRIVATE,
+    CKA_SEED,
     CKA_SENSITIVE,
     CKA_SIGN,
     CKA_TOKEN,
     CKG_MGF1_SHA256,
     CKK_EC,
     CKK_EC_EDWARDS,
+    CKK_ML_DSA,
     CKM_ECDSA,
     CKM_ECDSA_SHA3_256,
     CKM_EDDSA,
+    CKM_ML_DSA,
     CKM_RSA_PKCS_PSS,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS_PSS,
+    CKO_PRIVATE_KEY,
+    CKP_ML_DSA_65,
 )
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -46,6 +59,8 @@ _SIGN_ONLY = {
     CKA_EXTRACTABLE: False,
     CKA_SIGN: True,
 }
+_MLDSA_CONTEXT = b"pkcs11-check-public-mldsa65"
+_MLDSA65_SIGNATURE_BYTES = 3309
 _FORM = ("provider_message", "host_digest")
 
 
@@ -259,4 +274,62 @@ def test_eddsa_sign_checked_by_host(
         _MESSAGE,
         size,
         lambda signature: public.verify(signature, _MESSAGE),
+    )
+
+
+def test_mldsa65_sign_with_context_checked_by_host(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """Check actual pure ML-DSA-65 output, for one explicit public context."""
+    s = disposable_objects.session
+    obs = CryptoObservation(
+        operation="C_Sign",
+        mechanism=CKM_ML_DSA,
+        parameters={
+            "parameter_set": "ML-DSA-65",
+            "key_usage": "sign",
+            "key_encoding": "mldsa-seed",
+            "message_length": len(_MESSAGE),
+            "signature_length": _MLDSA65_SIGNATURE_BYTES,
+            "context_length": len(_MLDSA_CONTEXT),
+            "mechanism_parameters": "explicit",
+            "mode": "pure-hedge-preferred",
+            "input_form": "provider_message",
+            "output_buffer": "single_known_capacity",
+        },
+        oracle_id="host-external-verify-mldsa65-seed-context",
+        record_property=record_property,
+        import_key_encoding="mldsa-seed",
+    )
+    obs.no_operation_if_unadvertised(s)
+    try:
+        host_key = mldsa.MLDSA65PrivateKey.generate()
+        seed = host_key.private_bytes_raw()
+        public = host_key.public_key()
+    except UnsupportedAlgorithm:
+        pytest.skip("Host ML-DSA-65 prerequisite unavailable; signing not attempted")
+
+    def create() -> int:
+        # PKCS#11 v3.2 distinguishes a 32-byte seed from the expanded CKA_VALUE.
+        # Measure just this import representation; never try a fallback.
+        return create_object(
+            s.raw,
+            s.sh,
+            {
+                **{int(attr): value for attr, value in _SIGN_ONLY.items()},
+                CKA_CLASS: CKO_PRIVATE_KEY,
+                CKA_KEY_TYPE: CKK_ML_DSA,
+                CKA_PARAMETER_SET: CKP_ML_DSA_65,
+                CKA_SEED: seed,
+            },
+        )
+
+    sign_and_check(
+        disposable_objects,
+        obs,
+        create,
+        mech_sign_context(CKM_ML_DSA, context=_MLDSA_CONTEXT),
+        _MESSAGE,
+        _MLDSA65_SIGNATURE_BYTES,
+        lambda signature: public.verify(signature, _MESSAGE, _MLDSA_CONTEXT),
     )

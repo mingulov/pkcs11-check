@@ -43,4 +43,4 @@ jobs:
           uv build --wheel --out-dir "$dist"
           python="$(uv run --no-sync -- python -c "import sys; print(sys.executable)")"
           uv pip install --python "$python" --reinstall --no-deps "$dist"/pkcs11_check-*.whl
-          uv run --no-sync -- python scripts/check_characterization_wheel.py --expected-preview 87
+          uv run --no-sync -- python scripts/check_characterization_wheel.py --expected-preview 88
