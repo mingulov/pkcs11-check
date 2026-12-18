@@ -8,12 +8,6 @@ import shutil
 from pathlib import Path
 
 import pytest
-from tests._planner_child_sources import (
-    ACVP_ECDH_BRIDGE_SOURCE,
-    ED25519_VECTOR_SOURCE,
-    HMAC_VECTOR_SHAPE_SOURCE,
-    RSA_PSS_GLOB_SOURCE,
-)
 
 from pkcs11_check.cli import shard_cmd
 from pkcs11_check.cli.app import app
@@ -33,6 +27,12 @@ from pkcs11_check.core.shard_plan import SelectionIdentity, load_shard_plan
 from pkcs11_check.provenance import corpus_receipt_v1
 from pkcs11_check.testcases.data import include_selection_hash
 from tests._plain_cli_runner import PlainCliRunner
+from tests._planner_child_sources import (
+    ACVP_ECDH_BRIDGE_SOURCE,
+    ED25519_VECTOR_SOURCE,
+    HMAC_VECTOR_SHAPE_SOURCE,
+    RSA_PSS_GLOB_SOURCE,
+)
 
 runner = PlainCliRunner()
 
