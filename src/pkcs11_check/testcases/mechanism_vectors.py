@@ -71,3 +71,13 @@ def vector_row_matches_mechanism(row: Mapping[str, Any], mech_id: int) -> bool:
     """
     vec_mech = row.get("mechanism_name")
     return not vec_mech or vector_mechanism_id(vec_mech) == int(mech_id)
+
+
+def is_rsa_public_verify_vector(row: Mapping[str, Any]) -> bool:
+    """A stored RSA known answer that needs public verification, not signing."""
+    return (
+        row.get("key_type") == "asymmetric"
+        and row.get("verify_only") is True
+        and all(isinstance(row.get(k), str) and row[k] for k in ("n_hex", "e_hex", "signature_hex"))
+        and isinstance(row.get("input_hex"), str)
+    )

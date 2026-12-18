@@ -32,6 +32,8 @@ from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_TOKEN,
+    CKA_VERIFY,
+    CKF_SIGN,
     CKK_EC,
     CKK_EC_EDWARDS,
     CKM,
@@ -352,8 +354,57 @@ def _run_asymmetric_sign_kat(
     input_data = bytes.fromhex(vec["input_hex"])
     verify_only: bool = bool(vec.get("verify_only", False))
 
+    if "n_hex" in vec and verify_only:
+        try:
+            pub_key = import_rsa_public_key_negotiated(
+                rs,
+                n=bytes.fromhex(vec["n_hex"]),
+                e=bytes.fromhex(vec["e_hex"]),
+                attrs={CKA_VERIFY: True},
+            )
+        except AssertionError as exc:
+            _xfail_rsa_kat_import_not_operational(exc, entry, "RSA public key")
+            raise
+        try:
+            stored_sig = bytes.fromhex(vec["signature_hex"])
+            try:
+                ok = verify_single(
+                    rs.raw,
+                    rs.sh,
+                    pub_key,
+                    CKM(entry.mech_id),
+                    input_data,
+                    stored_sig,
+                    mech_param=mech_param,
+                )
+            except AssertionError as exc:
+                if claim_refusal_passes(
+                    exc,
+                    rs,
+                    probe_key=f"{entry.mech_name}:kat-verify",
+                    source=getattr(config, "vector_file", None),
+                    vector_id=vec.get("id"),
+                ):
+                    pytest.skip(
+                        f"{entry.mech_name} known answer not checked: "
+                        "validation policy (CKR_OPERATION_NOT_VALIDATED)"
+                    )
+                raise
+            assert_correct(
+                actual=ok,
+                expected=True,
+                label=f"KAT verify failed for {vec.get('id', '?')}",
+                operation="C_Verify",
+                mechanism=f"CKM_{entry.mech_name}",
+                source=getattr(config, "vector_file", None),
+                vector_id=vec.get("id"),
+            )
+        finally:
+            destroy_quietly(rs.raw, rs.sh, pub_key)
+        return False
+
     if "n_hex" in vec:
-        # RSA: provision private key for signing (create or unwrap depending on module)
+        # Deterministic RSA signing needs a private key; stored public verification does not.
         try:
             priv_key = provision_rsa_private_key(
                 rs,
@@ -371,68 +422,32 @@ def _run_asymmetric_sign_kat(
             )
         except AssertionError as exc:
             _xfail_rsa_kat_import_not_operational(exc, entry, "RSA private key")
-        pub_key: int | None = None
-        if verify_only:
-            # Also import public key so we can verify with it.  Wrap in
-            # try/finally so priv_key is destroyed even when the xfail helper
-            # raises (xfail fires before the outer finally that covers priv_key).
+            raise
+        try:
             try:
-                pub_key = import_rsa_public_key_negotiated(
-                    rs,
-                    n=bytes.fromhex(vec["n_hex"]),
-                    e=bytes.fromhex(vec["e_hex"]),
+                sig = sign_single(
+                    rs.raw,
+                    rs.sh,
+                    priv_key,
+                    CKM(entry.mech_id),
+                    input_data,
+                    mech_param=mech_param,
                 )
             except AssertionError as exc:
-                destroy_quietly(rs.raw, rs.sh, priv_key)
-                _xfail_rsa_kat_import_not_operational(exc, entry, "RSA public key")
-        try:
-            if verify_only:
-                assert pub_key is not None
-                stored_sig = bytes.fromhex(vec["signature_hex"])
-                try:
-                    ok = verify_single(
-                        rs.raw,
-                        rs.sh,
-                        pub_key,
-                        CKM(entry.mech_id),
-                        input_data,
-                        stored_sig,
-                        mech_param=mech_param,
-                    )
-                except AssertionError as exc:
-                    if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-verify"):
-                        return True
-                assert ok, (
-                    f"KAT verify failed for {vec.get('id', '?')}: "
-                    f"stored sig {stored_sig.hex()!r} did not verify"
-                )
-            else:
-                # Deterministic (RSA PKCS#1 v1.5): sign and compare bytes
-                try:
-                    sig = sign_single(
-                        rs.raw,
-                        rs.sh,
-                        priv_key,
-                        CKM(entry.mech_id),
-                        input_data,
-                        mech_param=mech_param,
-                    )
-                except AssertionError as exc:
-                    if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-sign"):
-                        return True
-                expected = bytes.fromhex(vec["signature_hex"])
-                assert_correct(
-                    actual=sig,
-                    expected=expected,
-                    label=f"{entry.mech_name}:KAT deterministic sign",
-                    operation="C_Sign",
-                    mechanism=f"CKM_{entry.mech_name}",
-                    vector_id=str(vec.get("id", "?")),
-                )
+                if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-sign"):
+                    return True
+                raise
+            expected = bytes.fromhex(vec["signature_hex"])
+            assert_correct(
+                actual=sig,
+                expected=expected,
+                label=f"{entry.mech_name}:KAT deterministic sign",
+                operation="C_Sign",
+                mechanism=f"CKM_{entry.mech_name}",
+                vector_id=str(vec.get("id", "?")),
+            )
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_key)
-            if pub_key is not None:
-                destroy_quietly(rs.raw, rs.sh, pub_key)
 
     elif "ec_private_scalar_hex" in vec:
         # EC/Edwards: provision private key for signing smoke only; the vector
@@ -485,7 +500,7 @@ class TestMechSignKAT:
         mech_sign_entry: MechEntry,
         p11_config: Any,
     ) -> None:
-        """Compute MAC with known key and input -- verify output matches vector."""
+        """Compare a known-answer signing or stored public verification vector."""
         rs = p11_module_session
         entry = mech_sign_entry
         config = entry.config
@@ -493,6 +508,7 @@ class TestMechSignKAT:
             pytest.skip("No KAT vectors for this mechanism")
 
         from pkcs11_check.testcases.mechanism_vectors import (
+            is_rsa_public_verify_vector,
             load_positive_vectors,
             vector_row_matches_mechanism,
         )
@@ -508,6 +524,8 @@ class TestMechSignKAT:
             # Shared collection/execution row filter: numeric identity,
             # alias-aware (HMAC files may mix mechanisms).
             if not vector_row_matches_mechanism(vec, int(entry.mech_id)):
+                continue
+            if not (int(entry.flags) & int(CKF_SIGN)) and not is_rsa_public_verify_vector(vec):
                 continue
 
             if vec.get("key_type") == "asymmetric" and (
