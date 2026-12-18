@@ -9,6 +9,8 @@ import pytest
 
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CKF_SIGN,
+    CKF_VERIFY,
     CKK_AES,
     CKK_EC,
     CKM_AES_CMAC_GENERAL,
@@ -48,7 +50,7 @@ def _ec_entry() -> MechEntry:
     return MechEntry(
         mech_id=int(CKM_ECDSA_SHA224),
         mech_name="ECDSA_SHA224",
-        flags=0,
+        flags=int(CKF_SIGN | CKF_VERIFY),
         min_key_size=0,
         max_key_size=0,
         config=MechConfig(
