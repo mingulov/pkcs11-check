@@ -129,6 +129,26 @@ Use `--output junit --output-file ./reports/results.xml` for JUnit XML instead
 (for CI). The output directory is taken from the `--output-file` path, so point it
 wherever you want the files created.
 
+### Characterize a configured module
+
+On an authorized test token, `pkcs11-check characterize --module /path/to/provider.so`
+runs only the dedicated characterization cases and writes native evidence. Use
+`pkcs11-check characterize --list` to preview them. The initial questions cover
+SHA-256 of `abc` in one shot and in two updates, not general provider support.
+See [live characterization](docs/characterization-native.md) for scope and artifacts.
+
+### Compare observations without running a provider
+
+```bash
+pkcs11-check characterize --demo
+```
+
+Every pair of required mechanisms appears in a candidate report. Does one report
+record all three? Try the built-in synthetic example, then
+[ask the same question of your own results](docs/characterization.md).
+No module, token, network or credentials needed for this command. You can also
+[follow the same question across versions](docs/characterization-timelines.md).
+
 ### Files a run creates
 
 A default `pkcs11-check test` run writes these entries in the current

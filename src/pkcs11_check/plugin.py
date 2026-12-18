@@ -245,6 +245,7 @@ from pkcs11_check.fixtures import (  # noqa: F401
     p11_interface_version,
     p11_module,
     p11_module_session,
+    p11_public_raw_session,
     p11_raw_session,
     p11_session,
 )
@@ -1107,7 +1108,12 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
             module = funcargs.get("p11_module")
             if module is not None:
                 session.config.stash[_P11_MODULE] = module
-        for name in ("p11_raw_session", "p11_session", "p11_module_session"):
+        for name in (
+            "p11_raw_session",
+            "p11_public_raw_session",
+            "p11_session",
+            "p11_module_session",
+        ):
             rs = funcargs.get(name)
             if rs is not None and hasattr(rs, "raw"):
                 cumulative.update(rs.raw.call_log.keys())

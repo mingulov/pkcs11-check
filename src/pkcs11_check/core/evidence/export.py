@@ -673,10 +673,12 @@ def export_ledger(
     return header
 
 
-def _parse_header_line(path: Path, piece: str) -> LedgerHeader:
+def parse_ledger_header(
+    path: Path, piece: str, *, parse_json: Callable[[str], object] = json.loads
+) -> LedgerHeader:
     """Parse non-blank logical line 1 as the ledger header, failing loud."""
     try:
-        first = json.loads(piece)
+        first = parse_json(piece)
     except json.JSONDecodeError as exc:
         raise ValueError(f"ledger {path} line 1: header is not valid JSON") from exc
     if not isinstance(first, dict) or first.get("record") != "header":
@@ -686,10 +688,12 @@ def _parse_header_line(path: Path, piece: str) -> LedgerHeader:
     return LedgerHeader.from_record(first, line_number=1)
 
 
-def _parse_row_line(path: Path, piece: str, number: int) -> LedgerRow:
+def parse_ledger_row(
+    path: Path, piece: str, number: int, *, parse_json: Callable[[str], object] = json.loads
+) -> LedgerRow:
     """Parse one non-blank logical row line, failing loud on any defect."""
     try:
-        parsed = json.loads(piece)
+        parsed = parse_json(piece)
     except json.JSONDecodeError as exc:
         raise ValueError(f"ledger {path} line {number}: row is not valid JSON") from exc
     if not isinstance(parsed, dict) or parsed.get("record") != "case":
@@ -722,6 +726,16 @@ def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
         handle = path.open("rb")
     except OSError as exc:
         raise ValueError(f"ledger {path}: unreadable ({exc})") from None
+    with handle:
+        return read_ledger_chunks(handle, path)
+
+
+def read_ledger_chunks(chunks: Iterable[bytes], path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
+    """Use the native v1 decoder on binary file lines from an owned stream.
+
+    Callers can bound reading and hash the exact chunks without changing
+    ledger decoding, ordering, diagnostics, or native path-loader behavior.
+    """
     header: LedgerHeader | None = None
     rows: list[LedgerRow] = []
     seen: set[tuple[str, str, int]] = set()
@@ -729,46 +743,45 @@ def load_ledger(path: Path) -> tuple[LedgerHeader, list[LedgerRow]]:
     decode_error: UnicodeDecodeError | None = None
     first_error: ValueError | RecursionError | None = None
     number = 0
-    with handle:
-        try:
-            for raw in handle:
-                try:
-                    decoded = raw.decode("utf-8")
-                except UnicodeDecodeError as exc:
-                    if decode_error is None:
-                        decode_error = exc
+    try:
+        for raw in chunks:
+            try:
+                decoded = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if decode_error is None:
+                    decode_error = exc
+                continue
+            for piece in decoded.splitlines():
+                if not piece.strip():
                     continue
-                for piece in decoded.splitlines():
-                    if not piece.strip():
-                        continue
-                    number += 1
-                    try:
-                        if number == 1:
-                            header = _parse_header_line(path, piece)
-                        else:
-                            row = _parse_row_line(path, piece, number)
-                            key = row.sort_key
-                            if key in seen:
-                                raise ValueError(
-                                    f"ledger {path} line {number}: duplicate "
-                                    f"(node_id, phase, attempt) {key!r}"
-                                )
-                            seen.add(key)
-                            if previous is not None and key < previous:
-                                raise ValueError(f"ledger {path} line {number}: unsorted rows")
-                            previous = key
-                            rows.append(row)
-                    except ValueError as exc:
-                        if first_error is None:
-                            first_error = exc
-                    except RecursionError as exc:
-                        # Joins the deferred first-error channel like any
-                        # content error: the scan continues so a later
-                        # undecodable line still wins at end-of-input.
-                        if first_error is None:
-                            first_error = exc
-        except OSError as exc:
-            raise ValueError(f"ledger {path}: unreadable ({exc})") from None
+                number += 1
+                try:
+                    if number == 1:
+                        header = parse_ledger_header(path, piece)
+                    else:
+                        row = parse_ledger_row(path, piece, number)
+                        key = row.sort_key
+                        if key in seen:
+                            raise ValueError(
+                                f"ledger {path} line {number}: duplicate "
+                                f"(node_id, phase, attempt) {key!r}"
+                            )
+                        seen.add(key)
+                        if previous is not None and key < previous:
+                            raise ValueError(f"ledger {path} line {number}: unsorted rows")
+                        previous = key
+                        rows.append(row)
+                except ValueError as exc:
+                    if first_error is None:
+                        first_error = exc
+                except RecursionError as exc:
+                    # Joins the deferred first-error channel like any
+                    # content error: the scan continues so a later
+                    # undecodable line still wins at end-of-input.
+                    if first_error is None:
+                        first_error = exc
+    except OSError as exc:
+        raise ValueError(f"ledger {path}: unreadable ({exc})") from None
     if decode_error is not None:
         raise decode_error
     if first_error is not None:

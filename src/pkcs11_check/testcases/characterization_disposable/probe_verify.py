@@ -1,0 +1,329 @@
+"""Verify fixed external signatures with exact public-key and input representations."""
+
+import hashlib
+import json
+from collections.abc import Callable
+from importlib.resources import files
+from typing import Any, Literal
+
+import pytest
+
+from pkcs11_check.raw.pack import PackedMechanism, mech_simple
+from pkcs11_check.raw.pack_mechanisms import mech_eddsa, mech_pss, mech_sign_context
+from pkcs11_check.raw.recipes import (
+    import_ec_public_key,
+    import_pqc_public_key,
+    import_rsa_public_key,
+    to_ubyte_buf,
+)
+from pkcs11_check.raw.rv import expect_rv
+from pkcs11_check.raw.types_std import (
+    CKA_PRIVATE,
+    CKA_TOKEN,
+    CKA_VERIFY,
+    CKG_MGF1_SHA224,
+    CKG_MGF1_SHA256,
+    CKG_MGF1_SHA384,
+    CKG_MGF1_SHA512,
+    CKK_EC,
+    CKK_EC_EDWARDS,
+    CKK_ML_DSA,
+    CKM_ECDSA,
+    CKM_ECDSA_SHA3_256,
+    CKM_ECDSA_SHA256,
+    CKM_ECDSA_SHA384,
+    CKM_EDDSA,
+    CKM_ML_DSA,
+    CKM_RSA_PKCS_PSS,
+    CKM_SHA224,
+    CKM_SHA224_RSA_PKCS_PSS,
+    CKM_SHA256,
+    CKM_SHA256_RSA_PKCS_PSS,
+    CKM_SHA384,
+    CKM_SHA384_RSA_PKCS_PSS,
+    CKM_SHA512,
+    CKM_SHA512_RSA_PKCS_PSS,
+    CKP_ML_DSA_44,
+    CKP_ML_DSA_65,
+    CKP_ML_DSA_87,
+    CKR_OK,
+    CKR_SIGNATURE_INVALID,
+    CKR_SIGNATURE_LEN_RANGE,
+)
+from pkcs11_check.testcases._eddsa_public_key import der_wrap_eddsa_public_key
+from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    disposable_objects as disposable_objects,  # pytest fixture
+)
+
+_PSS_IDS = (
+    "rsa2048-sha224-mgf-sha224-salt0",
+    "rsa2048-sha224-mgf-sha224-salt20",
+    "rsa2048-sha256-mgf-sha384-salt32",
+    "rsa3072-sha256-mgf-sha256-salt32",
+    "rsa4096-sha384-mgf-sha384-salt48",
+    "rsa4096-sha512-mgf-sha512-salt32",
+    "rsa4096-sha512-mgf-sha512-salt64",
+)
+_PSS_MECHANISMS = {
+    "sha224": (CKM_SHA224, CKM_SHA224_RSA_PKCS_PSS, CKG_MGF1_SHA224),
+    "sha256": (CKM_SHA256, CKM_SHA256_RSA_PKCS_PSS, CKG_MGF1_SHA256),
+    "sha384": (CKM_SHA384, CKM_SHA384_RSA_PKCS_PSS, CKG_MGF1_SHA384),
+    "sha512": (CKM_SHA512, CKM_SHA512_RSA_PKCS_PSS, CKG_MGF1_SHA512),
+}
+_ECDSA_IDS = ("p256-sha256", "p256-sha3_256", "p384-sha384")
+_ECDSA_MECHANISMS = {
+    "sha256": CKM_ECDSA_SHA256,
+    "sha384": CKM_ECDSA_SHA384,
+    "sha3_256": CKM_ECDSA_SHA3_256,
+}
+_OID = {
+    "P-256": bytes.fromhex("06082a8648ce3d030107"),
+    "P-384": bytes.fromhex("06052b81040022"),
+    "Ed25519": bytes.fromhex("06032b6570"),
+    "Ed448": bytes.fromhex("06032b6571"),
+}
+_MLDSA_IDS = ("mldsa44-empty", "mldsa65-empty", "mldsa65-context", "mldsa87-empty")
+_MLDSA_SETS = {"ML-DSA-44": CKP_ML_DSA_44, "ML-DSA-65": CKP_ML_DSA_65, "ML-DSA-87": CKP_ML_DSA_87}
+_VERIFY_USAGE = {CKA_TOKEN: False, CKA_PRIVATE: False, CKA_VERIFY: True}
+_VERIFY_REJECT = (int(CKR_SIGNATURE_INVALID), int(CKR_SIGNATURE_LEN_RANGE))
+
+
+def public_vector(vector_id: str) -> dict[str, Any]:
+    """Get an exact packaged positive public row, not a provider-produced signature."""
+    path = files(__package__).joinpath("public_signatures.json")
+    if not path.is_file():
+        pytest.skip("Bundled public signature dataset unavailable; verification not attempted")
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    row = doc["vectors"].get(vector_id) if doc["version"] == 1 else None
+    if row is None:
+        pytest.skip("Exact public signature unavailable; verification not attempted")
+    assert isinstance(row, dict)
+    return row
+
+
+def verify_positive(
+    objects: OwnedObjects,
+    obs: CryptoObservation,
+    create: Callable[[], int],
+    packed: PackedMechanism,
+    data: bytes,
+    signature: bytes,
+) -> None:
+    """Preserve the exact CK_RV instead of the bool-only verify recipe's coalescing."""
+    s = objects.session
+    obs.no_operation_if_unadvertised(s)
+    key = obs.import_handle(objects, create)
+    if key is None:
+        return
+
+    rv = s.raw.C_VerifyInit(s.sh, packed.byref(), key)
+    if rv != CKR_OK:
+        if not obs.refusal_if_measured(int(rv), "C_VerifyInit"):
+            expect_rv(rv, CKR_OK, operation="C_VerifyInit")
+        return
+    message_buf = to_ubyte_buf(data)
+    signature_buf = to_ubyte_buf(signature)
+    rv = s.raw.C_Verify(s.sh, message_buf, len(data), signature_buf, len(signature))
+    if rv != CKR_OK:
+        if not obs.refusal_if_measured(int(rv), "C_Verify", extra_rejections=_VERIFY_REJECT):
+            expect_rv(rv, CKR_OK, operation="C_Verify")
+        return
+    obs.complete(comparison="match")
+
+
+@pytest.mark.parametrize("vector_id", _PSS_IDS)
+@pytest.mark.parametrize("form", ("provider_message", "host_digest"))
+def test_rsa_pss_verify_public_signature(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    vector_id: str,
+    form: Literal["provider_message", "host_digest"],
+) -> None:
+    s = disposable_objects.session
+    row = public_vector(vector_id)
+    hash_mech, combined, _ = _PSS_MECHANISMS[row["digest_name"]]
+    _, _, mgf = _PSS_MECHANISMS[row["mgf_hash"]]
+    mech = CKM_RSA_PKCS_PSS if form == "host_digest" else combined
+    message = bytes.fromhex(row["message_hex"])
+    data = hashlib.new(row["digest_name"], message).digest() if form == "host_digest" else message
+    signature = bytes.fromhex(row["signature_hex"])
+    packed = mech_pss(mech, hash_mech=hash_mech, mgf=mgf, salt_len=row["salt_length"])
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=mech,
+        parameters={
+            "key_bits": row["key_bits"],
+            "key_usage": "verify",
+            "message_length": len(data),
+            "signature_length": len(signature),
+            "digest_name": row["digest_name"],
+            "mgf_hash": row["mgf_hash"],
+            "salt_length": row["salt_length"],
+            "input_form": form,
+        },
+        oracle_id=f"fixed-positive-{vector_id}",
+        record_property=record_property,
+    )
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_rsa_public_key(
+            s.raw,
+            s.sh,
+            n=bytes.fromhex(row["n_hex"]),
+            e=bytes.fromhex(row["e_hex"]),
+            attrs=_VERIFY_USAGE,
+        ),
+        packed,
+        data,
+        signature,
+    )
+
+
+@pytest.mark.parametrize("vector_id", _ECDSA_IDS)
+@pytest.mark.parametrize("form", ("provider_message", "host_digest"))
+def test_ecdsa_verify_public_signature(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    vector_id: str,
+    form: Literal["provider_message", "host_digest"],
+) -> None:
+    s = disposable_objects.session
+    row = public_vector(vector_id)
+    digest = row["digest_name"]
+    mech = CKM_ECDSA if form == "host_digest" else _ECDSA_MECHANISMS[digest]
+    curve: str = row["curve"]
+    message = bytes.fromhex(row["message_hex"])
+    data = hashlib.new(digest, message).digest() if form == "host_digest" else message
+    signature = bytes.fromhex(row["signature_hex"])
+    point = der_wrap_eddsa_public_key(bytes.fromhex(row["public_hex"]))
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=mech,
+        parameters={
+            "key_bits": int(curve[2:]),
+            "key_usage": "verify",
+            "message_length": len(data),
+            "signature_length": len(signature),
+            "curve": curve,
+            "point_encoding": "der",
+            "digest_name": digest,
+            "input_form": form,
+        },
+        oracle_id=f"fixed-positive-{vector_id}",
+        record_property=record_property,
+    )
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_ec_public_key(
+            s.raw,
+            s.sh,
+            ec_params=_OID[curve],
+            ec_point=point,
+            key_type=int(CKK_EC),
+            attrs=_VERIFY_USAGE,
+        ),
+        mech_simple(mech),
+        data,
+        signature,
+    )
+
+
+@pytest.mark.parametrize("vector_id", ("ed25519", "ed448"))
+@pytest.mark.parametrize("point_encoding", ("raw", "der"))
+@pytest.mark.parametrize("mechanism_parameters", ("null", "explicit"))
+def test_eddsa_verify_public_signature(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+    vector_id: str,
+    point_encoding: Literal["raw", "der"],
+    mechanism_parameters: Literal["null", "explicit"],
+) -> None:
+    s = disposable_objects.session
+    row = public_vector(vector_id)
+    data = bytes.fromhex(row["message_hex"])
+    signature = bytes.fromhex(row["signature_hex"])
+    point = bytes.fromhex(row["public_hex"])
+    if point_encoding == "der":
+        point = der_wrap_eddsa_public_key(point)
+    curve: str = row["curve"]
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=CKM_EDDSA,
+        parameters={
+            "key_bits": 255 if curve == "Ed25519" else 448,
+            "key_usage": "verify",
+            "message_length": len(data),
+            "signature_length": len(signature),
+            "curve": curve,
+            "point_encoding": point_encoding,
+            "context_length": 0,
+            "mechanism_parameters": mechanism_parameters,
+            "input_form": "provider_message",
+        },
+        oracle_id=f"fixed-positive-{vector_id}",
+        record_property=record_property,
+    )
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_ec_public_key(
+            s.raw,
+            s.sh,
+            ec_params=_OID[curve],
+            ec_point=point,
+            key_type=int(CKK_EC_EDWARDS),
+            attrs=_VERIFY_USAGE,
+        ),
+        mech_simple(CKM_EDDSA) if mechanism_parameters == "null" else mech_eddsa(CKM_EDDSA),
+        data,
+        signature,
+    )
+
+
+@pytest.mark.parametrize("vector_id", _MLDSA_IDS)
+def test_mldsa_verify_public_signature(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, vector_id: str
+) -> None:
+    s = disposable_objects.session
+    row = public_vector(vector_id)
+    data = bytes.fromhex(row["message_hex"])
+    signature = bytes.fromhex(row["signature_hex"])
+    context = bytes.fromhex(row["context_hex"])
+    parameter_set: str = row["parameter_set"]
+    obs = CryptoObservation(
+        operation="C_Verify",
+        mechanism=CKM_ML_DSA,
+        parameters={
+            "key_usage": "verify",
+            "message_length": len(data),
+            "signature_length": len(signature),
+            "parameter_set": parameter_set,
+            "context_length": len(context),
+            "mechanism_parameters": "explicit" if context else "null",
+            "input_form": "provider_message",
+        },
+        oracle_id=f"fixed-positive-{vector_id}",
+        record_property=record_property,
+    )
+    verify_positive(
+        disposable_objects,
+        obs,
+        lambda: import_pqc_public_key(
+            s.raw,
+            s.sh,
+            key_type=int(CKK_ML_DSA),
+            value=bytes.fromhex(row["public_hex"]),
+            parameter_set=int(_MLDSA_SETS[parameter_set]),
+            attrs=_VERIFY_USAGE,
+        ),
+        mech_sign_context(CKM_ML_DSA, context=context) if context else mech_simple(CKM_ML_DSA),
+        data,
+        signature,
+    )

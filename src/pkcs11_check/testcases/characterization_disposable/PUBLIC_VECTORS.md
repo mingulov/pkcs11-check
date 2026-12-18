@@ -1,0 +1,47 @@
+# Positive disposable characterization inputs
+
+These probes are outside ordinary conformance and ordinary characterization.
+They need the separately reviewed disposable-software admission path and the
+fixture-owned session. They use no login, no ambient key, no token object and
+no test-generated data from prior reports. Test-owned objects request
+CKA_TOKEN=false; one probe never adopts a pre-existing public-key handle.
+No test-only key byte, output, signature, data buffer or handle goes into a
+characterization property.
+
+* AES ECB, CBC and GCM use the exact bundled mechanism vectors. Encrypt and
+  decrypt test independent known bytes, not a provider's own round-trip.
+* CTS uses the pre-existing fixed 32/33-byte independent CBC-CS oracles at each
+  width, with no width fallback. A 3-bit mask uses CS1=1, CS2=2 and CS3=4.
+  A type is reported only when both outputs identify the same unique variant.
+* HMAC uses RFC 4231 test case 1 input and the host standard-library answer.
+  Short tags test exact valid parameters. One separate sequence uses one
+  session key and asks for 48, 24 and 48 bytes in that order; isolated
+  success is not a successful sequence.
+* public_signatures.json has schema version 1. Its Ed25519 row uses RFC 8032
+  section 7.1 TEST 1. The other fixed public rows were generated and
+  independently verified by the host cryptography library, with ephemeral
+  test private keys never saved. All bundled rows contain only the fields
+  needed to reproduce public verification. ECDSA and RSA-PSS digest-vs-message
+  cases use the same fixed outside signature and public key. EdDSA import
+  encoding and mechanism parameters are explicit, not negotiated by fallback.
+  ML-DSA context and parameter sets are distinct observations.
+
+Every result is scoped to the exact case and setup. Mechanism advertisement,
+key-import refusal, mechanism-init rejection, terminal rejection, wrong output,
+and missing evidence are separate. No per-provider behavior or continuous
+parameter range is represented by these fixtures.
+
+The optional workflow slice also includes:
+* RSA-PSS and ECDSA SHA-3 signing in both message and host-digest shapes, plus
+  Ed25519/Ed448 signing. Each uses an ephemeral host test key and independently
+  verifies returned signatures in the host, never through the module under test.
+* RFC 3394 AES wrap and independent external-vector unwrap, full-width SHA-256
+  derivation, and P-256 ECDH (CKD_NULL, uncompressed peer point, full output).
+  Unwrap and derivation check the resulting opaque key by using public AES
+  input and comparing against an independently computed answer; they never
+  read CKA_VALUE. If this effect cannot be collected, primary operation
+  completion and missing independent effect remain separate.
+* AES session-key generation at 128/192/256 bits with public attribute
+  readback only. These observations describe what the module claims about the
+  test object, not extraction resistance or proof of destruction. Cleanup of
+  owned handles is separately measured by the ordinary fixture teardown.
