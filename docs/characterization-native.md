@@ -35,7 +35,8 @@ This is a provider-free preview of separately scoped cases, not an execution
 command. The default `--list` does not include them. A checkout without packaged
 disposable probes reports that the preview is empty. The runner does not admit
 a disposable run or create session objects; direct pytest selection also skips
-this suite before fixture setup until a reviewed disposable capsule is available.
+this suite before fixture setup. This command does not install providers,
+provision tokens, or manage a provider runtime.
 
 ## Open the profile without loading the module
 

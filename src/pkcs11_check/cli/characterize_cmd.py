@@ -52,46 +52,6 @@ def characterize_command(
             help="Preview separately scoped disposable cases; execution is not yet admitted.",
         ),
     ] = False,
-    check_transport: Annotated[
-        bool,
-        typer.Option(
-            "--check-transport",
-            rich_help_panel=LIVE,
-            help="With --disposable: exercise the inert Linux worker channel; no provider.",
-        ),
-    ] = False,
-    rehearse_fixture: Annotated[
-        bool,
-        typer.Option(
-            "--rehearse-fixture",
-            rich_help_panel=LIVE,
-            help="With --disposable: exercise one synthetic fixture case; no provider.",
-        ),
-    ] = False,
-    inspect_softhsm: Annotated[
-        Path | None,
-        typer.Option(
-            "--inspect-softhsm",
-            rich_help_panel=LIVE,
-            help="With --disposable: inspect an exact offline Debian package bundle; no provider.",
-        ),
-    ] = None,
-    inspect_softhsm_runtime: Annotated[
-        Path | None,
-        typer.Option(
-            "--inspect-softhsm-runtime",
-            rich_help_panel=LIVE,
-            help="Verify the exact offline Debian runtime and wheel inputs; no execution.",
-        ),
-    ] = None,
-    run_reviewed_softhsm: Annotated[
-        Path | None,
-        typer.Option(
-            "--run-reviewed-softhsm",
-            rich_help_panel=LIVE,
-            help="Owner-run fixed reviewed Debian fixture in an isolated local capsule.",
-        ),
-    ] = None,
     slot: Annotated[
         int,
         typer.Option(min=0, rich_help_panel=LIVE, help="Present-token slot index, as for test."),
@@ -271,81 +231,6 @@ def characterize_command(
     supplied = {
         n for n in ctx.params if getattr(ctx.get_parameter_source(n), "name", None) == "COMMANDLINE"
     }
-    if inspect_softhsm_runtime is not None or run_reviewed_softhsm is not None:
-        expected = (
-            "inspect_softhsm_runtime"
-            if inspect_softhsm_runtime is not None
-            else "run_reviewed_softhsm"
-        )
-        if supplied != {"disposable", expected} or not disposable:
-            raise typer.BadParameter(
-                "The reviewed SoftHSM capsule cannot be combined with other inputs."
-            )
-        from pkcs11_check.core.characterization.disposable_owner_launch import (
-            inspect_runtime,
-            run_reviewed_owner,
-        )
-        from pkcs11_check.core.characterization.disposable_transport import CapsuleTransportError
-
-        try:
-            if inspect_softhsm_runtime is not None:
-                inspect_runtime(inspect_softhsm_runtime)
-                typer.echo("Verified exact Debian and wheel inputs; no execution.")
-                return
-            assert run_reviewed_softhsm is not None
-            code, report = run_reviewed_owner(run_reviewed_softhsm)
-        except CapsuleTransportError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        if report is None:
-            typer.echo("No native report was produced; observations remain unknown.")
-        else:
-            typer.echo(f"Characterization report input: {report}")
-        raise typer.Exit(code)
-    if inspect_softhsm is not None:
-        if supplied != {"disposable", "inspect_softhsm"} or not disposable:
-            raise typer.BadParameter(
-                "SoftHSM inspection accepts only --disposable and --inspect-softhsm."
-            )
-        from pkcs11_check.core.characterization.disposable_debian import inspect_debian_inputs
-        from pkcs11_check.core.characterization.disposable_transport import CapsuleTransportError
-
-        try:
-            inspected = inspect_debian_inputs(inspect_softhsm)
-        except CapsuleTransportError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        typer.echo(f"{inspected.profile}: {len(inspected.files)} exact authenticated native files")
-        typer.echo(inspected.status)
-        return
-    if rehearse_fixture:
-        if supplied != {"disposable", "rehearse_fixture"} or not disposable:
-            raise typer.BadParameter(
-                "Fixture rehearsal accepts only --disposable and --rehearse-fixture."
-            )
-        from pkcs11_check.core.characterization.disposable_rehearsal import rehearse
-        from pkcs11_check.core.characterization.disposable_transport import CapsuleTransportError
-
-        try:
-            rehearse()
-        except CapsuleTransportError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        typer.echo("one synthetic fixture case executed; real disposable cases remain held")
-        return
-    if check_transport:
-        if supplied != {"disposable", "check_transport"} or not disposable:
-            raise typer.BadParameter(
-                "Transport check accepts only --disposable and --check-transport."
-            )
-        from pkcs11_check.core.characterization.disposable_transport import (
-            CapsuleTransportError,
-            check_synthetic_transport,
-        )
-
-        try:
-            check_synthetic_transport()
-        except CapsuleTransportError as exc:
-            raise typer.BadParameter(str(exc)) from exc
-        typer.echo("same-instance synthetic transport verified; execution remains held")
-        return
     if module is not None or list_only:
         if supplied - native_flags:
             raise typer.BadParameter(
