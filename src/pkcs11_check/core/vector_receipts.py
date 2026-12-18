@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pkcs11_check.core.run_metrics import MERGE_FAILURE_OUTCOMES
 from pkcs11_check.core.shard_execution import ShardReceiptV2
@@ -20,8 +20,43 @@ from pkcs11_check.core.shard_plan import ShardPlan, _strict_parse_json
 from pkcs11_check.core.vector_coverage import VectorAudit
 from pkcs11_check.core.vector_partition import vector_id
 
+if TYPE_CHECKING:
+    from pkcs11_check.core.vector_checks import VectorChecks
+
 COVERAGE_FILE = "vector-coverage.jsonl"
+_ELIGIBLE = ("checked", "partial_applicability", "no_applicable")
 _INCOMPLETE = ("skipped", "unavailable", "unfinished", "missing")
+
+
+def accepted_vector_measurement(source: ShardPlan, block: dict[str, Any], summary: Any) -> bool:
+    """Admit clean terminal measurements, not partial salvage or unmet gates."""
+    coverage = block.get("vector_coverage")
+    return (
+        isinstance(coverage, dict)
+        and coverage["schema"] == 1
+        and block.get("vector_requirement", {}).get("satisfied", True) is True
+        and block.get("vector_checks", {}).get("satisfied", True) is True
+        and coverage["accounting_complete"] is True
+        and coverage["status"] in _ELIGIBLE
+        and isinstance(summary, dict)
+        and summary.get("incomplete") is False
+        and summary.get("total") == len(source.admitted)
+        and summary.get("passed", 0) + summary.get("skipped", 0) == len(source.admitted)
+        and not block["missing_shard_ids"]
+        and not block["nonterminal_shard_ids"]
+        and not block["excluded_shard_ids"]
+        and not block["unaccounted_nodeids"]
+        and len(block["shards"]) == len(source.shards)
+        and all(
+            d["shard_id"] == i
+            and d["included"]
+            and d["state"] == "completed"
+            and d["worker_exit_code"] == 0
+            and d["public_exit_class"] == "clean"
+            and not d["unaccounted_count"]
+            for i, d in enumerate(block["shards"])
+        )
+    )
 
 
 def _encode(obj: dict[str, Any]) -> bytes:
@@ -100,6 +135,7 @@ def write_vector_coverage(
     by_shard: dict[int, tuple[Path, ShardReceiptV2]],
     dispositions: list[dict[str, Any]],
     *,
+    checks: VectorChecks | None = None,
     observe: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Bind the accepted attempt and enumerate even absent vector owners.
@@ -140,7 +176,10 @@ def write_vector_coverage(
                 # a passing call. A completed comparison is not proof of
                 # completed teardown, even under an expected deviation.
                 skipped_teardowns += int(row["phase_outcomes"][2] in ("skipped", "xfailed"))
-                if row["state"] == "checked" and row["phase_outcomes"] == ["passed"] * 3:
+                positive = row["state"] == "checked" and row["phase_outcomes"] == ["passed"] * 3
+                if checks is not None:
+                    checks.observe(nodeid, row, positive=positive)
+                if positive:
                     positive_checks += 1
                     positive_files.add(nodeid.partition("::")[0])
                 data = _encode(dict(row, nodeid=nodeid, shard_id=index, attempt_id=attempt))

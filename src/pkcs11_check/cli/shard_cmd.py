@@ -254,6 +254,8 @@ def _merge_planned_command(
     *,
     project_vector_costs: Path | None = None,
     require_vectors: str | None = None,
+    record_vector_checks: bool = False,
+    preserve_vector_checks: Path | None = None,
     expect_receipts: Path | None = None,
     review: Review | None = None,
     case_junit: bool = False,
@@ -278,6 +280,8 @@ def _merge_planned_command(
             fail_on_now_passing=review.fail_on_now_passing if review is not None else False,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
+            record_vector_checks=record_vector_checks,
+            preserve_vector_checks=preserve_vector_checks,
             expect_receipts=expect_receipts,
             case_junit=case_junit,
         )
@@ -331,6 +335,17 @@ def _merge_planned_command(
             f"vector-requirement: {requirement['policy']} satisfied={satisfied} "
             f"files-without-checks={len(requirement['without_checks'])}"
         )
+    checks = plan_block.get("vector_checks") if isinstance(plan_block, dict) else None
+    if isinstance(checks, dict):
+        satisfied = satisfied and checks["satisfied"] is True
+        message = f"vector-checks: {checks['status']}"
+        if checks["retained"] is not None:
+            message += (
+                f" retained={checks['retained']} lost={checks['lost']} gained={checks['gained']}"
+            )
+        if checks["recorded_sha256"] is not None:
+            message += " saved=vector-checks.json"
+        typer.echo(message)
     projection = plan_block.get("vector_cost_projection") if isinstance(plan_block, dict) else None
     if isinstance(projection, dict):
         detail = (
@@ -396,6 +411,16 @@ def merge_shards_command(
             "Requires --plan."
         ),
     ),
+    record_vector_checks: bool = typer.Option(
+        False,
+        "--record-vector-checks",
+        help="Require a clean positive vector reference and save vector-checks.json; needs --plan.",
+    ),
+    preserve_vector_checks: Path | None = typer.Option(
+        None,
+        "--preserve-vector-checks",
+        help="Require all positive IDs from a compatible vector-checks.json; needs --plan.",
+    ),
     project_vector_costs: Path | None = typer.Option(
         None,
         "--project-vector-costs",
@@ -419,10 +444,15 @@ def merge_shards_command(
             review=review,
             project_vector_costs=project_vector_costs,
             require_vectors=require_vectors,
+            record_vector_checks=record_vector_checks,
+            preserve_vector_checks=preserve_vector_checks,
             expect_receipts=expect_receipts,
             case_junit=case_junit,
         )
         return
+    if record_vector_checks or preserve_vector_checks is not None:
+        typer.echo("Error: vector check policies require --plan", err=True)
+        raise typer.Exit(2)
     if case_junit:
         console.print("[red]Error:[/red] --case-junit requires --plan")
         raise typer.Exit(code=2)

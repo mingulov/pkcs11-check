@@ -496,6 +496,11 @@ state buckets from artifact directories or coverage/results JSON files. Add
 a baseline state for the same provider.
 
 ### Results comparison
+
+To gate **individual positive vector IDs** across compatible planned runs
+with different layouts, use the optional [vector reference](ci-sharding.md#preserve-positive-vector-ids-across-layouts)
+at strict merge. The target comparison below has a different denominator.
+
 `pkcs11-check compare-results BASELINE CURRENT` compares two `results.json`
 files (per-target status crossings + summary-count deltas). Add `--output json`
 for the machine-readable verdict consumed by CI integrations (default `text`,
