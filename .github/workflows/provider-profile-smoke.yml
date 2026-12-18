@@ -1,0 +1,104 @@
+name: Installed Provider Profile smoke
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  profile-softhsm2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: false
+      - name: Install distribution SoftHSM2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends softhsm2
+      - name: Measure both public SHA-256 known answers
+        run: |
+          umask 077
+          work="$(mktemp -d)"
+          uv sync --frozen --no-dev --no-install-project
+          uv build --wheel --out-dir "$work"
+          uv pip install --python .venv/bin/python --no-deps "$work"/pkcs11_check-*.whl
+          mkdir "$work/tokens"
+          printf 'directories.tokendir = %s/tokens\nobjectstore.backend = file\n' "$work" > "$work/softhsm2.conf"
+          export SOFTHSM2_CONF="$work/softhsm2.conf"
+          module=/usr/lib/softhsm/libsofthsm2.so
+          so_pin="$(.venv/bin/python -c 'import secrets; print(f"{secrets.randbelow(10**8):08d}")')"
+          user_pin="$(.venv/bin/python -c 'import secrets; print(f"{secrets.randbelow(10**8):08d}")')"
+          if ! softhsm2-util --module "$module" --init-token --slot 0 --label profile-ci \
+            --so-pin "$so_pin" --pin "$user_pin" > "$work/setup.log" 2>&1; then
+            echo '::error::Cannot initialize the temporary SoftHSM2 fixture.'
+            exit 1
+          fi
+          unset so_pin user_pin
+          out="$work/profile"
+          if ! .venv/bin/pkcs11-check profile --module "$module" \
+            --slot 0 --interface 2.40 --pin '' --isolation file --timeout 45 --budget 90 --run-dir "$out" \
+            --target 'testcases/characterization/probe_public_digest.py::test_sha256_abc_single' \
+            --target 'testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2' \
+            > "$work/native.log" 2>&1; then
+            echo '::error::SoftHSM2 Profile did not complete successfully.'
+            exit 1
+          fi
+          if ! .venv/bin/pkcs11-check-report profile --report "$out/report.jsonl" \
+            --results-json "$out/results.json" --selection "$out/profile-selection.json" \
+            --json > "$work/profile.json" 2> "$work/reporter.log"; then
+            echo '::error::Cannot read the SoftHSM2 Profile artifacts.'
+            exit 1
+          fi
+          .venv/bin/python scripts/check_profile_smoke.py softhsm "$work/profile.json"
+
+  profile-nss:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          enable-cache: false
+      - name: Install distribution NSS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libnss3
+      - name: Measure library information and the public read-only session invariant
+        run: |
+          umask 077
+          work="$(mktemp -d)"
+          uv sync --frozen --no-dev --no-install-project
+          uv build --wheel --out-dir "$work"
+          uv pip install --python .venv/bin/python --no-deps "$work"/pkcs11_check-*.whl
+          module="$(dpkg -L libnss3 | grep '/libsoftokn3\.so$')"
+          out="$work/profile"
+          if ! .venv/bin/pkcs11-check profile --module "$module" \
+            --slot 1 --interface 2.40 --pin '' --isolation file --timeout 45 --budget 90 --run-dir "$out" \
+            --target 'testcases/characterization/probe_public_session.py::test_public_session_info' \
+            --target 'testcases/characterization/probe_public_platform.py::test_library_version' \
+            > "$work/native.log" 2>&1; then
+            echo '::error::NSS Profile did not complete successfully.'
+            exit 1
+          fi
+          if ! .venv/bin/pkcs11-check-report profile --report "$out/report.jsonl" \
+            --results-json "$out/results.json" --selection "$out/profile-selection.json" \
+            --json > "$work/profile.json" 2> "$work/reporter.log"; then
+            echo '::error::Cannot read the NSS Profile artifacts.'
+            exit 1
+          fi
+          .venv/bin/python scripts/check_profile_smoke.py nss "$work/profile.json"

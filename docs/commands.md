@@ -1,5 +1,7 @@
 # Commands Reference
 
+For dedicated measurements, see [Provider Behavior Profile](profile.md).
+
 ## Standard commands (always use `uv run` prefix)
 
 ```bash
@@ -285,6 +287,18 @@ uv run pkcs11-check test -m /path/to/module.so --recover-cmd "systemctl restart 
 - **`cmd`** runs `--recover-cmd` (given alone, it implies `--recover-mode cmd`). The command is an **argv list, never a shell** (`shell=False`, tokenized with `shlex`), so provider output can never inject; no provider-derived data is interpolated. Only use `cmd` when nothing else restarts the daemon.
 - Recovery is **liveness-gated, not a CK_RV allowlist**: it fires only when a fresh-subprocess liveness probe confirms the provider is actually unreachable, so a normal rejection (e.g. kryoptic's `CKR_DEVICE_ERROR`/`CKR_GENERAL_ERROR`) never triggers it and no finding is masked. Default is `off` (inert; runs are byte-identical).
 - Limitations: the probe is **reachability-only** (a daemon whose RPC front-end answers but whose crypto backend died is not detected: its real per-op results are recorded verbatim). A supervisor that restarts the daemon *before* the between-unit probe makes the brief outage invisible (the few units in that window keep their real observed failures). An unrecoverable daemon (recovery attempts or the global budget exhausted) aborts that provider's run honestly with a non-zero exit.
+
+## Profile a configured test module
+
+```bash
+uv run pkcs11-check profile --list
+uv run pkcs11-check profile --module /path/to/authorized-test-module.so --slot 0 --run-dir first-run
+uv run pkcs11-check-report profile --report first-run/report.jsonl --results-json first-run/results.json
+```
+
+Profile uses the existing native test runner with a dedicated selection. The
+read-only reporter does not load a provider. See [Provider Behavior Profile](profile.md)
+for scope, authorization, exact selectors, and how to interpret the results.
 
 ## Artifact comparison
 

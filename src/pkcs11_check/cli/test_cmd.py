@@ -16,7 +16,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import pytest
 import typer
@@ -80,6 +80,10 @@ from pkcs11_check.core.call_counters import (
     ISOLATION_ENV,
     RUN_ID_ENV,
     CounterPersistenceError,
+)
+from pkcs11_check.core.characterization.profile_auth import (
+    PROFILE_USER_PYTEST_OPTION,
+    native_profile_user,
 )
 from pkcs11_check.core.collection import (
     CollectedPytestItem,
@@ -1908,8 +1912,11 @@ def _build_pytest_args(
     allow_external_provision: bool,
     external_provision_cmd: str | None,
     vendor_mechanism: list[str] | None,
+    profile_disposable_receipt: Path | None = None,
 ) -> list[str]:
     args: list[str] = []
+    if profile_disposable_receipt is not None:
+        args.extend(_opt_arg("--p11-profile-disposable-receipt", str(profile_disposable_receipt)))
     args.extend(_opt_arg("--p11-module", str(module)))
     args.extend(_opt_arg("--p11-interface", interface))
     args.extend(_opt_arg("--p11-slot", str(slot)))
@@ -2509,6 +2516,7 @@ def _run_planned_shard(
     started_at: str,
     mono_start: float,
     console: Console,
+    public_profile: bool = False,
 ) -> int:
     """CI4 core lifecycle: guard -> admission -> started -> drift gates
     -> dispatch -> outcomes/diagnostics -> terminal receipt (last,
@@ -2527,6 +2535,7 @@ def _run_planned_shard(
     """
     from pkcs11_check.core._report_records import _report_record_cache_dir
     from pkcs11_check.core._run_state import StateFingerprintMismatchError
+    from pkcs11_check.core.characterization.shard_scope import PUBLIC_PROFILE_PYTEST_ARGS
     from pkcs11_check.core.collection_identity import (
         admission_exclusions,
         append_closed_policy_args,
@@ -3022,6 +3031,8 @@ def _run_planned_shard(
             )
             if selection.destructive:
                 base_args.append("--p11-destructive")
+            if public_profile:
+                base_args.extend(PUBLIC_PROFILE_PYTEST_ARGS)
             recollection_args = append_closed_policy_args(
                 base_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
@@ -3186,6 +3197,8 @@ def _run_planned_shard(
                 external_provision_cmd=None,
                 vendor_mechanism=None,
             )
+            if public_profile:
+                pytest_args.extend(PUBLIC_PROFILE_PYTEST_ARGS)
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
@@ -4773,6 +4786,10 @@ def test_command(
         "--show-config",
         help="Print effective config (value + source per key) and exit",
     ),
+    profile_disposable_receipt: Annotated[
+        Path | None,
+        typer.Option("--profile-disposable-receipt", hidden=True),
+    ] = None,
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
@@ -4834,6 +4851,63 @@ def test_command(
             shard_runtime_equivalence_sha256,
         )
     )
+    profile_user = native_profile_user()
+    if profile_disposable_receipt is not None:
+        from pkcs11_check.core.characterization.disposable_admission import (
+            AdmissionError,
+            verify_disposable_receipt,
+            verify_profile_targets,
+        )
+
+        try:
+            if (
+                _shard_requested
+                or resume
+                or selection_manifest is not None
+                or isolation == "none"
+                or destructive
+                or allow_external_provision
+                or external_provision_cmd is not None
+                or recover_mode != "off"
+                or recover_cmd is not None
+                or key_inject != "off"
+                or wrap_key_value is not None
+                or wrap_key_source != "bootstrap"
+                or wrap_key_label is not None
+                or wrap_key_handle is not None
+                or pin
+                or so_pin
+            ):
+                raise AdmissionError(
+                    "Disposable profiling only admits isolated, no-login, dedicated native cases."
+                )
+            verify_profile_targets(targets or [])
+            cfg = P11TestConfig(module=module, pin=None, so_pin=None)
+            if (
+                cfg.allow_external_provision
+                or cfg.external_provision_cmd
+                or cfg.wrap_key_value is not None
+            ):
+                raise AdmissionError(
+                    "Disposable profile refuses ambient provisioning or wrapping keys."
+                )
+            accepted = verify_disposable_receipt(
+                profile_disposable_receipt,
+                module=module,
+                slot=slot,
+                interface=interface,
+            )
+            module = accepted.module
+            profile_disposable_receipt = profile_disposable_receipt.absolute()
+            if not profile_user:
+                pin = ""  # No profile USER purpose: suppress ambient credentials.
+            so_pin = ""
+        except AdmissionError as exc:
+            typer.echo(f"Disposable profile admission refused: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        except (OSError, ValueError) as exc:
+            typer.echo("Disposable profile admission refused by effective configuration.", err=True)
+            raise typer.Exit(code=2) from exc
     if expected_failures is not None and (_shard_requested or output != "json"):
         typer.echo(
             "Error: --expected-failures requires --output json and no worker options; "
@@ -4854,6 +4928,12 @@ def test_command(
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
     if _shard_requested:
+        from contextlib import nullcontext
+
+        from pkcs11_check.core.characterization.shard_scope import (
+            is_public_profile_plan,
+            public_profile_credentials,
+        )
         from pkcs11_check.core.shard_execution import (
             ShardAdmissionError,
             admit_shard_binding,
@@ -4968,6 +5048,16 @@ def test_command(
                 env=os.environ,
                 testcases_root=get_testcases_root(),
             )
+            public_profile = is_public_profile_plan(
+                shard_binding.plan.eligible, get_testcases_root().resolve()
+            )
+            if public_profile and (
+                pin or so_pin or shard_binding.plan.selection.destructive or ignore_disabled_tests
+            ):
+                raise ShardAdmissionError(
+                    "Read-only profile shard plans forbid explicit PINs, destructive mode "
+                    "or bypassing the disabled baseline."
+                )
         except (ShardAdmissionError, ShardPlanError, ValueError, OSError) as _shard_exc:
             _shard_refuse(str(_shard_exc))
         # CI4 core: state/policy paths are derived inside the attempt
@@ -5012,18 +5102,20 @@ def test_command(
         _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
-        _planned_code = _run_planned_shard(
-            binding=shard_binding,
-            module=module,
-            pin=pin,
-            so_pin=so_pin,
-            output_file=str(output_file),
-            resume=resume,
-            ignore_disabled_tests=ignore_disabled_tests,
-            started_at=run_wall_start,
-            mono_start=run_mono_start,
-            console=console,
-        )
+        with public_profile_credentials() if public_profile else nullcontext():
+            _planned_code = _run_planned_shard(
+                binding=shard_binding,
+                module=module,
+                pin=pin,
+                so_pin=so_pin,
+                output_file=str(output_file),
+                resume=resume,
+                ignore_disabled_tests=ignore_disabled_tests,
+                started_at=run_wall_start,
+                mono_start=run_mono_start,
+                console=console,
+                public_profile=public_profile,
+            )
         raise typer.Exit(code=_planned_code)
     if isolation == "none" and resume:
         console.print(
@@ -5866,12 +5958,13 @@ def test_command(
                     pin=effective_pin.encode("utf-8", "surrogateescape"),
                     timeout=max(10, min(timeout, 60)),
                     counters=probe_counters,
+                    fresh_public_session=profile_user,
                 )
             except KeyboardInterrupt:
                 # B6: same incomplete-run contract as the preflight arm above.
                 console.print("[yellow]Interrupted[/yellow] -- run incomplete.")
                 raise typer.Exit(code=_resume_exit_code(state_file, 2) if resume else 2) from None
-            if login_probe.status == "pin_incorrect":
+            if login_probe.status == "pin_incorrect" and not profile_user:
                 console.print(
                     f"[red]✗[/red] PIN incorrect for slot {slot} — run `pkcs11-check doctor`"
                 )
@@ -5995,6 +6088,16 @@ def test_command(
                 raise typer.Exit(
                     code=_resume_exit_code(state_file, 1) if resume and not prior_refused else 1
                 )
+            if profile_user and login_probe.status != "ok":
+                # In Profile, do not begin any worker after denied or unknown
+                # authentication. Do not retry the configured credential.
+                known_refusals = {"pin_incorrect", "pin_locked", "token_not_recognized"}
+                label = login_probe.status if login_probe.status in known_refusals else "unverified"
+                console.print(
+                    f"[red]Profile USER login refused ({label}) for slot {slot}.[/red] "
+                    "No profiling cases started."
+                )
+                raise typer.Exit(2)
             if login_probe.status == "error":
                 # The detail can carry child stderr (provider bytes): escape
                 # it like every other hostile value (R18-4 class).
@@ -6052,7 +6155,10 @@ def test_command(
             allow_external_provision=allow_external_provision,
             external_provision_cmd=external_provision_cmd,
             vendor_mechanism=vendor_mechanism,
+            profile_disposable_receipt=profile_disposable_receipt,
         )
+        if profile_user:
+            pytest_args.append(PROFILE_USER_PYTEST_OPTION)
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
         # C2: report_config, the artifact guard, the counters dir, the

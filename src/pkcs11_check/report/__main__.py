@@ -424,7 +424,15 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pkcs11-check-report")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "profile":
+        from pkcs11_check.report.profile import main as profile
+
+        return profile(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="pkcs11-check-report",
+        epilog="For the Provider Behavior Profile: pkcs11-check-report profile --help",
+    )
     parser.add_argument(
         "--report-log",
         action="append",

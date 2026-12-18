@@ -1,0 +1,203 @@
+"""One held ML-DSA-65 Sign case, using a local raw-binding double only."""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import mldsa
+
+from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
+from pkcs11_check.raw.types_std import (
+    CK_SIGN_ADDITIONAL_CONTEXT,
+    CKA_CLASS,
+    CKA_EXTRACTABLE,
+    CKA_KEY_TYPE,
+    CKA_PARAMETER_SET,
+    CKA_SEED,
+    CKA_SENSITIVE,
+    CKA_SIGN,
+    CKA_VALUE,
+    CKH_HEDGE_PREFERRED,
+    CKK_ML_DSA,
+    CKM_ML_DSA,
+    CKO_PRIVATE_KEY,
+    CKP_ML_DSA_65,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
+    CKR_TEMPLATE_INCOMPLETE,
+)
+from pkcs11_check.testcases.characterization_disposable import probe_sign
+from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
+from tests.test_characterization_disposable_workflows import WorkflowDouble
+from tests.test_characterization_native_profile import capture, phase, session
+
+_CONTEXT = b"pkcs11-check-public-mldsa65"
+_MESSAGE = b"pkcs11-check positive public signing workflow v1"
+_NODE = (
+    "src/pkcs11_check/testcases/characterization_disposable/probe_sign.py"
+    "::test_mldsa65_sign_with_context_checked_by_host"
+)
+
+
+class MlDsaSignDouble(WorkflowDouble):
+    """No C_Verify; the same returned signature must be checked by the host."""
+
+    def __init__(self, mode: str) -> None:
+        super().__init__()
+        self.mode = mode
+        self.context: bytes | None = None
+        self.seed: bytes | None = None
+        self.signature: bytes | None = None
+
+    def C_CreateObject(self, s, attrs, count, output) -> int:  # noqa: N802
+        fields = {int(a.type): ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+        assert int.from_bytes(fields[CKA_CLASS], sys.byteorder) == CKO_PRIVATE_KEY
+        assert int.from_bytes(fields[CKA_KEY_TYPE], sys.byteorder) == CKK_ML_DSA
+        assert int.from_bytes(fields[CKA_PARAMETER_SET], sys.byteorder) == CKP_ML_DSA_65
+        assert fields[CKA_SIGN] == fields[CKA_SENSITIVE] == b"\x01"
+        assert fields[CKA_EXTRACTABLE] == b"\x00"
+        assert len(fields[CKA_SEED]) == 32 and CKA_VALUE not in fields
+        self.seed = fields[CKA_SEED]
+        if self.mode == "seed-refused":
+            self.operations.append("create")
+            return int(CKR_TEMPLATE_INCOMPLETE)
+        return super().C_CreateObject(s, attrs, count, output)
+
+    def C_SignInit(self, s, mechanism, handle) -> int:  # noqa: N802
+        ck = mechanism._obj
+        assert ck.mechanism == CKM_ML_DSA
+        assert ck.ulParameterLen == ctypes.sizeof(CK_SIGN_ADDITIONAL_CONTEXT)
+        params = CK_SIGN_ADDITIONAL_CONTEXT.from_address(ck.pParameter)
+        assert params.hedgeVariant == CKH_HEDGE_PREFERRED
+        self.context = ctypes.string_at(params.pContext, params.ulContextLen)
+        assert self.context == _CONTEXT
+        rc = super().C_SignInit(s, mechanism, handle)
+        return int(CKR_MECHANISM_PARAM_INVALID) if self.mode == "init-rejected" else rc
+
+    def C_Sign(self, s, data, size, out, length) -> int:  # noqa: N802
+        assert s == 3 and self.initialized == (CKM_ML_DSA, 7)
+        assert bytes(data[:size]) == _MESSAGE and length._obj.value == 3309
+        assert self.seed is not None and self.context is not None
+        self.operations.append("sign")
+        key = mldsa.MLDSA65PrivateKey.from_seed_bytes(self.seed)
+        context = self.context
+        if self.mode == "wrong-context":
+            context = bytes([context[0] ^ 1]) + context[1:]
+        elif self.mode == "wrong-key":
+            key = mldsa.MLDSA65PrivateKey.generate()
+        self.signature = key.sign(bytes(data[:size]), context)
+        if self.mode == "short-signature":
+            self.signature = self.signature[:-1]
+        return self._write(self.signature, out, length)
+
+
+@pytest.mark.parametrize(
+    ("mode", "stage", "result", "operations", "ckr"),
+    [
+        ("match", "C_Sign", "match", ["create", "sign_init", "sign", "destroy"], CKR_OK),
+        ("wrong-context", "C_Sign", "mismatch", ["create", "sign_init", "sign", "destroy"], CKR_OK),
+        ("wrong-key", "C_Sign", "mismatch", ["create", "sign_init", "sign", "destroy"], CKR_OK),
+        (
+            "short-signature",
+            "C_Sign",
+            "mismatch",
+            ["create", "sign_init", "sign", "destroy"],
+            CKR_OK,
+        ),
+        ("seed-refused", "C_CreateObject", None, ["create"], CKR_TEMPLATE_INCOMPLETE),
+        (
+            "init-rejected",
+            "C_SignInit",
+            "not_applicable",
+            ["create", "sign_init", "destroy"],
+            CKR_MECHANISM_PARAM_INVALID,
+        ),
+    ],
+)
+def test_mldsa65_output_must_match_origin_message_and_context(
+    tmp_path: Path,
+    mode: str,
+    stage: str,
+    result: str | None,
+    operations: list[str],
+    ckr: int,
+) -> None:
+    raw = MlDsaSignDouble(mode)
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    values: list[dict[str, Any]] = []
+    try:
+        probe_sign.test_mldsa65_sign_with_context_checked_by_host(
+            objects, lambda _name, receipt: values.append(receipt)
+        )
+    finally:
+        objects.close()
+    assert raw.operations == operations and not raw.objects
+    [receipt] = values
+    assert receipt["ckr"] == ckr and receipt["context"]["returned_stage"] == stage
+    if mode == "seed-refused":
+        assert receipt["operation"] == "C_CreateObject"
+        assert receipt["mechanism"] is receipt["oracle"] is None
+        assert "advertised" not in receipt["context"]
+    else:
+        assert receipt["operation"] == "C_Sign" and receipt["mechanism"] == "CKM_ML_DSA"
+        assert receipt["oracle"]["comparison"] == result
+        assert receipt["parameters"]["context_length"] == len(_CONTEXT)
+        assert receipt["parameters"]["signature_length"] == 3309
+    assert receipt["parameters"]["parameter_set"] == "ML-DSA-65"
+    assert receipt["parameters"]["key_encoding"] == "mldsa-seed"
+    report = profile_report(
+        capture(
+            tmp_path / "report.jsonl",
+            session(
+                phase("setup", node=_NODE),
+                phase("call", node=_NODE, facts=[receipt]),
+                phase("teardown", node=_NODE, facts=[receipt]),
+            ),
+        )
+    )
+    [row] = compare_profiles({"profile": report})
+    assert row["profiles"]["profile"]["recorded"] == {
+        "rejected" if stage in {"C_CreateObject", "C_SignInit"} else result: 1
+    }
+    encoded = json.dumps(report)
+    for blob in (raw.seed, raw.signature, _MESSAGE, _CONTEXT):
+        assert blob is None or blob.hex() not in encoded
+    assert _MESSAGE.decode() not in encoded and _CONTEXT.decode() not in encoded
+
+
+@pytest.mark.parametrize("reason", ("host", "mechanism"))
+def test_mldsa65_unavailable_prerequisite_creates_no_objects(
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+) -> None:
+    raw = MlDsaSignDouble("match")
+    objects = OwnedObjects(
+        SimpleNamespace(
+            raw=raw, sh=3, has_mechanism=lambda name: reason != "mechanism" and name == "CKM_ML_DSA"
+        )
+    )
+
+    def unavailable() -> None:
+        raise UnsupportedAlgorithm("synthetic host prerequisite")
+
+    monkeypatch.setattr(
+        probe_sign,
+        "mldsa",
+        SimpleNamespace(MLDSA65PrivateKey=SimpleNamespace(generate=unavailable)),
+    )
+    values: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(pytest.skip.Exception):
+            probe_sign.test_mldsa65_sign_with_context_checked_by_host(
+                objects, lambda _name, receipt: values.append(receipt)
+            )
+    finally:
+        objects.close()
+    assert not raw.operations and not raw.objects and not values

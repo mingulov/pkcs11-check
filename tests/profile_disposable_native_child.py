@@ -1,0 +1,544 @@
+"""Test-only stand-in for signed-vectors / owner admission, no native library."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives import hashes, padding, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM, AESGCM, ChaCha20Poly1305
+
+from pkcs11_check import fixtures
+from pkcs11_check.raw import types_std as ck
+from pkcs11_check.raw.api import RawPKCS11
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+
+_ROOT, _MODULE, _RECEIPT, _LOG, _ATTEMPTS = map(Path, sys.argv[1:6])
+_MODE = sys.argv[6]
+_INTERFACE = "3.0" if _MODE.startswith("aead-") else "2.40"
+_CALLS: Counter[str] = Counter()
+_AES_KEY_METADATA: dict[int, dict[int, bytes]] = {}
+_TRACE: dict[str, list[str]] = {}
+_CURRENT: str | None = None
+_MECHANISMS = sorted(
+    {int(v) for k, v in vars(ck).items() if k.startswith("CKM_") and isinstance(v, int)}
+)
+_OPEN: set[int] = set()
+_HANDLES: dict[int, int] = {}
+_VALUES: dict[int, bytes] = {}
+_DIGESTS: dict[int, Any] = {}
+_AEAD: dict[int, Any] = {}
+_XOF_AES: dict[int, int] = {}
+_EC_PAIRS: dict[int, tuple[ec.EllipticCurvePrivateKey, bool]] = {}
+_EC_SIGN: dict[int, int] = {}
+_CIPHER: dict[int, tuple[int, Any]] = {}
+
+
+class InertRaw(RawPKCS11):
+    def _load_from_lib(self, path: str, *, interface: str = "auto") -> None:
+        assert Path(path) == _MODULE and interface == _INTERFACE
+        names = {
+            "C_GetSlotList",
+            "C_GetSessionInfo",
+            "C_OpenSession",
+            "C_CloseSession",
+            "C_GetMechanismList",
+            "C_GetMechanismInfo",
+            "C_CreateObject",
+            "C_DestroyObject",
+            "C_EncryptInit",
+            "C_Encrypt",
+            "C_DecryptInit",
+            "C_Decrypt",
+            "C_SignInit",
+            "C_Sign",
+            "C_SignUpdate",
+            "C_SignFinal",
+            "C_VerifyInit",
+            "C_Verify",
+            "C_WrapKey",
+            "C_UnwrapKey",
+            "C_DeriveKey",
+            "C_GenerateKey",
+            "C_GetAttributeValue",
+            "C_DigestInit",
+            "C_DigestUpdate",
+            "C_DigestKey",
+            "C_DigestFinal",
+            "C_Finalize",
+            "C_Login",
+            "C_Logout",
+            "C_InitToken",
+            "C_CloseAllSessions",
+        }
+        if _MODE.startswith("aead-"):
+            names.update(
+                {
+                    "C_EncryptUpdate",
+                    "C_EncryptFinal",
+                    "C_DecryptUpdate",
+                    "C_DecryptFinal",
+                    "C_MessageEncryptInit",
+                    "C_MessageDecryptInit",
+                    "C_EncryptMessage",
+                    "C_DecryptMessage",
+                    "C_MessageEncryptFinal",
+                    "C_MessageDecryptFinal",
+                }
+            )
+            if _MODE == "aead-missing":
+                names.remove("C_EncryptMessage")
+        if _MODE.startswith("keypair-"):
+            names.add("C_GenerateKeyPair")
+        self._interface_version = _INTERFACE
+        self._selected_function_list_names = names
+        self._funcs = {name: self._stub(name) for name in names}
+
+    def _stub(self, name: str) -> Any:
+        def dispatch(*args: Any) -> int:
+            _CALLS[name] += 1
+            if _CURRENT is not None:
+                _TRACE[_CURRENT].append(name)
+            if name in {"C_Login", "C_Logout", "C_InitToken", "C_CloseAllSessions"}:
+                assert False, f"Unexpected call: {name}"
+            if name == "C_GetSlotList":
+                assert args[0] == 1
+                if args[1] is not None:
+                    args[1][0] = 27
+                args[2]._obj.value = 1
+            elif name == "C_OpenSession":
+                assert args[0] == 27 and args[1] == ck.CKF_SERIAL_SESSION
+                handle = 100 + _CALLS[name]
+                args[-1]._obj.value = handle
+                _OPEN.add(handle)
+            elif name == "C_GetSessionInfo":
+                assert args[0] in _OPEN
+                info = args[1]._obj
+                info.slotID = 27
+                info.flags = ck.CKF_SERIAL_SESSION
+                info.state = (
+                    ck.CKS_RO_USER_FUNCTIONS if _MODE == "logged-in" else ck.CKS_RO_PUBLIC_SESSION
+                )
+            elif name == "C_CloseSession":
+                _OPEN.remove(args[0])
+                _DIGESTS.pop(args[0], None)
+                _AEAD.pop(args[0], None)
+                _XOF_AES.pop(args[0], None)
+                _EC_SIGN.pop(args[0], None)
+                _CIPHER.pop(args[0], None)
+                assert not _HANDLES or args[0] not in _HANDLES.values()
+                if _MODE == "close-failed":
+                    return ck.CKR_GENERAL_ERROR
+            elif name == "C_GetMechanismList":
+                assert args[0] == 27
+                supported = [
+                    m for m in _MECHANISMS if not (_MODE == "unadvertised" and m == ck.CKM_AES_CTS)
+                ]
+                if args[1] is not None:
+                    args[1][: len(supported)] = supported
+                args[2]._obj.value = len(supported)
+            elif name == "C_GetMechanismInfo" and _MODE.startswith("aead-"):
+                assert args[:2] == (27, ck.CKM_AES_GCM)
+                args[2]._obj.flags = ck.CKF_MESSAGE_ENCRYPT | ck.CKF_MESSAGE_DECRYPT
+            elif name == "C_GenerateKeyPair":
+                session, mech, ptr_pub, n_pub, ptr_priv, n_priv, pub, priv = args
+                assert session in _OPEN and mech._obj.mechanism == ck.CKM_EC_KEY_PAIR_GEN
+                pub_attrs = _attributes(ptr_pub, n_pub)
+                priv_attrs = _attributes(ptr_priv, n_priv)
+                for attrs in (pub_attrs, priv_attrs):
+                    assert attrs[ck.CKA_TOKEN] == attrs[ck.CKA_PRIVATE] == b"\0"
+                assert pub_attrs[ck.CKA_VERIFY] == priv_attrs[ck.CKA_SIGN] == b"\1"
+                assert (
+                    priv_attrs[ck.CKA_SENSITIVE] == b"\1"
+                    and priv_attrs[ck.CKA_EXTRACTABLE] == b"\0"
+                )
+                curve = {
+                    encode_named_curve_parameters("secp256r1"): ec.SECP256R1(),
+                    encode_named_curve_parameters("secp384r1"): ec.SECP384R1(),
+                }[pub_attrs[ck.CKA_EC_PARAMS]]
+                if _MODE == "keypair-refused":
+                    return ck.CKR_CURVE_NOT_SUPPORTED
+                private_key = ec.derive_private_key(7, curve)
+                for offset, arg in enumerate((pub, priv)):
+                    obj = 1000 + 2 * sum(_CALLS.values()) + offset
+                    arg._obj.value = obj
+                    _HANDLES[obj] = session
+                    _EC_PAIRS[obj] = (private_key, offset == 0)
+            elif name in {"C_CreateObject", "C_DeriveKey", "C_UnwrapKey", "C_GenerateKey"}:
+                assert args[0] in _OPEN
+                bounds = {
+                    "C_CreateObject": (1, 2),
+                    "C_DeriveKey": (3, 4),
+                    "C_UnwrapKey": (5, 6),
+                    "C_GenerateKey": (2, 3),
+                }
+                ptr, count = bounds[name]
+                attrs = ctypes.cast(args[ptr], ck.CK_ATTRIBUTE_PTR)
+                for field in (ck.CKA_TOKEN, ck.CKA_PRIVATE):
+                    entries = [attrs[i] for i in range(args[count]) if attrs[i].type == field]
+                    assert len(entries) == 1
+                    assert not ctypes.cast(
+                        entries[0].pValue, ctypes.POINTER(ck.CK_BBOOL)
+                    ).contents.value
+                if name == "C_CreateObject" and _MODE.startswith("import-"):
+                    return {
+                        "import-refused": ck.CKR_ACTION_PROHIBITED,
+                        "import-rejected": ck.CKR_TEMPLATE_INCONSISTENT,
+                        "import-inconclusive": ck.CKR_DEVICE_ERROR,
+                    }[_MODE]
+                if name == "C_DeriveKey" and _MODE == "xof-derive-refusal":
+                    return ck.CKR_FUNCTION_NOT_SUPPORTED
+                handle = 1000 + sum(_CALLS.values())
+                args[-1]._obj.value = handle
+                _HANDLES[handle] = args[0]
+                if name == "C_GenerateKey":
+                    public_attrs = {
+                        int(ck.CKA_VALUE_LEN),
+                        int(ck.CKA_TOKEN),
+                        int(ck.CKA_SENSITIVE),
+                        int(ck.CKA_EXTRACTABLE),
+                    }
+                    _AES_KEY_METADATA[handle] = {
+                        int(entry.type): ctypes.string_at(entry.pValue, entry.ulValueLen)
+                        for entry in attrs[: args[count]]
+                        if int(entry.type) in public_attrs
+                    }
+                    _AES_KEY_METADATA[handle][int(ck.CKA_KEY_TYPE)] = bytes(ck.CK_ULONG(ck.CKK_AES))
+                if (
+                    _MODE.startswith(("digest-", "aead-", "xof-", "cipher-"))
+                    and name == "C_CreateObject"
+                ):
+                    key_values = [
+                        attrs[i] for i in range(args[count]) if attrs[i].type == ck.CKA_VALUE
+                    ]
+                    assert len(key_values) == 1
+                    entry = key_values[0]
+                    _VALUES[handle] = ctypes.string_at(entry.pValue, entry.ulValueLen)
+                    if _MODE.startswith("digest-"):
+                        assert _VALUES[handle] == bytes(range(16))
+                if name == "C_DeriveKey" and _MODE.startswith("xof-"):
+                    session, mechanism, base = args[:3]
+                    assert _HANDLES[base] == session
+                    native = mechanism._obj
+                    assert not native.pParameter and not native.ulParameterLen
+                    cb = {
+                        ck.CKM_SHAKE_128_KEY_DERIVATION: hashlib.shake_128,
+                        ck.CKM_SHAKE_256_KEY_DERIVATION: hashlib.shake_256,
+                    }[native.mechanism]
+                    count = next(attr for attr in attrs[: args[4]] if attr.type == ck.CKA_VALUE_LEN)
+                    width = ctypes.cast(count.pValue, ctypes.POINTER(ck.CK_ULONG)).contents.value
+                    _VALUES[handle] = cb(_VALUES[base]).digest(width)
+                    if _MODE == "xof-mismatch":
+                        _VALUES[handle] = bytes(width)
+
+            elif name == "C_DestroyObject":
+                assert _HANDLES.pop(args[1]) == args[0]
+                _VALUES.pop(args[1], None)
+                _AES_KEY_METADATA.pop(args[1], None)
+                _EC_PAIRS.pop(args[1], None)
+            elif name in (
+                "C_EncryptInit",
+                "C_DecryptInit",
+                "C_SignInit",
+                "C_VerifyInit",
+                "C_MessageEncryptInit",
+                "C_MessageDecryptInit",
+            ):
+                assert _HANDLES[args[2]] == args[0]
+                if _MODE.startswith("cipher-"):
+                    assert name in {"C_EncryptInit", "C_DecryptInit"}
+                    _CIPHER[args[0]] = (args[2], args[1]._obj)
+                if _MODE.startswith("keypair-"):
+                    assert name == "C_SignInit" and args[1]._obj.mechanism == ck.CKM_ECDSA
+                    assert not _EC_PAIRS[args[2]][1]
+                    _EC_SIGN[args[0]] = args[2]
+                if _MODE.startswith("xof-"):
+                    assert name == "C_EncryptInit" and args[1]._obj.mechanism == ck.CKM_AES_ECB
+                    _XOF_AES[args[0]] = args[2]
+                if _MODE.startswith("aead-"):
+                    s, mech, key = args
+                    mech = mech._obj
+                    assert mech.mechanism == ck.CKM_AES_GCM
+                    if name.startswith("C_Message"):
+                        assert not mech.pParameter and not mech.ulParameterLen
+                        _AEAD[s] = (_VALUES[key],)
+                    else:
+                        p = ctypes.cast(mech.pParameter, ctypes.POINTER(ck.CK_GCM_PARAMS)).contents
+                        assert p.ulTagBits == 128
+                        _AEAD[s] = (
+                            _VALUES[key],
+                            ctypes.string_at(p.pIv, p.ulIvLen),
+                            ctypes.string_at(p.pAAD, p.ulAADLen) if p.pAAD else None,
+                            bytearray(),
+                        )
+            elif name in {"C_EncryptUpdate", "C_DecryptUpdate"}:
+                _AEAD[args[0]][3].extend(ctypes.string_at(args[1], args[2]))
+                args[-1]._obj.value = 0  # correct whole-input buffering is an allowed shape
+            elif name in {"C_EncryptFinal", "C_DecryptFinal"}:
+                key, iv, aad, data = _AEAD.pop(args[0])
+                operation = AESGCM(key).encrypt if name == "C_EncryptFinal" else AESGCM(key).decrypt
+                _write_output(args, operation(iv, bytes(data), aad))
+            elif name in {"C_EncryptMessage", "C_DecryptMessage"}:
+                if _MODE == "aead-rejected":
+                    return ck.CKR_MECHANISM_PARAM_INVALID
+                if _MODE == "aead-refused":
+                    return ck.CKR_FUNCTION_NOT_SUPPORTED
+                if _MODE == "aead-unknown":
+                    return ck.CKR_DEVICE_ERROR
+                (key,) = _AEAD[args[0]]
+                p = ctypes.cast(args[1], ctypes.POINTER(ck.CK_GCM_MESSAGE_PARAMS)).contents
+                assert args[2] == ctypes.sizeof(p) and p.ulTagBits == 128
+                assert p.ivGenerator == ck.CKG_NO_GENERATE
+                iv = ctypes.string_at(p.pIv, p.ulIvLen)
+                aad = ctypes.string_at(args[3], args[4]) if args[3] else None
+                data = ctypes.string_at(args[5], args[6])
+                if name == "C_EncryptMessage":
+                    result = AESGCM(key).encrypt(iv, data, aad)
+                    ciphertext, tag = result[:-16], result[-16:]
+                    if _MODE == "aead-mismatch":
+                        tag = bytes(16)  # wrong returned tag; keep ciphertext correct
+                    ctypes.memmove(p.pTag, tag, len(tag))
+                    _write_output(args, ciphertext)
+                else:
+                    _write_output(
+                        args, AESGCM(key).decrypt(iv, data + ctypes.string_at(p.pTag, 16), aad)
+                    )
+            elif name in {"C_MessageEncryptFinal", "C_MessageDecryptFinal"}:
+                assert _AEAD.pop(args[0])
+            elif name == "C_Encrypt" and _MODE.startswith("xof-"):
+                if _MODE == "xof-effect-refusal":
+                    return ck.CKR_FUNCTION_NOT_SUPPORTED
+                key = _VALUES[_XOF_AES.pop(args[0])]
+                enc = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+                _write_output(args, enc.update(ctypes.string_at(args[1], args[2])) + enc.finalize())
+            elif name in {"C_Encrypt", "C_Decrypt"} and _MODE == "cipher-match":
+                handle, mech = _CIPHER.pop(args[0])
+                out = _normal_cipher(
+                    mech, _VALUES[handle], ctypes.string_at(args[1], args[2]), name == "C_Encrypt"
+                )
+                _write_output(args, out)
+            elif name in {"C_Encrypt", "C_Decrypt"}:
+                size = args[-1]._obj
+                if args[-2] is None:
+                    size.value = args[2]
+                else:
+                    assert 0 <= size.value <= 512
+                    ctypes.memset(args[-2], 0, size.value)
+            elif name == "C_Sign" and _MODE.startswith("keypair-"):
+                private_key, is_public = _EC_PAIRS[_EC_SIGN.pop(args[0])]
+                assert not is_public
+                digest = ctypes.string_at(args[1], args[2])
+                algorithm = hashes.SHA256() if private_key.key_size == 256 else hashes.SHA384()
+                length = private_key.key_size // 8
+                signature = private_key.sign(digest, ec.ECDSA(utils.Prehashed(algorithm)))
+                r, s = utils.decode_dss_signature(signature)
+                wire = r.to_bytes(length, "big") + s.to_bytes(length, "big")
+                _write_output(args, bytes(len(wire)) if _MODE == "keypair-mismatch" else wire)
+            elif name in {"C_Sign", "C_SignFinal", "C_WrapKey"}:
+                return ck.CKR_FUNCTION_NOT_SUPPORTED
+            elif name == "C_Verify":
+                return ck.CKR_SIGNATURE_INVALID
+            elif name == "C_DigestInit":
+                assert args[0] in _OPEN and args[1]._obj.mechanism == ck.CKM_SHA256
+                _DIGESTS[args[0]] = hashlib.sha256()
+            elif name == "C_DigestUpdate":
+                _DIGESTS[args[0]].update(ctypes.string_at(args[1], args[2]))
+            elif name == "C_DigestKey":
+                assert _HANDLES[args[1]] == args[0]
+                if _MODE == "digest-indigestible":
+                    return ck.CKR_KEY_INDIGESTIBLE
+                _DIGESTS[args[0]].update(_VALUES[args[1]])
+            elif name == "C_DigestFinal":
+                data = _DIGESTS.pop(args[0]).digest()
+                if _MODE == "digest-mismatch":
+                    data = bytes(32)
+                assert args[-1]._obj.value == len(data)
+                ctypes.memmove(args[1], data, len(data))
+            elif name == "C_GetAttributeValue" and _MODE.startswith("keypair-"):
+                session, handle, ptr, count = args
+                key, public = _EC_PAIRS[handle]
+                assert public and count == 1 and _HANDLES[handle] == session
+                entry = ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[0]
+                assert entry.type == ck.CKA_EC_POINT
+                point = key.public_key().public_bytes(
+                    serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+                )
+                der = bytes((4, len(point))) + point
+                if entry.pValue:
+                    assert entry.ulValueLen >= len(der)
+                    ctypes.memmove(entry.pValue, der, len(der))
+                entry.ulValueLen = len(der)
+            elif name == "C_GetAttributeValue" and args[1] in _AES_KEY_METADATA:
+                session, handle, ptr, count = args
+                assert _HANDLES[handle] == session
+                metadata = _AES_KEY_METADATA[handle]
+                for attr in ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[:count]:
+                    value = metadata[attr.type]
+                    if attr.pValue:
+                        assert attr.ulValueLen >= len(value)
+                        if not (
+                            _MODE == "keygen-attribute-undelivered" and attr.type == ck.CKA_TOKEN
+                        ):
+                            ctypes.memmove(attr.pValue, value, len(value))
+                    attr.ulValueLen = len(value)
+            elif name == "C_GetAttributeValue":
+                return ck.CKR_ATTRIBUTE_TYPE_INVALID
+            elif name == "C_Finalize":
+                assert not _OPEN and not _HANDLES
+            return ck.CKR_OK
+
+        return dispatch
+
+
+def _normal_cipher(mech: Any, key: bytes, data: bytes, encrypt: bool) -> bytes:
+    mechanism = mech.mechanism
+    if mechanism == ck.CKM_AES_CTR:
+        p = ctypes.cast(mech.pParameter, ctypes.POINTER(ck.CK_AES_CTR_PARAMS)).contents
+        assert p.ulCounterBits == 128
+        cipher = Cipher(algorithms.AES(key), modes.CTR(bytes(p.cb)))
+        crypto = cipher.encryptor() if encrypt else cipher.decryptor()
+        return crypto.update(data) + crypto.finalize()
+    if mechanism == ck.CKM_AES_CBC_PAD:
+        assert mech.ulParameterLen == 16
+        iv = ctypes.string_at(mech.pParameter, mech.ulParameterLen)
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
+        if encrypt:
+            padder = padding.PKCS7(128).padder()
+            crypto = cipher.encryptor()
+            return crypto.update(padder.update(data) + padder.finalize()) + crypto.finalize()
+        crypto = cipher.decryptor()
+        unpadder = padding.PKCS7(128).unpadder()
+        return unpadder.update(crypto.update(data) + crypto.finalize()) + unpadder.finalize()
+    if mechanism == ck.CKM_AES_CCM:
+        p = ctypes.cast(mech.pParameter, ctypes.POINTER(ck.CK_CCM_PARAMS)).contents
+        assert p.ulDataLen == len(data) - (0 if encrypt else p.ulMACLen)
+        aead = AESCCM(key, tag_length=p.ulMACLen)
+    else:
+        assert mechanism == ck.CKM_CHACHA20_POLY1305
+        p = ctypes.cast(
+            mech.pParameter, ctypes.POINTER(ck.CK_SALSA20_CHACHA20_POLY1305_PARAMS)
+        ).contents
+        assert p.ulNonceLen == 12
+        aead = ChaCha20Poly1305(key)
+    nonce = ctypes.string_at(p.pNonce, p.ulNonceLen)
+    aad = ctypes.string_at(p.pAAD, p.ulAADLen) if p.pAAD else None
+    return aead.encrypt(nonce, data, aad) if encrypt else aead.decrypt(nonce, data, aad)
+
+
+def _attributes(ptr: Any, count: int) -> dict[int, bytes]:
+    attrs = ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)
+    result = {a.type: ctypes.string_at(a.pValue, a.ulValueLen) for a in attrs[:count]}
+    assert len(result) == count
+    return result
+
+
+def _write_output(args: tuple[Any, ...], data: bytes) -> None:
+    size = args[-1]._obj
+    assert size.value >= len(data)
+    ctypes.memmove(args[-2], data, len(data))
+    size.value = len(data)
+
+
+def load_module(path: Path, interface: str) -> Any:
+    assert _MODE != "hold", "No admission must not load even the inert module"
+    _CALLS["synthetic_loader"] += 1
+    return SimpleNamespace(raw=InertRaw(lib_path=str(path), interface=interface), reinit_count=0)
+
+
+fixtures.load_module = load_module
+argv = [
+    "-c",
+    str(_LOG.parent / "pytest.ini"),
+    "--rootdir",
+    str(_ROOT.parent),
+    "-p",
+    "pkcs11_check.plugin",
+    "-p",
+    "pytest_reportlog.plugin",
+    "-p",
+    "pytest_timeout",
+    "--report-log",
+    str(_LOG),
+    "--p11-module",
+    str(_MODULE),
+    "--p11-interface",
+    _INTERFACE,
+    "--p11-slot",
+    "0",
+    "-p",
+    "no:cacheprovider",
+    "--tb=short",
+    "-q",
+]
+if _MODE != "hold":
+    argv.extend(["--p11-profile-disposable-receipt", str(_RECEIPT)])
+if _MODE in {"logged-in", "close-failed", "unadvertised"}:
+    argv.append(str(_ROOT / "probe_cts.py") + "::test_aes_cts_variant[128]")
+elif _MODE.startswith("digest-"):
+    argv.append(str(_ROOT / "probe_digest_key.py"))
+elif _MODE == "cipher-match":
+    argv.append(str(_ROOT / "probe_cipher_modes.py"))
+elif _MODE == "keygen-attribute-undelivered":
+    argv.append(
+        str(_ROOT / "probe_key_workflows.py")
+        + "::test_aes_session_keygen_and_readback_public_attributes[128]"
+    )
+elif _MODE.startswith("keypair-"):
+    keypair = str(_ROOT / "probe_keypair.py")
+    if _MODE != "keypair-match":
+        keypair += "::test_generated_ec_keypair_signs_under_its_own_public_key[P-256]"
+    argv.append(keypair)
+elif _MODE.startswith("xof-"):
+    xof = str(_ROOT / "probe_xof.py")
+    if _MODE != "xof-match":
+        xof += "::test_shake_derivation_with_independent_aes_effect[aes128-shake128]"
+    argv.append(xof)
+elif _MODE.startswith("import-"):
+    argv.append(
+        str(_ROOT / "probe_mac.py") + "::test_public_mac_known_answer[sha384-general-48-24-48]"
+    )
+elif _MODE.startswith("aead-"):
+    aead = str(_ROOT / "probe_aead_message.py")
+    if _MODE != "aead-match":
+        aead += "::test_aes_gcm_public_answer_by_call_shape[message-encrypt-aes_gcm_128_with_aad]"
+    argv.append(aead)
+else:
+    argv.extend(
+        str(_ROOT / f"probe_{file}.py")
+        for file in (
+            "aes",
+            "cts",
+            "key_workflows",
+            "mac",
+            "sign",
+            "verify",
+        )
+    )
+
+
+class CaseCalls:
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        global _CURRENT
+        assert _CURRENT is None and nodeid not in _TRACE
+        _CURRENT = nodeid
+        _TRACE[nodeid] = []
+
+    def pytest_runtest_logfinish(self, nodeid: str) -> None:
+        global _CURRENT
+        assert _CURRENT == nodeid
+        _CURRENT = None
+
+
+rc = pytest.main(argv, plugins=[CaseCalls()])
+assert not any((_OPEN, _HANDLES, _VALUES, _DIGESTS, _AEAD, _XOF_AES, _EC_PAIRS, _EC_SIGN, _CIPHER))
+_ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}), encoding="utf-8")
+raise SystemExit(int(rc))

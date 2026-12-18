@@ -1,0 +1,448 @@
+"""Fresh characterization from native pytest artifacts; no provider code or archive database."""
+
+from __future__ import annotations
+
+import hashlib
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
+from itertools import count
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from pkcs11_check.core.characterization.codec import (
+    ProfileError,
+    canonical,
+    decode,
+    open_regular,
+)
+from pkcs11_check.core.characterization.observation import (
+    OBSERVATION_PROPERTY,
+    OBSERVED_CONTEXT_FIELDS,
+    observed_label,
+    valid_observation,
+)
+from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.report_log import (
+    SessionCompletionTracker,
+    map_report_record_outcome,
+    marker_attempt_scope,
+    user_property_values,
+)
+
+PROFILE_SCHEMA = "pkcs11-check/native-characterization-profile/1"
+# Bound one pathological JSON record, not the evidence stream or case count.
+MAX_RECORD_BYTES = 16 * 1024**2
+_LIFECYCLE = frozenset({"TimeoutExpired", "HarnessError", "ProcessReport", "TeardownFinalize"})
+_DEDICATED_DIRECTORIES = frozenset({"characterization", "characterization_disposable"})
+
+
+def is_dedicated_node(node: str) -> bool:
+    file, sep, _ = node.partition("::")
+    parts = file.split("/")
+    return (
+        bool(sep)
+        and len(parts) > 1
+        and (
+            parts[0] in _DEDICATED_DIRECTORIES
+            or any(
+                parts[i] == "testcases" and parts[i + 1] in _DEDICATED_DIRECTORIES
+                for i in range(len(parts) - 2)
+            )
+        )
+    )
+
+
+def _cleanup_facts(record: dict[str, Any], node: str) -> list[dict[str, Any]]:
+    """Project exact native fixture cleanup facts; omit foreign/orphaned rows."""
+    cleaned: list[dict[str, Any]] = []
+    for value in user_property_values(record, "pkcs11_process_observations"):
+        if not isinstance(value, list):
+            continue
+        for event in value:
+            if not isinstance(event, dict):
+                continue
+            owner = event.get("parent_nodeid")
+            operation = event.get("operation")
+            if (
+                event.get("kind") != "fixture_cleanup"
+                or event.get("phase") != "teardown"
+                or event.get("orphaned", False) is not False
+                or not isinstance(owner, str)
+                or normalize_nodeid(owner) != node
+                or operation not in ("close_session", "logout")
+            ):
+                continue
+            rv, outcome = event.get("rv"), event.get("outcome")
+            if type(rv) is not int or not 0 <= rv < 2**64:
+                rv = None
+            if outcome not in ("ok", "error", "crashed", "timeout"):
+                outcome = None
+            if outcome == "ok" and rv != 0:
+                outcome = None
+            cleaned.append({"operation": operation, "ckr": rv, "outcome": outcome})
+    return cleaned
+
+
+def _is_import_prerequisite(value: dict[str, Any]) -> bool:
+    """A real refused import is not a measurement of the skipped crypto operation."""
+    context = value["context"]
+    return bool(
+        value["operation"] == "C_CreateObject"
+        and value["behavior"] in {"refused", "rejected"}
+        and value["mechanism"] is None
+        and value["oracle"] is None
+        and context.get("profile") == "disposable"
+        and context.get("fixture") == "disposable_serial_session"
+        and context.get("call_shape") == "single"
+        and context.get("returned_stage") == "C_CreateObject"
+        and "advertised" not in context
+    )
+
+
+@dataclass
+class _Attempt:
+    node: str
+    segment: int
+    unit: dict[str, Any] | None
+    phase_lines: dict[str, int] = field(default_factory=dict)
+    phases: dict[str, str] = field(default_factory=dict)
+    setup_observations: set[bytes] = field(default_factory=set)
+    observations: list[dict[str, Any]] = field(default_factory=list)
+    cleanup: list[dict[str, Any]] = field(default_factory=list)
+
+    def as_record(self) -> dict[str, Any]:
+        statuses = set(self.phases.values())
+        if statuses.intersection({"failed", "error", "crashed", "timeout"}):
+            state = "failed"
+        elif statuses.intersection({"xfailed", "xpassed", "unknown"}):
+            state = "inconclusive"
+        elif not {"setup", "teardown"} <= self.phases.keys():
+            state = "incomplete" if "setup" in self.phases else "inconclusive"
+        elif "skipped" in statuses and (
+            not self.observations or self.phases.get("call") == "skipped"
+        ):
+            state = "skipped"
+        elif self.phases == {"setup": "passed", "call": "passed", "teardown": "passed"}:
+            state = "passed" if self.observations else "inconclusive"
+        else:
+            state = "inconclusive"
+        return {
+            "node": self.node,
+            "segment": self.segment,
+            "unit": self.unit,
+            "phase_lines": self.phase_lines,
+            "phases": self.phases,
+            "collection": state,
+            "observations": self.observations,
+            "cleanup": self.cleanup,
+        }
+
+
+@dataclass
+class _Read:
+    size: int = 0
+    sha: Any = field(default_factory=hashlib.sha256)
+    malformed: int = 0
+
+    def records(self, f: BinaryIO) -> Iterator[tuple[int, dict[str, Any] | None]]:
+        for number in count(1):
+            block = f.readline(MAX_RECORD_BYTES + 1)
+            if not block:
+                break
+            self.sha.update(block)
+            self.size += len(block)
+            if len(block) > MAX_RECORD_BYTES:
+                while block and not block.endswith(b"\n"):
+                    block = f.readline(MAX_RECORD_BYTES + 1)
+                    self.sha.update(block)
+                    self.size += len(block)
+                self.malformed += 1
+                yield number, None
+                continue
+            if not block.strip():
+                continue
+            try:
+                yield number, decode(block)
+            except ProfileError:
+                self.malformed += 1
+                yield number, None
+
+
+def profile_report(
+    report: Path, *, selected: Iterable[str] = (), merged_unbound: bool = False
+) -> dict[str, Any]:
+    """Interpret one native report; identity is SHA-256 + line within these bytes.
+
+    Placement (unit, native attempt marker) is observational, not a forever
+    unique identifier. Never join separate streams using these labels. When
+    the report is a merge without bound constituent offsets, only retain
+    self-contained call observations, never a joined pytest attempt.
+    """
+    planned = {normalize_nodeid(node) for node in selected}
+    seen: set[str] = set()
+    reader = _Read()
+    completion = SessionCompletionTracker()
+    lifecycle: Counter[str] = Counter()
+    invalid_observations = 0
+    duplicate_observations = 0
+    setup_echoes = 0
+    unit: dict[str, Any] | None = None
+    segment = 0
+    marker_pending = False
+    scope_active = False
+    advertised: set[str] = set()
+    has_advertisement = False
+    pending: dict[str, _Attempt] = {}
+    finished: list[dict[str, Any]] = []
+
+    def boundary() -> None:
+        nonlocal segment
+        finished.extend(attempt.as_record() for attempt in pending.values())
+        pending.clear()
+        segment += 1
+
+    with open_regular(report) as f:
+        for number, row in reader.records(f):
+            if row is None:
+                completion.invalidate()
+                boundary()
+                unit = None
+                marker_pending = False
+                scope_active = False
+                continue
+            completion.observe(row)
+            kind = row.get("$report_type")
+            if kind == "IsolatedUnitReport":
+                boundary()
+                target, attempt = marker_attempt_scope(row)
+                unit = {"target": target, "attempt": attempt}
+                marker_pending = True
+                scope_active = bool(target) and attempt is not None and attempt >= 0
+                continue
+            if kind in ("SessionStart", "SessionFinish"):
+                boundary()
+                if kind == "SessionFinish" or not marker_pending:
+                    unit = None
+                marker_pending = False
+                scope_active = kind == "SessionStart"
+                continue
+            if isinstance(kind, str) and kind in _LIFECYCLE:
+                lifecycle[kind] += 1
+                if kind in {"TimeoutExpired", "HarnessError"}:
+                    boundary()
+                    marker_pending = False
+                    scope_active = False
+                continue
+            if kind == "CoverageReport":
+                coverage = row.get("mechanism_coverage")
+                names = coverage.get("advertised_names") if isinstance(coverage, dict) else None
+                if isinstance(names, list) and all(isinstance(n, str) for n in names):
+                    has_advertisement = True
+                    advertised.update(names)
+                continue
+            if kind != "TestReport":
+                continue
+            raw_node = row.get("nodeid")
+            phase = row.get("when")
+            if not isinstance(raw_node, str) or phase not in ("setup", "call", "teardown"):
+                continue
+            node = normalize_nodeid(raw_node)
+            if (planned and node not in planned) or (not planned and not is_dedicated_node(node)):
+                continue
+            seen.add(node)
+            marker_pending = False
+            bind_phases = scope_active and not merged_unbound
+            if not bind_phases and phase != "call":
+                continue
+            if bind_phases:
+                previous = pending.get(node)
+                if previous is not None and (phase == "setup" or phase in previous.phases):
+                    finished.append(pending.pop(node).as_record())
+                if node not in pending:
+                    pending[node] = _Attempt(node, segment, unit)
+                current = pending[node]
+            else:
+                current = _Attempt(node, segment, None)
+            status = map_report_record_outcome(row) if row.get("outcome") is not None else "unknown"
+            if status not in {
+                "passed",
+                "failed",
+                "skipped",
+                "xfailed",
+                "xpassed",
+                "crashed",
+                "timeout",
+                "error",
+            }:
+                status = "unknown"
+            current.phases[phase] = status
+            current.phase_lines[phase] = number
+            # pytest can copy properties across phases. An echo from setup
+            # doesn't establish where the measurement was made. Teardown can
+            # never contribute a new characterization property.
+            if phase == "setup":
+                current.setup_observations.update(
+                    canonical(value)
+                    for value in user_property_values(row, OBSERVATION_PROPERTY)
+                    if valid_observation(value)
+                )
+            same_setup = bind_phases and current.phases.get("setup") == "passed"
+            if (
+                phase == "call"
+                and row.get("wasxfail") is None
+                and (
+                    (status == "passed" and (same_setup or not bind_phases))
+                    # An unwrapped failed call can contain a literal already
+                    # recorded by the producer before a later failure. Never
+                    # admit such a receipt without exact setup/segment scope;
+                    # the attempt still remains failed in as_record().
+                    or (status in {"failed", "skipped"} and same_setup)
+                )
+            ):
+                values = user_property_values(row, OBSERVATION_PROPERTY)
+                seen_receipts: set[bytes] = set()
+                for value in values:
+                    if not valid_observation(value):
+                        invalid_observations += 1
+                        continue
+                    if status == "skipped" and not _is_import_prerequisite(value):
+                        continue
+                    identity = canonical(value)
+                    if identity in current.setup_observations:
+                        setup_echoes += 1
+                        continue
+                    if identity in seen_receipts:
+                        duplicate_observations += 1
+                        continue
+                    seen_receipts.add(identity)
+                    current.observations.append(value)
+            if not bind_phases:
+                finished.append(current.as_record())
+            elif phase == "teardown":
+                current.cleanup = _cleanup_facts(row, node)
+                finished.append(pending.pop(node).as_record())
+    boundary()
+
+    # Sorted by native occurrence, not by whether (or when) teardown arrived.
+    finished.sort(key=lambda result: min(result["phase_lines"].values()))
+    return {
+        "schema": PROFILE_SCHEMA,
+        "source": {
+            "sha256": reader.sha.hexdigest(),
+            "bytes": reader.size,
+            "malformed_records": reader.malformed,
+            "invalid_observations": invalid_observations,
+            "duplicate_observations": duplicate_observations,
+            "setup_echoes": setup_echoes,
+            "session_complete": completion.complete,
+            "phase_binding": "call-only" if merged_unbound else "recorded-segment",
+            "lifecycle_records": dict(sorted(lifecycle.items())),
+        },
+        "attempts": finished,
+        "not_seen": sorted(planned - seen),
+        # Inventory membership is not evidence that an operation was executed.
+        "advertised_mechanisms": sorted(advertised) if has_advertisement else None,
+    }
+
+
+def _comparison_scope(observation: dict[str, Any]) -> dict[str, Any]:
+    oracle = observation["oracle"]
+    return {
+        "operation": observation["operation"],
+        "mechanism": observation["mechanism"],
+        "parameters": observation["parameters"],
+        # Advertised states are evidence per provider, not part of the attempted
+        # operation. Likewise the stage at which a refusal happened is a result.
+        "context": {
+            k: v for k, v in observation["context"].items() if k not in OBSERVED_CONTEXT_FIELDS
+        },
+        "oracle": oracle["id"] if oracle is not None else None,
+    }
+
+
+def _matrix_cell(cell: dict[str, Any] | None) -> dict[str, Any] | None:
+    if cell is None:
+        return None
+    return {**cell, "outcomes": [val for _, val in sorted(cell["outcomes"].items())]}
+
+
+def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """Compare exactly matching observed tuples; no interpolation or union of support."""
+    data: dict[bytes, dict[str, Any]] = {}
+    for name, profile in profiles.items():
+        if profile is None:
+            continue
+        for attempt in profile["attempts"]:
+            for observation in attempt["observations"]:
+                scope = _comparison_scope(observation)
+                identity = canonical(scope)
+                row = data.setdefault(identity, {"scope": scope, "profiles": {}})
+                cell = row["profiles"].setdefault(
+                    name, {"recorded": Counter(), "partial": 0, "outcomes": {}}
+                )
+                cell["recorded"][observed_label(observation)] += 1
+                facts = {
+                    "ckr": observation["ckr"],
+                    "behavior": observation["behavior"],
+                    "comparison": (
+                        observation["oracle"]["comparison"]
+                        if observation["oracle"] is not None
+                        else None
+                    ),
+                    "observed_context": {
+                        k: v
+                        for k, v in observation["context"].items()
+                        if k in OBSERVED_CONTEXT_FIELDS
+                    },
+                }
+                outcome = cell["outcomes"].setdefault(canonical(facts), {**facts, "count": 0})
+                outcome["count"] += 1
+                if attempt["collection"] != "passed":
+                    cell["partial"] += 1
+    return [
+        {
+            "scope": row["scope"],
+            "profiles": {name: _matrix_cell(row["profiles"].get(name)) for name in profiles},
+        }
+        for _, row in sorted(data.items())
+    ]
+
+
+def format_profile(profile: Mapping[str, Any]) -> Iterator[str]:
+    """Render without copying free-form report text into the terminal."""
+    attempts = profile["attempts"]
+    observed = Counter(observed_label(obs) for row in attempts for obs in row["observations"])
+    source = profile["source"]
+    sha = source["sha256"]
+    call_only = source["phase_binding"] == "call-only"
+    if call_only:
+        receipts = sum(observed.values())
+        yield f"Native report SHA-256 {sha}: {receipts} call receipt(s), attempts unbound"
+        yield f"{len(attempts)} recorded call row(s); attempt phases not joined."
+    else:
+        collections = Counter(row["collection"] for row in attempts)
+        yield f"Native report SHA-256 {sha}: {len(attempts)} profiling attempt(s)"
+        counts = ", ".join(f"{k}={v}" for k, v in sorted(collections.items()))
+        yield "Collection: " + (counts or "none")
+    observed_label_text = "Observed call receipts: " if call_only else "Observed: "
+    yield observed_label_text + (
+        ", ".join(f"{k}={v}" for k, v in sorted(observed.items())) or "none"
+    )
+    lifecycle = source["lifecycle_records"]
+    if lifecycle:
+        yield "Native lifecycle records: " + ", ".join(f"{k}={v}" for k, v in lifecycle.items())
+    if source["malformed_records"] or source["invalid_observations"]:
+        yield (
+            f"Excluded {source['malformed_records']} malformed record(s) and "
+            f"{source['invalid_observations']} invalid observation property value(s)."
+        )
+    cleanup_alerts = sum(item["outcome"] != "ok" for row in attempts for item in row["cleanup"])
+    if cleanup_alerts:
+        yield f"{cleanup_alerts} recorded cleanup alert(s); call observations remain separate."
+    if profile["not_seen"]:
+        yield f"{len(profile['not_seen'])} selected case(s) not seen; behavior unknown."
+    if call_only:
+        yield "Shard boundaries unbound: showing recorded calls without joining their phases."
+    if not source["session_complete"]:
+        yield "Native session framing incomplete; retained observations are not a completed run."

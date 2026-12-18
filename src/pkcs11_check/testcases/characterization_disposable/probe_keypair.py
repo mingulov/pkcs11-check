@@ -1,0 +1,135 @@
+"""Use a fresh provider-generated EC key with an independent public verifier."""
+
+import pytest
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+from pkcs11_check.raw.der import decode_ec_point, ecdsa_sig_p1363_to_der
+from pkcs11_check.raw.ec import encode_named_curve_parameters
+from pkcs11_check.raw.pack import mech_simple
+from pkcs11_check.raw.recipes import _two_call_output, gen_ec_keypair, read_attributes, to_ubyte_buf
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.types_std import (
+    CKA_EC_POINT,
+    CKA_EXTRACTABLE,
+    CKA_PRIVATE,
+    CKA_SENSITIVE,
+    CKA_TOKEN,
+    CKM_EC_KEY_PAIR_GEN,
+    CKM_ECDSA,
+    CKR_CURVE_NOT_SUPPORTED,
+    CKR_OK,
+)
+from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    CryptoObservation,
+    OwnedObjects,
+)
+from pkcs11_check.testcases.characterization_disposable._crypto import (
+    disposable_objects as disposable_objects,
+)
+
+_MESSAGE = b"pkcs11-check public generated EC key witness"
+_OWNED_SESSION = {CKA_TOKEN: False, CKA_PRIVATE: False}
+_CURVES = {
+    "P-256": (ec.SECP256R1(), hashes.SHA256()),
+    "P-384": (ec.SECP384R1(), hashes.SHA384()),
+}
+
+
+@pytest.mark.parametrize("curve_name", tuple(_CURVES))
+def test_generated_ec_keypair_signs_under_its_own_public_key(
+    disposable_objects: OwnedObjects, record_property: RecordProperty, curve_name: str
+) -> None:
+    s = disposable_objects.session
+    curve, hash_algorithm = _CURVES[curve_name]
+    width = (curve.key_size + 7) // 8
+    obs = CryptoObservation(
+        operation="C_GenerateKeyPair",
+        mechanism=CKM_EC_KEY_PAIR_GEN,
+        parameters={
+            "key_bits": curve.key_size,
+            "key_usage": "sign-verify",
+            "curve": curve_name,
+            "key_encoding": "ec-named-curve-oid",
+            "point_encoding": "der",
+            "message_length": hash_algorithm.digest_size,
+            "signature_length": 2 * width,
+            "digest_name": hash_algorithm.name,
+            "effect": "host-ecdsa-verify",
+        },
+        oracle_id=f"host-ecdsa-verifies-generated-{curve_name}",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    obs.no_operation_if_unadvertised(s)
+    if not s.has_mechanism("CKM_ECDSA"):
+        pytest.skip("CKM_ECDSA not advertised; key-pair signing workflow not attempted")
+    try:
+        # Check the host curve prerequisite before generating a provider key.
+        ec.derive_private_key(1, curve)
+        host_digest = hashes.Hash(hash_algorithm)
+        host_digest.update(_MESSAGE)
+        digest = host_digest.finalize()
+    except UnsupportedAlgorithm:
+        pytest.skip("Host verification unavailable; key-pair workflow not attempted")
+
+    try:
+        pub, priv = disposable_objects.add_pair(
+            lambda: gen_ec_keypair(
+                s.raw,
+                s.sh,
+                encode_named_curve_parameters(curve.name),
+                public_attrs=_OWNED_SESSION,
+                private_attrs={**_OWNED_SESSION, CKA_SENSITIVE: True, CKA_EXTRACTABLE: False},
+            )
+        )
+    except CkrAssertionError as exc:
+        if not obs.refusal_if_measured(
+            int(exc.rv), "C_GenerateKeyPair", extra_rejections=(int(CKR_CURVE_NOT_SUPPORTED),)
+        ):
+            raise
+        return
+
+    try:
+        delivered = read_attributes(s.raw, s.sh, pub, [CKA_EC_POINT], verify_delivery=True)
+        point = delivered.get(CKA_EC_POINT)
+        if not isinstance(point, bytes) or CKA_EC_POINT in delivered.unproved_delivery:
+            raise RuntimeError("Could not obtain the fresh public EC point for verification")
+    except (CkrAssertionError, RuntimeError):
+        obs.complete(comparison="not_applicable", facts={"completed_steps": 1})
+        raise
+
+    try:
+        public = ec.EllipticCurvePublicKey.from_encoded_point(curve, decode_ec_point(point))
+    except ValueError:
+        obs.complete(
+            comparison="mismatch", stage="C_GetAttributeValue", facts={"completed_steps": 2}
+        )
+        return
+    packed = mech_simple(CKM_ECDSA)
+    try:
+        expect_rv(s.raw.C_SignInit(s.sh, packed.byref(), priv), CKR_OK, operation="C_SignInit")
+        signature = _two_call_output(
+            s.raw, "C_Sign", s.sh, to_ubyte_buf(digest), len(digest), output_size_hint=width * 2
+        )
+    except CkrAssertionError:
+        obs.complete(comparison="not_applicable", facts={"completed_steps": 2})
+        raise
+
+    match = len(signature) == 2 * width
+    if match:
+        try:
+            public.verify(
+                ecdsa_sig_p1363_to_der(signature),
+                digest,
+                ec.ECDSA(utils.Prehashed(hash_algorithm)),
+            )
+        except InvalidSignature:
+            match = False
+    obs.complete(
+        comparison="match" if match else "mismatch",
+        stage="C_Sign",
+        facts={"completed_steps": 3},
+    )

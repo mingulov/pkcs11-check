@@ -16,6 +16,7 @@ import shlex
 import tempfile
 from collections import Counter
 from collections.abc import Mapping
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -28,6 +29,10 @@ from pkcs11_check.cli._expected import Review, request_review
 from pkcs11_check.cli._selection import _build_list_selection_args, enabled_listing_pairs
 from pkcs11_check.config import SelectionConfig
 from pkcs11_check.core._unit_discovery import collect_pytest_nodeids_with_files
+from pkcs11_check.core.characterization.shard_scope import (
+    PUBLIC_PROFILE_PYTEST_ARGS,
+    public_profile_credentials,
+)
 from pkcs11_check.core.collection import CollectedSkip
 from pkcs11_check.core.collection_identity import (
     NORECURSEDIRS_RESET,
@@ -794,6 +799,11 @@ def plan_shards_command(
     testcases: Path | None = typer.Option(
         None, "--testcases", help="Testcases root (default: bundled suite)"
     ),
+    profile_targets: list[str] | None = typer.Option(
+        None,
+        "--profile-target",
+        help="Exact bundled read-only profile file; repeat to select multiple files.",
+    ),
     match: str | None = typer.Option(None, "--match", help="Node-id name pattern (pytest -k)"),
     marker: str | None = typer.Option(None, "--marker", help="Marker expression (pytest -m)"),
     category: str | None = typer.Option(None, "--category", "-c", help="Category (pytest -k)"),
@@ -848,6 +858,7 @@ def plan_shards_command(
         _plan_shards_inner(
             shards=shards,
             testcases=testcases,
+            profile_targets=profile_targets,
             match=match,
             marker=marker,
             category=category,
@@ -890,6 +901,7 @@ def _plan_shards_inner(
     ckr_strict: bool,
     runtime_equivalence_sha256: str,
     duration_history: Path | None,
+    profile_targets: list[str] | None = None,
     whole_files: bool = False,
     vector_layout: str | None = None,
     out: Path,
@@ -925,6 +937,28 @@ def _plan_shards_inner(
                 f"ambient {env_var} refused in planned mode; "
                 "unset it so collection policy is closed"
             )
+    try:
+        root = (testcases or get_testcases_root()).resolve()
+    except (ImportError, AttributeError) as exc:
+        _planner_fail(f"cannot resolve testcases root: {exc}")
+    targets = [str(root)]
+    if profile_targets:
+        from pkcs11_check.cli.profile_cmd import _selector
+        from pkcs11_check.testcases.characterization import probe_files
+
+        if root != get_testcases_root().resolve() or destructive or ignore_disabled_tests:
+            _planner_fail(
+                "Profile plans require the bundled read-only suite and the disabled baseline."
+            )
+        allowed = set(probe_files(root))
+        files: set[Path] = set()
+        for spelling in profile_targets:
+            file, node = _selector(spelling, root, allowed)
+            if node is not None:
+                _planner_fail("--profile-target takes exact profile files, not case IDs.")
+            files.add(file)
+        targets = sorted(map(str, files))
+
     runtime_sha = _validate_runtime_sha256(runtime_equivalence_sha256)
     history, estimated_costs, history_identity_sha = _read_duration_history(duration_history)
 
@@ -958,13 +992,14 @@ def _plan_shards_inner(
         # intended suite root so nodeids stay in their normal form.
         pinned_ini = Path(tmp) / "pinned-pytest.ini"
         pinned_ini.write_text("[pytest]\n", encoding="utf-8")
-        manifest = run_preflight_subprocess(
-            module,
-            interface=interface,
-            slot=slot,
-            timeout=120,
-            output_path=manifest_path,
-        )
+        with public_profile_credentials() if profile_targets else nullcontext():
+            manifest = run_preflight_subprocess(
+                module,
+                interface=interface,
+                slot=slot,
+                timeout=120,
+                output_path=manifest_path,
+            )
         if manifest.status != "ok":
             _planner_fail(f"planner preflight refused admission (status={manifest.status})")
         preflight_raw = manifest_path.read_bytes()
@@ -975,17 +1010,13 @@ def _plan_shards_inner(
                 f"{manifest.error or 'mechanism sampler error'}"
             )
 
-        try:
-            root = (testcases or get_testcases_root()).resolve()
-        except (ImportError, AttributeError) as exc:
-            _planner_fail(f"cannot resolve testcases root: {exc}")
-        child_env = {
-            **os.environ,
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            # Children resolve the corpus the parent hashed, never an
-            # independently re-resolved root.
-            "PKCS11_CHECK_DATA_DIR": str(data_dir),
-        }
+        with public_profile_credentials() if profile_targets else nullcontext():
+            child_env = {
+                **os.environ,
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                # Resolve the corpus the parent hashed, never a different root.
+                "PKCS11_CHECK_DATA_DIR": str(data_dir),
+            }
 
         def collect_portable(
             targets: list[str], args: list[str]
@@ -1010,6 +1041,8 @@ def _plan_shards_inner(
             built = _build_list_selection_args(**base)  # type: ignore[arg-type]
             if destructive:
                 built.append("--p11-destructive")
+            if profile_targets:
+                built.extend(PUBLIC_PROFILE_PYTEST_ARGS)
             return append_closed_policy_args(
                 built, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
@@ -1020,7 +1053,7 @@ def _plan_shards_inner(
         identity_early = collection_identity_v2(Path(__file__).resolve().parent.parent, root)
 
         # Eligible: the collectable universe BEFORE selectors (spec step 3).
-        eligible_forms = collect_portable([str(root)], selection_args())
+        eligible_forms = collect_portable(targets, selection_args())
         eligible = tuple(sorted(p for p, _d, _c, _m in eligible_forms))
 
         # Selected: collectors with selectors applied (spec step 4). With no
@@ -1028,7 +1061,7 @@ def _plan_shards_inner(
         has_selectors = bool(match or marker or category or skip_slow or only_slow)
         if has_selectors:
             selected_forms = collect_portable(
-                [str(root)],
+                targets,
                 selection_args(
                     match=match,
                     marker=marker,

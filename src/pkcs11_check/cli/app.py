@@ -19,6 +19,7 @@ from pkcs11_check.cli.fetch_cmd import fetch_data_command, fetch_disabled_comman
 from pkcs11_check.cli.info_cmd import info_command
 from pkcs11_check.cli.list_cmd import list_command
 from pkcs11_check.cli.list_tests_cmd import list_tests_command
+from pkcs11_check.cli.profile_cmd import profile_command
 from pkcs11_check.cli.shard_cmd import (
     inspect_plan_command,
     merge_shards_command,
@@ -76,6 +77,7 @@ app.command(
         "pkcs11-check test --module <module> --slot 0 --pin 1234"
     ),
 )(test_command)
+app.command("profile")(profile_command)
 app.command("doctor")(doctor_command)
 app.command("info")(info_command)
 app.command("list")(list_command)

@@ -1,0 +1,176 @@
+"""Bind a standalone Profile's planned roster to exact retained report bytes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from collections import defaultdict
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from pkcs11_check.core.characterization.codec import (
+    HEX,
+    ProfileError,
+    count,
+    decode,
+    keep,
+    open_regular,
+    read_file,
+    require,
+)
+from pkcs11_check.core.nodeids import testcases_tail
+
+SELECTION_SCHEMA = "pkcs11-check/profile-selection/1"
+SELECTION_FILE = "profile-selection.json"
+ROSTER_FILE = "case-nodeids.txt"
+_DISPOSABLE = "testcases/characterization_disposable/"
+_NODE = re.compile(
+    r"testcases/(?:characterization|characterization_disposable)/probe_\w+\.py::[^\x00-\x1f\x7f]+"
+)
+_MAX_NODE_BYTES = 64 * 1024
+
+
+def _profile_node(node: str) -> str:
+    normalized = testcases_tail(node)
+    if normalized.startswith(("characterization/", "characterization_disposable/")):
+        return f"testcases/{normalized}"
+    return normalized
+
+
+def bind_selection(path: Path, planned: dict[str, Any], report: Path) -> None:
+    """Finalize only the existing sidecar, after native return (also on partial runs)."""
+    with open_regular(report) as stream:
+        sha256 = hashlib.sha256()
+        size = 0
+        while block := stream.read(1024**2):
+            sha256.update(block)
+            size += len(block)
+    updated = {**planned, "report": {"sha256": sha256.hexdigest(), "bytes": size}}
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
+            name = Path(stream.name)
+            stream.write((json.dumps(updated, sort_keys=True) + "\n").encode("utf-8"))
+        os.replace(name, path)
+    finally:
+        if name is not None:
+            name.unlink(missing_ok=True)
+
+
+def read_bound_selection(path: Path, source: Mapping[str, Any]) -> frozenset[str]:
+    """Match one original raw report and its roster, not a provider identity or shard set."""
+    require(
+        source.get("phase_binding") == "recorded-segment",
+        "Selection needs an original report with recorded phase binding.",
+    )
+    planned = decode(read_file(path, 1024**2))
+    report = planned.get("report")
+    report_sha = keep(report.get("sha256"), HEX) if isinstance(report, dict) else None
+    require(
+        planned.get("schema") == SELECTION_SCHEMA and planned.get("status") == "planned",
+        "Expected a standalone Profile selection sidecar.",
+    )
+    require(
+        isinstance(report, dict)
+        and report_sha is not None
+        and report_sha == source.get("sha256")
+        and count(report.get("bytes"))
+        and report["bytes"] == source.get("bytes"),
+        "Selection is not bound to the exact supplied report bytes.",
+    )
+    checksum = keep(planned.get("roster_sha256"), HEX)
+    selected = planned.get("selected")
+    public = planned.get("read_only_selected")
+    disposable = planned.get("session_object_selected")
+    require(
+        checksum is not None and count(selected) and count(public) and count(disposable),
+        "Invalid planned Profile roster counts or checksum.",
+    )
+    assert isinstance(selected, int) and isinstance(public, int) and isinstance(disposable, int)
+    require(
+        selected > 0 and public + disposable == selected, "Invalid planned Profile roster counts."
+    )
+    sha = hashlib.sha256()
+    nodes: set[str] = set()
+    object_count = 0
+    try:
+        with open_regular(path.with_name(ROSTER_FILE)) as stream:
+            while line := stream.readline(_MAX_NODE_BYTES + 1):
+                require(
+                    len(line) <= _MAX_NODE_BYTES and line.endswith(b"\n"),
+                    "Invalid planned Profile roster line.",
+                )
+                sha.update(line)
+                node = line[:-1].decode("utf-8")
+                require(
+                    bool(_NODE.fullmatch(node)) and node not in nodes,
+                    "Expected distinct dedicated Profile node IDs in the roster.",
+                )
+                nodes.add(node)
+                object_count += node.startswith(_DISPOSABLE)
+                require(len(nodes) <= selected, "Planned Profile roster count does not match.")
+    except UnicodeError:
+        raise ProfileError("Expected a UTF-8 Profile roster.") from None
+    require(
+        sha.hexdigest() == checksum and len(nodes) == selected and object_count == disposable,
+        "Planned Profile roster checksum or counts do not match.",
+    )
+    return frozenset(nodes)
+
+
+def _case_cell(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    with_receipt = [attempt for attempt in attempts if attempt["observations"]]
+    if any(attempt["collection"] == "passed" for attempt in with_receipt):
+        state = "measured"
+    elif any(attempt["phases"].get("call") != "skipped" for attempt in with_receipt):
+        state = "partial-observation"
+    elif with_receipt:
+        state = "prerequisite-only"
+    else:
+        state = "not-measured"
+    return {"state": state, "collections": sorted({a["collection"] for a in attempts})}
+
+
+def compare_selections(
+    plans: Mapping[str, frozenset[str]], views: Mapping[str, dict[str, Any] | None]
+) -> dict[str, Any] | None:
+    """Project case coverage without joining the separate observed-parameter matrix."""
+    if not plans:
+        return None
+    recorded: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    for label, plan in plans.items():
+        attempts: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        view = views[label]
+        assert view is not None
+        for attempt in view["attempts"]:
+            node = _profile_node(attempt["node"])
+            if node in plan:
+                attempts[node].append(attempt)
+        # A layout-independent tail can normalize across checkouts but does not
+        # disambiguate distinct recorded source nodes within the same artifact.
+        recorded[label] = {
+            key: rows for key, rows in attempts.items() if len({r["node"] for r in rows}) == 1
+        }
+    return {
+        "bound_profiles": sorted(plans),
+        "rows": [
+            {
+                "node": node,
+                "profiles": {
+                    label: (
+                        None
+                        if label not in plans
+                        else _case_cell(recorded[label].get(node, []))
+                        if node in plans[label]
+                        else {"state": "not-selected", "collections": []}
+                    )
+                    for label in views
+                },
+            }
+            for node in sorted(set().union(*plans.values()))
+        ],
+    }

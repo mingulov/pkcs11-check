@@ -1,0 +1,288 @@
+"""Public Provider Behavior Profile routing; no real providers are used."""
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+from typer.testing import CliRunner
+
+from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import strip_ansi
+
+_DIGEST = "testcases/characterization/probe_public_digest.py"
+_SINGLE = f"{_DIGEST}::test_sha256_abc_single"
+_STREAM = f"{_DIGEST}::test_sha256_abc_stream_1_2"
+_CTS = "testcases/characterization_disposable/probe_cts.py::test_aes_cts_variant[128]"
+
+
+def test_profile_lists_all_read_only_cases_without_a_module():
+    result = CliRunner().invoke(app, ["profile", "--list"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    nodes = result.output.splitlines()
+    assert len(nodes) == len(set(nodes)) == 55
+    assert {_SINGLE, _STREAM}.issubset(nodes)
+    assert all(n.startswith("testcases/characterization/") for n in nodes)
+
+
+def test_profile_explicit_target_ignore_match_and_no_expansion():
+    result = CliRunner().invoke(
+        app, ["profile", "--list", "--target", _DIGEST, "--ignore", _STREAM, "--match", "single"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert result.output.splitlines() == [_SINGLE]
+    invalid = CliRunner().invoke(app, ["profile", "--list", "--target", "testcases/test_sign.py"])
+    assert invalid.exit_code == 2 and "outside the dedicated Profiling suite" in invalid.output
+
+
+def test_profile_builds_exact_native_invocation_and_preserves_partial_artifacts(tmp_path: Path):
+    run = tmp_path / "run"
+    raw = b'{"$report_type":"SessionStart"}\n'
+
+    def fake_native(args):
+        (run / "report.jsonl").write_bytes(raw)
+        assert args[0] == "test"
+        assert len(args[args.index("--") + 1 :]) == 1
+        assert args[-1].endswith("probe_public_digest.py::test_sha256_abc_single")
+        return 7
+
+    with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
+        result = CliRunner().invoke(
+            app,
+            [
+                "profile",
+                "--module",
+                "inert-unused.so",
+                "--run-dir",
+                str(run),
+                "--target",
+                _DIGEST,
+                "--ignore",
+                _STREAM,
+            ],
+        )
+    assert result.exit_code == 7, (result.output, result.exception)
+    assert (run / "case-nodeids.txt").read_text(encoding="utf-8").splitlines() == [_SINGLE]
+    assert (run / "report.jsonl").read_bytes() == raw
+    assert "1 of 1 planned cases have no matching native phase record" in result.output
+
+
+def test_quick_is_a_distinct_fixed_breadth_sample():
+    result = CliRunner().invoke(app, ["profile", "--list", "--quick"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    nodes = result.output.splitlines()
+    assert len(set(nodes)) == 10
+    assert len({n.split("::")[0] for n in nodes}) == 7
+    assert {_SINGLE, _STREAM}.issubset(nodes)
+    both = CliRunner().invoke(app, ["profile", "--list", "--quick", "--full"])
+    assert both.exit_code == 2
+
+
+def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
+    listed = CliRunner().invoke(app, ["profile", "--disposable", "--list"])
+    assert listed.exit_code == 0, (listed.output, listed.exception)
+    cases = listed.stdout.splitlines()
+    read_only = {n for n in cases if n.startswith("testcases/characterization/")}
+    session_objects = {n for n in cases if n.startswith("testcases/characterization_disposable/")}
+    assert len(cases) == len(set(cases)) == len(read_only) + len(session_objects)
+    assert len(read_only) == 55
+    assert [Path(n.partition("::")[0]).parent.name for n in cases[:4]] == [
+        "characterization",
+        "characterization_disposable",
+        "characterization",
+        "characterization_disposable",
+    ]
+    assert {
+        "probe_aead_message.py",
+        "probe_cipher_modes.py",
+        "probe_keypair.py",
+        "probe_xof.py",
+    } <= {Path(n.partition("::")[0]).name for n in session_objects}
+    assert f"{len(session_objects)} session-object candidates require admission" in listed.stderr
+    quick = CliRunner().invoke(app, ["profile", "--disposable", "--quick", "--list"])
+    assert quick.exit_code == 0, (quick.output, quick.exception)
+    nodes = set(quick.stdout.splitlines())
+    assert len(nodes) == 20 and _CTS in nodes
+    markers = (
+        "encrypt-aes_gcm_",
+        "decrypt-aes_gcm_",
+        "test_aes_session_keygen",
+        "test_aes_wrap_",
+        "test_aes_unwrap_",
+        "test_sha256_derive_",
+        "test_public_mac_",
+        "test_eddsa_sign_",
+        "test_rsa_pss_verify_",
+    )
+    for marker in markers:
+        assert sum(marker in node for node in nodes) == 1
+    run = tmp_path / "never-created"
+    with patch("pkcs11_check.cli.profile_cmd._native") as native:
+        refused = CliRunner().invoke(
+            app, ["profile", "--disposable", "--module", "inert-unused.so", "--run-dir", str(run)]
+        )
+    assert refused.exit_code == 2
+    assert "--slot" in strip_ansi(refused.stderr)
+    assert not run.exists()
+    native.assert_not_called()
+
+
+def test_disposable_native_receipt_is_private_scoped_and_transient(tmp_path: Path):
+    from pkcs11_check.core.characterization.disposable_admission import verify_disposable_receipt
+
+    run = tmp_path / "run"
+    inert = tmp_path / "inert"
+    inert.write_text("Non-ELF placeholder; no load attempted.", encoding="utf-8")
+    raw = b'{"$report_type":"SessionStart"}\n'
+
+    def fake_native(args):
+        receipt = Path(args[args.index("--profile-disposable-receipt") + 1])
+        assert receipt.parent == run
+        verify_disposable_receipt(receipt, module=inert, slot=2, interface="2.40")
+        assert args[args.index("--recover-mode") + 1] == "off"
+        assert args[args.index("--pin") + 1] == ""
+        assert args[args.index("--so-pin") + 1] == ""
+        assert len(args[args.index("--") + 1 :]) == 2
+        assert {n.split("testcases/")[1] for n in args[-2:]} == {
+            _CTS.split("testcases/")[1],
+            _SINGLE.split("testcases/")[1],
+        }
+        (run / "report.jsonl").write_bytes(raw)
+        return 7
+
+    with patch("pkcs11_check.cli.profile_cmd._native", side_effect=fake_native):
+        result = CliRunner().invoke(
+            app,
+            [
+                "profile",
+                "--disposable",
+                "--module",
+                str(inert),
+                "--slot",
+                "2",
+                "--interface",
+                "2.40",
+                "--run-dir",
+                str(run),
+                "--target",
+                _CTS,
+                "--target",
+                _SINGLE,
+            ],
+        )
+    assert result.exit_code == 7, (result.output, result.exception)
+    assert (run / "report.jsonl").read_bytes() == raw
+    assert not (run / ".profile-disposable-receipt.json").exists()
+    planned = json.loads((run / "profile-selection.json").read_text(encoding="utf-8"))
+    assert (planned["read_only_selected"], planned["session_object_selected"]) == (1, 1)
+
+
+def test_disposable_flag_does_not_expand_a_read_only_target(tmp_path: Path):
+    run = tmp_path / "run"
+    with patch("pkcs11_check.cli.profile_cmd._native", return_value=7) as native:
+        result = CliRunner().invoke(
+            app,
+            [
+                "profile",
+                "--disposable",
+                "--module",
+                "unused",
+                "--run-dir",
+                str(run),
+                "--target",
+                _SINGLE,
+            ],
+        )
+    assert result.exit_code == 7, (result.output, result.exception)
+    args = native.call_args.args[0]
+    assert "--profile-disposable-receipt" not in args and args[-1].endswith(_SINGLE)
+
+
+def test_profile_refuses_inherited_selection_before_collecting(monkeypatch):
+    monkeypatch.setenv("PKCS11_CHECK_SHARD_ALLOWED_NODEIDS", "untrusted-roster")
+    with patch("pkcs11_check.cli.profile_cmd.collect_pytest_items_authoritative") as collect:
+        result = CliRunner().invoke(app, ["profile", "--list"])
+    assert result.exit_code == 2
+    collect.assert_not_called()
+
+
+def _inert_preflight(module, *, interface, slot, output_path, **_kwargs):
+    from pkcs11_check.core.preflight import CapabilityManifest, save_manifest
+
+    manifest = CapabilityManifest(
+        status="ok",
+        module_path=str(module),
+        requested_interface=interface,
+        interface_version="2.40",
+        slot_index=slot,
+        slot_count=1,
+        mechanisms=[],
+    )
+    save_manifest(output_path, manifest)
+    return manifest
+
+
+def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_path, monkeypatch):
+    """Actual native test/child; only the capability probe is a synthetic receipt."""
+    import os
+
+    from pkcs11_check.cli import profile_cmd, test_cmd
+    from pkcs11_check.raw.api import RawPKCS11
+
+    root = tmp_path / "testcases"
+    folder = root / "characterization"
+    folder.mkdir(parents=True)
+    file = folder / "probe_selected.py"
+    file.write_text("def test_selected():\n    assert True\n", encoding="utf-8")
+    unintended = tmp_path / "unintended"
+    inert = tmp_path / "inert-not-elf"
+    inert.write_text("Only a placeholder to bind a synthetic preflight.", encoding="utf-8")
+    guard = tmp_path / "audit"
+    guard.mkdir()
+    (guard / "sitecustomize.py").write_text(
+        "import os,sys\n"
+        "def reject(event,args):\n"
+        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
+        "sys.addaudithook(reject)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    monkeypatch.setattr(profile_cmd, "get_testcases_root", lambda: root)
+    monkeypatch.setenv("P11TEST_PIN", "fake-uppercase-pin")
+    monkeypatch.setenv("p11test_so_pin", "fake-lowercase-pin")
+
+    def no_pin_preflight(*args, **kwargs):
+        assert not any(
+            value
+            for key, value in os.environ.items()
+            if key.upper() in {"P11TEST_PIN", "P11TEST_SO_PIN"}
+        ), "A standalone profile must suppress PINs before the native census."
+        return _inert_preflight(*args, **kwargs)
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", no_pin_preflight)
+    monkeypatch.setattr(
+        RawPKCS11,
+        "from_lib",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native load")),
+    )
+    invoke_native = profile_cmd._native
+
+    def add_sibling_and_invoke(args):
+        with file.open("a", encoding="utf-8") as fh:
+            fh.write(
+                "\ndef test_added_after_planning():\n"
+                "    from pathlib import Path\n"
+                f"    Path({str(unintended)!r}).touch()\n"
+            )
+        return invoke_native(args)
+
+    monkeypatch.setattr(profile_cmd, "_native", add_sibling_and_invoke)
+    run = tmp_path / "output"
+    result = CliRunner().invoke(
+        app, ["profile", "--module", str(inert), "--pin", "", "--run-dir", str(run)]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert os.environ["P11TEST_PIN"] == "fake-uppercase-pin"
+    assert os.environ["p11test_so_pin"] == "fake-lowercase-pin"
+    assert not unintended.exists()
+    report = (run / "report.jsonl").read_text(encoding="utf-8")
+    assert "::test_selected" in report and "::test_added_after_planning" not in report

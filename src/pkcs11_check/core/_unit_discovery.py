@@ -303,6 +303,7 @@ _COLLECTION_KEEP_VALUE_OPTIONS = frozenset(
         "--p11-wrap-oaep-hash",
         "--p11-external-provision-cmd",
         "--p11-rv-trace-compact",
+        "--p11-profile-disposable-receipt",
         "--p11-manifest",
     }
 )
