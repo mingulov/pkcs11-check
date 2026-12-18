@@ -271,3 +271,24 @@ def test_three_different_rosters_roundtrip(tmp_path: Path) -> None:
     loaded = sp.load_shard_plan(path)
     assert made == loaded
     _assert_shared_ids(loaded)
+
+
+def test_node_digest_does_not_materialize_the_roster(monkeypatch: pytest.MonkeyPatch) -> None:
+    nodes = ("test_β.py::test_item[a\n\u2028|🐱]", 'test_a.py::test_item[quote"\0\t]')
+    canonical = b"".join(
+        (
+            json.dumps({"nodeid": n}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            + "\n"
+        ).encode()
+        for n in sorted(nodes)
+    )
+    # The file writer and the digest still agree, but a hash-only caller
+    # should not allocate a complete roster byte string.
+    assert sp._roster_jsonl_bytes(sorted(nodes)) == canonical
+
+    def reject(_nodes: object) -> bytes:
+        pytest.fail("a digest-only caller materialized its whole roster")
+
+    monkeypatch.setattr(sp, "_roster_jsonl_bytes", reject)
+    assert sp._node_digest(nodes) == hashlib.sha256(canonical).hexdigest()
+    assert sp._node_digest(()) == hashlib.sha256(b"").hexdigest()
