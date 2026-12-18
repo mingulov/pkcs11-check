@@ -68,6 +68,14 @@ def characterize_command(
             help="With --disposable: exercise one synthetic fixture case; no provider.",
         ),
     ] = False,
+    inspect_softhsm: Annotated[
+        Path | None,
+        typer.Option(
+            "--inspect-softhsm",
+            rich_help_panel=LIVE,
+            help="With --disposable: inspect an exact offline Debian package bundle; no provider.",
+        ),
+    ] = None,
     slot: Annotated[
         int,
         typer.Option(min=0, rich_help_panel=LIVE, help="Present-token slot index, as for test."),
@@ -247,6 +255,21 @@ def characterize_command(
     supplied = {
         n for n in ctx.params if getattr(ctx.get_parameter_source(n), "name", None) == "COMMANDLINE"
     }
+    if inspect_softhsm is not None:
+        if supplied != {"disposable", "inspect_softhsm"} or not disposable:
+            raise typer.BadParameter(
+                "SoftHSM inspection accepts only --disposable and --inspect-softhsm."
+            )
+        from pkcs11_check.core.characterization.disposable_debian import inspect_debian_inputs
+        from pkcs11_check.core.characterization.disposable_transport import CapsuleTransportError
+
+        try:
+            inspected = inspect_debian_inputs(inspect_softhsm)
+        except CapsuleTransportError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        typer.echo(f"{inspected.profile}: {len(inspected.files)} exact authenticated native files")
+        typer.echo(inspected.status)
+        return
     if rehearse_fixture:
         if supplied != {"disposable", "rehearse_fixture"} or not disposable:
             raise typer.BadParameter(
