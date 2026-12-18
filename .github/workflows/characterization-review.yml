@@ -17,7 +17,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q tests/test_characterization_*.py
           tests/test_characterize.py tests/test_characterize_*.py
-          tests/test_profile*.py tests/test_provider_profile_report.py
+          tests/test_profile*.py tests/test_provider_profile*_report.py
       - name: Dedicated provider-free collection
         run: |
           uv run --no-sync pkcs11-check profile --list

@@ -7,6 +7,7 @@ from unittest.mock import patch
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
+from tests._plain_cli_runner import strip_ansi
 
 _DIGEST = "testcases/characterization/probe_public_digest.py"
 _SINGLE = f"{_DIGEST}::test_sha256_abc_single"
@@ -106,7 +107,9 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
         refused = CliRunner().invoke(
             app, ["profile", "--disposable", "--module", "inert-unused.so", "--run-dir", str(run)]
         )
-    assert refused.exit_code == 2 and "--slot" in refused.output and not run.exists()
+    assert refused.exit_code == 2
+    assert "--slot" in strip_ansi(refused.stderr)
+    assert not run.exists()
     native.assert_not_called()
 
 
