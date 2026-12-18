@@ -10,6 +10,11 @@ from itertools import count
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from pkcs11_check.core.characterization.admission import (
+    ADMISSION_PROPERTY,
+    contradicts_inventory,
+    valid_admission,
+)
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
     canonical,
@@ -109,6 +114,8 @@ class _Attempt:
     phases: dict[str, str] = field(default_factory=dict)
     setup_observations: set[bytes] = field(default_factory=set)
     observations: list[dict[str, Any]] = field(default_factory=list)
+    setup_admissions: set[bytes] = field(default_factory=set)
+    admission: dict[str, Any] | None = None
     cleanup: list[dict[str, Any]] = field(default_factory=list)
 
     def as_record(self) -> dict[str, Any]:
@@ -135,6 +142,7 @@ class _Attempt:
             "phases": self.phases,
             "collection": state,
             "observations": self.observations,
+            "admission": self.admission,
             "cleanup": self.cleanup,
         }
 
@@ -287,7 +295,31 @@ def profile_report(
                     for value in user_property_values(row, OBSERVATION_PROPERTY)
                     if valid_observation(value)
                 )
+            if phase == "setup":
+                current.setup_admissions.update(
+                    canonical(value)
+                    for value in user_property_values(row, ADMISSION_PROPERTY)
+                    if valid_admission(value)
+                )
             same_setup = bind_phases and current.phases.get("setup") == "passed"
+            if phase == "call":
+                found = user_property_values(row, ADMISSION_PROPERTY)
+                if found:
+                    admitted = (
+                        status == "skipped"
+                        and row.get("wasxfail") is None
+                        and (same_setup or not bind_phases)
+                    )
+                    kept, bad, dupes, echoes = _admission_candidates(
+                        found,
+                        row,
+                        current.setup_admissions,
+                        accept=admitted,
+                    )
+                    invalid_observations += bad
+                    duplicate_observations += dupes
+                    setup_echoes += echoes
+                    current.admission = kept
             if (
                 phase == "call"
                 and row.get("wasxfail") is None
@@ -324,6 +356,16 @@ def profile_report(
                 finished.append(pending.pop(node).as_record())
     boundary()
 
+    # An inventory recorded anywhere in this report disproves a contradicting claim.
+    names = sorted(advertised) if has_advertisement else None
+    for record in finished:
+        claim = record["admission"]
+        if claim is not None and contradicts_inventory(
+            claim, advertised if names is not None else None
+        ):
+            record["admission"] = None
+            invalid_observations += 1
+
     # Sorted by native occurrence, not by whether (or when) teardown arrived.
     finished.sort(key=lambda result: min(result["phase_lines"].values()))
     return {
@@ -342,8 +384,45 @@ def profile_report(
         "attempts": finished,
         "not_seen": sorted(planned - seen),
         # Inventory membership is not evidence that an operation was executed.
-        "advertised_mechanisms": sorted(advertised) if has_advertisement else None,
+        "advertised_mechanisms": names,
     }
+
+
+def _admission_candidates(
+    values: list[Any],
+    row: dict[str, Any],
+    setup: set[bytes],
+    *,
+    accept: bool,
+) -> tuple[dict[str, Any] | None, int, int, int]:
+    """Return (kept record, invalid, duplicate, setup-echo) counts for one call row.
+
+    A record is evidence only on a skipped, non-xfail call whose setup passed, never
+    beside a digest measurement, and only when every copy agrees.
+    """
+    invalid = duplicates = echoes = 0
+    distinct: dict[bytes, dict[str, Any]] = {}
+    for value in values:
+        if not valid_admission(value) or not accept:
+            invalid += 1
+            continue
+        identity = canonical(value)
+        if identity in setup:
+            echoes += 1
+        elif identity in distinct:
+            duplicates += 1
+        else:
+            distinct[identity] = value
+    if not distinct:
+        return None, invalid, duplicates, echoes
+    measured = any(
+        valid_observation(v) and not _is_import_prerequisite(v)
+        for v in user_property_values(row, OBSERVATION_PROPERTY)
+    )
+    if len(distinct) > 1 or measured:
+        return None, invalid + len(distinct), duplicates, echoes
+    (kept,) = distinct.values()
+    return kept, invalid, duplicates, echoes
 
 
 def _comparison_scope(observation: dict[str, Any]) -> dict[str, Any]:

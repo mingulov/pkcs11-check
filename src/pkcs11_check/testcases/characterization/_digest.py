@@ -5,6 +5,7 @@ from typing import Literal
 
 import pytest
 
+from pkcs11_check.core.characterization.admission import REASON_NOT_ADVERTISED, record_admission
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
@@ -27,10 +28,56 @@ _EXPLICIT_REJECTIONS = frozenset(
 )
 
 
-def _require_digest_mechanism(session: RawSession, mechanism: CKM) -> None:
+type DigestOperation = Literal["C_Digest", "C_DigestFinal", "C_DigestKey"]
+
+
+def _inventory_unproven(session: RawSession, mechanism: CKM) -> bool:
+    """True unless a second, strict read of the list also proves the mechanism absent.
+
+    The cached inventory trusts the count of the second ``C_GetMechanismList`` call. A
+    module whose count changes between calls, or whose reply cannot be read as a
+    complete list, leaves absence unproven, so no explanation is recorded.
+    """
+    from pkcs11_check.testcases._probes.session import ProbeContext, mechanism_advertised
+
+    # A session that cannot name its slot cannot prove anything about it.
+    context = ProbeContext(
+        session.raw,
+        getattr(session, "sh", None),
+        getattr(session, "slot_id", None),
+        cleanup=lambda: None,
+        module_path="",
+    )
+    return mechanism_advertised(context, int(mechanism))
+
+
+def _require_digest_mechanism(
+    session: RawSession,
+    mechanism: CKM,
+    *,
+    record_property: RecordProperty,
+    operation: DigestOperation,
+) -> None:
+    """Skip when the slot's inventory lacks the mechanism, recording why first.
+
+    ``has_mechanism`` raises when the inventory query fails, so absence is only
+    ever recorded after a completed inventory (including a confirmed empty one).
+    """
     name = str(mechanism)
-    if not session.has_mechanism(name):
+    if session.has_mechanism(name):
+        return
+    ids = getattr(session, "_mechanism_ids", None)
+    if isinstance(ids, frozenset) and int(mechanism) in ids:
+        return  # advertised by id under a name no table resolves; never claim absence
+    if _inventory_unproven(session, mechanism):
         pytest.skip(f"{name} not advertised for this slot; operation not attempted")
+    record_admission(
+        record_property,
+        function=operation,
+        ckm=name,
+        reason=REASON_NOT_ADVERTISED,
+    )
+    pytest.skip(f"{name} not advertised for this slot; operation not attempted")
 
 
 def observe_digest(
@@ -46,10 +93,12 @@ def observe_digest(
     run_digest: Callable[[], bytes],
 ) -> None:
     """Record match, mismatch, or an exact received CKR; never change pytest's verdict."""
-    _require_digest_mechanism(session, mechanism)
+    operation: DigestOperation = "C_Digest" if shape == "single" else "C_DigestFinal"
+    _require_digest_mechanism(
+        session, mechanism, record_property=record_property, operation=operation
+    )
     name = str(mechanism)
 
-    operation = "C_Digest" if shape == "single" else "C_DigestFinal"
     stages: tuple[str, ...] = ("C_DigestInit", operation)
     if shape == "multipart":
         stages = ("C_DigestInit", "C_DigestUpdate", operation)

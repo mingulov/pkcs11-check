@@ -303,3 +303,120 @@ def test_profile_plan_scope_refuses_mixed_or_disposable_files(tmp_path):
     for nodes in ((ordinary, public), (public, disposable), (disposable,)):
         with pytest.raises(ValueError, match="cannot include"):
             is_public_profile_plan(nodes, tmp_path)
+
+
+def _admission_stub(name: str, reason: str) -> str:
+    return (
+        "import pytest\n"
+        "from pkcs11_check.core.characterization.admission import record_admission\n"
+        f"def {name}(record_property):\n"
+        "    record_admission(record_property, function='C_Digest',\n"
+        f"                     ckm='CKM_SHA256', reason={reason!r})\n"
+        "    pytest.skip('free text that differs from every other skip')\n"
+    )
+
+
+def test_planned_shards_keep_per_case_admission_reasons(_planner_env, monkeypatch):
+    """Two planned cases skip for different admission reasons; neither is blended."""
+    from pkcs11_check.core.characterization.native_profile import profile_report
+
+    root, module = _planner_env["tree"], _planner_env["module"]
+    module.write_text("A synthetic module identity, deliberately not an ELF.", encoding="utf-8")
+    folder = root / "characterization"
+    folder.mkdir()
+    (folder / "probe_absent.py").write_text(
+        _admission_stub("test_absent", "mechanism_not_advertised"), encoding="utf-8"
+    )
+    (folder / "probe_entry.py").write_text(
+        _admission_stub("test_entry", "function_entry_point_unavailable"), encoding="utf-8"
+    )
+    (folder / "probe_plain.py").write_text(
+        "import pytest\ndef test_plain():\n    pytest.skip('free text that differs')\n",
+        encoding="utf-8",
+    )
+    safe = _planner_env["root"] / "audit"
+    safe.mkdir()
+    (safe / "sitecustomize.py").write_text(PROFILE_PROVIDER_AUDIT, encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(safe) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    monkeypatch.chdir(_planner_env["root"])
+    for cli in (shard_cmd, test_cmd):
+        monkeypatch.setattr(cli, "get_testcases_root", lambda: root)
+        monkeypatch.setattr(cli, "run_preflight_subprocess", _inert_preflight)
+        monkeypatch.setattr(cli, "resolve_disabled_nodeids", lambda **_k: (set(), "synthetic"))
+    monkeypatch.setattr(preflight, "run_preflight_subprocess", _inert_preflight)
+    monkeypatch.setattr(
+        RawPKCS11,
+        "from_lib",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native load")),
+    )
+    runner = PlainCliRunner()
+    plan = _planner_env["root"] / "admission-plan"
+    common = ["--module", str(module), "--runtime-equivalence-sha256", _RUNTIME]
+    result = runner.invoke(
+        app,
+        [
+            "plan-shards",
+            *common,
+            "--shards",
+            "3",
+            "--whole-files",
+            "--out",
+            str(plan),
+            *(
+                arg
+                for name in ("probe_absent", "probe_entry", "probe_plain")
+                for arg in ("--profile-target", str(folder / f"{name}.py"))
+            ),
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    runs: list[Path] = []
+    for index in range(3):
+        out = _planner_env["root"] / f"admission-shard-{index}"
+        result = runner.invoke(
+            app,
+            [
+                "test",
+                *common,
+                "--shard-plan",
+                str(plan),
+                "--shard-index",
+                str(index),
+                "--shard-attempt-id",
+                f"attempt-{index}",
+                "--shard-resource-id",
+                f"fake-resource-{index}",
+                "--isolation",
+                "file",
+                "--recover-mode",
+                "off",
+                "--output",
+                "json",
+                "--output-file",
+                str(out / "results.json"),
+            ],
+        )
+        assert result.exit_code == 0, (result.output, result.exception)
+        runs.append(out)
+    reasons: dict[str, str | None] = {}
+    for out in runs:
+        profile = profile_report(out / "report.jsonl")
+        for attempt in profile["attempts"]:
+            assert attempt["collection"] == "skipped" and attempt["observations"] == []
+            admission = attempt["admission"]
+            reasons[attempt["node"].rsplit("::", 1)[1]] = admission and admission["reason"]
+    assert reasons == {
+        "test_absent": "mechanism_not_advertised",
+        "test_entry": "function_entry_point_unavailable",
+        "test_plain": None,
+    }
+    merged = _planner_env["root"] / "admission-merged"
+    result = runner.invoke(
+        app, ["merge-shards", "--plan", str(plan), "--output", str(merged), *map(str, runs)]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    unbound = profile_report(merged / "report.jsonl", merged_unbound=True)
+    assert {
+        a["node"].rsplit("::", 1)[1]: a["admission"] and a["admission"]["reason"]
+        for a in unbound["attempts"]
+    } == reasons

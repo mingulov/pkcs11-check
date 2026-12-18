@@ -381,3 +381,122 @@ def test_native_crypto_receipt_carries_literal_return_and_precise_stage(
             r for r in rows if r.get("$report_type") == "TestReport" and r.get("when") == "teardown"
         ]
         assert teardown["outcome"] == "failed"
+
+
+_DIGEST_KEY_CHILD = r"""
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from pkcs11_check import plugin
+
+case, log, config, counts_path = sys.argv[1:]
+temp = Path(config).parent
+path = temp / "probe_synthetic_digest_key.py"
+path.write_text(
+    "from pkcs11_check.testcases.characterization_disposable.probe_digest_key "
+    "import disposable_objects, test_sha256_digest_session_key_public_known_answer\n"
+)
+counts = {"create_object": 0, "digest_init": 0, "digest_key": 0}
+
+
+class SyntheticRaw:
+    call_log = {}
+    call_log_ok = {}
+
+    def available_function_names(self):
+        return set() if case == "entry-missing" else {"C_DigestKey"}
+
+    def C_GetMechanismList(self, slot, arr, count_ref):
+        if arr is None:
+            count_ref._obj.value = 1
+            return 0
+        arr[0] = 0x1082  # CKM_AES_ECB; never CKM_SHA256
+        count_ref._obj.value = 1
+        return 0
+
+    def C_CreateObject(self, *args):
+        counts["create_object"] += 1
+        return 0
+
+    def C_DigestInit(self, *args):
+        counts["digest_init"] += 1
+        return 0
+
+    def C_DigestKey(self, *args):
+        counts["digest_key"] += 1
+        return 0
+
+    def C_Finalize(self, _):
+        return 0
+
+
+@pytest.fixture
+def p11_characterization_disposable_session():
+    return SimpleNamespace(
+        raw=SyntheticRaw(), sh=3, slot_id=7, has_mechanism=lambda _: case != "absent"
+    )
+
+
+plugin.p11_characterization_disposable_session = p11_characterization_disposable_session
+status = pytest.main([
+    "-q", "-c", config, "--confcutdir", str(temp), "-p", "no:cacheprovider",
+    "-p", "pytest_timeout", "-p", "pkcs11_check.plugin", "-p", "pytest_reportlog.plugin",
+    "--p11-module", str(temp / "never-created.so"), "--report-log", log,
+    str(path) + "::test_sha256_digest_session_key_public_known_answer",
+])
+Path(counts_path).write_text(json.dumps(counts), encoding="utf-8")
+raise SystemExit(0 if status in (0, 1) else status)
+"""
+
+
+@pytest.mark.parametrize(
+    ("case", "advertisement", "reason"),
+    [
+        ("absent", "not_advertised", "mechanism_not_advertised"),
+        ("entry-missing", "advertised", "function_entry_point_unavailable"),
+    ],
+)
+def test_digest_key_gate_records_why_the_operation_was_not_attempted(
+    tmp_path: Path, case: str, advertisement: str, reason: str
+) -> None:
+    log, config, counts = tmp_path / "report.jsonl", tmp_path / "pytest.ini", tmp_path / "c.json"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("P11TEST_", "PKCS11_CHECK_", "PYTEST_"))
+    }
+    child = subprocess.run(
+        [sys.executable, "-B", "-c", _DIGEST_KEY_CHILD, case, str(log), str(config), str(counts)],
+        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONIOENCODING": "utf-8"},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    calls = [r for r in rows if r.get("$report_type") == "TestReport" and r.get("when") == "call"]
+    assert [c["outcome"] for c in calls] == ["skipped", "skipped"]
+    for call in calls:
+        props = {k: v for k, v in call["user_properties"] if k.startswith("pkcs11_")}
+        assert set(props) == {"pkcs11_admission_v1"}
+        assert props["pkcs11_admission_v1"] == {
+            "operation": "C_DigestKey",
+            "mechanism": "CKM_SHA256",
+            "inventory_check": "completed",
+            "advertisement": advertisement,
+            "operation_attempted": False,
+            "reason": reason,
+        }
+    assert json.loads(counts.read_text(encoding="utf-8")) == {
+        "create_object": 0,
+        "digest_init": 0,
+        "digest_key": 0,
+    }

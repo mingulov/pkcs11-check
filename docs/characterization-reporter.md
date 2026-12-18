@@ -184,3 +184,21 @@ Skip unmet prerequisites; preserve actual infrastructure failures, crashes,
 and timeouts. An oracle comparison is the test's recorded comparison, not
 an independent recomputation by the reporter. CKR and observed flags are exact
 JSON integers; readers that use binary64 must parse them with a lossless adapter.
+
+## At-source admission property
+
+A dedicated digest case that is skipped because the slot's completed mechanism
+list lacks its mechanism (or, for `C_DigestKey`, because the module has no such
+function) calls `record_property("pkcs11_admission_v1", record)` immediately before
+the native skip. The record has exactly six keys: `operation`
+(`C_Digest`, `C_DigestFinal` or `C_DigestKey`), `mechanism` (a standard `CKM_`
+name), `inventory_check` (`completed`), `advertisement` (`not_advertised` or
+`advertised`), `operation_attempted` (`false`) and `reason`
+(`mechanism_not_advertised` or `function_entry_point_unavailable`, matching the
+advertisement). It carries no slot, device, path, provider or free text, and it
+is not an observation: it never enters the comparison matrix or any match,
+refusal or pass count. A failed mechanism list is never recorded as absence. The reader
+binds a record to the skipped call of one attempt and counts anything else
+(malformed, duplicated with a different content, copied from setup, on an
+executed call, beside a digest observation, or contradicted by the report's own
+inventory) as an invalid property value. Reports without the record stay unknown.

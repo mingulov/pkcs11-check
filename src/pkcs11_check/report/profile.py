@@ -7,6 +7,8 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -150,6 +152,52 @@ def _outcome(outcome: dict[str, Any]) -> str:
     return text
 
 
+def _admission_line(admission: dict[str, Any]) -> str:
+    mechanism = admission["mechanism"]
+    if admission["reason"] == "mechanism_not_advertised":
+        cause = "Not advertised by the selected slot. Inventory check completed."
+    else:
+        cause = (
+            f"Advertised, but the module has no {admission['operation']} entry point. "
+            "Inventory check completed."
+        )
+    operation = admission["operation"]
+    return f"{mechanism} ({operation}): {cause} Digest not attempted. Runtime support unknown."
+
+
+def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
+    attempts = [a for a in view["attempts"] if a.get("admission")]
+    if not attempts:
+        return
+    scope = "call row" if view["source"]["phase_binding"] == "call-only" else "case"
+    yield "Digest not attempted (recorded before the native skip; not a measurement):"
+    for attempt in attempts:
+        node = json.dumps(attempt["node"], ensure_ascii=True)
+        yield f"  {node}: {_admission_line(attempt['admission'])}"
+    reasons = Counter(a["admission"]["reason"] for a in attempts)
+    attempted = sum(
+        1
+        for a in view["attempts"]
+        for obs in a["observations"]
+        if obs["operation"].startswith("C_Digest")
+    )
+    matches = sum(
+        1
+        for a in view["attempts"]
+        for obs in a["observations"]
+        if obs["operation"].startswith("C_Digest")
+        and obs["oracle"] is not None
+        and obs["oracle"]["comparison"] == "match"
+    )
+    findings = {(a["admission"]["mechanism"], a["admission"]["reason"]) for a in attempts}
+    breakdown = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+    yield (
+        f"  {len(attempts)} explained non-attempt(s) ({breakdown}) by {scope}; "
+        f"{attempted} attempted digest(s); {matches} match(es); "
+        f"{len(findings)} distinct mechanism inventory finding(s)."
+    )
+
+
 def _render_text(
     profiles: dict[str, dict[str, Any] | None],
     matrix: list[dict[str, Any]],
@@ -173,6 +221,8 @@ def _render_text(
             print("Native report unavailable; behavior unknown.")
             continue
         print(*format_profile(view), sep="\n")
+        for line in _admission_summary(view):
+            print(line)
         count_without = sum(not attempt["observations"] for attempt in view["attempts"])
         if count_without:
             missing = (
@@ -225,7 +275,10 @@ def _render_text(
                     continue
                 state = cell["state"].replace("-", " ")
                 evidence = ", ".join(cell["collections"])
-                print(f"  {label}: {state}" + (f" (collection: {evidence})" if evidence else ""))
+                line = f"  {label}: {state}" + (f" (collection: {evidence})" if evidence else "")
+                if "not_attempted_reason" in cell:
+                    line += f"; not attempted: {cell['not_attempted_reason'].replace('_', ' ')}"
+                print(line)
 
 
 def main(args: list[str]) -> int:
