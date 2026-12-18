@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import time
+
+import pytest
 
 from pkcs11_check.cli import profile_cmd, test_cmd
 from pkcs11_check.cli.app import app
@@ -13,6 +16,7 @@ from pkcs11_check.core import file_runner
 from pkcs11_check.raw.api import RawPKCS11
 from tests._plain_cli_runner import PlainCliRunner
 from tests.test_profile_command import _inert_preflight
+from tests.test_provider_profile_report import _cli
 
 
 def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_path, monkeypatch):
@@ -94,6 +98,33 @@ def test_profile_deadline_keeps_first_receipt_and_does_not_dispatch_second(tmp_p
     assert summary["passed"] == 1 and summary["failed"] == 0
     assert summary["incomplete"] is True
 
+    raw_path = out / "report.jsonl"
+    original = raw_path.read_bytes()
+    selection = out / "profile-selection.json"
+    plan_data = json.loads(selection.read_bytes())
+    assert plan_data["report"] == {
+        "sha256": hashlib.sha256(original).hexdigest(),
+        "bytes": len(original),
+    }
+    report_run = _cli(
+        tmp_path,
+        "profile",
+        "--report",
+        raw_path,
+        "--results-json",
+        out / "results.json",
+        "--selection",
+        selection,
+        "--json",
+    )
+    assert report_run.returncode == 0, report_run.stderr
+    case_rows = json.loads(report_run.stdout)["selection_coverage"]["rows"]
+    assert {row["node"].partition("::")[2]: row["profiles"]["profile"] for row in case_rows} == {
+        "test_first": {"state": "measured", "collections": ["passed"]},
+        "test_second": {"state": "not-measured", "collections": []},
+    }
+    assert raw_path.read_bytes() == original
+
 
 def test_native_supervisor_stops_active_inert_child_at_profile_deadline():
     from pkcs11_check.core.profile_budget import profile_deadline
@@ -132,3 +163,103 @@ def test_budget_exhausted_during_plan_never_calls_native(tmp_path, monkeypatch):
     assert result.exit_code == 2, (result.output, result.exception)
     assert "budget exhausted before native dispatch" in result.output
     assert not out.exists()
+
+
+@pytest.mark.parametrize("isolation", ["file", "test", "auto"])
+def test_implicit_breadth_order_reaches_two_families_before_budget_stops_real_workers(
+    tmp_path, monkeypatch, isolation
+):
+    folder = tmp_path / "testcases" / "characterization"
+    folder.mkdir(parents=True)
+    (folder / "probe_a.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.parametrize('trial', [1, 2])\n"
+        "def test_first_family(trial):\n    assert trial > 0\n"
+        "def test_other_recipe():\n    pass\n",
+        encoding="utf-8",
+    )
+    (folder / "probe_z.py").write_text("def test_later_family():\n    pass\n", encoding="utf-8")
+    module = tmp_path / "inert"
+    module.write_text("Not a provider", encoding="utf-8")
+    guard = tmp_path / "audit"
+    guard.mkdir()
+    (guard / "sitecustomize.py").write_text(
+        "import os,sys\n"
+        "def reject(event,args):\n"
+        "    if event=='ctypes.dlopen' and args and args[0] is not None: os._exit(97)\n"
+        "sys.addaudithook(reject)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    monkeypatch.setattr(profile_cmd, "get_testcases_root", lambda: folder.parent)
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _inert_preflight)
+    monkeypatch.setattr(
+        RawPKCS11,
+        "from_lib",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("native load")),
+    )
+    from pkcs11_check.core import profile_budget
+
+    clock = [0.0]
+    monkeypatch.setattr(profile_budget, "monotonic", lambda: clock[0])
+    real_tee = file_runner._run_outer_tee
+
+    def forward(*args, **kwargs):
+        value = real_tee(*args, **kwargs)
+        clock[0] += 16
+        return value
+
+    monkeypatch.setattr(file_runner, "_run_outer_tee", forward)
+    out = tmp_path / "run"
+    result = PlainCliRunner().invoke(
+        app,
+        [
+            "profile",
+            "--module",
+            str(module),
+            "--budget",
+            "30",
+            "--isolation",
+            isolation,
+            "--run-dir",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 1, (result.output, result.exception)
+    actual = [
+        row["nodeid"].partition("::")[2]
+        for line in (out / "report.jsonl").read_text().splitlines()
+        if (row := json.loads(line)).get("$report_type") == "TestReport"
+        and row.get("when") == "call"
+        and row.get("outcome") == "passed"
+    ]
+    assert actual == ["test_first_family[1]", "test_later_family"]
+    planned = (out / "case-nodeids.txt").read_text().splitlines()
+    assert [row.partition("::")[2] for row in planned] == [
+        "test_first_family[1]",
+        "test_later_family",
+        "test_other_recipe",
+        "test_first_family[2]",
+    ]
+    assert json.loads((out / "results.json").read_text())["execution_limit"] == {
+        "reason": "profile_budget",
+        "unstarted_units": 2,
+    }
+
+    runner = PlainCliRunner()
+    preview = runner.invoke(app, ["profile", "--list", "--full", "--ignore", planned[2]])
+    assert preview.exit_code == 0, (preview.output, preview.exception)
+    assert preview.stdout.splitlines() == [planned[0], planned[1], planned[3]]
+    explicit = runner.invoke(
+        app,
+        [
+            "profile",
+            "--list",
+            "--target",
+            planned[0].partition("::")[0],
+            "--target",
+            planned[1].partition("::")[0],
+        ],
+    )
+    assert explicit.exit_code == 0, (explicit.output, explicit.exception)
+    assert explicit.stdout.splitlines() == [planned[0], planned[3], planned[2], planned[1]]

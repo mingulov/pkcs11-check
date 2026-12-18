@@ -85,6 +85,12 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
     session_objects = {n for n in cases if n.startswith("testcases/characterization_disposable/")}
     assert len(cases) == len(set(cases)) == len(read_only) + len(session_objects)
     assert len(read_only) == 55
+    assert [Path(n.partition("::")[0]).parent.name for n in cases[:4]] == [
+        "characterization",
+        "characterization_disposable",
+        "characterization",
+        "characterization_disposable",
+    ]
     assert {
         "probe_aead_message.py",
         "probe_cipher_modes.py",

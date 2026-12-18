@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -17,6 +19,12 @@ from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
 from pkcs11_check.core.characterization.profile_auth import profile_user_credentials
+from pkcs11_check.core.characterization.profile_selection import (
+    ROSTER_FILE,
+    SELECTION_FILE,
+    SELECTION_SCHEMA,
+    bind_selection,
+)
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
@@ -116,6 +124,31 @@ def _collect(root: Path, files: list[Path], args: list[str]) -> list[_Case]:
     return cases
 
 
+def _breadth_first(cases: list[_Case]) -> list[_Case]:
+    """Set native target precedence without changing membership or dispatch machinery."""
+    files = list(dict.fromkeys(case.file for case in cases))
+    public = [path for path in files if path.parent.name == "characterization"]
+    disposable = [path for path in files if path.parent.name == "characterization_disposable"]
+    file_order = {
+        path: rank
+        for rank, path in enumerate(
+            path for pair in zip_longest(public, disposable) for path in pair
+        )
+        if path is not None
+    }
+    recipes: dict[Path, dict[str, int]] = {path: {} for path in files}
+    variants: Counter[tuple[Path, str]] = Counter()
+    ranked = []
+    for case in cases:
+        recipe, _, _param = case.name.partition("[")
+        file_recipes = recipes[case.file]
+        recipe_rank = file_recipes.setdefault(recipe, len(file_recipes))
+        key = (case.file, recipe)
+        ranked.append(((variants[key], recipe_rank, file_order[case.file]), case))
+        variants[key] += 1
+    return [case for _, case in sorted(ranked, key=lambda row: row[0])]
+
+
 def _select(
     root: Path,
     files: list[Path],
@@ -160,6 +193,8 @@ def _select(
     ]
     if not cases:
         raise ValueError("No profiling cases match this selection; no provider run started.")
+    if not selected:
+        cases = _breadth_first(cases)
     # Even a complete selected file becomes exact node targets. Native
     # recollection can legitimately differ from provider-free preview; a bare
     # file could silently execute a late sibling outside the pinned roster.
@@ -315,25 +350,20 @@ def profile_command(
             out.mkdir(mode=0o700, exist_ok=False)
         receipt = out / ".profile-disposable-receipt.json" if object_count else None
         roster = "".join(f"{case.nodeid}\n" for case in cases).encode()
-        (out / "case-nodeids.txt").write_bytes(roster)
-        (out / "profile-selection.json").write_text(
-            json.dumps(
-                {
-                    "schema": "pkcs11-check/profile-selection/1",
-                    "status": "planned",
-                    "scope": "quick" if quick else "full",
-                    "selected": len(cases),
-                    "read_only_selected": public_count,
-                    "session_object_selected": object_count,
-                    "credential_scope": "user" if user_pin else "public",
-                    **({"worker_budget_seconds": budget} if budget is not None else {}),
-                    "roster_sha256": hashlib.sha256(roster).hexdigest(),
-                },
-                sort_keys=True,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
+        (out / ROSTER_FILE).write_bytes(roster)
+        selection = out / SELECTION_FILE
+        planned = {
+            "schema": SELECTION_SCHEMA,
+            "status": "planned",
+            "scope": "quick" if quick else "full",
+            "selected": len(cases),
+            "read_only_selected": public_count,
+            "session_object_selected": object_count,
+            "credential_scope": "user" if user_pin else "public",
+            **({"worker_budget_seconds": budget} if budget is not None else {}),
+            "roster_sha256": hashlib.sha256(roster).hexdigest(),
+        }
+        selection.write_text(json.dumps(planned, sort_keys=True) + "\n", encoding="utf-8")
         typer.echo(f"Native artifacts: {out}")
         results = out / "results.json"
         report = out / "report.jsonl"
@@ -387,6 +417,10 @@ def profile_command(
                 except OSError:
                     typer.echo("Could not remove the private admission receipt.", err=True)
         if report.is_file():
+            try:
+                bind_selection(selection, planned, report)
+            except (OSError, ValueError):
+                typer.echo("Could not bind the planned selection to exact report bytes.", err=True)
             typer.echo(f"Provider Behavior Profile report input: {report}")
             _explain_unseen(report, cases)
         else:

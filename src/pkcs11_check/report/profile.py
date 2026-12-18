@@ -26,6 +26,11 @@ from pkcs11_check.core.characterization.native_profile import (
     format_profile,
     profile_report,
 )
+from pkcs11_check.core.characterization.profile_selection import (
+    SELECTION_FILE,
+    compare_selections,
+    read_bound_selection,
+)
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
 _PROGRAM = "pkcs11-check-report profile"
@@ -145,13 +150,18 @@ def _outcome(outcome: dict[str, Any]) -> str:
     return text
 
 
-def _render_text(profiles: dict[str, dict[str, Any] | None], matrix: list[dict[str, Any]]) -> None:
+def _render_text(
+    profiles: dict[str, dict[str, Any] | None],
+    matrix: list[dict[str, Any]],
+    coverage: dict[str, Any] | None,
+) -> None:
     print("Provider Behavior Profile")
     print("Saved native evidence only. Collection status is not a behavior result.")
-    print(
-        "Selection coverage, including held, excluded and unscheduled cases: unknown "
-        "without a run-bound plan."
-    )
+    if coverage is None:
+        print(
+            "Selection coverage, including held, excluded and unscheduled cases: unknown "
+            "without a run-bound plan."
+        )
     call_only = {
         label
         for label, view in profiles.items()
@@ -202,6 +212,20 @@ def _render_text(profiles: dict[str, dict[str, Any] | None], matrix: list[dict[s
             if cell is not None:
                 for outcome in cell["outcomes"]:
                     print(f"    {_outcome(outcome)}")
+    if coverage is not None:
+        print(
+            "\nPlanned case coverage (hash-bound selection; "
+            "not measured does not mean unsupported):"
+        )
+        for row in coverage["rows"]:
+            print(json.dumps(row["node"], ensure_ascii=True))
+            for label, cell in row["profiles"].items():
+                if cell is None:
+                    print(f"  {label}: selection unknown")
+                    continue
+                state = cell["state"].replace("-", " ")
+                evidence = ", ".join(cell["collections"])
+                print(f"  {label}: {state}" + (f" (collection: {evidence})" if evidence else ""))
 
 
 def main(args: list[str]) -> int:
@@ -219,6 +243,13 @@ def main(args: list[str]) -> int:
         help="Show independent native outcome and C-function counter diagnostics",
     )
     parser.add_argument(
+        "--selection",
+        metavar="[LABEL=]PATH",
+        action="append",
+        default=[],
+        help="Compare planned cases using a report-bound profile-selection.json and sibling roster",
+    )
+    parser.add_argument(
         "--merged",
         action="store_true",
         help="Treat all supplied reports as merged without verified shard offsets; calls only",
@@ -229,11 +260,14 @@ def main(args: list[str]) -> int:
         reports = _paths(parsed.report, "--report")
         companions = _paths(parsed.results_json, "--results-json")
         require(companions.keys() <= reports.keys(), "Every results label needs a report.")
+        selections = _paths(parsed.selection, "--selection")
+        require(selections.keys() <= reports.keys(), "Every selection label needs a report.")
     except ProfileError as exc:
         print(f"{_PROGRAM}: {exc}", file=sys.stderr)
         return 2
 
     profiles: dict[str, dict[str, Any] | None] = {}
+    plans: dict[str, frozenset[str]] = {}
     input_errors: list[dict[str, str]] = []
     digests: set[str] = set()
     for label, report in reports.items():
@@ -276,9 +310,15 @@ def main(args: list[str]) -> int:
         if companion is not None:
             profile["diagnostic_summary"] = companion
         profiles[label] = profile
+        if label in selections:
+            try:
+                plans[label] = read_bound_selection(selections[label], profile["source"])
+            except ProfileError as exc:
+                input_errors.append({"label": label, "artifact": SELECTION_FILE, "error": str(exc)})
     for issue in input_errors:
         print(f"{issue['label']} {issue['artifact']}: {issue['error']}", file=sys.stderr)
     matrix = compare_profiles(profiles)
+    coverage = compare_selections(plans, profiles)
     if parsed.json:
         json.dump(
             {
@@ -286,6 +326,7 @@ def main(args: list[str]) -> int:
                 "profiles": profiles,
                 "matrix": matrix,
                 "input_errors": input_errors,
+                **({"selection_coverage": coverage} if coverage is not None else {}),
             },
             sys.stdout,
             ensure_ascii=True,
@@ -293,5 +334,5 @@ def main(args: list[str]) -> int:
         )
         print()
     else:
-        _render_text(profiles, matrix)
+        _render_text(profiles, matrix, coverage)
     return 2 if input_errors else 0

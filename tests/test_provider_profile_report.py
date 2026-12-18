@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from pkcs11_check.core._jsonl_extract import postprocess_jsonl_to_unified
 from pkcs11_check.core.merge import merge_shard_dirs
 from tests.test_characterization_native_profile import capture, phase, session, special
@@ -198,6 +200,15 @@ def test_profile_text_and_json_preserve_two_measurement_shapes(tmp_path: Path) -
     assert rows["C_DigestFinal"]["profiles"]["B"]["partial"] == 1
     assert {path: _sha(path) for path in paths} == before
 
+    planned = _selection_fixture(tmp_path / "plan-b", second, _STREAM)
+    plan_result = _cli(tmp_path, "profile", *args, "--selection", f"B={planned}", "--json")
+    assert plan_result.returncode == 0, plan_result.stderr
+    (projected,) = json.loads(plan_result.stdout)["selection_coverage"]["rows"]
+    assert projected["profiles"] == {
+        "A": None,
+        "B": {"state": "partial-observation", "collections": ["incomplete"]},
+    }
+
 
 def test_profile_explicit_missing_duplicate_and_unverified_merged_input(tmp_path: Path) -> None:
     first, first_results, second, _ = _fixtures(tmp_path)
@@ -313,8 +324,170 @@ def test_skipped_workflow_can_keep_only_its_bound_import_rejection(tmp_path: Pat
     assert cell["scope"]["operation"] == "C_CreateObject"
     assert cell["profiles"]["profile"]["recorded"] == {"rejected": 1}
 
+    planned = _selection_fixture(tmp_path / "plan", raw, node)
+    with_plan = _cli(tmp_path, "profile", "--report", raw, "--selection", planned, "--json")
+    assert with_plan.returncode == 0, with_plan.stderr
+    (planned_case,) = json.loads(with_plan.stdout)["selection_coverage"]["rows"]
+    assert planned_case["profiles"]["profile"] == {
+        "state": "prerequisite-only",
+        "collections": ["inconclusive", "skipped"],
+    }
+
     merged = _cli(tmp_path, "profile", "--report", raw, "--merged", "--json")
     assert merged.returncode == 0, merged.stderr
     out = json.loads(merged.stdout)
     assert out["profiles"]["profile"]["source"]["phase_binding"] == "call-only"
     assert not out["matrix"], "With unbound setup, do not infer where a skipped receipt was written"
+
+
+def _selection_fixture(path: Path, raw: Path, *nodes: str) -> Path:
+    path.mkdir()
+    nodes = tuple(node.removeprefix("src/pkcs11_check/") for node in nodes)
+    object_count = sum(node.startswith("testcases/characterization_disposable/") for node in nodes)
+    roster = "".join(node + "\n" for node in nodes).encode()
+    (path / "case-nodeids.txt").write_bytes(roster)
+    report = raw.read_bytes()
+    path = path / "profile-selection.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "pkcs11-check/profile-selection/1",
+                "status": "planned",
+                "scope": "quick",
+                "selected": len(nodes),
+                "read_only_selected": len(nodes) - object_count,
+                "session_object_selected": object_count,
+                "credential_scope": "public",
+                "roster_sha256": hashlib.sha256(roster).hexdigest(),
+                "report": {"sha256": hashlib.sha256(report).hexdigest(), "bytes": len(report)},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_bound_plans_compare_cases_unmeasured_by_both_without_changing_observation_matrix(
+    tmp_path: Path,
+) -> None:
+    left = capture(
+        tmp_path / "left.jsonl",
+        session(
+            phase("setup", node=_SINGLE),
+            phase("call", node=_SINGLE, facts=[_digest("single", "match")]),
+            phase("teardown", node=_SINGLE),
+            phase("setup", node=_STREAM),
+            phase("call", node=_STREAM, outcome="failed"),
+            phase("teardown", node=_STREAM),
+        ),
+    )
+    right = capture(
+        tmp_path / "right.jsonl",
+        session(
+            phase("setup", node=_SINGLE),
+            phase("call", node=_SINGLE, facts=[_digest("single", "mismatch")]),
+            phase("teardown", node=_SINGLE),
+        ),
+    )
+    originals = [left.read_bytes(), right.read_bytes()]
+    left_plan = _selection_fixture(tmp_path / "left", left, _SINGLE, _STREAM, _PENDING)
+    right_plan = _selection_fixture(tmp_path / "right", right, _SINGLE, _PENDING)
+    sources = ("--report", f"left={left}", "--report", f"right={right}")
+    previous = json.loads(_cli(tmp_path, "profile", *sources, "--json").stdout)
+    run = _cli(
+        tmp_path,
+        "profile",
+        *sources,
+        "--selection",
+        f"left={left_plan}",
+        "--selection",
+        f"right={right_plan}",
+        "--json",
+    )
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    coverage = result.pop("selection_coverage")
+    assert result == previous
+    assert coverage["bound_profiles"] == ["left", "right"]
+    assert {row["node"]: row["profiles"] for row in coverage["rows"]} == {
+        _PENDING.removeprefix("src/pkcs11_check/"): {
+            "left": {"state": "not-measured", "collections": []},
+            "right": {"state": "not-measured", "collections": []},
+        },
+        _SINGLE.removeprefix("src/pkcs11_check/"): {
+            "left": {"state": "measured", "collections": ["passed"]},
+            "right": {"state": "measured", "collections": ["passed"]},
+        },
+        _STREAM.removeprefix("src/pkcs11_check/"): {
+            "left": {"state": "not-measured", "collections": ["failed"]},
+            "right": {"state": "not-selected", "collections": []},
+        },
+    }
+    by_label = _cli(tmp_path, "profile", *sources, "--selection", f"left={left_plan}", "--json")
+    assert by_label.returncode == 0, by_label.stderr
+    assert all(
+        row["profiles"]["right"] is None
+        for row in json.loads(by_label.stdout)["selection_coverage"]["rows"]
+    )
+    text = _cli(tmp_path, "profile", *sources, "--selection", f"left={left_plan}")
+    assert "Planned case coverage" in text.stdout
+    assert (
+        "not measured" in text.stdout and _PENDING.removeprefix("src/pkcs11_check/") in text.stdout
+    )
+    assert [left.read_bytes(), right.read_bytes()] == originals
+
+
+@pytest.mark.parametrize("difference", ["report", "roster", "duplicates", "merged", "old-plan"])
+def test_unverified_selection_never_erases_native_measurement(tmp_path: Path, difference: str):
+    raw = capture(
+        tmp_path / "report.jsonl",
+        session(
+            phase("setup", node=_SINGLE),
+            phase("call", node=_SINGLE, facts=[_digest("single", "match")]),
+            phase("teardown", node=_SINGLE),
+        ),
+    )
+    planned = _selection_fixture(
+        tmp_path / "other-run",
+        raw,
+        *([_SINGLE, _SINGLE] if difference == "duplicates" else [_SINGLE, _PENDING]),
+    )
+    if difference == "report":
+        raw.write_bytes(raw.read_bytes() + b"\n")
+    elif difference == "roster":
+        planned.with_name("case-nodeids.txt").write_text(_PENDING + "\n", encoding="utf-8")
+    elif difference == "old-plan":
+        data = json.loads(planned.read_bytes())
+        del data["report"]
+        planned.write_text(json.dumps(data), encoding="utf-8")
+    extra = ("--merged",) if difference == "merged" else ()
+    run = _cli(tmp_path, "profile", "--report", raw, "--selection", planned, "--json", *extra)
+    assert run.returncode == 2
+    result = json.loads(run.stdout)
+    assert "selection_coverage" not in result
+    assert len(result["matrix"]) == 1
+    assert result["input_errors"][0]["artifact"] == "profile-selection.json"
+
+
+def test_coverage_does_not_attribute_two_recorded_paths_with_the_same_case_tail(tmp_path: Path):
+    alternate = "other-layout/" + _SINGLE.removeprefix("src/pkcs11_check/")
+    raw = capture(
+        tmp_path / "report.jsonl",
+        session(
+            phase("setup", node=_SINGLE),
+            phase("call", node=_SINGLE, facts=[_digest("single", "match")]),
+            phase("teardown", node=_SINGLE),
+            phase("setup", node=alternate),
+            phase("call", node=alternate, facts=[_digest("single", "mismatch")]),
+            phase("teardown", node=alternate),
+        ),
+    )
+    planned = _selection_fixture(tmp_path / "plan", raw, _SINGLE)
+    run = _cli(tmp_path, "profile", "--report", raw, "--selection", planned, "--json")
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["matrix"][0]["profiles"]["profile"]["recorded"] == {"match": 1, "mismatch": 1}
+    assert result["selection_coverage"]["rows"][0]["profiles"]["profile"] == {
+        "state": "not-measured",
+        "collections": [],
+    }

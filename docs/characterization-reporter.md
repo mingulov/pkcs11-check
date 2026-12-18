@@ -77,12 +77,37 @@ compliance verdict. The text view keeps these separate:
   under a supplied label, behavior is unknown.
 - **Advertisement** is reported separately from behavior. An inventory entry
   or a call count is not evidence that a specific input or workflow works.
-- **Selection coverage** is unknown without a run-bound plan. The reporter
-  does not infer a held case, deliberate exclusion, or work not reached at
-  the deadline from a skip, an absent case, or a filename. It does not claim
-  that an unsupplied shard exists or that the set of supplied shards is complete.
-  A timeout does not erase observations already written or complete an attempt
-  without the remaining phases.
+- **Selection coverage** is unknown without a report-bound plan. A timeout does
+  not erase observations already written or complete an attempt without the
+  remaining phases.
+
+## Compare planned cases as well as observed input tuples
+
+```sh
+pkcs11-check-report profile \
+  --report first=first/report.jsonl --selection first=first/profile-selection.json \
+  --report second=second/report.jsonl --selection second=second/profile-selection.json
+```
+
+Keep each standalone run's `case-nodeids.txt` beside its selection JSON. The
+Profile command adds the raw report's byte length and SHA-256 to that JSON
+after the native runner returns, including on an incomplete run with retained
+report bytes. The reporter verifies both byte fingerprints and the exact
+planned node IDs before showing `selection_coverage`. This associates saved
+files, not a provider identity, results summary, or proof that the run ended.
+Old selection files and plans left unbound after interruption are not accepted
+for this view. The optional flag does not attach a plan to a merged log.
+
+The case view includes cases planned in either supplied selection, even if
+neither report retained an observation. A recorded match, mismatch, or refusal
+can be a measurement. A failed/incomplete attempt with a retained literal
+observation stays partial; a skipped case with only a prerequisite refusal is
+not a primary measurement. `not-measured` does not say why, or whether the
+provider was called. Distinct recorded paths with an ambiguous case tail are
+not attributed to that planned case. `not-selected` refers only to the supplied
+plan; labels without a validated plan show unknown selection. The observed-parameter matrix
+and native counters do not use plans as measurement evidence. An invalid
+optional selection exits 2 and leaves the existing native evidence available.
 
 ## Read an optional execution-limit diagnostic
 

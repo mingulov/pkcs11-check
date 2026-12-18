@@ -17,7 +17,14 @@ pkcs11-check profile --list \
   --ignore testcases/characterization/probe_public_digest.py::test_sha256_abc_stream_1_2
 ```
 
-With no explicit targets, the default is the full eligible read-only roster.
+`--full` explicitly spells the default for the chosen scope. Without
+`--disposable`, that is the full eligible read-only roster. An implicit
+selection puts one case per file first, alternating
+read-only and optional disposable files if both are selected. It puts a
+representative of each selected recipe before additional variants of a
+recipe. `--list` shows that precedence. The same native worker isolation and
+budget apply; early dispatch is not a guarantee of how many cases fit.
+
 `--target` accepts exact dedicated files or node IDs, including those printed
 by `--list`. Repeat it to select several. `--ignore` subtracts an exact file or
 node; `--match` intersects with the native pytest keyword expression. None
@@ -40,12 +47,15 @@ public even if a USER PIN is configured elsewhere:
 pkcs11-check profile --quick --module /path/to/authorized-test-module.so \
   --slot 0 --pin '' --run-dir new-profile-run
 pkcs11-check-report profile --report new-profile-run/report.jsonl \
-  --results-json new-profile-run/results.json
+  --results-json new-profile-run/results.json \
+  --selection new-profile-run/profile-selection.json
 ```
 
 Omit `--quick` to select the full eligible read-only roster. Keep the report
 and summary from the same run; the reporter displays a supplied summary as
 an independent diagnostic, not as proof that it is bound to the raw log.
+`--selection` is optional and needs the sibling `case-nodeids.txt`; it adds
+case-level coverage only if the plan binds the exact raw report bytes.
 
 Only on an already configured, authorized **disposable** target, the operator
 can add the session-object cases to the read-only roster:
