@@ -650,6 +650,8 @@ def test_mlkem_pair_preserves_independent_readback_outcomes(
         assert records[0].detail["unproved_delivery"] is True
     if "device" in (encap_state, decap_state):
         assert records[-1].actual_ckr == "CKR_DEVICE_ERROR"
+        assert records[-1].expected_ckr == ["CKR_OK"]
+        assert records[-1].reason == "oracle" and records[-1].severity == "HIGH"
     if "unsupported" in (encap_state, decap_state):
         assert records[-1].actual_ckr == "CKR_FUNCTION_NOT_SUPPORTED"
     assert same[:16].hex() not in str(report.longrepr)
