@@ -337,3 +337,28 @@ def test_framework_owner_scope_refuses_duplicate_distribution_metadata(
     monkeypatch.setattr(runtime.importlib.metadata, "distributions", lambda **kw: copies)
     with pytest.raises(CapsuleTransportError, match="exactly one installed framework distribution"):
         runtime._stage_installed_framework(tmp_path / "output")
+
+
+def test_direct_conftest_import_does_not_require_linux_resource_module() -> None:
+    import os
+    import subprocess
+    import sys
+
+    source = str(Path(owner.__file__).parent.parents[2])
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import sys; import pytest; sys.modules['resource'] = None; "
+                "from pkcs11_check.testcases.characterization_disposable import conftest; "
+                "assert conftest.current_admission() is None"
+            ),
+        ],
+        env={**os.environ, "PYTHONPATH": source},
+        capture_output=True,
+        check=False,
+        timeout=15,
+    )
+    assert child.returncode == 0, child.stderr.decode(errors="replace")

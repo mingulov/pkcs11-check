@@ -12,7 +12,6 @@ import hashlib
 import json
 import os
 import re
-import resource
 import secrets
 import socket
 import stat
@@ -422,6 +421,8 @@ def _inert_entry() -> int:
 
 
 def _owner_entry() -> int:
+    import resource  # The explicitly launched owner worker is Linux-only.
+
     try:
         # Limit file writes in this fresh sandbox (including its parent-owned
         # anonymous output spool) before any provider byte is loaded.
