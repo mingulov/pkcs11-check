@@ -1,4 +1,4 @@
-"""One positive setup refusal, observed at three KAT entry points.
+"""Positive setup refusals, observed at three KAT entry points.
 
 Python doubles only. No C call or cryptographic operation is available.
 """
@@ -79,9 +79,17 @@ def test_known_setup_issue(lane: str, rv: int) -> None:
             assert int(exc.rv) == int(rv)
             pytest.fail(f"known import refusal left unclassified: {ckr_name(rv)}")
         except pytest.xfail.Exception:
-            (rec,) = classification.get_records()
-            assert rec.outcome == "xfail" and rec.reason == "not_operational"
-            assert rec.actual_ckr == ckr_name(rv), "structured import status missing"
+            records = classification.get_records()
+            if lane == "generic":
+                assert [(rec.source, rec.vector_id) for rec in records] == [
+                    ("aes_ecb.json", row["id"]) for row in load_positive_vectors("aes_ecb.json")
+                ]
+                assert all(rec.operation == "C_CreateObject" for rec in records)
+            else:
+                assert len(records) == 1
+            for rec in records:
+                assert rec.outcome == "xfail" and rec.reason == "not_operational"
+                assert rec.actual_ckr == ckr_name(rv), "structured import status missing"
             assert raw.calls > 0
         else:
             pytest.fail("unavailable setup was not reported")

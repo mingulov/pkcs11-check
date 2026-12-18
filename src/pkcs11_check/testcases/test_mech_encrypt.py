@@ -1,6 +1,7 @@
 """Mechanism-driven encrypt/decrypt tests.
 
-Parametrized by mech_encrypt_entry -- tests every encrypt mechanism advertised
+The round-trip fixture still requires both directions; the KAT has its own fixture.
+Tests each eligible encrypt mechanism advertised
 by the module that also has a registry config.
 
 Key types covered:
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import Classification, raise_strongest, record_as
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -28,11 +29,14 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
-    CKA_DECRYPT,
     CKA_ENCRYPT,
     CKA_TOKEN,
     CKK,
     CKM,
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -59,8 +63,19 @@ _ENCRYPT_KAT_IMPORT_REJECT_RVS = (
 )
 
 
-def _xfail_encrypt_kat_import_not_operational(exc: AssertionError, entry: MechEntry) -> None:
-    """Classify generic encrypt KAT key-import rejects (template-shape only).
+# These refused Init calls did not start Encrypt and describe a key or
+# parameter shape, not device/session health or uncertain terminal state.
+_ENCRYPT_KAT_SAFE_INIT_REFUSALS = (
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_PARAM_INVALID,
+)
+
+
+def _record_encrypt_kat_import_not_operational(
+    exc: AssertionError, entry: MechEntry, source: str, vector_id: str
+) -> Classification:
+    """Record the setup XFAIL before considering independently usable keys.
 
     A clean template refusal after negotiation exhaustion on an advertised
     encrypt mechanism is advertised-but-not-operational -> xfail with the
@@ -68,12 +83,14 @@ def _xfail_encrypt_kat_import_not_operational(exc: AssertionError, entry: MechEn
     Every other failure (typed or plain) propagates unchanged.
     """
     if is_known_error(exc, _ENCRYPT_KAT_IMPORT_REJECT_RVS):
-        classify(
+        return record_as(
             "not_operational",
             kind="crypto",
             label=f"{entry.mech_name}:key-import",
             operation="C_CreateObject",
             mechanism=entry.mech_name,
+            source=source,
+            vector_id=vector_id,
             actual=getattr(exc, "rv", None),
             summary=not_operational_reason(
                 f"{entry.mech_name}:key-import",
@@ -149,40 +166,59 @@ class TestMechEncryptKAT:
     """Known-answer encryption tests from pre-generated vectors."""
 
     def test_kat_vector(
-        self, p11_module_session: RawSession, mech_encrypt_entry: MechEntry
+        self, p11_module_session: RawSession, mech_encrypt_kat_entry: MechEntry
     ) -> None:
         """Encrypt known plaintext with known key -- verify ciphertext matches vector."""
         rs = p11_module_session
-        entry = mech_encrypt_entry
+        entry = mech_encrypt_kat_entry
         config = entry.config
-        if config is None or not config.vector_file:
+        if config is None or config.key_type is None or not config.vector_file:
             pytest.skip("No KAT vectors for this mechanism")
 
-        from pkcs11_check.testcases.mechanism_vectors import load_positive_vectors
+        from pkcs11_check.testcases.mechanism_vectors import (
+            is_encrypt_kat_vector,
+            load_positive_vectors,
+        )
 
         vectors = load_positive_vectors(config.vector_file)
         if not vectors:
             pytest.skip(f"No positive vectors in {config.vector_file}")
 
-        for vec in vectors:
-            key_hex = vec.get("key_hex")
-            if not key_hex:
-                continue
-            key_bytes = bytes.fromhex(key_hex)
-            if config.key_type is None:
-                continue
+        rows = [vec for vec in vectors if is_encrypt_kat_vector(vec, int(entry.mech_id))]
+        if not rows:
+            pytest.skip(
+                f"{entry.mech_name}: no eligible Encrypt KAT answers in {config.vector_file}"
+            )
+
+        statuses = ["not run"] * len(rows)
+        vector_ids = [str(vec.get("id", "?")) for vec in rows]
+        findings: list[Classification] = []
+        for i, (vec, vector_id) in enumerate(zip(rows, vector_ids, strict=True)):
+            key_bytes = bytes.fromhex(vec["key_hex"])
             try:
                 key = import_secret_key_negotiated(
                     rs,
                     CKK(int(config.key_type)),
                     key_bytes,
-                    attrs={CKA_ENCRYPT: True, CKA_DECRYPT: True, CKA_TOKEN: False},
+                    attrs={CKA_ENCRYPT: True, CKA_TOKEN: False},
                 )
             except AssertionError as exc:
-                _xfail_encrypt_kat_import_not_operational(exc, entry)
+                findings.append(
+                    _record_encrypt_kat_import_not_operational(
+                        exc, entry, config.vector_file, vector_id
+                    )
+                )
+                statuses[i] = "setup refused"
+                # Negotiated secret import only issues C_CreateObject. Its
+                # older raw wrapper provides a typed CKR even when the operation
+                # field is absent. A plain assertion cannot establish that boundary.
+                if isinstance(exc, CkrAssertionError) and exc.operation in (None, "C_CreateObject"):
+                    continue
+                break
             try:
                 params = build_params_from_vector(entry.mech_id, config.param_recipe, vec)
                 if params == "SKIP":
+                    statuses[i] = "unusable parameters"
                     continue
                 try:
                     overhead = 16 if config.auth_tag_included else 0
@@ -196,23 +232,77 @@ class TestMechEncryptKAT:
                         output_overhead=overhead,
                         retry_on_buffer_too_small=config.auth_tag_included,
                     )
-                except AssertionError as exc:
-                    if claim_refusal_passes(
-                        exc,
-                        rs,
-                        probe_key=f"{entry.mech_name}:encrypt",
-                        operation=getattr(exc, "operation", None),
-                        source=config.vector_file,
-                        vector_id=vec.get("id"),
-                    ):
-                        return
+                except CkrAssertionError as exc:
+                    label = f"{entry.mech_name}:encrypt"
+                    if exc.rv == CKR_OPERATION_NOT_VALIDATED:
+                        claim_refusal_passes(
+                            exc,
+                            rs,
+                            probe_key=label,
+                            operation=exc.operation,
+                            source=config.vector_file,
+                            vector_id=vector_id,
+                        )
+                        statuses[i] = "validation policy (CKR_OPERATION_NOT_VALIDATED)"
+                        if exc.operation == "C_EncryptInit":
+                            continue
+                    else:
+                        # Defer the existing not-operational verdict, not the
+                        # evidence. A clean Init refusal is confined to this row.
+                        findings.append(
+                            record_as(
+                                "not_operational",
+                                label=label,
+                                actual=exc.rv,
+                                operation=exc.operation,
+                                source=config.vector_file,
+                                vector_id=vector_id,
+                                summary=not_operational_reason(label, ckr_name(exc.rv)),
+                            )
+                        )
+                        statuses[i] = "operation refused"
+                        if (
+                            exc.operation == "C_EncryptInit"
+                            and exc.rv in _ENCRYPT_KAT_SAFE_INIT_REFUSALS
+                        ):
+                            continue
+                    # A terminal refusal has only best-effort crypto cleanup;
+                    # a device/session problem is uncertain even at Init.
+                    break
                 expected_ct = bytes.fromhex(vec["ciphertext_hex"])
                 tag_hex = vec.get("tag_hex", "")
                 if tag_hex:
                     expected_ct += bytes.fromhex(tag_hex)
-                assert ct == expected_ct, (
-                    f"KAT ciphertext mismatch for {vec.get('id', '?')}: "
-                    f"got {ct.hex()!r}, expected {expected_ct.hex()!r}"
-                )
+                if ct != expected_ct:
+                    label = f"KAT ciphertext mismatch for {vector_id}"
+                    findings.append(
+                        record_as(
+                            "wrong_result",
+                            kind="crypto",
+                            label=label,
+                            operation="C_Encrypt",
+                            mechanism=entry.mech_name,
+                            source=config.vector_file,
+                            vector_id=vector_id,
+                            summary=f"{label}: got {ct.hex()!r}, expected {expected_ct.hex()!r}",
+                        )
+                    )
+                    statuses[i] = "wrong ciphertext"
+                else:
+                    statuses[i] = "checked"
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
+
+        if all(status == "checked" for status in statuses):
+            return
+        by_status: dict[str, list[str]] = {}
+        for vector_id, status in zip(vector_ids, statuses, strict=True):
+            by_status.setdefault(status, []).append(vector_id)
+        disposition = "; ".join(f"{status}: {', '.join(ids)}" for status, ids in by_status.items())
+        if findings:
+            for finding in findings:
+                finding.summary = f"{finding.summary}; {disposition}"
+            raise_strongest(findings)
+        if all(status == "unusable parameters" for status in statuses):
+            pytest.skip(f"No usable Encrypt KAT parameters in {config.vector_file}: {disposition}")
+        pytest.skip(f"{entry.mech_name} known answer not checked for every vector; {disposition}")
