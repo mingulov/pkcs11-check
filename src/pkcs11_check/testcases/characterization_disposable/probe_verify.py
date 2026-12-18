@@ -63,6 +63,9 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 _PSS_IDS = (
     "rsa2048-sha224-mgf-sha224-salt0",
     "rsa2048-sha224-mgf-sha224-salt20",
+    "rsa2048-sha256-mgf-sha256-salt32-msg0",
+    "rsa2048-sha256-mgf-sha256-salt32-msg5",
+    "rsa2048-sha256-mgf-sha256-salt32-msg245",
     "rsa2048-sha256-mgf-sha384-salt32",
     "rsa3072-sha256-mgf-sha256-salt32",
     "rsa4096-sha384-mgf-sha384-salt48",

@@ -25,6 +25,15 @@ characterization property.
   cases use the same fixed outside signature and public key. EdDSA import
   encoding and mechanism parameters are explicit, not negotiated by fallback.
   ML-DSA context and parameter sets are distinct observations.
+* The RSA-2048/SHA-256/MGF1-SHA256/32-byte salt controls use one ephemeral
+  host key and fixed 0-, 5-, and 245-byte public messages. The 245-byte
+  input is a representative longer sample, not a PSS limit: PSS hashes
+  the message before encoding, and the modulus constrains the encoded
+  hash/salt block ([RFC 8017 §9.1.1](https://www.rfc-editor.org/rfc/rfc8017.html#section-9.1.1)).
+  Each signature has separate held message and prehashed verify cases.
+  In the prehashed case the reported input length is 32 bytes; the public
+  oracle ID names the original message sample. No signing test or private
+  key is shipped with these controls.
 
 Every result is scoped to the exact case and setup. Mechanism advertisement,
 key-import refusal, mechanism-init rejection, terminal rejection, wrong output,
