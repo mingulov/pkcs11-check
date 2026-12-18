@@ -128,3 +128,11 @@ def test_vector_dependent_meta_tests_skip_without_fetch_data(tmp_path: Path) -> 
     assert independent <= passed, (
         f"data-independent checks did not pass: {sorted(independent - passed)}"
     )
+
+
+def test_no_data_child_does_not_repeat_the_self_contained_shard_planner() -> None:
+    # The planner generates its own isolated dataset stubs. Genuine external
+    # data consumers must still follow the original (not a filename) selector.
+    files = _vector_referencing_files()
+    assert "test_shard_planner.py" not in files
+    assert "test_wycheproof_dsa_loader.py" in files
