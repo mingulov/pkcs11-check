@@ -6,6 +6,7 @@ from typing import Literal
 
 import pytest
 
+from pkcs11_check.core.characterization.admission import REASON_ENTRY_POINT, record_admission
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import import_secret_key, to_ubyte_buf
 from pkcs11_check.raw.rv import expect_rv
@@ -70,8 +71,16 @@ def test_sha256_digest_session_key_public_known_answer(
         import_key_encoding="generic-secret",
         call_shape="sequence",
     )
-    _require_digest_mechanism(session, CKM_SHA256)
+    _require_digest_mechanism(
+        session, CKM_SHA256, record_property=record_property, operation="C_DigestKey"
+    )
     if "C_DigestKey" not in session.raw.available_function_names():
+        record_admission(
+            record_property,
+            function="C_DigestKey",
+            ckm=str(CKM_SHA256),
+            reason=REASON_ENTRY_POINT,
+        )
         pytest.skip("C_DigestKey is unavailable; session-key digest not attempted")
     key = obs.import_handle(
         disposable_objects,

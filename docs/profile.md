@@ -114,6 +114,41 @@ reports without a provider; see the [reporter guide](characterization-reporter.m
 A measured mismatch or refusal is distinct from whether the test collected
 its evidence successfully. Missing or partial evidence is unknown.
 
+## Why a digest was not attempted
+
+A digest case is skipped, not failed, when the selected slot's mechanism list
+does not contain its mechanism. Before that skip the case now records a small,
+separate fact, and the report explains it:
+
+```text
+CKM_SHA256 (C_Digest): Not advertised by the selected slot. Inventory check completed. Digest not attempted. Runtime support unknown.
+  2 explained non-attempt(s) (mechanism_not_advertised=2) by case; 0 attempted digest(s); 0 match(es); 1 distinct mechanism inventory finding(s).
+```
+
+The same section appears under `--json` as an `admission` object on each
+attempt. A module that advertises the mechanism but has no `C_DigestKey` entry
+point is reported as advertised and not attempted, with its own reason.
+
+Limits that keep this honest:
+
+- It is recorded only after the mechanism list returned successfully; an empty
+  list counts. A failed, refused or truncated list is an error with its
+  original return code and produces no explanation.
+- It says the operation was not attempted and the mechanism was absent from
+  that list. It does not say the provider cannot perform the operation, and
+  it is never counted as a measurement, a match, a refusal or a pass.
+- A record is accepted only from the skipped call of the exact attempt, never
+  from setup, teardown, a passed or failed call, or an expected failure, and
+  never next to a digest measurement or when the same report's recorded
+  mechanism inventory contradicts it. Rejected records are counted as invalid
+  observation property values.
+- A report without the record (an older report, another kind of skip, a
+  filtered, unscheduled or budget-limited case) keeps its original reason and
+  stays unknown; skip text is never interpreted.
+- In a planned-coverage view the case stays "not measured" and names the reason.
+- Other measurement skips (for example missing vectors or host prerequisites)
+  are not explained by this record.
+
 ## Read-only profile files in an existing native shard plan
 
 On equivalent **separate authorized** resources, an explicit whole-file plan

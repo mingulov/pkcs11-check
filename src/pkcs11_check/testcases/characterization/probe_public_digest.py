@@ -19,7 +19,9 @@ def test_sha256_abc_single(
 ) -> None:
     """One-shot SHA-256 of exactly three public octets."""
     s = p11_public_raw_session
-    _require_digest_mechanism(s, CKM_SHA256)
+    # observe_digest repeats this gate; the explicit call stays because the
+    # capability-guard audit recognizes only named guard calls in the test body.
+    _require_digest_mechanism(s, CKM_SHA256, record_property=record_property, operation="C_Digest")
     observe_digest(
         s,
         record_property,

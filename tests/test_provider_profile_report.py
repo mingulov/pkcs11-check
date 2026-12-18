@@ -493,3 +493,85 @@ def test_coverage_does_not_attribute_two_recorded_paths_with_the_same_case_tail(
         "state": "not-measured",
         "collections": [],
     }
+
+
+def _saved_absent(tmp_path: Path, case: str = "absent") -> Path:
+    from tests.test_characterization_native_profile import run_absent_fixture
+
+    log, counts = run_absent_fixture(tmp_path, case)
+    assert counts["digest_calls"] == counts["create_object"] == 0
+    return log
+
+
+@pytest.mark.parametrize("case", ["absent", "empty"])
+def test_saved_absent_mechanism_report_explains_the_non_attempt(tmp_path: Path, case: str) -> None:
+    log = _saved_absent(tmp_path, case)
+    before = _sha(log)
+    text = _cli(tmp_path, "profile", "--report", f"fixture={log}")
+    assert text.returncode == 0, text.stderr
+    out = text.stdout
+    for fact in (
+        "CKM_SHA256",
+        "Not advertised by the selected slot.",
+        "Inventory check completed.",
+        "Digest not attempted.",
+        "Runtime support unknown.",
+    ):
+        assert fact in out, fact
+    assert out.count("Runtime support unknown.") == 2
+    assert "2 explained non-attempt(s)" in out
+    assert "0 attempted digest(s)" in out and "0 match(es)" in out
+    assert "1 distinct mechanism inventory finding(s)" in out
+    # The native skip count is unchanged and nothing was measured.
+    assert "Collection: skipped=2" in out
+    assert "Observed: none" in out
+    assert "2 recorded attempt(s) without an observation; behavior unknown." in out
+    assert "refused" not in out and "measured match" not in out
+
+    machine = _cli(tmp_path, "profile", "--report", f"fixture={log}", "--json")
+    assert machine.returncode == 0, machine.stderr
+    data = json.loads(machine.stdout)
+    attempts = data["profiles"]["fixture"]["attempts"]
+    assert [a["admission"]["reason"] for a in attempts] == ["mechanism_not_advertised"] * 2
+    assert all(a["observations"] == [] and a["collection"] == "skipped" for a in attempts)
+    assert data["matrix"] == [] and data["input_errors"] == []
+    assert "slot" not in json.dumps([a["admission"] for a in attempts])
+    assert _sha(log) == before
+
+
+def test_failed_inventory_report_stays_unknown(tmp_path: Path) -> None:
+    log = _saved_absent(tmp_path, "list_failed")
+    text = _cli(tmp_path, "profile", "--report", f"fixture={log}")
+    assert text.returncode == 0, text.stderr
+    assert "Not advertised" not in text.stdout and "non-attempt" not in text.stdout
+    assert "Collection: failed=2" in text.stdout
+
+
+def test_older_skip_report_without_the_record_stays_unknown(tmp_path: Path) -> None:
+    log = capture(
+        tmp_path / "report.jsonl",
+        session(
+            phase("setup", node=_SINGLE),
+            phase(
+                "call",
+                "skipped",
+                node=_SINGLE,
+                longrepr="SHA256 not advertised for this slot; operation not attempted",
+            ),
+            phase("teardown", node=_SINGLE),
+        ),
+    )
+    text = _cli(tmp_path, "profile", "--report", f"old={log}")
+    assert text.returncode == 0, text.stderr
+    assert "Collection: skipped=1" in text.stdout
+    assert "Not advertised" not in text.stdout and "Runtime support unknown" not in text.stdout
+    assert "1 recorded attempt(s) without an observation; behavior unknown." in text.stdout
+
+
+def test_merged_unbound_text_labels_the_admission_as_call_only(tmp_path: Path) -> None:
+    log = _saved_absent(tmp_path)
+    text = _cli(tmp_path, "profile", "--merged", "--report", f"m={log}")
+    assert text.returncode == 0, text.stderr
+    assert "attempts unbound" in text.stdout
+    assert "Not advertised by the selected slot." in text.stdout
+    assert "2 explained non-attempt(s)" in text.stdout

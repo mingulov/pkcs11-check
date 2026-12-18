@@ -161,7 +161,16 @@ def _case_cell(attempts: list[dict[str, Any]]) -> dict[str, Any]:
         state = "prerequisite-only"
     else:
         state = "not-measured"
-    return {"state": state, "collections": sorted({a["collection"] for a in attempts})}
+    cell: dict[str, Any] = {
+        "state": state,
+        "collections": sorted({a["collection"] for a in attempts}),
+    }
+    # An explained non-attempt is still not a measurement; the reason rides beside it
+    # only when every recorded attempt of the case carries the same one.
+    reasons = {a["admission"]["reason"] if a.get("admission") else None for a in attempts}
+    if state == "not-measured" and len(reasons) == 1 and None not in reasons:
+        cell["not_attempted_reason"] = reasons.pop()
+    return cell
 
 
 def compare_selections(
