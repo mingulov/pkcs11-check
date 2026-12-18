@@ -313,12 +313,12 @@ def _index_reference(release: bytes) -> tuple[str, int]:
     return value
 
 
-def _index_packages(index: bytes) -> dict[str, int]:
+def _index_packages(index: bytes, packages: tuple[_Package, ...] = _PACKAGES) -> dict[str, int]:
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=256 * 1024**2)
     decoded = decoder.decompress(index, max_length=128 * 1024**2)
     if not decoder.eof or decoder.unused_data:
         raise CapsuleTransportError("Compressed Debian index is incomplete or exceeds bounds.")
-    expected = {p.name: p for p in _PACKAGES}
+    expected = {p.name: p for p in packages}
     sizes: dict[str, int] = {}
     for entry in decoded.split(b"\n\n"):
         values: dict[str, str] = {}
@@ -427,8 +427,8 @@ def _static_closure(images: dict[str, bytes], scratch: Path) -> None:
         raise CapsuleTransportError("The byte manifest contains unused native inputs.")
 
 
-def inspect_debian_inputs(bundle: Path) -> VerifiedDebianInputs:
-    """Check the exact provider, utility and ELF closure; never run them."""
+def _verified_debian_images(bundle: Path) -> dict[str, bytes]:
+    """Read exact signed provider inputs; no execution or fixture admission."""
     if sys.platform != "linux" or platform.machine() != "x86_64" or not hasattr(os, "O_PATH"):
         raise CapsuleTransportError("The Debian capsule preflight requires Linux x86-64.")
     try:
@@ -461,6 +461,12 @@ def inspect_debian_inputs(bundle: Path) -> VerifiedDebianInputs:
         raise CapsuleTransportError(
             "The fixed Debian input bundle or verification tooling is unavailable."
         ) from exc
+    return images
+
+
+def inspect_debian_inputs(bundle: Path) -> VerifiedDebianInputs:
+    """Check the exact provider, utility and ELF closure; never run them."""
+    images = _verified_debian_images(bundle)
     return VerifiedDebianInputs(
         PROFILE, tuple(sorted((name, _sha256(data)) for name, data in images.items()))
     )
