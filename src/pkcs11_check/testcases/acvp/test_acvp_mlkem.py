@@ -210,7 +210,7 @@ def _read_pair_secret(
         attrs = read_attributes(session.raw, session.sh, handle, [CKA_VALUE], verify_delivery=True)
     except CkrAssertionError as exc:
         classify(
-            "not_operational" if exc.rv == CKR_FUNCTION_NOT_SUPPORTED else "unclassified",
+            "not_operational" if exc.rv == CKR_FUNCTION_NOT_SUPPORTED else "oracle",
             kind="metadata",
             label=label,
             operation="C_GetAttributeValue",
