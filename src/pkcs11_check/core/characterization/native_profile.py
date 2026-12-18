@@ -392,13 +392,23 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
 def format_profile(profile: Mapping[str, Any]) -> Iterator[str]:
     """Render without copying free-form report text into the terminal."""
     attempts = profile["attempts"]
-    collections = Counter(row["collection"] for row in attempts)
     observed = Counter(observed_label(obs) for row in attempts for obs in row["observations"])
-    sha = profile["source"]["sha256"]
-    yield f"Native report SHA-256 {sha}: {len(attempts)} characterization attempt(s)"
-    yield "Collection: " + (", ".join(f"{k}={v}" for k, v in sorted(collections.items())) or "none")
-    yield "Observed: " + (", ".join(f"{k}={v}" for k, v in sorted(observed.items())) or "none")
     source = profile["source"]
+    sha = source["sha256"]
+    call_only = source["phase_binding"] == "call-only"
+    if call_only:
+        receipts = sum(observed.values())
+        yield f"Native report SHA-256 {sha}: {receipts} call receipt(s), attempts unbound"
+        yield f"{len(attempts)} recorded call row(s); attempt phases not joined."
+    else:
+        collections = Counter(row["collection"] for row in attempts)
+        yield f"Native report SHA-256 {sha}: {len(attempts)} profiling attempt(s)"
+        counts = ", ".join(f"{k}={v}" for k, v in sorted(collections.items()))
+        yield "Collection: " + (counts or "none")
+    observed_label_text = "Observed call receipts: " if call_only else "Observed: "
+    yield observed_label_text + (
+        ", ".join(f"{k}={v}" for k, v in sorted(observed.items())) or "none"
+    )
     lifecycle = source["lifecycle_records"]
     if lifecycle:
         yield "Native lifecycle records: " + ", ".join(f"{k}={v}" for k, v in lifecycle.items())
@@ -412,7 +422,7 @@ def format_profile(profile: Mapping[str, Any]) -> Iterator[str]:
         yield f"{cleanup_alerts} recorded cleanup alert(s); call observations remain separate."
     if profile["not_seen"]:
         yield f"{len(profile['not_seen'])} selected case(s) not seen; behavior unknown."
-    if profile["source"]["phase_binding"] == "call-only":
+    if call_only:
         yield "Shard boundaries unbound: showing recorded calls without joining their phases."
-    if not profile["source"]["session_complete"]:
+    if not source["session_complete"]:
         yield "Native session framing incomplete; retained observations are not a completed run."

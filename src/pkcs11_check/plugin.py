@@ -396,6 +396,12 @@ def pytest_addoption(parser: Any) -> None:
     """Register pkcs11-check CLI options with pytest."""
     group = parser.getgroup("pkcs11-check", "PKCS#11 testing")
     group.addoption(
+        "--p11-profile-disposable-receipt",
+        dest="p11_profile_disposable_receipt",
+        default=None,
+        help="Native handoff from explicit disposable profile selection",
+    )
+    group.addoption(
         "--p11-module",
         dest="p11_module",
         default=None,
@@ -604,6 +610,17 @@ def register_cli_vendor_mechanisms(specs: list[str] | None) -> dict[int, str]:
 
 def pytest_configure(config: pytest.Config) -> None:
     """Register pkcs11-check custom markers and per-session stash state."""
+    if config.getoption("p11_profile_disposable_receipt", default=None) is not None:
+        from pkcs11_check.core.characterization.disposable_admission import (
+            AdmissionError,
+            config_admission,
+        )
+
+        try:
+            config_admission(config)
+        except AdmissionError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
     for marker in MARKER_DEFINITIONS:
         config.addinivalue_line("markers", f"{marker.name}: {marker.description}")
     # Phase-attribution wrappers live in their own pluggy plugin, registered
@@ -713,6 +730,17 @@ def baseline_deselected_count() -> int | None:
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     """Apply collection-safe static skips and file-based deselection."""
+    if items and config.getoption("p11_profile_disposable_receipt", default=None) is not None:
+        from pkcs11_check.core.characterization.disposable_admission import (
+            AdmissionError,
+            verify_profile_targets,
+        )
+
+        try:
+            verify_profile_targets([str(item.path) for item in items])
+        except AdmissionError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
     selection_manifest = os.environ.get("PKCS11_CHECK_SELECTION_MANIFEST")
     deselect_file = os.environ.get("PKCS11_CHECK_DESELECT_FILE")
     deselect_nodeids: set[str] = set()
@@ -1111,6 +1139,7 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
         for name in (
             "p11_raw_session",
             "p11_public_raw_session",
+            "p11_characterization_disposable_session",
             "p11_session",
             "p11_module_session",
         ):
@@ -1118,7 +1147,12 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
             if rs is not None and hasattr(rs, "raw"):
                 cumulative.update(rs.raw.call_log.keys())
                 if raw_ref is None:
-                    session.config.stash[_RAW_INSTANCE] = rs.raw
+                    profiled = getattr(rs, "profile_native_module", None)
+                    if profiled is not None:
+                        session.config.stash[_P11_MODULE] = profiled
+                    session.config.stash[_RAW_INSTANCE] = (
+                        profiled.raw if profiled is not None else rs.raw
+                    )
                 # Accumulate function call counts (+ CKR_OK "productive" counts)
                 try:
                     fc = session.config.stash[_CUMULATIVE_FUNCTION_COUNTS]

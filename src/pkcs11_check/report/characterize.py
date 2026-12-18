@@ -1,4 +1,4 @@
-"""Saved current-run characterization via the user's existing report entry point."""
+"""Read-only Provider Behavior Profile from existing native artifacts."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from pkcs11_check.core.characterization.native_profile import (
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 
+_PROGRAM = "pkcs11-check-report profile"
 _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
@@ -84,19 +85,94 @@ def _results_summary(path: Path) -> tuple[dict[str, Any], str | None]:
     }, counter_error
 
 
-def _cell(cell: dict[str, Any] | None) -> str:
+def _cell(cell: dict[str, Any] | None, *, call_only: bool) -> str:
     if cell is None:
-        return "unknown"
+        return "not measured in supplied evidence (unknown)"
     summary = ", ".join(f"{key}={value}" for key, value in sorted(cell["recorded"].items()))
     if cell["partial"]:
-        summary += f"; {cell['partial']} from incomplete/failed collection"
+        scope = "unbound call rows" if call_only else "incomplete/failed collection"
+        summary += f"; {cell['partial']} from {scope}"
     return summary
+
+
+def _outcome(outcome: dict[str, Any]) -> str:
+    behavior = outcome["behavior"]
+    comparison = outcome["comparison"]
+    if behavior == "returned" and comparison in {"match", "mismatch"}:
+        label = f"measured {comparison}"
+    else:
+        label = {
+            "returned": "recorded return",
+            "refused": "recorded refusal",
+            "rejected": "recorded rejection",
+        }[behavior]
+    facts = dict(outcome["observed_context"])
+    advertised = facts.pop("advertised", None)
+    stage = facts.pop("returned_stage", None)
+    advertisement = {True: "yes", False: "no", None: "unknown"}[advertised]
+    text = (
+        f"{label} (count={outcome['count']}); CKR=0x{outcome['ckr']:x}; "
+        f"stage={stage or 'unknown'}; oracle comparison={comparison or 'none'}; "
+        f"advertised={advertisement}"
+    )
+    if facts:
+        text += "; recorded facts=" + json.dumps(facts, sort_keys=True, ensure_ascii=True)
+    return text
+
+
+def _render_text(profiles: dict[str, dict[str, Any] | None], matrix: list[dict[str, Any]]) -> None:
+    print("Provider Behavior Profile")
+    print("Saved native evidence only. Collection status is not a behavior result.")
+    print(
+        "Selection coverage, including held, excluded and unscheduled cases: unknown "
+        "without a run-bound plan."
+    )
+    call_only = {
+        label
+        for label, view in profiles.items()
+        if view is not None and view["source"]["phase_binding"] == "call-only"
+    }
+    for label, view in profiles.items():
+        print(f"\n{label}:")
+        if view is None:
+            print("Native report unavailable; behavior unknown.")
+            continue
+        print(*format_profile(view), sep="\n")
+        count_without = sum(not attempt["observations"] for attempt in view["attempts"])
+        if count_without:
+            missing = (
+                "call row(s) without a receipt"
+                if label in call_only
+                else "attempt(s) without an observation"
+            )
+            print(f"{count_without} recorded {missing}; behavior unknown.")
+        advertised = view["advertised_mechanisms"]
+        if advertised is None:
+            print("Advertised mechanism inventory: unknown.")
+        else:
+            print(
+                f"Advertised mechanism inventory: {len(advertised)} recorded names "
+                "(not operation evidence)."
+            )
+        if "diagnostic_summary" in view:
+            for line in format_call_counters(view["diagnostic_summary"]["call_counters"]):
+                print(line)
+        else:
+            print("Native C-function counters: unknown (no usable results.json companion).")
+    print("\nExact observed parameter tuples (advertisement is not an observation):")
+    for row in matrix:
+        print(json.dumps(row["scope"], sort_keys=True, ensure_ascii=True))
+        for label, cell in row["profiles"].items():
+            print(f"  {label}: {_cell(cell, call_only=label in call_only)}")
+            if cell is not None:
+                for outcome in cell["outcomes"]:
+                    print(f"    {_outcome(outcome)}")
 
 
 def main(args: list[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="pkcs11-check-report characterize",
-        description="Read fresh native reports without loading a provider.",
+        prog=_PROGRAM,
+        description="Build a Provider Behavior Profile without loading a provider.",
         allow_abbrev=False,
     )
     parser.add_argument("--report", metavar="[LABEL=]PATH", action="append", required=True)
@@ -119,7 +195,7 @@ def main(args: list[str]) -> int:
         companions = _paths(parsed.results_json, "--results-json")
         require(companions.keys() <= reports.keys(), "Every results label needs a report.")
     except ProfileError as exc:
-        print(f"pkcs11-check-report characterize: {exc}", file=sys.stderr)
+        print(f"{_PROGRAM}: {exc}", file=sys.stderr)
         return 2
 
     profiles: dict[str, dict[str, Any] | None] = {}
@@ -157,8 +233,7 @@ def main(args: list[str]) -> int:
         sha = profile["source"]["sha256"]
         if sha in digests:
             print(
-                "pkcs11-check-report characterize: "
-                "The same exact report bytes were supplied twice.",
+                f"{_PROGRAM}: The same exact report bytes were supplied twice.",
                 file=sys.stderr,
             )
             return 2
@@ -183,18 +258,5 @@ def main(args: list[str]) -> int:
         )
         print()
     else:
-        for label, view in profiles.items():
-            print(f"{label}:")
-            if view is None:
-                print("Native report unavailable; behavior unknown.")
-            else:
-                print(*format_profile(view), sep="\n")
-                if "diagnostic_summary" in view:
-                    for line in format_call_counters(view["diagnostic_summary"]["call_counters"]):
-                        print(line)
-        print("Exact observed parameter tuples (unknown means no recorded evidence):")
-        for row in matrix:
-            print(json.dumps(row["scope"], sort_keys=True, ensure_ascii=True))
-            for label, cell in row["profiles"].items():
-                print(f"  {label}: {_cell(cell)}")
+        _render_text(profiles, matrix)
     return 2 if input_errors else 0

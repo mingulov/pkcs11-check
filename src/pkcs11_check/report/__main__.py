@@ -425,13 +425,13 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "characterize":
-        from pkcs11_check.report.characterize import main as characterize
+    if argv and argv[0] in {"profile", "characterize"}:
+        from pkcs11_check.report.characterize import main as profile
 
-        return characterize(argv[1:])
+        return profile(argv[1:])
     parser = argparse.ArgumentParser(
         prog="pkcs11-check-report",
-        epilog="For native characterization profiles: pkcs11-check-report characterize --help",
+        epilog="For the Provider Behavior Profile: pkcs11-check-report profile --help",
     )
     parser.add_argument(
         "--report-log",

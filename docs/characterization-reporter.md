@@ -1,14 +1,14 @@
-# Report a fresh native characterization run
+# Read a Provider Behavior Profile
 
 The read-only reporter consumes the `report.jsonl` written by ordinary pytest
-and the PKCS#11 runner in dedicated characterization mode. It does not import a
+and the PKCS#11 runner in its independent profile mode. It does not import a
 provider, load an archived characterization profile, infer a capability from a
 missing test, or assess compliance. There is no separate runtime or report
 transport.
 
 ```sh
-pkcs11-check-report characterize --report first=first/report.jsonl
-pkcs11-check-report characterize \
+pkcs11-check-report profile --report first=first/report.jsonl
+pkcs11-check-report profile \
   --report first=first/report.jsonl --report second=second/report.jsonl \
   --results-json first=first/results.json --json > comparison.json
 ```
@@ -16,6 +16,8 @@ pkcs11-check-report characterize \
 A single report can omit the label. With multiple reports provide distinct
 labels. Labels are display names, not an authenticated provider, token or
 deployment identity. The same exact raw report bytes cannot supply two profiles.
+`pkcs11-check-report characterize` is a compatibility alias. The command name
+does not change the existing machine-readable schema identifiers or evidence.
 Supply one original artifact per label, not a combination of an original and an
 aggregate that already includes it.
 
@@ -23,8 +25,10 @@ For a native merged report, supply the matching native results summary, or use
 `--merged` when you only have the merged raw log. Today's native merge does not
 persist independently verifiable shard boundaries in the raw log. Therefore the
 reporter retains the actual passed call properties in a merged artifact without
-combining separate phases to claim a completed attempt. For complete per-attempt
-observations, retain and inspect original shard logs. A supplied summary is
+combining separate phases to claim a completed attempt. It counts call rows
+and retained receipts separately in this mode. In JSON, `phase_binding: call-only`
+means that rows under the existing `attempts` key do not establish distinct
+attempts. For complete per-attempt observations, retain and inspect original shard logs. A supplied summary is
 reported with its own exact byte SHA-256 and `binding: unverified`; its
 counters cannot change the call evidence of the associated label.
 
@@ -55,6 +59,28 @@ counters cannot change the call evidence of the associated label.
   valid observations from other inputs and explicit per-input errors still
   appear, with exit 2. A broken companion summary never drops valid raw call
   observations, but the reporter does not join that input's phases.
+
+## Read behavior without overstating completeness
+
+A profile is a measurement objective. A smoke selection can make the input
+smaller; it does not change the meaning of the evidence or make the output a
+compliance verdict. The text view keeps these separate:
+
+- **Collection** describes the recorded pytest phases. A recorded attempt
+  without an observation does not say whether the intended operation ran.
+  A passed call can carry a measured mismatch or an explicit refusal.
+- **Behavior** is the exact recorded comparison, return code, stage where
+  known, and observed facts for one input tuple. A match refers to the recorded
+  oracle, not the whole mechanism. If no observation exists for the tuple
+  under a supplied label, behavior is unknown.
+- **Advertisement** is reported separately from behavior. An inventory entry
+  or a call count is not evidence that a specific input or workflow works.
+- **Selection coverage** is unknown without a run-bound plan. The reporter
+  does not infer a held case, deliberate exclusion, or work not reached at
+  the deadline from a skip, an absent case, or a filename. It does not claim
+  that an unsupplied shard exists or that the set of supplied shards is complete.
+  A timeout does not erase observations already written or complete an attempt
+  without the remaining phases.
 
 ## Read the native call counters
 

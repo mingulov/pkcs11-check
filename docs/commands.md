@@ -1,5 +1,7 @@
 # Commands Reference
 
+For dedicated measurements, see [Provider Behavior Profile](profile.md).
+
 ## Standard commands (always use `uv run` prefix)
 
 ```bash

@@ -16,7 +16,7 @@ from contextlib import ExitStack, suppress
 from dataclasses import replace as _dataclass_replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import pytest
 import typer
@@ -1908,8 +1908,11 @@ def _build_pytest_args(
     allow_external_provision: bool,
     external_provision_cmd: str | None,
     vendor_mechanism: list[str] | None,
+    profile_disposable_receipt: Path | None = None,
 ) -> list[str]:
     args: list[str] = []
+    if profile_disposable_receipt is not None:
+        args.extend(_opt_arg("--p11-profile-disposable-receipt", str(profile_disposable_receipt)))
     args.extend(_opt_arg("--p11-module", str(module)))
     args.extend(_opt_arg("--p11-interface", interface))
     args.extend(_opt_arg("--p11-slot", str(slot)))
@@ -4773,6 +4776,10 @@ def test_command(
         "--show-config",
         help="Print effective config (value + source per key) and exit",
     ),
+    profile_disposable_receipt: Annotated[
+        Path | None,
+        typer.Option("--profile-disposable-receipt", hidden=True),
+    ] = None,
     targets: list[str] = typer.Argument(None, help="Optional pytest paths or nodeids"),
 ) -> None:
     """Run the PKCS#11 test suite against a module."""
@@ -4834,6 +4841,60 @@ def test_command(
             shard_runtime_equivalence_sha256,
         )
     )
+    if profile_disposable_receipt is not None:
+        from pkcs11_check.core.characterization.disposable_admission import (
+            AdmissionError,
+            verify_disposable_receipt,
+            verify_profile_targets,
+        )
+
+        try:
+            if (
+                _shard_requested
+                or resume
+                or selection_manifest is not None
+                or isolation == "none"
+                or destructive
+                or allow_external_provision
+                or external_provision_cmd is not None
+                or recover_mode != "off"
+                or recover_cmd is not None
+                or key_inject != "off"
+                or wrap_key_value is not None
+                or wrap_key_source != "bootstrap"
+                or wrap_key_label is not None
+                or wrap_key_handle is not None
+                or pin
+                or so_pin
+            ):
+                raise AdmissionError(
+                    "Disposable profiling only admits isolated, no-login, dedicated native cases."
+                )
+            verify_profile_targets(targets or [])
+            cfg = P11TestConfig(module=module, pin=None, so_pin=None)
+            if (
+                cfg.allow_external_provision
+                or cfg.external_provision_cmd
+                or cfg.wrap_key_value is not None
+            ):
+                raise AdmissionError(
+                    "Disposable profile refuses ambient provisioning or wrapping keys."
+                )
+            accepted = verify_disposable_receipt(
+                profile_disposable_receipt,
+                module=module,
+                slot=slot,
+                interface=interface,
+            )
+            module = accepted.module
+            profile_disposable_receipt = profile_disposable_receipt.absolute()
+            pin = so_pin = ""  # Explicitly suppress ambient creds in existing child setup.
+        except AdmissionError as exc:
+            typer.echo(f"Disposable profile admission refused: {exc}", err=True)
+            raise typer.Exit(code=2) from exc
+        except (OSError, ValueError) as exc:
+            typer.echo("Disposable profile admission refused by effective configuration.", err=True)
+            raise typer.Exit(code=2) from exc
     if expected_failures is not None and (_shard_requested or output != "json"):
         typer.echo(
             "Error: --expected-failures requires --output json and no worker options; "
@@ -6052,6 +6113,7 @@ def test_command(
             allow_external_provision=allow_external_provision,
             external_provision_cmd=external_provision_cmd,
             vendor_mechanism=vendor_mechanism,
+            profile_disposable_receipt=profile_disposable_receipt,
         )
         pytest_args.extend(_opt_arg("--p11-manifest", str(manifest_path)))
 
