@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import patch
 
+from rich.text import Text
 from typer.testing import CliRunner
 
 from pkcs11_check.cli.app import app
@@ -310,6 +311,7 @@ def test_disposable_real_execution_refused_before_any_native(tmp_path: Path):
             ],
         )
     assert result.exit_code == 2, (result.output, result.exception)
-    assert "not yet admitted" in result.output.lower()
+    plain_message = Text.from_ansi(result.output).plain.replace("│", " ")
+    assert "not yet admitted" in " ".join(plain_message.lower().split())
     native.assert_not_called()
     assert not (tmp_path / "run").exists()

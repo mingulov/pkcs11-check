@@ -60,6 +60,14 @@ def characterize_command(
             help="With --disposable: exercise the inert Linux worker channel; no provider.",
         ),
     ] = False,
+    rehearse_fixture: Annotated[
+        bool,
+        typer.Option(
+            "--rehearse-fixture",
+            rich_help_panel=LIVE,
+            help="With --disposable: exercise one synthetic fixture case; no provider.",
+        ),
+    ] = False,
     slot: Annotated[
         int,
         typer.Option(min=0, rich_help_panel=LIVE, help="Present-token slot index, as for test."),
@@ -239,6 +247,20 @@ def characterize_command(
     supplied = {
         n for n in ctx.params if getattr(ctx.get_parameter_source(n), "name", None) == "COMMANDLINE"
     }
+    if rehearse_fixture:
+        if supplied != {"disposable", "rehearse_fixture"} or not disposable:
+            raise typer.BadParameter(
+                "Fixture rehearsal accepts only --disposable and --rehearse-fixture."
+            )
+        from pkcs11_check.core.characterization.disposable_rehearsal import rehearse
+        from pkcs11_check.core.characterization.disposable_transport import CapsuleTransportError
+
+        try:
+            rehearse()
+        except CapsuleTransportError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        typer.echo("one synthetic fixture case executed; real disposable cases remain held")
+        return
     if check_transport:
         if supplied != {"disposable", "check_transport"} or not disposable:
             raise typer.BadParameter(
