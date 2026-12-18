@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -359,6 +360,20 @@ class TestRandomBufferSizes:
         assert len(generate_random(rs.raw, rs.sh, 4096)) == 4096
 
 
+def _require_buffer_update(rv: int, *, operation: str, mechanism: str) -> None:
+    if rv != CKR_OK:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="multipart output-buffer prerequisite",
+            operation=operation,
+            mechanism=mechanism,
+            expected=CKR_OK,
+            actual=rv,
+            summary=f"{operation} did not complete; output probe not run",
+        )
+
+
 def _assert_digest_matches_reference(produced: bytes, msg: bytes) -> None:
     """Compare produced SHA256 bytes against the hashlib reference digest."""
     expected = hashlib.sha256(msg).digest()
@@ -445,7 +460,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"retry-state-preservation"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         # Three retries with progressively-larger but still-too-small buffers
         for attempt_size in (1, 8, 16):
@@ -486,7 +505,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"probe-null-buffer"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         probe_len = CK_ULONG(0)  # garbage; should be overwritten
         rv = int(rs.raw.C_DigestFinal(rs.sh, None, byref(probe_len)))
@@ -521,7 +544,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"oversize-buffer-test"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         oversize_buf = (ctypes.c_ubyte * 1024)()
         oversize_len = CK_ULONG(1024)
@@ -549,7 +576,11 @@ class TestOutputBufferEdgeCases:
 
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg)))
+            _require_buffer_update(
+                int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg))),
+                operation="C_SignUpdate",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
 
             # Too-small buffer
             small_buf = (ctypes.c_ubyte * 16)()

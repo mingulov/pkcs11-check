@@ -76,12 +76,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Verify status: classify two pre-signature stages as known non-readback.
 # Positive Verify verdicts explicitly keep the owning operation and mechanism.
 # Verify benchmarks also require each actual verification result to match.
+# Four multipart buffer probes explicitly retain an earlier Update refusal.
 _PINNED = CensusDigest(
-    total=2483,
-    candidate_total=1954,
+    total=2484,
+    candidate_total=1955,
     file_total=267,
     statuses=(
-        ("explicit_mechanism_grouping", 793),
+        ("explicit_mechanism_grouping", 794),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 529),
         ("safe_mechanism_free_readback", 313),
@@ -89,7 +90,7 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
-        ("explicit_mechanism_grouping", 2126),
+        ("explicit_mechanism_grouping", 2130),
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1730),
         ("safe_mechanism_free_readback", 3364),
@@ -97,12 +98,12 @@ _PINNED = CensusDigest(
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="fe992a4c605b2794db80bd16e3df825f4f856e054abae1bbd66f38fbc825e4e2",
-    candidate_digest="777f5f45d4f6dfce92e1345d1752fff829d15934d14c418dd4ab738fee6f4c4f",
+    digest="ae1c3a7d50393592cb3a4c74282eff85b4d7d8d4c543e105c184396b5c12654f",
+    candidate_digest="92445ff3eca454538340b8a8692306ae7bfaf149a4f5289f4204ee8b5ebcff05",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
-        ("fail_as", 492),
+        ("fail_as", 493),
         ("record_as", 487),
         ("xfail_as", 406),
     ),
