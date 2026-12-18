@@ -17,11 +17,16 @@ or CKR_SIGNATURE_LEN_RANGE) when the data does not match the signature.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
-from pkcs11_check.classification import classify
+from pkcs11_check.classification import (
+    Classification,
+    classify,
+    raise_strongest,
+    record_as,
+)
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.recipes import (
     destroy_quietly,
@@ -44,6 +49,8 @@ from pkcs11_check.raw.types_std import (
     CKR_DOMAIN_PARAMS_INVALID,
     CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_PARAM_INVALID,
+    CKR_OPERATION_NOT_VALIDATED,
     CKR_TEMPLATE_INCOMPLETE,
     CKR_TEMPLATE_INCONSISTENT,
 )
@@ -99,6 +106,63 @@ _KAT_IMPORT_CAPABILITY_REJECT_RVS = (
 pytestmark = [pytest.mark.mechanism_coverage, pytest.mark.sign]
 
 _MAC_GENERAL_STYLES = frozenset({"mac_general", "rc2_mac_general", "rc5_mac_general"})
+_KAT_POLICY_REFUSAL = "validation policy (CKR_OPERATION_NOT_VALIDATED)"
+_KAT_CREATE_UNAVAILABLE = "Module does not implement C_CreateObject"
+_DEFERRED_KAT_INIT_RVS = (
+    CKR_KEY_SIZE_RANGE,
+    CKR_KEY_TYPE_INCONSISTENT,
+    CKR_MECHANISM_PARAM_INVALID,
+)
+
+
+def _record_kat_call_refusal(
+    exc: CkrAssertionError,
+    label: str,
+    source: str | None,
+    vector_id: str,
+) -> Classification:
+    return record_as(
+        "not_operational",
+        label=label,
+        actual=exc.rv,
+        operation=exc.operation,
+        source=source,
+        vector_id=vector_id,
+        summary=not_operational_reason(label, ckr_name(exc.rv)),
+    )
+
+
+def _defer_kat_mismatch(
+    exc: BaseException, findings: list[Classification], *, operation: str, vector_id: str | None
+) -> None:
+    # Only the typed failure emitted by this row's own assert_correct is
+    # eligible for deferment. An unrelated exception is not a comparison.
+    finding = getattr(exc, "_pkcs11_check_classification", None)
+    if (
+        not isinstance(finding, Classification)
+        or finding.reason != "wrong_result"
+        or finding.operation != operation
+        or finding.vector_id != vector_id
+    ):
+        raise exc
+    findings.append(finding)
+
+
+def _retain_grouped_kat_setup_refusal(
+    exc: BaseException, *, source: str | None, vector_id: str
+) -> Classification:
+    # Retain the existing import verdict. It is evidence about setup,
+    # not an answer, and must not outrank a completed wrong result.
+    finding = getattr(exc, "_pkcs11_check_classification", None)
+    if (
+        not isinstance(finding, Classification)
+        or finding.reason != "not_operational"
+        or finding.operation != "C_CreateObject"
+    ):
+        raise exc
+    finding.source = source
+    finding.vector_id = vector_id
+    return finding
 
 
 def _expected_mac_general_len(config: object) -> int | None:
@@ -327,7 +391,21 @@ def _run_asymmetric_sign_kat(
     config: object,
     vec: dict,  # type: ignore[type-arg]
     p11_config: object = None,
-) -> bool | str:
+    *,
+    deferred: list[Classification] | None = None,
+) -> Literal[
+    True,
+    "compared",
+    "smoke_only",
+    "not_checked",
+    "policy_refused_init",
+    "policy_refused_unknown",
+    "setup_refused",
+    "setup_unavailable",
+    "init_refused",
+    "terminal_refused",
+    "mismatch",
+]:
     """Import an asymmetric key from a KAT vector and sign/verify.
 
     RSA PKCS#1 v1.5 (verify_only=False): sign with private key, compare bytes.
@@ -335,12 +413,13 @@ def _run_asymmetric_sign_kat(
       public key (n, e available in vector).
     EC/Edwards: sign-only smoke -- the vector carries no public point, so the
       stored signature cannot be checked; the caller must not count this as
-      a known-answer pass.
+      a known-answer pass. Public Verify notes a refused Init separately from
+    a terminal refusal whose session cleanup was only best-effort.
 
-    Returns True when a sanctioned policy refusal (CKR_OPERATION_NOT_VALIDATED)
-    is seen so the calling loop can end the whole test immediately -- later
-    vectors would only duplicate the compliance note. Returns ``"smoke_only"``
-    for an EC/Edwards row that signed successfully without a reference check.
+    The legacy asymmetric signing/smoke path returns True on a sanctioned
+    policy refusal, without certifying an answer or the operation's phase.
+    Other results distinguish a comparison, an unverified smoke operation,
+    and a row for which a comparison could not run.
     """
     from pkcs11_check.testcases.mechanism_helpers import build_params_from_vector
 
@@ -349,7 +428,7 @@ def _run_asymmetric_sign_kat(
         pytest.skip(f"No param_recipe configured for {entry.mech_name}")
     mech_param = build_params_from_vector(entry.mech_id, param_recipe, vec)
     if mech_param == "SKIP":
-        return False
+        return "not_checked"
 
     input_data = bytes.fromhex(vec["input_hex"])
     verify_only: bool = bool(vec.get("verify_only", False))
@@ -362,8 +441,24 @@ def _run_asymmetric_sign_kat(
                 e=bytes.fromhex(vec["e_hex"]),
                 attrs={CKA_VERIFY: True},
             )
+        except pytest.skip.Exception as unavailable:
+            if deferred is None or str(unavailable) != _KAT_CREATE_UNAVAILABLE:
+                raise
+            return "setup_unavailable"
         except AssertionError as exc:
-            _xfail_rsa_kat_import_not_operational(exc, entry, "RSA public key")
+            try:
+                _xfail_rsa_kat_import_not_operational(exc, entry, "RSA public key")
+            except pytest.xfail.Exception as refusal:
+                if deferred is None:
+                    raise
+                deferred.append(
+                    _retain_grouped_kat_setup_refusal(
+                        refusal,
+                        source=getattr(config, "vector_file", None),
+                        vector_id=str(vec.get("id", "?")),
+                    )
+                )
+                return "setup_refused"
             raise
         try:
             stored_sig = bytes.fromhex(vec["signature_hex"])
@@ -377,31 +472,45 @@ def _run_asymmetric_sign_kat(
                     stored_sig,
                     mech_param=mech_param,
                 )
-            except AssertionError as exc:
-                if claim_refusal_passes(
-                    exc,
-                    rs,
-                    probe_key=f"{entry.mech_name}:kat-verify",
-                    source=getattr(config, "vector_file", None),
-                    vector_id=vec.get("id"),
-                ):
-                    pytest.skip(
-                        f"{entry.mech_name} known answer not checked: "
-                        "validation policy (CKR_OPERATION_NOT_VALIDATED)"
+            except CkrAssertionError as exc:
+                label = f"{entry.mech_name}:kat-verify"
+                source = getattr(config, "vector_file", None)
+                if exc.rv == CKR_OPERATION_NOT_VALIDATED or deferred is None:
+                    claim_refusal_passes(
+                        exc, rs, probe_key=label, source=source, vector_id=vec.get("id")
                     )
-                raise
-            assert_correct(
-                actual=ok,
-                expected=True,
-                label=f"KAT verify failed for {vec.get('id', '?')}",
-                operation="C_Verify",
-                mechanism=f"CKM_{entry.mech_name}",
-                source=getattr(config, "vector_file", None),
-                vector_id=vec.get("id"),
-            )
+                    return (
+                        "policy_refused_init"
+                        if exc.operation == "C_VerifyInit"
+                        else "policy_refused_unknown"
+                    )
+                deferred.append(
+                    _record_kat_call_refusal(exc, label, source, str(vec.get("id", "?")))
+                )
+                return (
+                    "init_refused"
+                    if exc.operation == "C_VerifyInit" and exc.rv in _DEFERRED_KAT_INIT_RVS
+                    else "terminal_refused"
+                )
+            vector_id = vec.get("id")
+            try:
+                assert_correct(
+                    actual=ok,
+                    expected=True,
+                    label=f"KAT verify failed for {vec.get('id', '?')}",
+                    operation="C_Verify",
+                    mechanism=f"CKM_{entry.mech_name}",
+                    source=getattr(config, "vector_file", None),
+                    vector_id=vector_id,
+                )
+            except pytest.fail.Exception as exc:
+                if deferred is None:
+                    raise
+                _defer_kat_mismatch(exc, deferred, operation="C_Verify", vector_id=vector_id)
+                return "mismatch"
         finally:
             destroy_quietly(rs.raw, rs.sh, pub_key)
-        return False
+        return "compared"
 
     if "n_hex" in vec:
         # Deterministic RSA signing needs a private key; stored public verification does not.
@@ -448,8 +557,9 @@ def _run_asymmetric_sign_kat(
             )
         finally:
             destroy_quietly(rs.raw, rs.sh, priv_key)
+        return "compared"
 
-    elif "ec_private_scalar_hex" in vec:
+    if "ec_private_scalar_hex" in vec:
         # EC/Edwards: provision private key for signing smoke only; the vector
         # has no public point, so the stored signature is not reference-checked.
         # Routes through provision_ec_private_key (create or unwrap depending on module).
@@ -487,8 +597,8 @@ def _run_asymmetric_sign_kat(
             destroy_quietly(rs.raw, rs.sh, priv_key)
         return "smoke_only"
 
-    # else: unrecognised asymmetric vector schema -- skip silently
-    return False
+    # Unrecognised vector schema: no known answer was compared.
+    return "not_checked"
 
 
 class TestMechSignKAT:
@@ -520,25 +630,77 @@ class TestMechSignKAT:
         selected = 0
         oracle_rows = 0
         smoke_rows = 0
-        for vec in vectors:
-            # Shared collection/execution row filter: numeric identity,
-            # alias-aware (HMAC files may mix mechanisms).
-            if not vector_row_matches_mechanism(vec, int(entry.mech_id)):
-                continue
-            if not (int(entry.flags) & int(CKF_SIGN)) and not is_rsa_public_verify_vector(vec):
-                continue
-
+        # Apply the same numeric identity and independent CKF_VERIFY
+        # admission to both the execution and its incomplete-case ledger.
+        rows = [
+            vec
+            for vec in vectors
+            if vector_row_matches_mechanism(vec, int(entry.mech_id))
+            and (int(entry.flags) & int(CKF_SIGN) or is_rsa_public_verify_vector(vec))
+        ]
+        public_rows = {
+            i: (str(vec.get("id", "?")), "not run")
+            for i, vec in enumerate(rows)
+            if is_rsa_public_verify_vector(vec)
+        }
+        mac_rows = {
+            i: (str(vec.get("id", "?")), "not run")
+            for i, vec in enumerate(rows)
+            if vec.get("key_type") != "asymmetric"
+            and vec.get("key_hex")
+            and vec.get("mac_hex")
+            and config.key_type is not None
+        }
+        findings: list[Classification] = []
+        for i, vec in enumerate(rows):
             if vec.get("key_type") == "asymmetric" and (
                 "n_hex" in vec or "ec_private_scalar_hex" in vec
             ):
                 selected += 1
             if vec.get("key_type") == "asymmetric":
-                outcome = _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config)
+                outcome = (
+                    _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config, deferred=findings)
+                    if i in public_rows
+                    else _run_asymmetric_sign_kat(rs, entry, config, vec, p11_config)
+                )
                 if outcome is True:
-                    return
+                    # Legacy sign/smoke helper did not certify the operation
+                    # stage or an answer for this row. Do not claim full coverage.
+                    remaining = ", ".join(str(row.get("id", "?")) for row in rows[i + 1 :])
+                    suffix = f"; not run: {remaining}" if remaining else ""
+                    pytest.skip(
+                        f"{entry.mech_name} known answer not checked: {_KAT_POLICY_REFUSAL}{suffix}"
+                    )
+                if i in public_rows:
+                    vector_id = public_rows[i][0]
+                    if outcome in ("policy_refused_init", "policy_refused_unknown"):
+                        public_rows[i] = (vector_id, _KAT_POLICY_REFUSAL)
+                        if outcome == "policy_refused_unknown":
+                            break
+                        continue
+                    if outcome in ("setup_refused", "setup_unavailable"):
+                        public_rows[i] = (
+                            vector_id,
+                            "key import refused"
+                            if outcome == "setup_refused"
+                            else _KAT_CREATE_UNAVAILABLE,
+                        )
+                        break
+                    if outcome in ("init_refused", "terminal_refused"):
+                        public_rows[i] = vector_id, "operation refused"
+                        if outcome == "terminal_refused":
+                            break
+                        continue
+                    if outcome == "mismatch":
+                        public_rows[i] = vector_id, "wrong verification verdict"
+                        continue
+                    public_rows[i] = (
+                        vector_id,
+                        "checked" if outcome == "compared" else "unusable parameters or fixture",
+                    )
                 if outcome == "smoke_only":
                     smoke_rows += 1
-                else:
+                elif outcome == "compared":
                     oracle_rows += 1
                 continue
 
@@ -550,6 +712,7 @@ class TestMechSignKAT:
                 continue
             selected += 1
             key_bytes = bytes.fromhex(key_hex)
+            vector_id = mac_rows[i][0]
             try:
                 key = import_secret_key_negotiated(
                     rs,
@@ -557,11 +720,26 @@ class TestMechSignKAT:
                     key_bytes,
                     attrs={CKA_SIGN: True, CKA_TOKEN: False},
                 )
+            except pytest.skip.Exception as unavailable:
+                if str(unavailable) != _KAT_CREATE_UNAVAILABLE:
+                    raise
+                mac_rows[i] = vector_id, _KAT_CREATE_UNAVAILABLE
+                break
             except AssertionError as exc:
-                _xfail_kat_import_not_operational(exc, entry, "secret key")
+                try:
+                    _xfail_kat_import_not_operational(exc, entry, "secret key")
+                except pytest.xfail.Exception as refusal:
+                    findings.append(
+                        _retain_grouped_kat_setup_refusal(
+                            refusal, source=config.vector_file, vector_id=vector_id
+                        )
+                    )
+                    mac_rows[i] = vector_id, "key import refused"
+                    break
             try:
                 params = build_params_from_vector(entry.mech_id, config.param_recipe, vec)
                 if params == "SKIP":
+                    mac_rows[i] = vector_id, "unusable parameters or fixture"
                     continue
                 try:
                     mac = sign_single(
@@ -572,19 +750,40 @@ class TestMechSignKAT:
                         bytes.fromhex(vec["input_hex"]),
                         mech_param=params,
                     )
-                except AssertionError as exc:
-                    if claim_refusal_passes(exc, rs, probe_key=f"{entry.mech_name}:kat-sign"):
-                        return
+                except CkrAssertionError as exc:
+                    label = f"{entry.mech_name}:kat-sign"
+                    if exc.rv == CKR_OPERATION_NOT_VALIDATED:
+                        claim_refusal_passes(
+                            exc, rs, probe_key=label, source=config.vector_file, vector_id=vector_id
+                        )
+                        mac_rows[i] = vector_id, _KAT_POLICY_REFUSAL
+                        if exc.operation == "C_SignInit":
+                            continue
+                    else:
+                        findings.append(
+                            _record_kat_call_refusal(exc, label, config.vector_file, vector_id)
+                        )
+                        mac_rows[i] = vector_id, "operation refused"
+                        if exc.operation == "C_SignInit" and exc.rv in _DEFERRED_KAT_INIT_RVS:
+                            continue
+                    break
                 expected = bytes.fromhex(mac_hex)
-                assert_correct(
-                    actual=mac,
-                    expected=expected,
-                    label=f"{entry.mech_name}:KAT MAC",
-                    operation="C_Sign",
-                    mechanism=f"CKM_{entry.mech_name}",
-                    vector_id=str(vec.get("id", "?")),
-                )
-                oracle_rows += 1
+                try:
+                    assert_correct(
+                        actual=mac,
+                        expected=expected,
+                        label=f"{entry.mech_name}:KAT MAC",
+                        operation="C_Sign",
+                        mechanism=f"CKM_{entry.mech_name}",
+                        source=config.vector_file,
+                        vector_id=vector_id,
+                    )
+                except pytest.fail.Exception as exc:
+                    _defer_kat_mismatch(exc, findings, operation="C_Sign", vector_id=vector_id)
+                    mac_rows[i] = vector_id, "wrong MAC"
+                else:
+                    mac_rows[i] = vector_id, "checked"
+                    oracle_rows += 1
             finally:
                 destroy_quietly(rs.raw, rs.sh, key)
 
@@ -595,9 +794,31 @@ class TestMechSignKAT:
                 "declared KAT file selects nothing for this mechanism"
             )
 
+        partial_rows: dict[str, list[str]] = {}
+        for vector_id, state in (*public_rows.values(), *mac_rows.values()):
+            partial_rows.setdefault(state, []).append(vector_id)
+        disposition = "; ".join(f"{state}: {', '.join(ids)}" for state, ids in partial_rows.items())
+        if findings:
+            for finding in findings:
+                finding.summary = f"{finding.summary}; {disposition}"
+            raise_strongest(findings)
+        if oracle_rows == 0 and partial_rows.keys() == {"unusable parameters or fixture"}:
+            pytest.skip(
+                f"{entry.mech_name}: no comparison executed with usable KAT parameters "
+                f"or fixtures (file {config.vector_file}); {disposition}"
+            )
+        if partial_rows.keys() - {"checked"}:
+            pytest.skip(
+                f"{entry.mech_name} known answer not checked for every vector; {disposition}"
+            )
         if smoke_rows > 0 and oracle_rows == 0:
             pytest.skip(
                 f"{entry.mech_name}: {smoke_rows} signing smoke operations "
                 f"executed with no known answer reference check "
                 f"(file {config.vector_file}); stored signatures unverified"
+            )
+        if oracle_rows == 0:
+            pytest.skip(
+                f"{entry.mech_name}: no comparison executed with usable KAT parameters "
+                f"or fixtures (file {config.vector_file})"
             )

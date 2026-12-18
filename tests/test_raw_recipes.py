@@ -1077,3 +1077,40 @@ class TestExhaustiveInventoryPartition:
         raw.attr_rv = 0x7FFFFFFF
         with pytest.raises(CkrAssertionError):
             partition_proved_new(raw, 7, [1], [1, 2], attempt_templates=({},))
+
+
+@pytest.mark.parametrize("phase", ["C_VerifyInit", "C_Verify"])
+def test_verify_single_reports_returned_refusal_phase(phase: str) -> None:
+    from pkcs11_check.raw.rv import CkrAssertionError
+    from pkcs11_check.raw.types_std import (
+        CKF_VERIFY,
+        CKM_SHA256_RSA_PKCS_PSS,
+        CKR_OK,
+        CKR_OPERATION_NOT_VALIDATED,
+    )
+
+    calls: list[str] = []
+
+    class FakeRaw:
+        def C_VerifyInit(self, *_args: Any) -> int:  # noqa: N802
+            calls.append("C_VerifyInit")
+            return CKR_OPERATION_NOT_VALIDATED if phase == "C_VerifyInit" else CKR_OK
+
+        def C_Verify(self, *_args: Any) -> int:  # noqa: N802
+            calls.append("C_Verify")
+            return CKR_OPERATION_NOT_VALIDATED
+
+        def C_SessionCancel(self, session: int, flags: int) -> int:  # noqa: N802
+            assert session == 1 and flags == CKF_VERIFY
+            calls.append("C_SessionCancel")
+            return CKR_OK
+
+    with pytest.raises(CkrAssertionError) as error:
+        verify_single(FakeRaw(), 1, 2, CKM_SHA256_RSA_PKCS_PSS, b"fixture", b"placeholder")
+    assert error.value.rv == CKR_OPERATION_NOT_VALIDATED
+    assert error.value.operation == phase
+    assert calls == (
+        ["C_VerifyInit"]
+        if phase == "C_VerifyInit"
+        else ["C_VerifyInit", "C_Verify", "C_SessionCancel"]
+    )

@@ -88,3 +88,163 @@ def test_known_answer_has_oracle(name: str, monkeypatch: pytest.MonkeyPatch) -> 
     assert calls["compare"] + calls["verify"] > 0, (
         "no comparison or reference verification: " + name
     )
+
+
+@pytest.mark.parametrize("name", ["SHA256_RSA_PKCS", "SHA256_RSA_PKCS_PSS", "SHA256_HMAC"])
+def test_missing_kat_parameters_cannot_count_as_a_comparison(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pkcs11_check.testcases import mechanism_helpers
+
+    catalog = MechanismCatalog.from_manifest(
+        SimpleNamespace(mechanism_info={name: {"flags": int(ck.CKF_SIGN | ck.CKF_VERIFY)}})
+    )
+    (entry,) = catalog.filter_for_scenario(SIGN_VERIFY_ROUNDTRIP)
+    calls: Counter[str] = Counter()
+
+    def mark_forbidden(*_a: Any, **_k: Any) -> Any:
+        pytest.fail("unusable fixture must not attempt cryptography or claim a comparison")
+
+    monkeypatch.setattr(mechanism_helpers, "build_params_from_vector", lambda *_a: "SKIP")
+    monkeypatch.setattr(sign, "build_params_from_vector", lambda *_a: "SKIP")
+    monkeypatch.setattr(sign, "import_secret_key_negotiated", lambda *_a, **_k: 19)
+    monkeypatch.setattr(sign, "destroy_quietly", lambda *_a: calls.update(["cleanup"]))
+    monkeypatch.setattr(sign, "sign_single", mark_forbidden)
+    monkeypatch.setattr(sign, "verify_single", mark_forbidden)
+    monkeypatch.setattr(sign, "assert_correct", mark_forbidden)
+    with pytest.raises(pytest.skip.Exception, match="no comparison executed"):
+        sign.TestMechSignKAT().test_kat_vector(SimpleNamespace(raw=object(), sh=1), entry, None)
+    assert bool(calls["cleanup"]) == (name == "SHA256_HMAC")
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_a_skipped_parameter_row_does_not_hide_the_next_verify(
+    monkeypatch: pytest.MonkeyPatch, correct: bool
+) -> None:
+    from pkcs11_check.testcases import mechanism_helpers
+    from pkcs11_check.testcases.mechanism_selection import MAC_KAT
+
+    catalog = MechanismCatalog.from_manifest(
+        SimpleNamespace(mechanism_info={"SHA256_RSA_PKCS_PSS": {"flags": int(ck.CKF_VERIFY)}})
+    )
+    (entry,) = catalog.filter_for_scenario(MAC_KAT)
+    assert entry.config is not None and entry.config.vector_file is not None
+    rows = load_positive_vectors(entry.config.vector_file)
+    first_id = rows[0]["id"]
+    published = [bytes.fromhex(v["signature_hex"]) for v in rows[1:]]
+    original_builder = mechanism_helpers.build_params_from_vector
+    verified: list[bytes] = []
+    destroyed: list[int] = []
+
+    def build(mechanism: Any, param_recipe: Any, row: dict[str, Any]) -> Any:
+        return "SKIP" if row["id"] == first_id else original_builder(mechanism, param_recipe, row)
+
+    def verify(
+        _raw: Any, _sh: int, key: int, _mech: int, _value: bytes, answer: bytes, **_kw: Any
+    ) -> bool:
+        assert key == 17
+        verified.append(answer)
+        return correct
+
+    monkeypatch.setattr(mechanism_helpers, "build_params_from_vector", build)
+    monkeypatch.setattr(sign, "import_rsa_public_key_negotiated", lambda *_a, **_kw: 17)
+    monkeypatch.setattr(sign, "verify_single", verify)
+    monkeypatch.setattr(sign, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key))
+    rs = SimpleNamespace(raw=object(), sh=1)
+    if correct:
+        from tests._skip_assert import assert_skips
+
+        exc = assert_skips(
+            sign.TestMechSignKAT().test_kat_vector,
+            rs,
+            entry,
+            None,
+            match="known answer.*not checked",
+        )
+        assert f"unusable parameters or fixture: {first_id}" in str(exc)
+        assert verified == published
+    else:
+        with pytest.raises(pytest.fail.Exception, match="KAT verify failed") as mismatch:
+            sign.TestMechSignKAT().test_kat_vector(rs, entry, None)
+        assert f"unusable parameters or fixture: {first_id}" in str(mismatch.value)
+        assert "wrong verification verdict: " + ", ".join(v["id"] for v in rows[1:]) in str(
+            mismatch.value
+        )
+        assert verified == published
+    assert destroyed == [17] * len(verified)
+
+
+@pytest.mark.parametrize("unavailable", [False, True], ids=["refused", "no-create"])
+def test_later_mac_import_refusal_does_not_hide_a_wrong_tag(
+    monkeypatch: pytest.MonkeyPatch,
+    unavailable: bool,
+) -> None:
+    import hmac
+
+    from pkcs11_check import classification
+    from pkcs11_check.testcases import mechanism_vectors
+
+    actual_import = sign.import_secret_key_negotiated
+    (entry,) = MechanismCatalog.from_manifest(
+        SimpleNamespace(mechanism_info={"SHA256_HMAC": {"flags": int(ck.CKF_SIGN | ck.CKF_VERIFY)}})
+    ).filter_for_scenario(SIGN_VERIFY_ROUNDTRIP)
+    assert entry.config is not None and entry.config.vector_file == "hmac_sha256.json"
+    (first,) = load_positive_vectors(entry.config.vector_file)
+    key = bytes.fromhex(first["key_hex"])
+
+    def new_row(label: str, data: bytes) -> dict[str, Any]:
+        return {
+            **first,
+            "id": label,
+            "input_hex": data.hex(),
+            "mac_hex": hmac.digest(key, data, "sha256").hex(),
+        }
+
+    rows = [
+        first,
+        new_row("second-input", b"second public input"),
+        new_row("third-input", b"third public input"),
+    ]
+    monkeypatch.setattr(mechanism_vectors, "load_positive_vectors", lambda _: rows)
+    imports: list[bytes] = []
+    compared: list[bytes] = []
+    destroyed: list[int] = []
+
+    def setup(_rs: Any, _kind: int, value: bytes, **_kwargs: Any) -> int:
+        imports.append(value)
+        if len(imports) == 2:
+            rv = ck.CKR_FUNCTION_NOT_SUPPORTED if unavailable else ck.CKR_TEMPLATE_INCONSISTENT
+            raw = SimpleNamespace(C_CreateObject=lambda *_: rv)
+            return actual_import(SimpleNamespace(raw=raw, sh=1), _kind, value, **_kwargs)
+        return 17
+
+    def wrong(
+        _raw: Any, _sh: int, key_handle: int, _mech: int, data: bytes, **_kwargs: Any
+    ) -> bytes:
+        assert key_handle == 17
+        compared.append(data)
+        expected = hmac.digest(key, data, "sha256")
+        return bytes([expected[0] ^ 1]) + expected[1:]
+
+    monkeypatch.setattr(sign, "import_secret_key_negotiated", setup)
+    monkeypatch.setattr(sign, "sign_single", wrong)
+    monkeypatch.setattr(
+        sign, "destroy_quietly", lambda _raw, _sh, key_handle: destroyed.append(key_handle)
+    )
+    classification.clear()
+    try:
+        try:
+            sign.TestMechSignKAT().test_kat_vector(SimpleNamespace(raw=object(), sh=1), entry, None)
+        except (pytest.xfail.Exception, pytest.skip.Exception):
+            pytest.fail("a later setup refusal hid the earlier wrong MAC")
+        except pytest.fail.Exception as exc:
+            assert "not run: third-input" in str(exc)
+        else:
+            pytest.fail("no terminal wrong tag was reported")
+        assert [(r.reason, r.operation, r.vector_id) for r in classification.get_records()] == [
+            ("wrong_result", "C_Sign", first["id"])
+        ] + ([] if unavailable else [("not_operational", "C_CreateObject", "second-input")])
+    finally:
+        classification.clear()
+    assert imports == [key, key] and compared == [bytes.fromhex(first["input_hex"])]
+    assert destroyed == [17]

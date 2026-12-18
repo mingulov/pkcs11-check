@@ -173,9 +173,11 @@ def test_kat_mac_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     assert calls == ["C_SignInit", "C_DestroyObject"]
     (record,) = classification.get_records()
-    assert (record.operation, record.actual_ckr) == (
+    assert (record.operation, record.actual_ckr, record.source, record.vector_id) == (
         "C_SignInit",
         "CKR_MECHANISM_PARAM_INVALID",
+        "dummy.json",
+        "kat-1",
     )
 
 

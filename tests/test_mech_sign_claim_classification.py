@@ -157,8 +157,12 @@ def test_kat_sanctioned_refusal_emits_exactly_one_note(
 
     monkeypatch.setattr(tms, "_run_asymmetric_sign_kat", fake_run_asymmetric)
 
+    from tests._skip_assert import assert_skips
+
     entry = _kat_entry()
-    tms.TestMechSignKAT().test_kat_vector(_rs(), entry, None)
+    assert_skips(
+        tms.TestMechSignKAT().test_kat_vector, _rs(), entry, None, match="known answer.*not checked"
+    )
 
     # Only ONE call to _run_asymmetric_sign_kat (loop exited after first sanctioned refusal)
     assert call_count["n"] == 1, f"expected 1 call, got {call_count['n']}"
@@ -216,3 +220,81 @@ def test_run_asymmetric_sign_kat_sanctioned_refusal_real_path(
     assert result is True
     assert len(notes) == 1, f"expected exactly 1 note, got {len(notes)}: {notes}"
     assert "CKR_OPERATION_NOT_VALIDATED" in notes[0]
+
+
+def test_raw_mac_policy_refusal_is_unchecked_and_later_known_answer_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    import hmac
+
+    import pkcs11_check.testcases.mechanism_vectors as mv
+    from pkcs11_check import classification
+    from pkcs11_check.raw import types_std as ck
+    from pkcs11_check.testcases.mechanism_catalog import MechanismCatalog
+    from pkcs11_check.testcases.mechanism_selection import MAC_KAT
+    from tests._skip_assert import assert_skips
+
+    first, second = b"a" * 16, b"b" * 32
+    rows = [
+        {
+            "id": f"mac_{len(key)}",
+            "key_hex": key.hex(),
+            "input_hex": b"test".hex(),
+            "mac_hex": hmac.digest(key, b"test", hashlib.sha256).hex(),
+        }
+        for key in (first, second)
+    ]
+    entries = MechanismCatalog.from_manifest(
+        SimpleNamespace(mechanism_info={"SHA256_HMAC": {"flags": int(ck.CKF_SIGN)}})
+    ).filter_for_scenario(MAC_KAT)
+    (entry,) = entries
+    started: list[int] = []
+    answered: list[int] = []
+    destroyed: list[int] = []
+
+    class Raw:
+        def C_SignInit(self, session: int, mechanism: Any, key: int) -> int:  # noqa: N802
+            assert session == 1 and mechanism._obj.mechanism == ck.CKM_SHA256_HMAC
+            started.append(key)
+            return int(ck.CKR_OPERATION_NOT_VALIDATED if key == 16 else ck.CKR_OK)
+
+        def C_Sign(  # noqa: N802
+            self, session: int, data: Any, size: int, output: Any, output_len: Any
+        ) -> int:
+            assert session == 1 and bytes(data[:size]) == b"test" and started[-1] == 32
+            answer = hmac.digest(second, b"test", hashlib.sha256)
+            output_len._obj.value = len(answer)
+            if output is not None:
+                output[: len(answer)] = answer
+                answered.append(32)
+            return int(ck.CKR_OK)
+
+        def C_DestroyObject(self, session: int, key: int) -> int:  # noqa: N802
+            assert session == 1
+            destroyed.append(key)
+            return int(ck.CKR_OK)
+
+    def provision(_session: Any, _kind: int, value: bytes, **attrs: Any) -> int:
+        assert value in (first, second)
+        return len(value)
+
+    monkeypatch.setattr(mv, "load_positive_vectors", lambda _: rows)
+    monkeypatch.setattr(tms, "import_secret_key_negotiated", provision)
+    monkeypatch.setattr(cc, "_validation_objects_present", lambda _: "False")
+    skipped = assert_skips(
+        tms.TestMechSignKAT().test_kat_vector,
+        SimpleNamespace(raw=Raw(), sh=1),
+        entry,
+        None,
+        match="known answer.*not checked",
+    )
+    assert "checked: mac_32" in str(skipped)
+    assert started == destroyed == [16, 32] and answered == [32]
+    (record,) = classification.get_records()
+    assert (record.reason, record.operation, record.vector_id, record.actual_ckr) == (
+        "sanctioned_refusal",
+        "C_SignInit",
+        "mac_16",
+        "CKR_OPERATION_NOT_VALIDATED",
+    )
