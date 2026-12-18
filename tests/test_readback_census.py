@@ -73,14 +73,15 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # ACVP HMAC: one typed refusal emitter now covers all non-retried stages.
 # ACVP ML-KEM: credit a standalone comparison only after checked CKA_VALUE delivery.
 # AES-GCM message reporting keeps three typed decryption prerequisites independent.
+# Verify status: classify two pre-signature stages as known non-readback.
 _PINNED = CensusDigest(
-    total=2473,
+    total=2474,
     candidate_total=1945,
     file_total=265,
     statuses=(
         ("explicit_mechanism_grouping", 784),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 528),
+        ("non_readback", 529),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 790),
         ("unsafe_inherited_readback", 0),
@@ -88,18 +89,18 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2117),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1728),
+        ("non_readback", 1730),
         ("safe_mechanism_free_readback", 3364),
         ("unresolved", 2536),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="431047ad6c9cb7284dca839ea18b8b8f8d186ed0fb7f7348708476be4877e2ed",
+    digest="cb43bc5860dd6e80ac1e2f6d58bc7e8cd0de1cfc7672f43d565360e8c1479bbc",
     candidate_digest="b133c1b40e57ca27ecda67388a9e521256b97796f689825b9291037f28809f86",
     direct_emitter_census=(
         ("assert_correct", 288),
         ("classify", 588),
-        ("fail_as", 491),
+        ("fail_as", 492),
         ("record_as", 487),
         ("xfail_as", 406),
     ),

@@ -366,7 +366,7 @@ def test_sigver_invalid_reject_on_dead_mech_xfails(monkeypatch: pytest.MonkeyPat
             raise CkrAssertionError("Unexpected CK_RV CKR_DEVICE_ERROR", int(CKR_DEVICE_ERROR))
         # under-test invalid vector -> clean signature reject
         raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID)
+            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID), "C_Verify"
         )
 
     monkeypatch.setattr(rsa, "import_rsa_public_key_negotiated", lambda *a, **k: 7)
@@ -406,7 +406,7 @@ def test_sigver_invalid_reject_on_inconclusive_probe_passes(
         _raw: Any, _sh: int, _key: int, _mech: int, _msg: bytes, _sig: bytes, **_kw: Any
     ) -> bool:
         raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID)
+            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID), "C_Verify"
         )
 
     monkeypatch.setattr(rsa, "import_rsa_public_key_negotiated", import_dispatch)
@@ -464,7 +464,7 @@ def test_pss_invalid_reject_on_dead_combo_xfails(monkeypatch: pytest.MonkeyPatch
 
     def reject_vector_verify(*_a: Any, **_k: Any) -> bool:
         raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID)
+            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID), "C_Verify"
         )
 
     monkeypatch.setattr(pss, "import_rsa_public_key_negotiated", lambda *a, **k: 7)
@@ -501,7 +501,7 @@ def test_pss_invalid_reject_on_inconclusive_combo_passes(
 
     def reject_vector_verify(*_a: Any, **_k: Any) -> bool:
         raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID)
+            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID), "C_Verify"
         )
 
     monkeypatch.setattr(pss, "import_rsa_public_key_negotiated", lambda *a, **k: 7)
@@ -588,7 +588,7 @@ def test_pss_acceptable_reject_on_dead_combo_passes(monkeypatch: pytest.MonkeyPa
 
     def reject_vector_verify(*_a: Any, **_k: Any) -> bool:
         raise CkrAssertionError(
-            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID)
+            "Unexpected CK_RV CKR_SIGNATURE_INVALID", int(CKR_SIGNATURE_INVALID), "C_Verify"
         )
 
     monkeypatch.setattr(pss, "import_rsa_public_key_negotiated", lambda *a, **k: 7)

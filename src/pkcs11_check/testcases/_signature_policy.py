@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import NoReturn
 
-from pkcs11_check.classification import xfail_as
+from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKR_ARGUMENTS_BAD,
     CKR_ATTRIBUTE_VALUE_INVALID,
@@ -19,6 +20,7 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_TYPE_INCONSISTENT,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
+    CKR_OK,
     CKR_OPERATION_ACTIVE,
     CKR_SIGNATURE_INVALID,
     CKR_SIGNATURE_LEN_RANGE,
@@ -103,12 +105,24 @@ def xfail_if_op_not_operational(exc: AssertionError, label: str) -> NoReturn:
     raise exc
 
 
+def _fail_signature_before_delivery(exc: CkrAssertionError, label: str, operation: str) -> NoReturn:
+    fail_as(
+        "self_contradiction",
+        kind="lifecycle",
+        label=label,
+        operation=operation,
+        expected=CKR_OK,
+        actual=exc.rv,
+        summary=f"{label}: {operation} returned {ckr_name(exc.rv)}; signature comparison not run",
+    )
+
+
 def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
     """Classify an exception from invalid-signature verification.
 
-    Clean PKCS#11 signature-reject CKRs are ordinary vector passes. Generic
-    failure CKRs still mean the provider did not accept the invalid signature,
-    but they are not clean conformance and must be reported as xfail evidence.
+    A signature-reject CKR is an ordinary result only from a terminal call
+    that received the signature. A prior stage cannot have evaluated it.
+    Generic failure CKRs remain nonpassing, recorded as xfail evidence.
 
     When the module cannot attempt C_Verify at all (MODULE_VERIFY_UNUSABLE_RVS),
     the verify capability is absent -- classified as ``not_operational``
@@ -121,8 +135,16 @@ def signature_rejected_or_xfail(exc: AssertionError, label: str) -> bool:
             label=label,
             summary=f"{label}: module C_Verify not operational: {exc}",
         )
-    if is_known_error(exc, SIGNATURE_REJECT_RVS):
-        return False
+    if isinstance(exc, CkrAssertionError) and exc.rv in SIGNATURE_REJECT_RVS:
+        stage = exc.operation
+        if stage in ("C_Verify", "C_VerifyFinal"):
+            return False
+        if stage == "C_VerifyInit":
+            _fail_signature_before_delivery(exc, label, "C_VerifyInit")
+        if stage == "C_VerifyUpdate":
+            _fail_signature_before_delivery(exc, label, "C_VerifyUpdate")
+        # An unknown or unowned phase must never be read as a clean rejection.
+        raise exc
     xfail_if_known_ckr(
         exc,
         NON_CLEAN_SIGNATURE_REJECT_RVS,
