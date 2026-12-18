@@ -40,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.conftest import (
+    assert_correct,
     gen_ec_keypair_or_xfail,
     gen_rsa_keypair_or_xfail,
     skip_unless_generate_random_supported,
@@ -199,9 +200,18 @@ def test_bench_rsa2048_verify(benchmark: Any, rsa2048_keypair: Any) -> None:
 
     def verify() -> None:
         try:
-            verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
+            verified = verify_single(rs.raw, rs.sh, pub, CKM_SHA256_RSA_PKCS, data, sig)
         except AssertionError as exc:
             _xfail_benchmark_operation_reject(exc, "RSA SHA256 benchmark verify rejected")
+
+        if verified is not True:
+            assert_correct(
+                actual=verified,
+                expected=True,
+                label="RSA SHA256 benchmark verify",
+                operation="C_Verify",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
 
     benchmark(verify)
 

@@ -123,3 +123,52 @@ def test_benchmark_sha256_digest_runtime_reject_is_xfail(
 
     with pytest.raises(pytest.xfail.Exception, match="SHA256 benchmark digest"):
         test_benchmark.test_bench_sha256_digest(lambda func: func(), _session("SHA256"))
+
+
+@pytest.mark.parametrize(
+    "reject_at", [None, 0, 1, 2], ids=["all-matched", "first", "middle", "last"]
+)
+def test_positive_verify_benchmark_requires_every_sample(
+    monkeypatch: pytest.MonkeyPatch, reject_at: int | None
+) -> None:
+    from pkcs11_check import classification
+    from pkcs11_check.raw.types_std import CKR_OK, CKR_SIGNATURE_INVALID
+
+    checked: list[int] = []
+
+    class Fixture:
+        def C_VerifyInit(self, session: int, _mech: Any, key: int) -> int:  # noqa: N802
+            assert (session, key) == (1, 1)
+            return int(CKR_OK)
+
+        def C_Verify(self, session: int, _data: Any, _dl: int, _sig: Any, _sl: int) -> int:  # noqa: N802
+            assert session == 1
+            step = len(checked)
+            checked.append(step)
+            return int(CKR_SIGNATURE_INVALID if step == reject_at else CKR_OK)
+
+    def in_memory_sampler(operation: Any) -> None:
+        for _ in range(3):
+            operation()
+
+    rs = _session("SHA256_RSA_PKCS")
+    rs.raw = Fixture()
+    classification.clear()
+    try:
+        monkeypatch.setattr(test_benchmark, "sign_single", lambda *_a, **_kw: b"fixture")
+        if reject_at is None:
+            test_benchmark.test_bench_rsa2048_verify(in_memory_sampler, (1, 2, rs))
+            assert checked == [0, 1, 2]
+            assert not classification.get_records()
+        else:
+            with pytest.raises(pytest.fail.Exception, match="output does not match known answer"):
+                test_benchmark.test_bench_rsa2048_verify(in_memory_sampler, (1, 2, rs))
+            (record,) = classification.get_records()
+            assert (record.reason, record.operation, record.outcome) == (
+                "wrong_result",
+                "C_Verify",
+                "fail",
+            )
+            assert checked == list(range(reject_at + 1))
+    finally:
+        classification.clear()
