@@ -12,11 +12,11 @@ Skips gracefully if ACVP vectors not cloned or mechanism unavailable.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
-from pkcs11_check.classification import classify, record_as
+from pkcs11_check.classification import classify, fail_as, record_as
 from pkcs11_check.raw.pack import attr_ulong
 from pkcs11_check.raw.recipes import (
     decapsulate_key,
@@ -39,6 +39,8 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKA_VALUE,
     CKA_VALUE_LEN,
+    CKF_DECAPSULATE,
+    CKF_ENCAPSULATE,
     CKK_AES,
     CKK_ML_KEM,
     CKM_ML_KEM_KEY_PAIR_GEN,
@@ -255,28 +257,59 @@ def _read_pair_secret(
     return secret
 
 
+def _fail_zero_mlkem_key_import(vec_id: str, vector: dict[str, Any], role: str) -> NoReturn:
+    fail_as(
+        "wrong_result",
+        kind="metadata",
+        label=f"{vec_id}: {role.capitalize()}-key import returned a zero handle",
+        operation="C_CreateObject",
+        inherit_mechanism=False,
+        source=vector.get("_source"),
+        vector_id=vector.get("_vector_id"),
+        detail={"role": role, "handle": "zero"},
+    )
+
+
 class TestMlKemEncapsulate:
     """ML-KEM encapsulation tests using ACVP vectors."""
 
     @pytest.mark.parametrize("vec_id,vec", _ENCAP_VECTORS, ids=[v[0] for v in _ENCAP_VECTORS])
     def test_mlkem_encapsulate(
-        self, p11_module_session: Any, vec_id: str, vec: dict[str, Any]
+        self,
+        p11_module_session: Any,
+        vec_id: str,
+        vec: dict[str, Any],
+        request: pytest.FixtureRequest,
     ) -> None:
-        """Test ML-KEM encapsulate+decapsulate round-trip using ACVP vectors.
+        """Check genuine public encapsulation even if private setup is unavailable.
 
-        PKCS#11 C_EncapsulateKey uses internal randomness, so the ciphertext
-        and shared secret won't match the ACVP vector's deterministic values.
-        Instead we verify: encapsulate with the public key, then decapsulate
-        with the private key, and confirm both sides produce the same secret.
+        The module chooses its own randomness. Only the returned handle and
+        ciphertext width are checked before an applicable private round trip.
         """
         rs = p11_module_session
         param_set = vec["param_set"]
-
-        if not rs.has_mechanism("ML_KEM"):
-            pytest.skip("ML_KEM mechanism not supported by module")
-
+        evidence: dict[str, Any] = {
+            "schema": 1,
+            "vector": vec_id,
+            "parameter_set": param_set,
+            "encapsulation_advertised": None,
+            "encapsulation_shape": "not run",
+            "public_import": "not run",
+            "private_import": "not run",
+            "private_import_ckr": None,
+            "decapsulation_advertised": None,
+            "decapsulation": "not run",
+            "secret_comparison": "not run",
+        }
         pub_key = priv_key = secret_handle = decap_handle = 0
         try:
+            if not rs.has_mechanism("ML_KEM"):
+                pytest.skip("ML_KEM mechanism not supported by module")
+            evidence["encapsulation_advertised"] = rs.has_mechanism_flag("ML_KEM", CKF_ENCAPSULATE)
+            if not evidence["encapsulation_advertised"]:
+                pytest.skip("ML_KEM does not advertise CKF_ENCAPSULATE")
+
+            evidence["public_import"] = "attempted"
             try:
                 pub_key = import_pqc_public_key(
                     rs.raw,
@@ -288,87 +321,95 @@ class TestMlKemEncapsulate:
                 )
             except AssertionError as exc:
                 _skip_if_mlkem_capability_reject(exc, param_set, "public-key import")
+            if pub_key == 0:
+                evidence["public_import"] = "zero handle"
+                _fail_zero_mlkem_key_import(vec_id, vec, "public")
+            evidence["public_import"] = "accepted"
 
-            # The encap vectors may not include dk. In that case the operation
-            # is still a runtime check, not an import-capability check.
+            mech = get_mlkem_mechanism(param_set)
+            evidence["encapsulation_shape"] = "attempted"
+            try:
+                secret_handle, ciphertext = encapsulate_key(
+                    rs.raw, rs.sh, pub_key, mech, attrs=_SECRET_KEY_ATTRS
+                )
+            except CkrAssertionError as exc:
+                _xfail_if_mlkem_runtime_reject(exc, vec_id)
+                raise
+            if not secret_handle or not ciphertext or len(ciphertext) != len(vec["c"]):
+                evidence["encapsulation_shape"] = "wrong shape"
+            assert secret_handle != 0, f"{vec_id}: Secret key handle is zero"
+            assert ciphertext, f"{vec_id}: Ciphertext is empty"
+            assert len(ciphertext) == len(vec["c"]), (
+                f"{vec_id}: Ciphertext len mismatch: "
+                f"expected {len(vec['c'])}, got {len(ciphertext)}"
+            )
+            evidence["encapsulation_shape"] = "checked"
+
+            # This property is a public shape check, never a comparison
+            # of randomized encap bytes or evidence of a private operation.
             if "dk" not in vec:
-                try:
-                    mech = get_mlkem_mechanism(param_set)
-                    secret_handle, ciphertext = encapsulate_key(
-                        rs.raw,
-                        rs.sh,
-                        pub_key,
-                        mech,
-                        attrs=_SECRET_KEY_ATTRS,
-                    )
-                    assert secret_handle != 0, f"{vec_id}: Secret key handle is zero"
-                    assert ciphertext, f"{vec_id}: Ciphertext is empty"
-                    assert len(ciphertext) == len(vec["c"]), (
-                        f"{vec_id}: Ciphertext len mismatch: "
-                        f"expected {len(vec['c'])}, got {len(ciphertext)}"
-                    )
-                except AssertionError as exc:
-                    _xfail_if_mlkem_runtime_reject(exc, vec_id)
-            else:
-                try:
-                    priv_key = import_pqc_private_key(
-                        rs.raw,
-                        rs.sh,
-                        key_type=int(CKK_ML_KEM),
-                        value=vec["dk"],
-                        parameter_set=vec["parameter_set"],
-                        attrs={CKA_DECAPSULATE: True},
-                    )
-                except AssertionError as exc:
-                    _skip_if_mlkem_capability_reject(exc, param_set, "private-key import")
+                return
+            evidence["decapsulation_advertised"] = rs.has_mechanism_flag("ML_KEM", CKF_DECAPSULATE)
+            if not evidence["decapsulation_advertised"]:
+                pytest.skip("ML_KEM public shape checked; CKF_DECAPSULATE not advertised")
 
-                try:
-                    mech = get_mlkem_mechanism(param_set)
-
-                    # Encapsulate: produces ciphertext + shared secret
-                    secret_handle, ciphertext = encapsulate_key(
-                        rs.raw,
-                        rs.sh,
-                        pub_key,
-                        mech,
-                        attrs=_SECRET_KEY_ATTRS,
-                    )
-                    assert secret_handle != 0, f"{vec_id}: Secret key handle is zero"
-                    assert ciphertext, f"{vec_id}: Ciphertext is empty"
-                    assert len(ciphertext) == len(vec["c"]), (
-                        f"{vec_id}: Ciphertext len mismatch: "
-                        f"expected {len(vec['c'])}, got {len(ciphertext)}"
-                    )
-
-                    # Decapsulate with private key to recover shared secret
-                    decap_handle = decapsulate_key(
-                        rs.raw,
-                        rs.sh,
-                        priv_key,
-                        mech,
-                        ciphertext,
-                        attrs=_SECRET_KEY_ATTRS,
-                    )
-                    assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
-                except AssertionError as exc:
-                    _xfail_if_mlkem_runtime_reject(exc, vec_id)
-
-                encap_secret = _read_pair_secret(
-                    rs, secret_handle, vec_id, vec, "encapsulated", pending_peer="decapsulated"
+            evidence["private_import"] = "attempted"
+            try:
+                priv_key = import_pqc_private_key(
+                    rs.raw,
+                    rs.sh,
+                    key_type=int(CKK_ML_KEM),
+                    value=vec["dk"],
+                    parameter_set=vec["parameter_set"],
+                    attrs={CKA_DECAPSULATE: True},
                 )
-                decap_secret = _read_pair_secret(rs, decap_handle, vec_id, vec, "decapsulated")
-                if encap_secret is None or decap_secret is None:
-                    return
-                assert_correct(
-                    actual=decap_secret,
-                    expected=encap_secret,
-                    label=f"{vec_id}: ML-KEM encapsulate/decapsulate shared-secret agreement",
-                    operation="C_DecapsulateKey",
-                    mechanism="ML_KEM",
-                    source=vec.get("_source"),
-                    vector_id=vec.get("_vector_id"),
+            except CkrAssertionError as exc:
+                evidence["private_import"] = "refused"
+                evidence["private_import_ckr"] = ckr_name(exc.rv)
+                _skip_if_mlkem_capability_reject(
+                    exc, param_set, "private-key import (public encapsulation shape checked)"
                 )
+                raise
+            if priv_key == 0:
+                evidence["private_import"] = "zero handle"
+                _fail_zero_mlkem_key_import(vec_id, vec, "private")
+            evidence["private_import"] = "accepted"
+            evidence["decapsulation"] = "attempted"
+            try:
+                decap_handle = decapsulate_key(
+                    rs.raw,
+                    rs.sh,
+                    priv_key,
+                    mech,
+                    ciphertext,
+                    attrs=_SECRET_KEY_ATTRS,
+                )
+                assert decap_handle != 0, f"{vec_id}: Decapsulated key handle is zero"
+            except AssertionError as exc:
+                _xfail_if_mlkem_runtime_reject(exc, vec_id)
+                raise
+            evidence["decapsulation"] = "performed"
+
+            encap_secret = _read_pair_secret(
+                rs, secret_handle, vec_id, vec, "encapsulated", pending_peer="decapsulated"
+            )
+            decap_secret = _read_pair_secret(rs, decap_handle, vec_id, vec, "decapsulated")
+            if encap_secret is None or decap_secret is None:
+                return
+            evidence["secret_comparison"] = (
+                "matched" if encap_secret == decap_secret else "mismatch"
+            )
+            assert_correct(
+                actual=decap_secret,
+                expected=encap_secret,
+                label=f"{vec_id}: ML-KEM encapsulate/decapsulate shared-secret agreement",
+                operation="C_DecapsulateKey",
+                mechanism="ML_KEM",
+                source=vec.get("_source"),
+                vector_id=vec.get("_vector_id"),
+            )
         finally:
+            request.node.user_properties.append(("pkcs11_mlkem_encapsulation_v1", evidence))
             destroy_quietly(rs.raw, rs.sh, pub_key)
             destroy_quietly(rs.raw, rs.sh, priv_key)
             destroy_quietly(rs.raw, rs.sh, secret_handle)
