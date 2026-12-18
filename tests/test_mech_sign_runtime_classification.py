@@ -131,11 +131,24 @@ def test_tampered_verify_non_clean_reject_is_xfail(monkeypatch: pytest.MonkeyPat
 
 
 def test_kat_mac_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _sign_reject(*_args: Any, **_kwargs: Any) -> bytes:
-        raise CkrAssertionError(
-            "Unexpected CK_RV CKR_MECHANISM_PARAM_INVALID",
-            int(CKR_MECHANISM_PARAM_INVALID),
-        )
+    from dataclasses import replace
+
+    from pkcs11_check import classification
+    from tests._skip_assert import assert_xfails
+
+    calls: list[str] = []
+
+    class Raw:
+        def C_SignInit(self, session: int, mech: Any, key: int) -> int:  # noqa: N802
+            assert session == 1 and key == 1 and mech._obj.mechanism == CKM_AES_CMAC_GENERAL
+            assert mech._obj.ulParameterLen > 0
+            calls.append("C_SignInit")
+            return int(CKR_MECHANISM_PARAM_INVALID)
+
+        def C_DestroyObject(self, session: int, key: int) -> int:  # noqa: N802
+            assert session == 1 and key == 1
+            calls.append("C_DestroyObject")
+            return 0
 
     monkeypatch.setattr(
         mechanism_vectors,
@@ -149,13 +162,21 @@ def test_kat_mac_runtime_reject_is_xfail(monkeypatch: pytest.MonkeyPatch) -> Non
             }
         ],
     )
-    monkeypatch.setattr(mech_sign, "build_params_from_vector", lambda *_args: None)
-    monkeypatch.setattr(mech_sign, "import_secret_key_negotiated", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(mech_sign, "sign_single", _sign_reject)
-    monkeypatch.setattr(mech_sign, "destroy_quietly", lambda *_args: None)
-
-    with pytest.raises(pytest.xfail.Exception, match="advertised but not operational"):
-        mech_sign.TestMechSignKAT().test_kat_vector(_session(), _aes_entry(), None)
+    monkeypatch.setattr(mech_sign, "import_secret_key_negotiated", lambda *_a, **_kw: 1)
+    entry = replace(_aes_entry(), flags=int(CKF_SIGN))
+    assert_xfails(
+        mech_sign.TestMechSignKAT().test_kat_vector,
+        SimpleNamespace(raw=Raw(), sh=1),
+        entry,
+        None,
+        match="advertised but not operational",
+    )
+    assert calls == ["C_SignInit", "C_DestroyObject"]
+    (record,) = classification.get_records()
+    assert (record.operation, record.actual_ckr) == (
+        "C_SignInit",
+        "CKR_MECHANISM_PARAM_INVALID",
+    )
 
 
 def _patch_ec_kat_vector(monkeypatch: pytest.MonkeyPatch) -> None:
