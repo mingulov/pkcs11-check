@@ -80,13 +80,27 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
     listed = CliRunner().invoke(app, ["profile", "--disposable", "--list"])
     assert listed.exit_code == 0, (listed.output, listed.exception)
     cases = listed.stdout.splitlines()
-    assert len(cases) == len(set(cases)) == 143
+    assert len(cases) == len(set(cases)) == 145
     assert sum(n.startswith("testcases/characterization/") for n in cases) == 55
-    assert sum(n.startswith("testcases/characterization_disposable/") for n in cases) == 88
-    assert "88 session-object candidates require admission" in listed.stderr
+    assert sum(n.startswith("testcases/characterization_disposable/") for n in cases) == 90
+    assert "90 session-object candidates require admission" in listed.stderr
     quick = CliRunner().invoke(app, ["profile", "--disposable", "--quick", "--list"])
     assert quick.exit_code == 0, (quick.output, quick.exception)
-    assert len(quick.stdout.splitlines()) == 14 and _CTS in quick.stdout.splitlines()
+    nodes = set(quick.stdout.splitlines())
+    assert len(nodes) == 20 and _CTS in nodes
+    markers = (
+        "encrypt-aes_gcm_",
+        "decrypt-aes_gcm_",
+        "test_aes_session_keygen",
+        "test_aes_wrap_",
+        "test_aes_unwrap_",
+        "test_sha256_derive_",
+        "test_public_mac_",
+        "test_eddsa_sign_",
+        "test_rsa_pss_verify_",
+    )
+    for marker in markers:
+        assert sum(marker in node for node in nodes) == 1
     run = tmp_path / "never-created"
     with patch("pkcs11_check.cli.profile_cmd._native") as native:
         refused = CliRunner().invoke(
@@ -217,7 +231,18 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     )
     monkeypatch.setenv("PYTHONPATH", str(guard) + os.pathsep + os.environ.get("PYTHONPATH", ""))
     monkeypatch.setattr(profile_cmd, "get_testcases_root", lambda: root)
-    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", _inert_preflight)
+    monkeypatch.setenv("P11TEST_PIN", "fake-uppercase-pin")
+    monkeypatch.setenv("p11test_so_pin", "fake-lowercase-pin")
+
+    def no_pin_preflight(*args, **kwargs):
+        assert not any(
+            value
+            for key, value in os.environ.items()
+            if key.upper() in {"P11TEST_PIN", "P11TEST_SO_PIN"}
+        ), "A standalone profile must suppress PINs before the native census."
+        return _inert_preflight(*args, **kwargs)
+
+    monkeypatch.setattr(test_cmd, "run_preflight_subprocess", no_pin_preflight)
     monkeypatch.setattr(
         RawPKCS11,
         "from_lib",
@@ -238,6 +263,8 @@ def test_native_profile_does_not_run_node_added_after_initial_collection(tmp_pat
     run = tmp_path / "output"
     result = CliRunner().invoke(app, ["profile", "--module", str(inert), "--run-dir", str(run)])
     assert result.exit_code == 0, (result.output, result.exception)
+    assert os.environ["P11TEST_PIN"] == "fake-uppercase-pin"
+    assert os.environ["p11test_so_pin"] == "fake-lowercase-pin"
     assert not unintended.exists()
     report = (run / "report.jsonl").read_text()
     assert "::test_selected" in report and "::test_added_after_planning" not in report

@@ -16,8 +16,10 @@ from pkcs11_check.cli._choices import InterfaceChoice
 from pkcs11_check.cli.characterize_native import _native
 from pkcs11_check.config import P11TestConfig
 from pkcs11_check.core.characterization.disposable_admission import create_disposable_receipt
+from pkcs11_check.core.characterization.shard_scope import public_profile_credentials
 from pkcs11_check.core.collection import collect_pytest_items_authoritative
 from pkcs11_check.core.nodeids import testcases_tail
+from pkcs11_check.core.profile_budget import budget_deadline, profile_deadline, seconds_remaining
 from pkcs11_check.core.test_selection import get_testcases_root
 from pkcs11_check.testcases.characterization import probe_files
 from pkcs11_check.testcases.characterization_disposable import disposable_probe_files
@@ -40,9 +42,16 @@ _QUICK = frozenset(
 _QUICK_DISPOSABLE = frozenset(
     {
         "probe_aes.py::test_aes_public_known_answer[encrypt-aes_gcm_128_with_aad]",
+        "probe_aes.py::test_aes_public_known_answer[decrypt-aes_gcm_128_with_aad]",
         "probe_cts.py::test_aes_cts_variant[128]",
         "probe_key_workflows.py::test_aes_session_keygen_and_readback_public_attributes[128]",
+        "probe_key_workflows.py::test_aes_wrap_external_rfc3394_answer",
+        "probe_key_workflows.py::test_aes_unwrap_external_rfc3394_and_use_nonextractable_result",
+        "probe_key_workflows.py::test_sha256_derive_full_width_and_use_nonextractable_result",
+        "probe_mac.py::test_public_mac_known_answer[sha384-general-48-24-48]",
         "probe_sign.py::test_eddsa_sign_checked_by_host[Ed25519]",
+        "probe_verify.py::test_rsa_pss_verify_public_signature"
+        "[host_digest-rsa2048-sha256-mgf-sha256-salt32-msg5]",
     }
 )
 
@@ -212,10 +221,19 @@ def profile_command(
     ] = None,
     isolation: Annotated[Literal["auto", "file", "test"], typer.Option()] = "file",
     timeout: Annotated[int, typer.Option(min=1, help="Native per-test timeout in seconds.")] = 180,
+    budget: Annotated[
+        int | None,
+        typer.Option(
+            min=1, max=86400, help="Profile worker allowance in seconds; not a wall-clock limit."
+        ),
+    ] = None,
 ) -> None:
     """Measure an authorized provider with the native runner. Report offline afterward."""
+    deadline = budget_deadline(budget) if budget is not None else None
     if quick and full:
         raise typer.BadParameter("--quick and --full are mutually exclusive.")
+    if list_only and budget is not None:
+        raise typer.BadParameter("--budget applies to a profile run, not to --list.")
     if list_only and (module is not None or run_dir is not None):
         raise typer.BadParameter("--list does not take a module or an artifact directory.")
     if not list_only and module is None:
@@ -258,6 +276,10 @@ def profile_command(
         if object_count and isolation == "auto":
             raise typer.BadParameter("Session-object profiling requires --isolation file or test.")
         assert module is not None
+        if (remaining := seconds_remaining(deadline)) is not None and remaining <= 0:
+            raise ValueError(
+                "Profile budget exhausted before native dispatch; no provider started."
+            )
         # The configured provider is supplied by the operator. Profiling never
         # provisions objects externally or borrows login/KEK configuration.
         cfg = P11TestConfig(module=module, pin=None, so_pin=None)
@@ -286,6 +308,7 @@ def profile_command(
                     "selected": len(cases),
                     "read_only_selected": public_count,
                     "session_object_selected": object_count,
+                    **({"worker_budget_seconds": budget} if budget is not None else {}),
                     "roster_sha256": hashlib.sha256(roster).hexdigest(),
                 },
                 sort_keys=True,
@@ -299,42 +322,47 @@ def profile_command(
         if receipt is not None:
             create_disposable_receipt(receipt, module=module, slot=slot, interface=interface)
         try:
-            rc = _native(
-                [
-                    "test",
-                    "--module",
-                    str(module),
-                    "--interface",
-                    interface,
-                    "--slot",
-                    str(slot),
-                    "--pin",
-                    "",
-                    "--so-pin",
-                    "",
-                    "--isolation",
-                    isolation,
-                    "--timeout",
-                    str(timeout),
-                    "--recover-mode",
-                    "off",
-                    "--output",
-                    "json",
-                    "--output-file",
-                    str(results),
-                    "--state-file",
-                    str(out / "state.json"),
-                    "--policy-file",
-                    str(out / "policy.json"),
-                    *(
-                        ["--profile-disposable-receipt", str(receipt)]
-                        if receipt is not None
-                        else []
-                    ),
-                    "--",
-                    *native,
-                ]
-            )
+            with profile_deadline(deadline), public_profile_credentials():
+                if (remaining := seconds_remaining()) is not None and remaining <= 0:
+                    raise ValueError(
+                        "Profile budget exhausted before native dispatch; no provider started."
+                    )
+                rc = _native(
+                    [
+                        "test",
+                        "--module",
+                        str(module),
+                        "--interface",
+                        interface,
+                        "--slot",
+                        str(slot),
+                        "--pin",
+                        "",
+                        "--so-pin",
+                        "",
+                        "--isolation",
+                        isolation,
+                        "--timeout",
+                        str(timeout),
+                        "--recover-mode",
+                        "off",
+                        "--output",
+                        "json",
+                        "--output-file",
+                        str(results),
+                        "--state-file",
+                        str(out / "state.json"),
+                        "--policy-file",
+                        str(out / "policy.json"),
+                        *(
+                            ["--profile-disposable-receipt", str(receipt)]
+                            if receipt is not None
+                            else []
+                        ),
+                        "--",
+                        *native,
+                    ]
+                )
         finally:
             if receipt is not None:
                 try:

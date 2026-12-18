@@ -109,11 +109,31 @@ def create_disposable_receipt(path: Path, *, module: Path, slot: int, interface:
     ).encode("utf-8")
     if len(payload) > _MAX_FILE:
         raise AdmissionError("The disposable profile receipt is outside its input bound.")
+    created: tuple[int, int] | None = None
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-    except OSError as exc:
+        try:
+            info = os.fstat(fd)
+            created = info.st_dev, info.st_ino
+            handle = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with handle:
+            if handle.write(payload) != len(payload):
+                raise OSError("Incomplete disposable profile receipt write")
+    except BaseException as exc:
+        if created is not None:
+            # O_EXCL failed before establishing `created` for an existing file.
+            # Never remove a path that no longer names our just-created inode.
+            try:
+                found = path.lstat()
+                if stat.S_ISREG(found.st_mode) and created == (found.st_dev, found.st_ino):
+                    path.unlink()
+            except OSError:
+                pass  # A retained incomplete private receipt will not validate.
+        if not isinstance(exc, OSError):
+            raise
         raise AdmissionError("Could not create a new private disposable profile receipt.") from exc
 
 

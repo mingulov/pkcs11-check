@@ -44,11 +44,25 @@ def _paths(values: list[str], flag: str) -> dict[str, Path]:
     return inputs
 
 
-def _results_summary(path: Path) -> tuple[dict[str, Any], str | None]:
-    """Only these counters are safe to project from an explicitly supplied summary.
+def _execution_limit(payload: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
+    if "execution_limit" not in payload:
+        return None
+    limit = payload["execution_limit"]
+    require(
+        isinstance(limit, dict)
+        and limit.get("reason") == "profile_budget"
+        and count(limit.get("unstarted_units"))
+        and summary.get("incomplete") is True,
+        "Malformed native execution_limit budget diagnostic.",
+    )
+    return {"reason": "profile_budget", "unstarted_units": limit["unstarted_units"]}
+
+
+def _results_summary(path: Path) -> tuple[dict[str, Any], list[str]]:
+    """Project only whitelisted diagnostics from an explicitly supplied summary.
 
     This optional companion is parsed as one JSON document, but only selected
-    counters are retained. The independent raw report never depends on it.
+    diagnostic fields are retained. The independent raw report never depends on it.
     """
     with open_regular(path) as f:
         raw = f.read()
@@ -67,22 +81,28 @@ def _results_summary(path: Path) -> tuple[dict[str, Any], str | None]:
     }
     if type(summary.get("incomplete")) is bool:
         reported["incomplete"] = summary["incomplete"]
-    counter_error = None
-    try:
-        counters = summarize_call_counters(payload)
-    except ProfileError as exc:
-        # A bad counter block does not invalidate the other native fields or
-        # the independently supplied report.jsonl.
-        counters = {"status": "malformed"}
-        counter_error = str(exc)
-    return {
+    errors = []
+    diagnostic = {
         "sha256": hashlib.sha256(raw).hexdigest(),
         "bytes": len(raw),
         "binding": "unverified",
         "reported_merged": isinstance(payload.get("shards"), dict),
         "reported_summary": reported,
-        "call_counters": counters,
-    }, counter_error
+    }
+    try:
+        diagnostic["call_counters"] = summarize_call_counters(payload)
+    except ProfileError as exc:
+        # A malformed optional block does not invalidate independently recorded data.
+        diagnostic["call_counters"] = {"status": "malformed"}
+        errors.append(str(exc))
+    try:
+        limit = _execution_limit(payload, summary)
+    except ProfileError as exc:
+        errors.append(str(exc))
+    else:
+        if limit is not None:
+            diagnostic["execution_limit"] = limit
+    return diagnostic, errors
 
 
 def _cell(cell: dict[str, Any] | None, *, call_only: bool) -> str:
@@ -154,11 +174,20 @@ def _render_text(profiles: dict[str, dict[str, Any] | None], matrix: list[dict[s
                 f"Advertised mechanism inventory: {len(advertised)} recorded names "
                 "(not operation evidence)."
             )
-        if "diagnostic_summary" in view:
-            for line in format_call_counters(view["diagnostic_summary"]["call_counters"]):
-                print(line)
-        else:
+        diagnostic = view.get("diagnostic_summary")
+        if diagnostic is None:
             print("Native C-function counters: unknown (no usable results.json companion).")
+        else:
+            if diagnostic["reported_summary"].get("incomplete") is True:
+                print("Native results summary reports incomplete (binding unverified).")
+            if "execution_limit" in diagnostic:
+                unstarted = diagnostic["execution_limit"]["unstarted_units"]
+                print(
+                    "Profile budget diagnostic (binding unverified): "
+                    f"{unstarted} execution unit(s) reported unstarted."
+                )
+            for line in format_call_counters(diagnostic["call_counters"]):
+                print(line)
     print("\nExact observed parameter tuples (advertisement is not an observation):")
     for row in matrix:
         print(json.dumps(row["scope"], sort_keys=True, ensure_ascii=True))
@@ -206,15 +235,15 @@ def main(args: list[str]) -> int:
         companion_failed = False
         if label in companions:
             try:
-                companion, counter_error = _results_summary(companions[label])
+                companion, diagnostic_errors = _results_summary(companions[label])
             except ProfileError as exc:
                 input_errors.append({"label": label, "artifact": "results.json", "error": str(exc)})
                 companion_failed = True
             else:
-                if counter_error is not None:
-                    input_errors.append(
-                        {"label": label, "artifact": "results.json", "error": counter_error}
-                    )
+                input_errors.extend(
+                    {"label": label, "artifact": "results.json", "error": error}
+                    for error in diagnostic_errors
+                )
         try:
             profile = profile_report(
                 report,

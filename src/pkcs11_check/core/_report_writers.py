@@ -353,6 +353,7 @@ def write_isolated_json_report(
     selection: CaseSelection | None = None,
     disabled_baseline: Mapping[str, Any] | None = None,
     run: dict[str, Any] | None = None,
+    profile_unstarted_units: int = 0,
 ) -> dict[str, Any]:
     """Write an aggregated JSON report for an isolated run in unified format."""
     payload = _build_isolated_json_payload(
@@ -365,6 +366,7 @@ def write_isolated_json_report(
         selection=selection,
         disabled_baseline=disabled_baseline,
         run=run,
+        profile_unstarted_units=profile_unstarted_units,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -387,6 +389,7 @@ def _build_isolated_json_payload(
     selection: CaseSelection | None = None,
     disabled_baseline: Mapping[str, Any] | None = None,
     run: dict[str, Any] | None = None,
+    profile_unstarted_units: int = 0,
 ) -> dict[str, Any]:
     details = per_unit_details or {}
 
@@ -683,7 +686,7 @@ def _build_isolated_json_payload(
     child_crash, child_timeout = compute_child_subprocess_counts(units_out)
     summary["child_crash"] = child_crash
     summary["child_timeout"] = child_timeout
-    summary["incomplete"] = run_is_incomplete(summary, units_out)
+    summary["incomplete"] = bool(profile_unstarted_units) or run_is_incomplete(summary, units_out)
 
     payload: dict[str, Any] = {
         "tool": "pkcs11-check",
@@ -692,6 +695,11 @@ def _build_isolated_json_payload(
         "summary": summary,
         "units": units_out,
     }
+    if profile_unstarted_units:
+        payload["execution_limit"] = {
+            "reason": "profile_budget",
+            "unstarted_units": profile_unstarted_units,
+        }
     if selection is not None:
         payload["selection"] = selection.to_dict()
     if disabled_baseline is not None:

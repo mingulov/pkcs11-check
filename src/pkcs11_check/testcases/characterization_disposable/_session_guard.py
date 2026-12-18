@@ -39,6 +39,9 @@ _UNKEYED = {
     "C_VerifyFinal",
     "C_GetSessionInfo",
     "C_SessionCancel",
+    "C_DigestInit",
+    "C_DigestUpdate",
+    "C_DigestFinal",
 }
 _KEYS = {
     "C_EncryptInit": (2,),
@@ -49,6 +52,7 @@ _KEYS = {
     "C_UnwrapKey": (2,),
     "C_DeriveKey": (2,),
     "C_DestroyObject": (1,),
+    "C_DigestKey": (1,),
     "C_GetAttributeValue": (1,),
 }
 # (template pointer argument, count argument) for each distinct output.

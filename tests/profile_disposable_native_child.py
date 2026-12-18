@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import sys
 from collections import Counter
@@ -26,6 +27,8 @@ _MECHANISMS = sorted(
 )
 _OPEN: set[int] = set()
 _HANDLES: dict[int, int] = {}
+_VALUES: dict[int, bytes] = {}
+_DIGESTS: dict[int, Any] = {}
 
 
 class InertRaw(RawPKCS11):
@@ -55,6 +58,10 @@ class InertRaw(RawPKCS11):
             "C_DeriveKey",
             "C_GenerateKey",
             "C_GetAttributeValue",
+            "C_DigestInit",
+            "C_DigestUpdate",
+            "C_DigestKey",
+            "C_DigestFinal",
             "C_Finalize",
             "C_Login",
             "C_Logout",
@@ -92,6 +99,7 @@ class InertRaw(RawPKCS11):
                 )
             elif name == "C_CloseSession":
                 _OPEN.remove(args[0])
+                _DIGESTS.pop(args[0], None)
                 assert not _HANDLES or args[0] not in _HANDLES.values()
                 if _MODE == "close-failed":
                     return ck.CKR_GENERAL_ERROR
@@ -122,8 +130,18 @@ class InertRaw(RawPKCS11):
                 handle = 1000 + sum(_CALLS.values())
                 args[-1]._obj.value = handle
                 _HANDLES[handle] = args[0]
+                if _MODE.startswith("digest-") and name == "C_CreateObject":
+                    key_values = [
+                        attrs[i] for i in range(args[count]) if attrs[i].type == ck.CKA_VALUE
+                    ]
+                    assert len(key_values) == 1
+                    entry = key_values[0]
+                    _VALUES[handle] = ctypes.string_at(entry.pValue, entry.ulValueLen)
+                    assert _VALUES[handle] == bytes(range(16))
+
             elif name == "C_DestroyObject":
                 assert _HANDLES.pop(args[1]) == args[0]
+                _VALUES.pop(args[1], None)
             elif name in {"C_EncryptInit", "C_DecryptInit", "C_SignInit", "C_VerifyInit"}:
                 assert _HANDLES[args[2]] == args[0]
             elif name in {"C_Encrypt", "C_Decrypt"}:
@@ -137,6 +155,22 @@ class InertRaw(RawPKCS11):
                 return ck.CKR_FUNCTION_NOT_SUPPORTED
             elif name == "C_Verify":
                 return ck.CKR_SIGNATURE_INVALID
+            elif name == "C_DigestInit":
+                assert args[0] in _OPEN and args[1]._obj.mechanism == ck.CKM_SHA256
+                _DIGESTS[args[0]] = hashlib.sha256()
+            elif name == "C_DigestUpdate":
+                _DIGESTS[args[0]].update(ctypes.string_at(args[1], args[2]))
+            elif name == "C_DigestKey":
+                assert _HANDLES[args[1]] == args[0]
+                if _MODE == "digest-indigestible":
+                    return ck.CKR_KEY_INDIGESTIBLE
+                _DIGESTS[args[0]].update(_VALUES[args[1]])
+            elif name == "C_DigestFinal":
+                data = _DIGESTS.pop(args[0]).digest()
+                if _MODE == "digest-mismatch":
+                    data = bytes(32)
+                assert args[-1]._obj.value == len(data)
+                ctypes.memmove(args[1], data, len(data))
             elif name == "C_GetAttributeValue":
                 return ck.CKR_ATTRIBUTE_TYPE_INVALID
             elif name == "C_Finalize":
@@ -181,8 +215,20 @@ if _MODE != "hold":
     argv.extend(["--p11-profile-disposable-receipt", str(_RECEIPT)])
 if _MODE in {"logged-in", "close-failed", "unadvertised"}:
     argv.append(str(_ROOT / "probe_cts.py") + "::test_aes_cts_variant[128]")
+elif _MODE.startswith("digest-"):
+    argv.append(str(_ROOT / "probe_digest_key.py"))
 else:
-    argv.extend(map(str, sorted(_ROOT.glob("probe_*.py"))))
+    argv.extend(
+        str(_ROOT / f"probe_{file}.py")
+        for file in (
+            "aes",
+            "cts",
+            "key_workflows",
+            "mac",
+            "sign",
+            "verify",
+        )
+    )
 
 
 class CaseCalls:
@@ -199,6 +245,6 @@ class CaseCalls:
 
 
 rc = pytest.main(argv, plugins=[CaseCalls()])
-assert not _OPEN and not _HANDLES
+assert not _OPEN and not _HANDLES and not _VALUES and not _DIGESTS
 _ATTEMPTS.write_text(json.dumps({"totals": _CALLS, "cases": _TRACE}))
 raise SystemExit(int(rc))

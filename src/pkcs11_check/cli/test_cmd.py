@@ -2512,6 +2512,7 @@ def _run_planned_shard(
     started_at: str,
     mono_start: float,
     console: Console,
+    public_profile: bool = False,
 ) -> int:
     """CI4 core lifecycle: guard -> admission -> started -> drift gates
     -> dispatch -> outcomes/diagnostics -> terminal receipt (last,
@@ -2530,6 +2531,7 @@ def _run_planned_shard(
     """
     from pkcs11_check.core._report_records import _report_record_cache_dir
     from pkcs11_check.core._run_state import StateFingerprintMismatchError
+    from pkcs11_check.core.characterization.shard_scope import PUBLIC_PROFILE_PYTEST_ARGS
     from pkcs11_check.core.collection_identity import (
         admission_exclusions,
         append_closed_policy_args,
@@ -3025,6 +3027,8 @@ def _run_planned_shard(
             )
             if selection.destructive:
                 base_args.append("--p11-destructive")
+            if public_profile:
+                base_args.extend(PUBLIC_PROFILE_PYTEST_ARGS)
             recollection_args = append_closed_policy_args(
                 base_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
@@ -3189,6 +3193,8 @@ def _run_planned_shard(
                 external_provision_cmd=None,
                 vendor_mechanism=None,
             )
+            if public_profile:
+                pytest_args.extend(PUBLIC_PROFILE_PYTEST_ARGS)
             pytest_args = append_closed_policy_args(
                 pytest_args, pinned_ini=pinned_ini, root=root, manifest_path=manifest_path
             )
@@ -4915,6 +4921,12 @@ def test_command(
             typer.echo("Error: --expected-failures and run artifacts must be separate", err=True)
             raise typer.Exit(2)
     if _shard_requested:
+        from contextlib import nullcontext
+
+        from pkcs11_check.core.characterization.shard_scope import (
+            is_public_profile_plan,
+            public_profile_credentials,
+        )
         from pkcs11_check.core.shard_execution import (
             ShardAdmissionError,
             admit_shard_binding,
@@ -5029,6 +5041,16 @@ def test_command(
                 env=os.environ,
                 testcases_root=get_testcases_root(),
             )
+            public_profile = is_public_profile_plan(
+                shard_binding.plan.eligible, get_testcases_root().resolve()
+            )
+            if public_profile and (
+                pin or so_pin or shard_binding.plan.selection.destructive or ignore_disabled_tests
+            ):
+                raise ShardAdmissionError(
+                    "Read-only profile shard plans forbid explicit PINs, destructive mode "
+                    "or bypassing the disabled baseline."
+                )
         except (ShardAdmissionError, ShardPlanError, ValueError, OSError) as _shard_exc:
             _shard_refuse(str(_shard_exc))
         # CI4 core: state/policy paths are derived inside the attempt
@@ -5073,18 +5095,20 @@ def test_command(
         _alias_basenames.add(f"{RESULTS_FILENAME}.lock")
         if Path(output_file or "").name in _alias_basenames:
             _shard_refuse("--output-file must not name a shard attempt artifact")
-        _planned_code = _run_planned_shard(
-            binding=shard_binding,
-            module=module,
-            pin=pin,
-            so_pin=so_pin,
-            output_file=str(output_file),
-            resume=resume,
-            ignore_disabled_tests=ignore_disabled_tests,
-            started_at=run_wall_start,
-            mono_start=run_mono_start,
-            console=console,
-        )
+        with public_profile_credentials() if public_profile else nullcontext():
+            _planned_code = _run_planned_shard(
+                binding=shard_binding,
+                module=module,
+                pin=pin,
+                so_pin=so_pin,
+                output_file=str(output_file),
+                resume=resume,
+                ignore_disabled_tests=ignore_disabled_tests,
+                started_at=run_wall_start,
+                mono_start=run_mono_start,
+                console=console,
+                public_profile=public_profile,
+            )
         raise typer.Exit(code=_planned_code)
     if isolation == "none" and resume:
         console.print(

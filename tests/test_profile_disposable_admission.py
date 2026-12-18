@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from pkcs11_check.raw.types_std import CKR_KEY_INDIGESTIBLE, CKR_OK
+
 
 def test_receipt_is_not_an_ambient_pytest_option(tmp_path: Path) -> None:
     from pkcs11_check.core.characterization.disposable_admission import (
@@ -57,7 +59,7 @@ def test_public_object_guard_refuses_token_templates_and_borrowed_handles() -> N
     from pkcs11_check.core.characterization.disposable_admission import AdmissionError
     from pkcs11_check.raw.api import RawPKCS11
     from pkcs11_check.raw.pack import attr_bool, template
-    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKA_PRIVATE, CKA_TOKEN, CKR_OK
+    from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKA_PRIVATE, CKA_TOKEN
     from pkcs11_check.testcases.characterization_disposable._session_guard import SessionObjectGuard
 
     calls: list[str] = []
@@ -238,3 +240,40 @@ def test_unadvertised_is_a_call_skip_not_disposable_support(tmp_path: Path) -> N
     assert all(prop[0] != "pkcs11_characterization_v2" for prop in call["user_properties"])
     assert "C_CreateObject" not in counts and "C_Encrypt" not in counts
     assert len(traces) == 1 and next(iter(traces.values()))[-1] == "C_CloseSession"
+
+
+@pytest.mark.parametrize(
+    ("mode", "comparison", "stage", "ckr", "behavior"),
+    (
+        ("digest-match", "match", "C_DigestFinal", CKR_OK, "returned"),
+        ("digest-mismatch", "mismatch", "C_DigestFinal", CKR_OK, "returned"),
+        ("digest-indigestible", "not_applicable", "C_DigestKey", CKR_KEY_INDIGESTIBLE, "rejected"),
+    ),
+)
+def test_digest_key_workflow_observes_order_and_independent_oracle(
+    tmp_path: Path, mode: str, comparison: str, stage: str, ckr: int, behavior: str
+) -> None:
+    child, events, counters, traces = _native_child(tmp_path, mode)
+    assert child.returncode == 0, (child.stdout, child.stderr)
+    calls = [line for line in events if line.get("when") == "call"]
+    assert len(calls) == 2 and all(call["outcome"] == "passed" for call in calls)
+    cases = {}
+    for call in calls:
+        (obs,) = [v for k, v in call["user_properties"] if k == "pkcs11_characterization_v2"]
+        assert obs["operation"] == "C_DigestKey" and obs["mechanism"] == "CKM_SHA256"
+        assert type(obs["ckr"]) is int and obs["ckr"] == ckr
+        assert obs["behavior"] == behavior
+        assert (
+            obs["context"]["returned_stage"] == stage and obs["oracle"]["comparison"] == comparison
+        )
+        cases[obs["parameters"]["input_form"]] = (obs, traces[call["nodeid"]])
+    assert set(cases) == {"key-only", "prefix-key-suffix"}
+    first, single = cases["key-only"]
+    second, mixed = cases["prefix-key-suffix"]
+    assert first["oracle"]["id"] != second["oracle"]["id"]
+    assert "C_DigestUpdate" not in single
+    calls = [name for name in mixed if name.startswith("C_Digest")]
+    tail = [] if mode == "digest-indigestible" else ["C_DigestUpdate", "C_DigestFinal"]
+    assert calls == ["C_DigestInit", "C_DigestUpdate", "C_DigestKey", *tail]
+    assert counters["C_CreateObject"] == counters["C_DestroyObject"] == 2
+    assert "C_GetAttributeValue" not in counters and "C_Login" not in counters
