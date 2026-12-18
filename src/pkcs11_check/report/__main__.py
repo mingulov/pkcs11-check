@@ -424,7 +424,15 @@ def _write_universal(correlation: dict[str, Any], out_dir: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pkcs11-check-report")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "characterize":
+        from pkcs11_check.report.characterize import main as characterize
+
+        return characterize(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="pkcs11-check-report",
+        epilog="For native characterization profiles: pkcs11-check-report characterize --help",
+    )
     parser.add_argument(
         "--report-log",
         action="append",

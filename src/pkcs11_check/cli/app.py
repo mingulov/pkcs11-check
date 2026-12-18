@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 
 from pkcs11_check.cli._choices import LogLevelChoice
+from pkcs11_check.cli.characterize_cmd import characterize_command
 from pkcs11_check.cli.compare_cmd import compare_coverage_command, compare_results_command
 from pkcs11_check.cli.compliance_cmd import compliance_report_command
 from pkcs11_check.cli.crash_calls_cmd import crash_calls_command
@@ -76,6 +77,7 @@ app.command(
         "pkcs11-check test --module <module> --slot 0 --pin 1234"
     ),
 )(test_command)
+app.command("characterize")(characterize_command)
 app.command("doctor")(doctor_command)
 app.command("info")(info_command)
 app.command("list")(list_command)
