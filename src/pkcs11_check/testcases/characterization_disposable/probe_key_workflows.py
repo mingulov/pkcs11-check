@@ -1,6 +1,8 @@
 """Standard positive key workflows on only newly owned disposable session objects."""
 
+import ctypes
 import hashlib
+from collections.abc import Callable
 
 import pytest
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -8,6 +10,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, _pack_bytes
 from pkcs11_check.raw.pack_mechanisms import mech_ecdh
 from pkcs11_check.raw.recipes import (
     derive_key,
@@ -21,8 +24,17 @@ from pkcs11_check.raw.recipes import (
 )
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
+    CK_PRF_DATA_PARAM,
+    CK_SP800_108_BYTE_ARRAY,
+    CK_SP800_108_COUNTER_FORMAT,
+    CK_SP800_108_DKM_LENGTH,
+    CK_SP800_108_DKM_LENGTH_FORMAT,
+    CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS,
+    CK_SP800_108_ITERATION_VARIABLE,
+    CK_SP800_108_KDF_PARAMS,
     CK_UNAVAILABLE_INFORMATION,
     CK_UNAVAILABLE_INFORMATION_32,
+    CK_VOID_PTR,
     CKA_CLASS,
     CKA_DECRYPT,
     CKA_DERIVE,
@@ -43,7 +55,9 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_KEY_GEN,
     CKM_AES_KEY_WRAP,
     CKM_ECDH1_DERIVE,
+    CKM_SHA256_HMAC,
     CKM_SHA256_KEY_DERIVATION,
+    CKM_SP800_108_COUNTER_KDF,
     CKO_SECRET_KEY,
     CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
@@ -71,6 +85,12 @@ _WRAP_TARGET = bytes.fromhex("00112233445566778899aabbccddeeff")
 _WRAPPED = bytes.fromhex("1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5")
 _BLOCK = bytes(range(16))
 _SHA_KEY_SOURCE = b"pkcs11-check public derivation input"
+_SP800_BASE = bytes(range(32))
+_SP800_LABEL = b"SP800-108 test label"
+_SP800_CONTEXT = b"SP800-108 test context"
+# Independent host AES-128-ECB of _BLOCK with the first 16 bytes of HMAC-SHA256
+# over [1]_32be || label || 00 || context || [128]_32be under the public base.
+_SP800_AES_BLOCK = bytes.fromhex("789bf568422facbe1c5002b9a4b648d4")
 
 _OWNED = {CKA_TOKEN: False, CKA_PRIVATE: False, CKA_SENSITIVE: True, CKA_EXTRACTABLE: False}
 _AES_EFFECT = {**_OWNED, CKA_CLASS: CKO_SECRET_KEY, CKA_KEY_TYPE: CKK_AES, CKA_ENCRYPT: True}
@@ -103,14 +123,26 @@ _UNWRAP_REFUSALS = tuple(
 def _check_aes_effect(
     objects: OwnedObjects, obs: CryptoObservation, key: int, expected_key: bytes
 ) -> None:
+    def expected_ciphertext() -> bytes:
+        verifier = Cipher(algorithms.AES(expected_key), modes.ECB()).encryptor()
+        return verifier.update(_BLOCK) + verifier.finalize()
+
+    _check_known_aes_block(objects, obs, key, expected_ciphertext)
+
+
+def _check_known_aes_block(
+    objects: OwnedObjects,
+    obs: CryptoObservation,
+    key: int,
+    expected_ciphertext: Callable[[], bytes],
+) -> None:
     """Compare encrypted public bytes without reading the token-side key value."""
     s = objects.session
     facts: PublicFields = {"completed_steps": 1}
     if not s.has_mechanism("CKM_AES_ECB"):
         obs.complete(comparison="not_applicable", facts=facts)
         return
-    verifier = Cipher(algorithms.AES(expected_key), modes.ECB()).encryptor()
-    expected = verifier.update(_BLOCK) + verifier.finalize()
+    expected = expected_ciphertext()
     try:
         actual = encrypt_single(
             s.raw, s.sh, key, CKM_AES_ECB, _BLOCK, output_size_hint=len(expected)
@@ -265,6 +297,92 @@ def test_sha256_derive_full_width_and_use_nonextractable_result(
             raise
         return
     _check_aes_effect(disposable_objects, obs, key, hashlib.sha256(_SHA_KEY_SOURCE).digest())
+
+
+def _sp800_counter_mechanism() -> PackedMechanism:
+    """Pack one fixed PRF transcript; all inputs and nested storage are owned."""
+    counter = CK_SP800_108_COUNTER_FORMAT(bLittleEndian=False, ulWidthInBits=32)
+    length = CK_SP800_108_DKM_LENGTH_FORMAT(
+        dkmLengthMethod=CK_SP800_108_DKM_LENGTH_SUM_OF_KEYS,
+        bLittleEndian=False,
+        ulWidthInBits=32,
+    )
+    refs = [counter, length]
+    data = (CK_PRF_DATA_PARAM * 5)()
+    data[0] = CK_PRF_DATA_PARAM(
+        CK_SP800_108_ITERATION_VARIABLE,
+        ctypes.cast(ctypes.pointer(counter), CK_VOID_PTR),
+        ctypes.sizeof(counter),
+    )
+    for index, value in enumerate((_SP800_LABEL, b"\x00", _SP800_CONTEXT), start=1):
+        pointer, size = _pack_bytes(value, refs)
+        data[index] = CK_PRF_DATA_PARAM(CK_SP800_108_BYTE_ARRAY, pointer, size)
+    data[4] = CK_PRF_DATA_PARAM(
+        CK_SP800_108_DKM_LENGTH,
+        ctypes.cast(ctypes.pointer(length), CK_VOID_PTR),
+        ctypes.sizeof(length),
+    )
+    params = CK_SP800_108_KDF_PARAMS(
+        prfType=CKM_SHA256_HMAC,
+        ulNumberOfDataParams=len(data),
+        pDataParams=ctypes.cast(data, CK_VOID_PTR),
+        ulAdditionalDerivedKeys=0,
+        pAdditionalDerivedKeys=None,
+    )
+    return _mech_struct(CKM_SP800_108_COUNTER_KDF, params, "sp800_108_counter", [*refs, data])
+
+
+def test_sp800_108_counter_derive_and_use_nonextractable_aes128(
+    disposable_objects: OwnedObjects, record_property: RecordProperty
+) -> None:
+    """One composed positive workflow using no derived-key readback."""
+    s = disposable_objects.session
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=CKM_SP800_108_COUNTER_KDF,
+        parameters={
+            "key_bits": 256,
+            "target_key_bits": 128,
+            "key_usage": "derive",
+            "digest_name": "sha256",
+            "context_length": len(_SP800_CONTEXT),
+            "message_length": len(_BLOCK),
+            "mode": "counter-hmac-be32-dkm-sum-keys-be32",
+            "key_encoding": "generic-secret",
+            "mechanism_parameters": "explicit",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id="sp800-108-counter-hmac-sha256-aes128-host-ecb",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    obs.no_operation_if_unadvertised(s)
+    if not s.has_mechanism("CKM_AES_ECB"):
+        pytest.skip("CKM_AES_ECB not advertised; composed operation not attempted")
+    base = obs.import_handle(
+        disposable_objects,
+        lambda: import_secret_key(
+            s.raw, s.sh, CKK_GENERIC_SECRET, _SP800_BASE, {**_OWNED, CKA_DERIVE: True}
+        ),
+    )
+    if base is None:
+        return
+    try:
+        key = disposable_objects.add(
+            lambda: derive_key(
+                s.raw,
+                s.sh,
+                base,
+                CKM_SP800_108_COUNTER_KDF,
+                {**_AES_EFFECT, CKA_VALUE_LEN: 16},
+                mech_param=_sp800_counter_mechanism(),
+            )
+        )
+    except CkrAssertionError as exc:
+        if not obs.refusal_if_measured(int(exc.rv), "C_DeriveKey"):
+            raise
+        return
+    _check_known_aes_block(disposable_objects, obs, key, lambda: _SP800_AES_BLOCK)
 
 
 def test_ecdh_p256_null_kdf_derive_and_use_nonextractable_result(

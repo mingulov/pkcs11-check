@@ -50,6 +50,13 @@ The optional workflow slice also includes:
   input and comparing against an independently computed answer; they never
   read CKA_VALUE. If this effect cannot be collected, primary operation
   completion and missing independent effect remain separate.
+* [SP 800-108 Counter](https://csrc.nist.gov/pubs/sp/800/108/r1/upd1/final):
+  one fixed public HMAC-SHA256 sample requests a sensitive, nonextractable
+  session AES-128 key and uses the returned handle on a public AES-ECB block.
+  The expected block was computed separately on the host. It checks the
+  composed effect, not the derived key bytes, extraction resistance, or
+  which step caused a wrong block. Import, derive and AES effect may be
+  refused separately; no setup begins unless both mechanisms are advertised.
 * AES session-key generation at 128/192/256 bits with public attribute
   readback only. These observations describe what the module claims about the
   test object, not extraction resistance or proof of destruction. Cleanup of
