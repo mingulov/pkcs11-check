@@ -123,24 +123,6 @@ def main() -> None:
         )
         _check("Disposable execution is not yet admitted" in refusal, "Wrong refusal reason.")
         _check(not attempted.exists(), "A refused run created native output.")
-        fixture = run(cli, "characterize", "--disposable", "--rehearse-fixture")
-        _check(
-            "one synthetic fixture case executed; real disposable cases remain held" in fixture,
-            "The installed inert fixture did not report a real rehearsal.",
-        )
-        invalid = run(
-            cli,
-            "characterize",
-            "--disposable",
-            "--rehearse-fixture",
-            "--module",
-            cwd / "inert.so",
-            "--run-dir",
-            attempted,
-            expect=2,
-        )
-        _check("Fixture rehearsal accepts only" in invalid, "Rehearsal accepted a module request.")
-        _check(not attempted.exists(), "A refused rehearsal created native output.")
         held = package / "testcases" / "characterization_disposable"
         probes = sorted(held.glob("probe_*.py"))
         held_tests = run(sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *probes)
@@ -165,7 +147,7 @@ def main() -> None:
         print(
             f"Installed wheel: {len(scoped[0])} default, {len(scoped[1])} preview-only; "
             f"{sum('::' in line for line in ordinary.splitlines())} ordinary smoke selections; "
-            "one inert rehearsal; no explicit provider library loads."
+            "no explicit provider library loads."
         )
 
 

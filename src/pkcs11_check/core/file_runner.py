@@ -1757,8 +1757,6 @@ def _run_subprocess_tee(
     env: dict[str, str],
     timeout: int,
     quiet_unit_display: bool = False,
-    cwd: Path | None = None,
-    pass_fds: tuple[int, ...] = (),
 ) -> tuple[int, str, str, dict[str, object]]:
     """Run a subprocess with tee-style output: live display AND capture.
 
@@ -1767,11 +1765,6 @@ def _run_subprocess_tee(
     With ``quiet_unit_display`` (U6), internal chatter lines are withheld
     from live display; capture stays byte-complete either way.
     """
-    launch: dict[str, Any] = {}
-    if cwd is not None:
-        launch["cwd"] = cwd
-    if pass_fds:
-        launch.update(pass_fds=pass_fds, stdin=subprocess.DEVNULL)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -1780,7 +1773,6 @@ def _run_subprocess_tee(
         # F-022: own process group on POSIX so abnormal exits can contain the
         # whole tree (Windows walks the tree via taskkill instead).
         start_new_session=sys.platform != "win32",
-        **launch,
     )
     stdout_buf = _BoundedCapture("stdout")
     stderr_buf = _BoundedCapture("stderr")
