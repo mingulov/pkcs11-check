@@ -14,6 +14,9 @@ from pkcs11_check.raw.types_std import (
     CKF_DIGEST,
     CKF_GENERATE_KEY_PAIR,
     CKF_SIGN,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
+    CKM_SHA256,
+    CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -30,7 +33,7 @@ from pkcs11_check.raw.types_std import (
     CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases import test_buffers
-from tests._skip_assert import assert_skips, assert_xfails
+from tests._skip_assert import assert_runs, assert_skips, assert_xfails
 
 
 class _BufferModule:
@@ -40,6 +43,7 @@ class _BufferModule:
         self.updates = 0
         self.inits = 0
         self.keygens = 0
+        self.flag_queries: list[tuple[int, int]] = []
         self.width = width
         self.requests: list[int | None] = []
         self.message = b""
@@ -137,21 +141,30 @@ _FORMER_LOSS_CODES = [
 ]
 
 
+# The fake advertises exactly the (mechanism, flag) pairs the routes need, so a gate
+# that asks about the wrong mechanism or flag sees "not advertised".
+_SHA256_DIGEST = (int(CKM_SHA256), int(CKF_DIGEST))
+_SHA256_RSA_SIGN = (int(CKM_SHA256_RSA_PKCS), int(CKF_SIGN))
+_RSA_KEYGEN = (int(CKM_RSA_PKCS_KEY_PAIR_GEN), int(CKF_GENERATE_KEY_PAIR))
+_ADVERTISED = (_SHA256_DIGEST, _SHA256_RSA_SIGN, _RSA_KEYGEN)
+
+
 def _run(
     monkeypatch: pytest.MonkeyPatch,
     node: str,
     operation: str,
     status: int,
     init_status: int = int(CKR_OK),
-    absent_flag: int | None = None,
+    absent: tuple[int, int] | None = None,
 ) -> tuple[_BufferModule, list[int], Any]:
     signing = operation == "C_SignUpdate"
     module = _BufferModule(status, 256 if signing else 32, init_status)
-    flag_queries: list[tuple[Any, int]] = []
+    advertised = set(_ADVERTISED) - ({absent} if absent is not None else set())
 
     def has_flag(mechanism: Any, flag: int) -> bool:
-        flag_queries.append((mechanism, int(flag)))
-        return absent_flag is None or int(flag) != int(absent_flag)
+        query = (int(mechanism), int(flag))
+        module.flag_queries.append(query)
+        return query in advertised
 
     session = SimpleNamespace(
         raw=module, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=has_flag
@@ -181,8 +194,10 @@ def test_accepted_update_reaches_every_probe(
     requests: tuple[int | None, ...],
 ) -> None:
     module, destroyed, route = _run(monkeypatch, node, operation, int(CKR_OK))
-    route()
+    assert_runs(route)
     assert tuple(module.requests) == requests
+    required = {_SHA256_RSA_SIGN, _RSA_KEYGEN} if operation == "C_SignUpdate" else {_SHA256_DIGEST}
+    assert set(module.flag_queries) == required
     assert get_records() == []
     assert destroyed == ([31, 32] if operation == "C_SignUpdate" else [])
 
@@ -331,23 +346,30 @@ def test_digest_without_digest_flag_skips_before_any_call(
     requests: tuple[int | None, ...],
 ) -> None:
     module, _destroyed, route = _run(
-        monkeypatch, node, operation, int(CKR_OK), absent_flag=int(CKF_DIGEST)
+        monkeypatch, node, operation, int(CKR_OK), absent=_SHA256_DIGEST
     )
     _assert_absent_flag_skips(module, route)
+    assert module.flag_queries == [_SHA256_DIGEST]
 
 
 @pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _SIGN_ROUTES)
-@pytest.mark.parametrize("absent", [CKF_SIGN, CKF_GENERATE_KEY_PAIR], ids=lambda f: str(f))
+@pytest.mark.parametrize(
+    ("absent", "queries"),
+    [
+        pytest.param(_SHA256_RSA_SIGN, [_SHA256_RSA_SIGN], id="sign-flag"),
+        pytest.param(_RSA_KEYGEN, [_SHA256_RSA_SIGN, _RSA_KEYGEN], id="keygen-flag"),
+    ],
+)
 def test_sign_without_required_flag_skips_before_keygen(
     monkeypatch: pytest.MonkeyPatch,
     node: str,
     operation: str,
     mechanism: str,
     requests: tuple[int | None, ...],
-    absent: Any,
+    absent: tuple[int, int],
+    queries: list[tuple[int, int]],
 ) -> None:
-    module, destroyed, route = _run(
-        monkeypatch, node, operation, int(CKR_OK), absent_flag=int(absent)
-    )
+    module, destroyed, route = _run(monkeypatch, node, operation, int(CKR_OK), absent=absent)
     _assert_absent_flag_skips(module, route)
+    assert module.flag_queries == queries
     assert destroyed == []

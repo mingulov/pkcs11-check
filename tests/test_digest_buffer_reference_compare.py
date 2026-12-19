@@ -17,6 +17,7 @@ import pytest
 
 from pkcs11_check.raw.types_std import CKF_DIGEST, CKM_SHA256, CKR_BUFFER_TOO_SMALL, CKR_OK
 from pkcs11_check.testcases import test_buffers as buffers
+from tests._skip_assert import assert_runs
 
 _NODES = (
     "test_digest_final_buffer_too_small_then_correct",
@@ -73,11 +74,11 @@ def _rs(corrupt: bool) -> SimpleNamespace:
 @pytest.mark.parametrize("node", _NODES)
 def test_digest_buffer_node_accepts_correct_output(node: str) -> None:
     """A correct token passes each digest buffer node quietly."""
-    getattr(buffers.TestOutputBufferEdgeCases(), node)(_rs(corrupt=False))
+    assert_runs(getattr(buffers.TestOutputBufferEdgeCases(), node), _rs(corrupt=False))
 
 
 @pytest.mark.parametrize("node", _NODES)
 def test_digest_buffer_node_rejects_corrupt_output(node: str) -> None:
     """A token returning corrupt digest bytes fails each node."""
     with pytest.raises(AssertionError, match="digest mismatch"):
-        getattr(buffers.TestOutputBufferEdgeCases(), node)(_rs(corrupt=True))
+        assert_runs(getattr(buffers.TestOutputBufferEdgeCases(), node), _rs(corrupt=True))
