@@ -21,6 +21,14 @@ from pkcs11_check.core.characterization.codec import (
     decode,
     open_regular,
 )
+from pkcs11_check.core.characterization.inventory import (
+    CHECKPOINT,
+    INVENTORY_PROPERTY,
+    InventoryTrace,
+    inventory_failed,
+    inventory_node,
+    valid_inventory,
+)
 from pkcs11_check.core.characterization.observation import (
     OBSERVATION_PROPERTY,
     OBSERVED_CONTEXT_FIELDS,
@@ -128,6 +136,7 @@ class _Attempt:
     setup_admissions: set[bytes] = field(default_factory=set)
     admission: dict[str, Any] | None = None
     cleanup: list[dict[str, Any]] = field(default_factory=list)
+    inventory: InventoryTrace = field(default_factory=InventoryTrace)
 
     def as_record(self) -> dict[str, Any]:
         statuses = set(self.phases.values())
@@ -155,6 +164,7 @@ class _Attempt:
             "observations": self.observations,
             "admission": self.admission,
             "cleanup": self.cleanup,
+            "_inventories": self.inventory.retained(),
         }
 
 
@@ -256,6 +266,18 @@ def profile_report(
                     marker_pending = False
                     scope_active = False
                 continue
+            if kind == CHECKPOINT:
+                if not merged_unbound:
+                    key = row.get("nodeid")
+                    owner = pending.get(normalize_nodeid(key)) if isinstance(key, str) else None
+                    if (
+                        owner is None
+                        or not inventory_node(owner.node)
+                        or owner.phases != {"setup": "passed"}
+                        or not owner.inventory.checkpoint(row, number)
+                    ):
+                        invalid_observations += 1
+                continue
             if kind == "CoverageReport":
                 coverage = row.get("mechanism_coverage")
                 names = coverage.get("advertised_names") if isinstance(coverage, dict) else None
@@ -305,6 +327,11 @@ def profile_report(
             # doesn't establish where the measurement was made. Teardown can
             # never contribute a new characterization property.
             if phase == "setup":
+                current.inventory.setup.update(
+                    canonical(v)
+                    for v in user_property_values(row, INVENTORY_PROPERTY)
+                    if valid_inventory(v)
+                )
                 current.setup_observations.update(
                     canonical(value)
                     for value in user_property_values(row, OBSERVATION_PROPERTY)
@@ -335,6 +362,30 @@ def profile_report(
                     duplicate_observations += dupes
                     setup_echoes += echoes
                     current.admission = kept
+            # A complete inventory travels as one property. Even in an
+            # unbound merge it can describe a failed call, with no phase join
+            # and no promotion of the call's operation observations.
+            if (
+                phase == "call"
+                and row.get("wasxfail") is None
+                and status in {"passed", "failed"}
+                and (same_setup or merged_unbound or (status == "passed" and not bind_phases))
+            ):
+                for snapshot in user_property_values(row, INVENTORY_PROPERTY):
+                    if (
+                        not inventory_node(node)
+                        or not valid_inventory(snapshot)
+                        or (status == "passed" and inventory_failed(snapshot))
+                    ):
+                        invalid_observations += 1
+                    elif current.inventory.echoed(snapshot):
+                        setup_echoes += 1
+                    elif any(
+                        entry["snapshot"] == snapshot for entry in current.inventory.snapshots
+                    ):
+                        duplicate_observations += 1
+                    else:
+                        current.inventory.record(snapshot, number, bound=bind_phases)
             if (
                 phase == "call"
                 and row.get("wasxfail") is None
@@ -384,8 +435,26 @@ def profile_report(
 
     # Sorted by native occurrence, not by whether (or when) teardown arrived.
     finished.sort(key=lambda result: min(result["phase_lines"].values()))
+    inventories = [
+        {
+            **entry,
+            "node": item["node"],
+            "segment": item["segment"],
+            "unit": item["unit"],
+            # A checkpoint only survives here if it lacks an agreeing
+            # terminal snapshot. It cannot inherit a passing call verdict.
+            "collection": (
+                "inconclusive"
+                if entry["binding"] == "checkpoint" and item["collection"] == "passed"
+                else item["collection"]
+            ),
+        }
+        for item in finished
+        for entry in item.pop("_inventories")
+    ]
     return {
         "schema": PROFILE_SCHEMA,
+        "inventories": inventories,
         "source": {
             "sha256": reader.sha.hexdigest(),
             "bytes": reader.size,

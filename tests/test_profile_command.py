@@ -21,8 +21,12 @@ def test_profile_lists_all_read_only_cases_without_a_module():
     result = CliRunner().invoke(app, ["profile", "--list"])
     assert result.exit_code == 0, (result.output, result.exception)
     nodes = result.output.splitlines()
-    assert len(nodes) == len(set(nodes)) == 55
-    assert {_SINGLE, _STREAM}.issubset(nodes)
+    assert len(nodes) == len(set(nodes)) == 56
+    assert {
+        _SINGLE,
+        _STREAM,
+        "testcases/characterization/probe_inventory.py::test_selected_slot_inventory",
+    }.issubset(nodes)
     assert all(n.startswith("testcases/characterization/") for n in nodes)
 
 
@@ -72,9 +76,13 @@ def test_quick_is_a_distinct_fixed_breadth_sample():
     result = CliRunner().invoke(app, ["profile", "--list", "--quick"])
     assert result.exit_code == 0, (result.output, result.exception)
     nodes = result.output.splitlines()
-    assert len(set(nodes)) == 10
-    assert len({n.split("::")[0] for n in nodes}) == 7
-    assert {_SINGLE, _STREAM}.issubset(nodes)
+    assert len(set(nodes)) == 11
+    assert len({n.split("::")[0] for n in nodes}) == 8
+    assert {
+        _SINGLE,
+        _STREAM,
+        "testcases/characterization/probe_inventory.py::test_selected_slot_inventory",
+    }.issubset(nodes)
     both = CliRunner().invoke(app, ["profile", "--list", "--quick", "--full"])
     assert both.exit_code == 2
 
@@ -86,7 +94,7 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
     read_only = {n for n in cases if n.startswith("testcases/characterization/")}
     session_objects = {n for n in cases if n.startswith("testcases/characterization_disposable/")}
     assert len(cases) == len(set(cases)) == len(read_only) + len(session_objects)
-    assert len(read_only) == 55
+    assert len(read_only) == 56
     assert [Path(n.partition("::")[0]).parent.name for n in cases[:4]] == [
         "characterization",
         "characterization_disposable",
@@ -103,7 +111,7 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
     quick = CliRunner().invoke(app, ["profile", "--disposable", "--quick", "--list"])
     assert quick.exit_code == 0, (quick.output, quick.exception)
     nodes = set(quick.stdout.splitlines())
-    assert len(nodes) == 20 and _CTS in nodes
+    assert len(nodes) == 21 and _CTS in nodes
     markers = (
         "encrypt-aes_gcm_",
         "decrypt-aes_gcm_",

@@ -48,7 +48,7 @@ _UNWRITTEN_A = 0x7FFFFFF1
 _UNWRITTEN_B = 0x7FFFFFF2
 
 
-def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
+def read_inventory(session: RawSession) -> list[int] | None:
     """Read the slot's mechanism list into two differently prefilled buffers.
 
     A refused call (including ``CKR_BUFFER_TOO_SMALL``) raises the exact CKR; a missing
@@ -64,7 +64,7 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
     if type(slot_id) is not int:
         raise AssertionError("mechanism inventory needs the selected slot identity")
     raw = session.raw
-    count = CK_ULONG(0)
+    count = CK_ULONG(_UNWRITTEN_A)
     expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
     announced = count.value
     if announced > _MAX_INVENTORY:
@@ -85,10 +85,17 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
         reads.append((count.value, sorted(int(buffer[i]) for i in range(count.value))))
     (first_count, first), (second_count, second) = reads
     if first_count != announced or second_count != announced or first != second:
-        return "unproven"
+        return None
     if _UNWRITTEN_A in first or _UNWRITTEN_B in first:
+        return None
+    return first
+
+
+def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
+    ids = read_inventory(session)
+    if ids is None:
         return "unproven"
-    return "present" if int(mechanism) in first else "absent"
+    return "present" if int(mechanism) in ids else "absent"
 
 
 def _require_digest_mechanism(
@@ -146,7 +153,6 @@ def observe_digest(
     _require_digest_mechanism(
         session, mechanism, record_property=record_property, operation=operation
     )
-    name = str(mechanism)
 
     stages: tuple[str, ...] = ("C_DigestInit", operation)
     if shape == "multipart":
@@ -190,7 +196,7 @@ def observe_digest(
         emit(
             record_property,
             operation=operation,
-            mechanism=name,
+            mechanism=mechanism,
             parameters=params,
             context=context,
             ckr=rv,
@@ -202,7 +208,7 @@ def observe_digest(
     emit(
         record_property,
         operation=operation,
-        mechanism=name,
+        mechanism=mechanism,
         parameters=params,
         context={**context, "returned_stage": operation},
         ckr=int(CKR_OK),

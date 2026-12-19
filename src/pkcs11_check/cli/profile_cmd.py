@@ -35,6 +35,7 @@ from pkcs11_check.testcases.characterization_disposable import disposable_probe_
 
 _QUICK = frozenset(
     {
+        "probe_inventory.py::test_selected_slot_inventory",
         "probe_mechanism_metadata.py::test_advertised_digest_metadata[CKM_SHA256]",
         "probe_public_digest.py::test_sha256_abc_single",
         "probe_public_digest.py::test_sha256_abc_stream_1_2",
