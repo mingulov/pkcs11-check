@@ -7670,6 +7670,59 @@ def test_crash_after_the_last_test_survives_a_clean_retry(
     assert "Segmentation fault in C_Finalize" in entry["longrepr"]
 
 
+def test_hang_between_tests_after_a_crash_is_a_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A retry that hangs while no test is running is recorded as a timeout."""
+    results_path = tmp_path / "results.json"
+    runs = 0
+
+    def fake_run(
+        cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = 0
+    ) -> tuple[int, str, str]:
+        nonlocal runs
+        del env
+        runs += 1
+        lines = [json.dumps({"$report_type": "SessionStart"})]
+        if runs < 3:
+            lines += [
+                _jsonl_line(nodeid=f"test_a.py::test_{runs}", when=when, outcome="passed")
+                for when in ("setup", "call", "teardown")
+            ]
+        else:
+            lines.append(json.dumps({"$report_type": "SessionFinish", "exitstatus": 5}))
+        Path(cmd[cmd.index("--report-log") + 1]).write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        if runs == 2:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return (-11, "", "Segmentation fault") if runs == 1 else (5, "", "")
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    exit_code = run_isolated_pytest_units(
+        ["test_a.py"],
+        ["--p11-module", "/tmp/module.so"],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", results_path, jsonl_path=tmp_path / "report.jsonl"
+        ),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="mixed",
+    )
+
+    assert (exit_code, runs) == (1, 3)
+    report = json.loads(results_path.read_text(encoding="utf-8"))
+    assert (report["summary"]["crashed"], report["summary"]["timeout"]) == (1, 1)
+    (unit,) = report["units"]
+    entries = {entry["outcome"]: entry for entry in unit["tests"]}
+    assert "crashed while no test was running" in entries["crashed"]["longrepr"]
+    assert "timed out while no test was running" in entries["timeout"]["longrepr"]
+
+
 def test_run_isolated_pytest_units_resume_rejects_mismatched_state(
     tmp_path: Path,
 ) -> None:
