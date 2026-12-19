@@ -26,7 +26,16 @@ GitLab CI.
    Merge reads only the receipt-bound `results.json`. Use the default
    name to avoid the extra copy.
    Each worker writes a self-contained attempt directory (receipt,
-   results, report, outcomes, diagnostics, counters). **Upload the
+   results, report, outcomes, diagnostics, counters). Keep each
+   worker's disposable software-token files (for example SoftHSM2's
+   `directories.tokendir` or Kryoptic's SQLite path) in its own
+   in-memory directory (`/dev/shm`, a `tmpfs` mount, `--tmpfs` in Docker
+   with `--shm-size` if using `/dev/shm`, or a RAM disk on macOS/Windows)
+   so parallel workers do not contend on `fsync`, while keeping the
+   attempt directory on normal storage. Use this only for disposable
+   test tokens (never for keys you need, not for hardware tokens/network
+   HSMs, and not for power-loss or full-disk tests; `tmpfs` uses RAM
+   and may swap to disk). **Upload the
    attempt directory unconditionally** (`if: always()` /
    `when: always`) -- partial evidence is the point; a worker that
    dies mid-shard still leaves a started receipt. A worker killed

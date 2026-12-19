@@ -68,6 +68,35 @@ docker run --rm -v "$PWD/reports:/out" pkcs11-check-softhsm2 \
                 --output json --output-file /out/results.json'
 ```
 
+### Keep token files in memory with `--tmpfs` (recommended)
+
+Software tokens that `fsync` on write (such as SoftHSM2's `directories.tokendir`
+or Kryoptic's SQLite store) run much faster when their token directory is on
+`tmpfs`, especially when running multiple containers in parallel.
+
+Because `--tmpfs` mounts an empty directory over the target path and hides any
+files baked into the image at that path, initialize the token after the
+container starts (or copy seed files in) rather than relying on the token
+created during `docker build`:
+
+```bash
+docker run --rm --tmpfs /var/lib/softhsm/tokens:rw,noexec,nosuid \
+  -v "$PWD/reports:/out" pkcs11-check-softhsm2 \
+  bash -lc 'softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678 && \
+            pkcs11-check test --module "$(cat /etc/pkcs11-module-path)" --pin 1234 --slot 0 \
+                --output json --output-file /out/results.json'
+```
+
+If you use `/dev/shm` instead of `--tmpfs`, note that Docker defaults `/dev/shm` to
+64 MB; increase it with `--shm-size` if needed.
+
+Keep `/out` on a normal bind mount (`-v`) so reports persist after the container
+stops, and use `--tmpfs` only for disposable test tokens (data is lost when the
+container stops, uses RAM and may swap to disk, does not apply to hardware
+tokens or network HSMs, and should not be used when testing power-loss or
+full-disk behavior). Give each parallel worker container its own `--tmpfs` or
+in-memory token directory.
+
 ## Compare two SoftHSM2 versions
 
 `pkcs11-check` can diff two result sets, so you can ask "did upgrading the provider

@@ -31,6 +31,17 @@ under instrumentation. Those are marked *ASAN* below.
 Cryptech is the open-source Cryptech HSM stack; in this suite it is exercised as
 an in-process software build (no FPGA board required).
 
+For faster runs against software tokens that sync writes to disk (`fsync` /
+`fdatasync`), keep disposable token files (such as `directories.tokendir` for
+SoftHSM2 or the SQLite database path for Kryoptic) on a RAM disk (`/dev/shm` or
+`tmpfs` on Linux, `--tmpfs` in Docker, or a RAM disk on macOS/Windows) and give
+each parallel worker its own in-memory directory. Keep reports on normal
+storage. Only use this for disposable test tokens (lost on unmount/restart, uses
+RAM and may swap to disk, not applicable to hardware tokens or network HSMs, and
+unsuitable for power-loss or full-disk tests); see
+[getting-started-softhsm2.md](getting-started-softhsm2.md) and
+[docker-examples.md](docker-examples.md).
+
 ## TPM-backed
 
 | Implementation | Language | Upstream |
