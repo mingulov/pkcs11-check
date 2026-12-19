@@ -1,5 +1,104 @@
 # Changelog
 
+## [0.4.0] - 2026-12-19
+
+Provider Behavior Profile release. This release adds a way to measure
+selected provider behavior without running the whole suite, makes planned
+sharding work without a calibration run, and tightens several verdicts so
+that a case no longer passes without doing the work it names. Some
+verdicts you may be used to seeing change; see "Changed".
+
+### Added
+
+- Provider Behavior Profile: `pkcs11-check profile` runs a small,
+  read-only selection of measurements on a configured test module, and
+  `pkcs11-check-report profile` reads the saved evidence offline into a
+  profile that separates what was measured from what was only
+  advertised or not measured. See `docs/profile.md`.
+- The profile now explains a digest that was not attempted. When the
+  slot's mechanism list was read successfully and does not contain the
+  mechanism, the report says it is not advertised, the inventory check
+  completed, the digest was not attempted and runtime support is
+  unknown. A failed or inconsistent mechanism list is still an error.
+- Vector-case sharding no longer needs a calibration run:
+  `plan-shards` splits files that declare independent vector cases (HMAC
+  and SLH-DSA ACVP, and the AES CFB8, CFB128 and OFB cases) across
+  workers using case counts, with `--vector-layout` to choose the
+  placement.
+- `merge-shards --case-junit` writes a case-level JUnit file for a
+  planned merge.
+- Reviewing known classified cases: `--expected-failures` checks a short
+  reviewed list against a run or planned merge without changing any raw
+  outcome, and `--fail-on-now-passing` fails when a listed case now
+  passes. See `docs/commands.md`.
+- `merge-shards --record-vector-checks` and `--preserve-vector-checks`
+  keep the exact vector cases that were checked, so a later plan with a
+  different worker count or layout must still check each of them.
+- Profile files can be planned into shards (`plan-shards
+  --profile-target`). These shards are whole-file, read-only and use no
+  credentials.
+
+### Changed
+
+These can move verdicts in an existing report.
+
+- An operation whose capability flag the module does not advertise is now
+  skipped instead of reported as an expected failure. Against SoftHSM2,
+  3600 AES key-wrap unwrap cases moved from expected failure to skip
+  because the mechanism does not advertise the decrypt flag.
+- An interface entry outside the selected function table is skipped
+  instead of passing. Against SoftHSM2, 36 such entries moved from pass to
+  skip.
+- A digest or signature output-buffer check whose preceding multipart
+  update was refused is now an expected failure, not a pass.
+- Three init and discovery cases (a second library load, token
+  information, and the function list) now perform and check the
+  operation they name instead of passing without observing anything.
+- ACVP and known-answer cases need stricter evidence: a case passes only
+  with an explicit verdict or an actual comparison against the expected
+  result. Cases that only ran the operation, or had no vectors to check,
+  are skipped or reported as not checked. Against SoftHSM2, 2 ECDSA
+  known-answer cases moved from pass to skip because no vectors were
+  available.
+
+### Fixed
+
+- Strict merge and worker accounting: shard evidence that is ambiguous,
+  duplicated or from another session is refused, and vector phases stay
+  within one session and launch.
+- Corpus inputs are portable: archive paths can be reopened, and reads of
+  the corpus witness are bounded.
+- `fetch-data` reports exactly which cache metadata differs from the
+  pinned data, and no longer trusts an ambiguous cache receipt.
+- Several results were attributed to the wrong thing and now are not: the
+  actual direction of multipart operations, the origin of X.509 readbacks,
+  inventory policy versus digest operations in a few smoke cases, and
+  shard report identity.
+- Cold whole-file plans are checked for one worker receiving all ordinary
+  files, and the advisory appears before publication.
+
+### Migration
+
+- Versions 0.3.6 to 0.3.17 were never published on PyPI. If you upgrade
+  from a published release, you come from 0.3.5, so read the entries
+  for those versions as part of this upgrade.
+- Totals rise. File-level skips are now counted once per case, so a
+  run reports more skipped cases than before for the same module.
+
+### Known limitations
+
+- The profile budget caps dispatch and waiting for workers. It does not
+  cap startup, preflight, cleanup or reporting, so a run can exceed it.
+- Profile shards are whole-file, read-only and credential-free. They do
+  not split a file and do not log in.
+- A digest explanation is a claim recorded by the test run, not signed
+  evidence. A report without it keeps its original reason.
+- With many workers on a cold plan, the placement can be uneven.
+- A crash and its confirmation attempt are counted separately, so the
+  merged total can exceed the number of tests.
+- No full provider round has been run for this release. State is
+  verified only against SoftHSM2; results against your module may differ.
+
 ## [0.3.17] - 2026-12-16
 
 Sharding release. A test run can now be split across independent CI

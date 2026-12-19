@@ -42,6 +42,20 @@ GitLab CI.
    refused merge leaves any previous merged bundle byte-identical
    (the final swap has a brief absent instant).
 
+   If a shard directory is missing, the merge still publishes what it
+   has and exits 1. A real run with two planned shards and only shard 0
+   supplied printed:
+
+   ```text
+   Merged planned 1 shard(s) (missing=[1]) -> merged  total=2 passed=2 failed=0
+   crashed=0 timeout=0 xfailed=0 xpassed=0 skipped=0 error=0 crash_limited=0
+   incomplete=True
+   ```
+
+   `summary.incomplete` is `true` in `merged/results.json`, and
+   `shards.plan.missing_shard_ids` and `missing_nodeids` name the work
+   that is absent.
+
 Attempt IDs and resource IDs are operator-chosen per execution: an
 attempt ID names one execution of one shard; a resource ID names the
 runner/token resource that executed it (unique across supplied
