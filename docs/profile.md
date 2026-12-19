@@ -144,6 +144,32 @@ A merged log without trusted boundaries can supply a self-contained
 `call-only` snapshot, with no phase or checkpoint join. Earlier logs
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
+## Digest, cipher and MAC coverage
+
+In the full read-only roster, `probe_digest_families.py` measures MD5, SHA-1,
+RIPEMD-160, SHA-512/224, SHA-512/256 and the 160-, 256-, 384- and 512-bit
+BLAKE2b digests. Each case checks a fixed answer for `abc`, sent in one
+call or split into `a` and `bc`. The BLAKE2b sizes select different hash
+parameters. The quick roster stays fixed.
+
+With `--disposable`, `probe_symmetric.py` checks each direction separately.
+
+| Measurements | Public inputs and checks |
+| --- | --- |
+| AES OFB, CFB1/8/64/128, XTS, Camellia, ARIA, DES and triple DES | Known plaintext and ciphertext for each selected mode. XTS reports the whole key width. |
+| ChaCha20 | The 96-bit nonce and counter 1 give the ciphertext portion of a public ChaCha20-Poly1305 vector. |
+| MAC, CMAC and GENERAL forms | The caller supplies the requested truncation in GENERAL cases. Verify receives the external answer, even when the provider cannot sign. |
+| AES-GMAC and Poly1305 | Host references, with distinct GMAC cases for a GCM parameter structure and IV bytes. |
+
+For CBC-PAD encryption, separate cases offer the exact expected length
+and a whole block more. Each compares only the bytes returned by its own
+data call. A short-buffer response retains its requested size, with a
+separate bounded completion call to release the operation.
+
+These measurements describe interoperability on the supplied inputs. Legacy
+algorithms are included to describe existing modules. A listing, an import
+refusal and a checked output answer three different questions.
+
 ## AES-GCM buffers and HMAC inputs
 
 For a focused run on an authorized disposable token, select the two families

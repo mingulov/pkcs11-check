@@ -21,11 +21,12 @@ def test_profile_lists_all_read_only_cases_without_a_module():
     result = CliRunner().invoke(app, ["profile", "--list"])
     assert result.exit_code == 0, (result.output, result.exception)
     nodes = result.output.splitlines()
-    assert len(nodes) == len(set(nodes)) == 56
+    assert len(nodes) == len(set(nodes)) == 74
     assert {
         _SINGLE,
         _STREAM,
         "testcases/characterization/probe_inventory.py::test_selected_slot_inventory",
+        "testcases/characterization/probe_digest_families.py::test_digest_public_abc[single-ripemd160]",
     }.issubset(nodes)
     assert all(n.startswith("testcases/characterization/") for n in nodes)
 
@@ -94,7 +95,7 @@ def test_disposable_list_adds_but_does_not_admit_candidates(tmp_path: Path):
     read_only = {n for n in cases if n.startswith("testcases/characterization/")}
     session_objects = {n for n in cases if n.startswith("testcases/characterization_disposable/")}
     assert len(cases) == len(set(cases)) == len(read_only) + len(session_objects)
-    assert len(read_only) == 56
+    assert len(read_only) == 74
     assert [Path(n.partition("::")[0]).parent.name for n in cases[:4]] == [
         "characterization",
         "characterization_disposable",

@@ -19,6 +19,8 @@ _PORTABLE = (
     "tests/test_profile_prerequisites.py",
     "tests/test_profile_gcm.py",
     "tests/test_profile_hmac.py",
+    "tests/test_profile_digest_families.py",
+    "tests/test_profile_symmetric.py",
     "tests/test_provider_profile_report.py",
     "tests/test_provider_profile_budget_report.py",
     "tests/test_characterization_native_counters.py",
