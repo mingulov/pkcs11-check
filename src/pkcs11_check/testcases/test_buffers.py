@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.recipes import (
     decrypt_single,
@@ -27,6 +28,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
+from pkcs11_check.raw.rv import ckr_name
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
@@ -42,7 +44,14 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
+    CKR_GENERAL_ERROR,
     CKR_OK,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import (
@@ -359,6 +368,42 @@ class TestRandomBufferSizes:
         assert len(generate_random(rs.raw, rs.sh, 4096)) == 4096
 
 
+# Session/device-loss and catch-all codes can mask a real failure, so a refused
+# Update carrying one stays a hard finding (the same narrow-set convention used by
+# the other advertised-but-refused operability sites); any other clean refusal is
+# "advertised but not operational".
+_UPDATE_LOSS_RVS = (
+    CKR_GENERAL_ERROR,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_NOT_PRESENT,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+)
+
+
+def _require_buffer_update(rv: int, *, operation: str, mechanism: str) -> None:
+    """Require an accepted multipart Update before any output-buffer probe runs.
+
+    An output-buffer result is only meaningful once the module accepted the input;
+    a refused Update must not let a later Final/size probe earn credit.
+    """
+    if rv == CKR_OK:
+        return
+    common: dict[str, Any] = {
+        "label": "multipart output-buffer prerequisite",
+        "operation": operation,
+        "mechanism": mechanism,
+        "expected": CKR_OK,
+        "actual": rv,
+        "summary": f"{operation} refused ({ckr_name(rv)}); output probe not run",
+    }
+    if rv in _UPDATE_LOSS_RVS:
+        fail_as("self_contradiction", kind="lifecycle", **common)
+    xfail_as("not_operational", **common)
+
+
 def _assert_digest_matches_reference(produced: bytes, msg: bytes) -> None:
     """Compare produced SHA256 bytes against the hashlib reference digest."""
     expected = hashlib.sha256(msg).digest()
@@ -397,8 +442,11 @@ class TestOutputBufferEdgeCases:
         # Feed input
         msg = b"buffer-edge-case-test-vector"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        rv = int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
-        assert rv == CKR_OK, f"C_DigestUpdate: 0x{rv:08x}"
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         # First Final: undersized buffer should return BUFFER_TOO_SMALL
         # with required size written to pulSize.  State must be preserved.
@@ -445,7 +493,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"retry-state-preservation"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         # Three retries with progressively-larger but still-too-small buffers
         for attempt_size in (1, 8, 16):
@@ -486,7 +538,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"probe-null-buffer"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         probe_len = CK_ULONG(0)  # garbage; should be overwritten
         rv = int(rs.raw.C_DigestFinal(rs.sh, None, byref(probe_len)))
@@ -521,7 +577,11 @@ class TestOutputBufferEdgeCases:
 
         msg = b"oversize-buffer-test"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg)))
+        _require_buffer_update(
+            int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
+            operation="C_DigestUpdate",
+            mechanism="CKM_SHA256",
+        )
 
         oversize_buf = (ctypes.c_ubyte * 1024)()
         oversize_len = CK_ULONG(1024)
@@ -549,7 +609,11 @@ class TestOutputBufferEdgeCases:
 
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg)))
+            _require_buffer_update(
+                int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg))),
+                operation="C_SignUpdate",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
 
             # Too-small buffer
             small_buf = (ctypes.c_ubyte * 16)()

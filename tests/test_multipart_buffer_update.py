@@ -1,0 +1,205 @@
+"""Active multipart buffer probes require an accepted Update before Final."""
+
+from __future__ import annotations
+
+import hashlib
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pkcs11_check.classification import get_records
+from pkcs11_check.raw.types_std import (
+    CKR_ARGUMENTS_BAD,
+    CKR_BUFFER_TOO_SMALL,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_GENERAL_ERROR,
+    CKR_MECHANISM_INVALID,
+    CKR_OK,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_NOT_PRESENT,
+)
+from pkcs11_check.testcases import test_buffers
+
+
+class _BufferModule:
+    def __init__(self, status: int, width: int) -> None:
+        self.status = status
+        self.width = width
+        self.requests: list[int | None] = []
+        self.message = b""
+
+    def digest_init(self, _session: int, _mechanism: Any) -> int:
+        return int(CKR_OK)
+
+    def sign_init(self, _session: int, _mechanism: Any, _key: int) -> int:
+        return int(CKR_OK)
+
+    C_DigestInit = digest_init
+    C_SignInit = sign_init
+
+    def update(self, _session: int, data: Any, length: int) -> int:
+        self.message = bytes(data[:length])
+        return self.status
+
+    C_DigestUpdate = update
+    C_SignUpdate = update
+
+    def finish(self, _session: int, out: Any, length: Any) -> int:
+        capacity = int(length._obj.value) if out is not None else None
+        self.requests.append(capacity)
+        length._obj.value = self.width
+        if capacity is not None and capacity < self.width:
+            return int(CKR_BUFFER_TOO_SMALL)
+        if self.width == 32 and out is not None:
+            out[:32] = hashlib.sha256(self.message).digest()
+        return int(CKR_OK)
+
+    C_DigestFinal = finish
+    C_SignFinal = finish
+
+
+_ROUTES = [
+    pytest.param(
+        "test_digest_final_buffer_too_small_then_correct",
+        "C_DigestUpdate",
+        "CKM_SHA256",
+        (8, 32),
+        id="digest-too-small",
+    ),
+    pytest.param(
+        "test_digest_final_preserves_state_across_multiple_retries",
+        "C_DigestUpdate",
+        "CKM_SHA256",
+        (1, 8, 16, 32),
+        id="digest-retries",
+    ),
+    pytest.param(
+        "test_digest_final_probe_null_buffer_returns_size",
+        "C_DigestUpdate",
+        "CKM_SHA256",
+        (None, 32),
+        id="digest-null-probe",
+    ),
+    pytest.param(
+        "test_digest_final_with_oversize_buffer_writes_actual_size",
+        "C_DigestUpdate",
+        "CKM_SHA256",
+        (1024,),
+        id="digest-oversize",
+    ),
+    pytest.param(
+        "test_sign_final_buffer_too_small_then_correct",
+        "C_SignUpdate",
+        "CKM_SHA256_RSA_PKCS",
+        (16, 256),
+        id="sign-retry",
+    ),
+]
+
+
+# A clean refusal of an Update on valid input, for an advertised mechanism, is
+# "advertised but not operational" (xfail). Catch-all and session/device-loss
+# codes can mask a real failure, so they stay hard findings (same narrow-set
+# convention as the other in-range operability sites).
+_CLEAN_REFUSALS = [
+    CKR_FUNCTION_FAILED,
+    CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_MECHANISM_INVALID,
+    CKR_ARGUMENTS_BAD,
+]
+_LOSS_OR_CATCH_ALL = [
+    CKR_GENERAL_ERROR,
+    CKR_DEVICE_ERROR,
+    CKR_DEVICE_REMOVED,
+    CKR_SESSION_CLOSED,
+    CKR_SESSION_HANDLE_INVALID,
+    CKR_TOKEN_NOT_PRESENT,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
+]
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch, node: str, operation: str, status: int
+) -> tuple[_BufferModule, list[int], Any]:
+    signing = operation == "C_SignUpdate"
+    module = _BufferModule(status, 256 if signing else 32)
+    session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda _name: True)
+    monkeypatch.setattr(test_buffers, "_gen_rsa_sign_buffer_keypair", lambda _rs: (31, 32))
+    destroyed: list[int] = []
+    monkeypatch.setattr(test_buffers, "destroy_quietly", lambda _m, _s, h: destroyed.append(h))
+    return (
+        module,
+        destroyed,
+        lambda: getattr(test_buffers.TestOutputBufferEdgeCases(), node)(session),
+    )
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _ROUTES)
+def test_accepted_update_reaches_every_probe(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+) -> None:
+    module, destroyed, route = _run(monkeypatch, node, operation, int(CKR_OK))
+    route()
+    assert tuple(module.requests) == requests
+    assert get_records() == []
+    assert destroyed == ([31, 32] if operation == "C_SignUpdate" else [])
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _ROUTES)
+@pytest.mark.parametrize("status", _CLEAN_REFUSALS, ids=lambda c: str(c))
+def test_clean_update_refusal_is_not_operational(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+    status: Any,
+) -> None:
+    module, destroyed, route = _run(monkeypatch, node, operation, int(status))
+    with pytest.raises(pytest.xfail.Exception):
+        route()
+    assert module.requests == []
+    (record,) = get_records()
+    assert (record.outcome, record.reason) == ("xfail", "not_operational")
+    assert record.operation == operation and record.mechanism == mechanism
+    assert record.actual_ckr == str(status)
+    assert record.expected_ckr == ["CKR_OK"]
+    assert "output probe not run" in record.summary
+    assert destroyed == ([31, 32] if operation == "C_SignUpdate" else [])
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _ROUTES)
+@pytest.mark.parametrize("status", _LOSS_OR_CATCH_ALL, ids=lambda c: str(c))
+def test_session_or_device_loss_on_update_is_a_finding(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+    status: Any,
+) -> None:
+    module, destroyed, route = _run(monkeypatch, node, operation, int(status))
+    with pytest.raises(pytest.fail.Exception):
+        route()
+    assert module.requests == []
+    (record,) = get_records()
+    assert (record.outcome, record.kind, record.reason) == (
+        "fail",
+        "lifecycle",
+        "self_contradiction",
+    )
+    assert record.operation == operation and record.mechanism == mechanism
+    assert record.actual_ckr == str(status)
+    assert record.expected_ckr == ["CKR_OK"]
+    assert "output probe not run" in record.summary
+    assert destroyed == ([31, 32] if operation == "C_SignUpdate" else [])
