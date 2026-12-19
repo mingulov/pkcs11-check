@@ -28,7 +28,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_CTR,
     CKM_CHACHA20_POLY1305,
 )
-from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization._measure import RecordProperty, public_vector_or_skip
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -84,7 +84,11 @@ def test_additional_cipher_public_known_answer(
 ) -> None:
     session = disposable_objects.session
     mechanism, key_type, mode = _MODES[name]
-    row = _positive_vector(name, vector_id)
+    encrypt = direction == "encrypt"
+    operation = "C_Encrypt" if encrypt else "C_Decrypt"
+    row = public_vector_or_skip(
+        lambda: _positive_vector(name, vector_id), record_property, operation, mechanism
+    )
     plain = bytes.fromhex(row["plaintext_hex"])
     cipher = bytes.fromhex(row["ciphertext_hex"])
     tag = bytes.fromhex(row.get("tag_hex", ""))
@@ -101,8 +105,6 @@ def test_additional_cipher_public_known_answer(
     else:
         packed = mech_chacha20_poly1305(mechanism, nonce, aad=aad or None)
 
-    encrypt = direction == "encrypt"
-    operation = "C_Encrypt" if encrypt else "C_Decrypt"
     obs = CryptoObservation(
         operation=operation,
         mechanism=mechanism,

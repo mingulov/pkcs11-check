@@ -190,8 +190,15 @@ def test_metadata_infrastructure_error_remains_failed_and_other_ids_survive(tmp_
     log = []
     with pytest.raises(CkrAssertionError) as raised:
         collect(raw, log)
-    assert raised.value.rv == 0x30
+    assert raised.value.rv == 0x30 and raised.value.operation == "C_GetMechanismInfo"
     path = capture(tmp_path / "native", log)
+    [attempt] = profile_report(path)["attempts"]
+    assert attempt["measurement_error"] == {
+        "operation": "C_GetMechanismInfo",
+        "stage": "C_GetMechanismInfo",
+        "ckr": 0x30,
+        "mechanism_id": SHA,
+    }
     [entry] = profile_report(path)["inventories"]
     assert entry["collection"] == "failed"
     assert entry["snapshot"]["metadata"] == [
@@ -346,6 +353,13 @@ def test_list_refusal_is_measured_but_device_error_is_inconclusive(tmp_path: Pat
     with pytest.raises(CkrAssertionError, match="CKR_DEVICE_ERROR"):
         collect(Module(Step(rv=0x30)), failed)
     [prefix] = profile_report(capture(tmp_path / "failed", failed))["inventories"]
+    [attempt] = profile_report(tmp_path / "failed")["attempts"]
+    assert attempt["measurement_error"] == {
+        "operation": "C_GetMechanismList",
+        "stage": "C_GetMechanismList",
+        "ckr": 0x30,
+        "mechanism_id": None,
+    }
     assert prefix["snapshot"]["list_state"] == "error"
     assert prefix["snapshot"]["list_ckr"] == 0x30
     assert prefix["snapshot"]["mechanism_ids"] is None

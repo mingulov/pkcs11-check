@@ -22,7 +22,7 @@ from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_AES_GCM,
 )
-from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization._measure import RecordProperty, public_vector_or_skip
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -68,7 +68,11 @@ def test_aes_public_known_answer(
 ) -> None:
     slot = disposable_objects.session
     mech = _MODES[mode]
-    vector = aes_vector(mode, vector_id)
+    enc = direction == "encrypt"
+    operation = "C_Encrypt" if enc else "C_Decrypt"
+    vector = public_vector_or_skip(
+        lambda: aes_vector(mode, vector_id), record_property, operation, mech
+    )
     params = vector["params"]
     data = bytes.fromhex(vector["plaintext_hex"])
     ciphertext = bytes.fromhex(vector["ciphertext_hex"]) + bytes.fromhex(vector.get("tag_hex", ""))
@@ -82,8 +86,6 @@ def test_aes_public_known_answer(
     else:
         packed = mech_simple(mech)
 
-    enc = direction == "encrypt"
-    operation = "C_Encrypt" if enc else "C_Decrypt"
     obs = CryptoObservation(
         operation=operation,
         mechanism=mech,

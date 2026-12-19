@@ -125,6 +125,13 @@ def test_dedicated_digest_receipt_and_pytest_outcome(
     observations = [value for name, value in props if name == _NATIVE_PROPERTY]
     if behavior is None:
         assert not observations
+        errors = [value for key, value in props if key == "pkcs11_profile_error_v1"]
+        if case == "failed":
+            assert errors == [
+                {"operation": "C_Digest", "stage": "C_Digest", "mechanism_id": 0x250, "ckr": 0x30}
+            ]
+        else:
+            assert not errors
         return
     assert len(observations) == 1
     receipt = observations[0]
@@ -314,8 +321,10 @@ def test_random_return_omits_output_and_uses_no_host_fallback(advertised: bool) 
     if not advertised:
         with pytest.raises(pytest.skip.Exception):
             probe_public_random.test_advertised_random_return(s, capture)
-        assert not observations
-        assert trace == ["token_info"]
+        [(prop, claim)] = observations
+        assert prop == "pkcs11_admission_v2" and claim["reason"] == "token_flag_not_advertised"
+        assert claim["prerequisite"] == "CKF_RNG" and claim["operation"] == "C_GenerateRandom"
+        assert trace == ["token_info", "token_info"]
         return
     probe_public_random.test_advertised_random_return(s, capture)
     [(name, value)] = observations

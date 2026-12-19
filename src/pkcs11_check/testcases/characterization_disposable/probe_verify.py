@@ -51,7 +51,7 @@ from pkcs11_check.raw.types_std import (
     CKR_SIGNATURE_LEN_RANGE,
 )
 from pkcs11_check.testcases._eddsa_public_key import der_wrap_eddsa_public_key
-from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization._measure import RecordProperty, public_vector_or_skip
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -146,7 +146,12 @@ def test_rsa_pss_verify_public_signature(
     form: Literal["provider_message", "host_digest"],
 ) -> None:
     s = disposable_objects.session
-    row = public_vector(vector_id)
+    row = public_vector_or_skip(
+        lambda: public_vector(vector_id),
+        record_property,
+        "C_Verify",
+        CKM_RSA_PKCS_PSS if form == "host_digest" else None,
+    )
     hash_mech, combined, _ = _PSS_MECHANISMS[row["digest_name"]]
     _, _, mgf = _PSS_MECHANISMS[row["mgf_hash"]]
     mech = CKM_RSA_PKCS_PSS if form == "host_digest" else combined
@@ -196,7 +201,12 @@ def test_ecdsa_verify_public_signature(
     form: Literal["provider_message", "host_digest"],
 ) -> None:
     s = disposable_objects.session
-    row = public_vector(vector_id)
+    row = public_vector_or_skip(
+        lambda: public_vector(vector_id),
+        record_property,
+        "C_Verify",
+        CKM_ECDSA if form == "host_digest" else None,
+    )
     digest = row["digest_name"]
     mech = CKM_ECDSA if form == "host_digest" else _ECDSA_MECHANISMS[digest]
     curve: str = row["curve"]
@@ -249,7 +259,9 @@ def test_eddsa_verify_public_signature(
     mechanism_parameters: Literal["null", "explicit"],
 ) -> None:
     s = disposable_objects.session
-    row = public_vector(vector_id)
+    row = public_vector_or_skip(
+        lambda: public_vector(vector_id), record_property, "C_Verify", CKM_EDDSA
+    )
     data = bytes.fromhex(row["message_hex"])
     signature = bytes.fromhex(row["signature_hex"])
     point = bytes.fromhex(row["public_hex"])
@@ -296,7 +308,9 @@ def test_mldsa_verify_public_signature(
     disposable_objects: OwnedObjects, record_property: RecordProperty, vector_id: str
 ) -> None:
     s = disposable_objects.session
-    row = public_vector(vector_id)
+    row = public_vector_or_skip(
+        lambda: public_vector(vector_id), record_property, "C_Verify", CKM_ML_DSA
+    )
     data = bytes.fromhex(row["message_hex"])
     signature = bytes.fromhex(row["signature_hex"])
     context = bytes.fromhex(row["context_hex"])

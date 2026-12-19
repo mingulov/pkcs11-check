@@ -161,8 +161,7 @@ def _check_known_aes_block(
             s.raw, s.sh, key, CKM_AES_ECB, _BLOCK, output_size_hint=len(expected)
         )
     except CkrAssertionError as exc:
-        if not obs.refusal_if_measured(int(exc.rv), exc.operation or "C_EncryptInit", facts=facts):
-            raise
+        obs.effect_error(exc, exc.operation or "C_EncryptInit", 1)
         return
     facts["completed_steps"] = 2
     obs.complete(
@@ -362,8 +361,7 @@ def test_sp800_108_counter_derive_and_use_nonextractable_aes128(
         call_shape="sequence",
     )
     obs.no_operation_if_unadvertised(s)
-    if not s.has_mechanism("CKM_AES_ECB"):
-        pytest.skip("CKM_AES_ECB not advertised; composed operation not attempted")
+    obs.require_mechanism(s, CKM_AES_ECB)
     base = obs.import_handle(
         disposable_objects,
         lambda: import_secret_key(
@@ -416,7 +414,7 @@ def test_ecdh_p256_null_kdf_derive_and_use_nonextractable_result(
         peer = ec.generate_private_key(ec.SECP256R1()).public_key()
         expected = host.exchange(ec.ECDH(), peer)
     except UnsupportedAlgorithm:
-        pytest.skip("Host P-256 prerequisite unavailable; derivation not attempted")
+        obs.not_attempted("host_oracle_unavailable")
     point = peer.public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
     )
@@ -483,7 +481,11 @@ def test_aes_session_keygen_and_readback_public_attributes(
         return
     # Never ask for CKA_VALUE. Read only the metadata on the handle we own.
     fields = (CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE)
-    attrs = read_attributes(s.raw, s.sh, key, fields, raw_bool=True, verify_delivery=True)
+    try:
+        attrs = read_attributes(s.raw, s.sh, key, fields, raw_bool=True, verify_delivery=True)
+    except CkrAssertionError as exc:
+        obs.effect_error(exc, "C_GetAttributeValue", 1)
+        return
     facts: PublicFields = {"completed_steps": 1}
     values: dict[int, object] = {}
     for name in fields:

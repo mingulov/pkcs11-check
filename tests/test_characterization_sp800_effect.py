@@ -252,4 +252,12 @@ def test_sp800_infrastructure_failure_is_not_a_measurement() -> None:
     finally:
         objects.close()
     assert failed.value.rv == CKR_DEVICE_ERROR
-    assert not values and raw.destroyed == [8] and set(raw.objects) == {999}
+    assert values == [
+        {
+            "operation": "C_DeriveKey",
+            "stage": "C_DeriveKey",
+            "mechanism_id": int(CKM_SP800_108_COUNTER_KDF),
+            "ckr": int(CKR_DEVICE_ERROR),
+        }
+    ]
+    assert raw.destroyed == [8] and set(raw.objects) == {999}

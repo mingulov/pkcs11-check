@@ -12,8 +12,12 @@ from typing import Any, BinaryIO
 
 from pkcs11_check.core.characterization.admission import (
     ADMISSION_PROPERTY,
+    ERROR_PROPERTY,
+    PREREQUISITE_PROPERTY,
     contradicts_inventory,
     valid_admission,
+    valid_error,
+    valid_prerequisite,
 )
 from pkcs11_check.core.characterization.codec import (
     ProfileError,
@@ -136,6 +140,8 @@ class _Attempt:
     observations: list[dict[str, Any]] = field(default_factory=list)
     setup_admissions: set[bytes] = field(default_factory=set)
     admission: dict[str, Any] | None = None
+    setup_errors: set[bytes] = field(default_factory=set)
+    measurement_error: dict[str, Any] | None = None
     cleanup: list[dict[str, Any]] = field(default_factory=list)
     inventory: InventoryTrace = field(default_factory=InventoryTrace)
 
@@ -164,6 +170,7 @@ class _Attempt:
             "collection": state,
             "observations": self.observations,
             "admission": self.admission,
+            **({"measurement_error": self.measurement_error} if self.measurement_error else {}),
             "cleanup": self.cleanup,
             "_inventories": self.inventory.retained(),
         }
@@ -338,27 +345,46 @@ def profile_report(
                     for value in user_property_values(row, OBSERVATION_PROPERTY)
                     if valid_observation(value)
                 )
-            if phase == "setup":
                 current.setup_admissions.update(
+                    canonical(value) for value in _admission_values(row) if value is not None
+                )
+                current.setup_errors.update(
                     canonical(value)
-                    for value in user_property_values(row, ADMISSION_PROPERTY)
-                    if valid_admission(value)
+                    for value in user_property_values(row, ERROR_PROPERTY)
+                    if valid_error(value)
                 )
             same_setup = bind_phases and current.phases.get("setup") == "passed"
             if phase == "call":
-                found = user_property_values(row, ADMISSION_PROPERTY)
+                errors = user_property_values(row, ERROR_PROPERTY)
+                if errors:
+                    kept, bad, dupes, echoes = _unique_claim(
+                        [v if valid_error(v) else None for v in errors],
+                        current.setup_errors,
+                        accept=status == "failed" and row.get("wasxfail") is None and same_setup,
+                    )
+                    invalid_observations += bad
+                    duplicate_observations += dupes
+                    setup_echoes += echoes
+                    current.measurement_error = kept
+                found = _admission_values(row)
                 if found:
                     admitted = (
                         status == "skipped"
                         and row.get("wasxfail") is None
                         and (same_setup or not bind_phases)
                     )
-                    kept, bad, dupes, echoes = _admission_candidates(
+                    kept, bad, dupes, echoes = _unique_claim(
                         found,
-                        row,
                         current.setup_admissions,
                         accept=admitted,
                     )
+                    if kept and any(
+                        valid_observation(v)
+                        and ("source" in kept or not _is_import_prerequisite(v))
+                        for v in user_property_values(row, OBSERVATION_PROPERTY)
+                    ):
+                        bad += 1
+                        kept = None
                     invalid_observations += bad
                     duplicate_observations += dupes
                     setup_echoes += echoes
@@ -474,22 +500,26 @@ def profile_report(
     }
 
 
-def _admission_candidates(
+def _admission_values(row: dict[str, Any]) -> list[Any]:
+    """Validate each claim against its own property version before deduplication."""
+    old = user_property_values(row, ADMISSION_PROPERTY)
+    new = user_property_values(row, PREREQUISITE_PROPERTY)
+    return [v if valid_admission(v) else None for v in old] + [
+        v if valid_prerequisite(v) else None for v in new
+    ]
+
+
+def _unique_claim(
     values: list[Any],
-    row: dict[str, Any],
     setup: set[bytes],
     *,
     accept: bool,
 ) -> tuple[dict[str, Any] | None, int, int, int]:
-    """Return (kept record, invalid, duplicate, setup-echo) counts for one call row.
-
-    A record is evidence only on a skipped, non-xfail call whose setup passed, never
-    beside a digest measurement, and only when every copy agrees.
-    """
+    """Return one call claim and invalid, duplicate, setup-echo counts."""
     invalid = duplicates = echoes = 0
     distinct: dict[bytes, dict[str, Any]] = {}
     for value in values:
-        if not valid_admission(value) or not accept:
+        if value is None or not accept:
             invalid += 1
             continue
         identity = canonical(value)
@@ -501,11 +531,7 @@ def _admission_candidates(
             distinct[identity] = value
     if not distinct:
         return None, invalid, duplicates, echoes
-    measured = any(
-        valid_observation(v) and not _is_import_prerequisite(v)
-        for v in user_property_values(row, OBSERVATION_PROPERTY)
-    )
-    if len(distinct) > 1 or measured:
+    if len(distinct) > 1:
         return None, invalid + len(distinct), duplicates, echoes
     (kept,) = distinct.values()
     return kept, invalid, duplicates, echoes

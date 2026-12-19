@@ -134,7 +134,7 @@ def test_rsa_pss_sign_checked_by_host(
     try:
         host_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     except UnsupportedAlgorithm:
-        pytest.skip("Host RSA test key prerequisite unavailable; signing not attempted")
+        obs.not_attempted("host_oracle_unavailable")
     public_key = host_key.public_key()
     private = host_key.private_numbers()
 
@@ -199,7 +199,7 @@ def test_ecdsa_p256_sha3_sign_checked_by_host(
     try:
         host_key = ec.generate_private_key(ec.SECP256R1())
     except UnsupportedAlgorithm:
-        pytest.skip("Host P-256 test key prerequisite unavailable; signing not attempted")
+        obs.not_attempted("host_oracle_unavailable")
     public = host_key.public_key()
 
     def create() -> int:
@@ -254,7 +254,7 @@ def test_eddsa_sign_checked_by_host(
         key_class = ed25519.Ed25519PrivateKey if ed255 else ed448.Ed448PrivateKey
         host_key = key_class.generate()
     except UnsupportedAlgorithm:
-        pytest.skip(f"Host {curve} test key prerequisite unavailable; signing not attempted")
+        obs.not_attempted("host_oracle_unavailable")
     public = host_key.public_key()
 
     def create() -> int:
@@ -308,7 +308,7 @@ def test_mldsa65_sign_with_context_checked_by_host(
         seed = host_key.private_bytes_raw()
         public = host_key.public_key()
     except UnsupportedAlgorithm:
-        pytest.skip("Host ML-DSA-65 prerequisite unavailable; signing not attempted")
+        obs.not_attempted("host_oracle_unavailable")
 
     def create() -> int:
         # PKCS#11 v3.2 distinguishes a 32-byte seed from the expanded CKA_VALUE.
