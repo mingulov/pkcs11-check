@@ -14,6 +14,7 @@ _PORTABLE = (
     "tests/test_report_input_boundaries.py",
     "tests/test_report_digest_labels.py",
     "tests/test_profile_command.py",
+    "tests/test_profile_inventory.py",
     "tests/test_provider_profile_report.py",
     "tests/test_provider_profile_budget_report.py",
     "tests/test_characterization_native_counters.py",
@@ -21,6 +22,7 @@ _PORTABLE = (
 )
 _PROFILE = (
     "tests/test_characterization_cases.py",
+    "tests/test_characterization_digest_admission.py",
     "tests/test_characterization_disposable_crypto.py",
     "tests/test_characterization_disposable_workflows.py",
     "tests/test_characterization_mldsa_sign.py",

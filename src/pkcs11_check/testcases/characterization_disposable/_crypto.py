@@ -150,7 +150,7 @@ class CryptoObservation:
         emit(
             self.record_property,
             operation=self.operation,
-            mechanism=str(self.mechanism),
+            mechanism=self.mechanism,
             parameters=self.parameters,
             context=self.context(stage or self.operation, facts),
             ckr=int(CKR_OK),
@@ -200,7 +200,7 @@ class CryptoObservation:
         emit(
             self.record_property,
             operation=stage if is_import else self.operation,
-            mechanism=None if is_import else str(self.mechanism),
+            mechanism=None if is_import else self.mechanism,
             parameters=params,
             context=context,
             ckr=rv,

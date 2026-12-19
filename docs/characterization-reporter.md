@@ -30,6 +30,12 @@ attempts. For complete per-attempt observations, retain and inspect original sha
 reported with its own exact byte SHA-256 and `binding: unverified`; its
 counters cannot change the call evidence of the associated label.
 
+The separate `inventories` array keeps [numeric slot snapshots](profile.md#what-the-selected-slot-advertises).
+A self-contained inventory property can survive even a failed call in an
+unbound merge. Its collection remains failed. The reporter never combines
+separate checkpoint rows across unbound shards or promotes a failed
+unbound call to an operation observation.
+
 - The profile keeps native phase outcomes, exact source SHA-256 and phase line
   numbers. It retains a written passed-call observation when teardown is absent
   or failed. Exact native cleanup receipts that the teardown attributes to the

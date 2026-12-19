@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from pkcs11_check.raw import types_std
+
 OBSERVATION_PROPERTY = "pkcs11_characterization_v2"
 
 _OPERATION = re.compile(r"C_[A-Za-z][A-Za-z0-9_]{0,79}")
@@ -72,6 +74,8 @@ _CTS_MASK_FIELDS = {"cts_aligned_mask", "cts_unaligned_mask"}
 _CTS_VARIANTS = {"CS1", "CS2", "CS3", "unknown"}
 _UINT64_FIELDS = {
     *_KEY_READBACK_UINT64_FIELDS,
+    "mechanism_id",
+    "mechanism_count",
     "flags",
     "min_key_size",
     "max_key_size",
@@ -174,8 +178,19 @@ def valid_observation(value: object) -> bool:
         return False
     if not _public_metadata(value["parameters"]) or not _public_metadata(value["context"]):
         return False
-    if (_KEY_READBACK_UINT64_FIELDS | _KEY_READBACK_BOOL_FIELDS).intersection(value["parameters"]):
+    observed_only = _KEY_READBACK_UINT64_FIELDS | _KEY_READBACK_BOOL_FIELDS | {"mechanism_id"}
+    if observed_only.intersection(value["parameters"]):
         return False
+    if "mechanism_id" in value["context"]:
+        if mechanism is None:
+            return False
+        expected = (
+            int(mechanism, 16)
+            if mechanism.startswith("0x")
+            else getattr(types_std, mechanism, None)
+        )
+        if expected != value["context"]["mechanism_id"]:
+            return False
     if behavior != "returned" and ckr == 0:
         return False
     if oracle is None:

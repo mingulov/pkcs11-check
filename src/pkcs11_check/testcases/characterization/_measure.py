@@ -1,10 +1,14 @@
 """At-source observations for dedicated tests, not conformance verdicts."""
 
 from collections.abc import Callable
-from typing import Literal
+from typing import Any, Literal
 
+import pytest
+
+from pkcs11_check.core.characterization.inventory import CHECKPOINT, INVENTORY_PROPERTY
 from pkcs11_check.core.characterization.profile_auth import profile_user_authenticated
 from pkcs11_check.raw.types_std import (
+    CKM,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_FUNCTION_REJECTED,
     CKR_OPERATION_NOT_VALIDATED,
@@ -26,7 +30,7 @@ def emit(
     record_property: RecordProperty,
     *,
     operation: str,
-    mechanism: str | None,
+    mechanism: CKM | None,
     parameters: PublicFields,
     context: PublicFields,
     ckr: int,
@@ -35,6 +39,8 @@ def emit(
     comparison: Comparison = "not_applicable",
 ) -> None:
     """Attach the public measurement fact to the native pytest call report."""
+    if mechanism is not None:
+        context = {**context, "mechanism_id": int(mechanism)}
     if profile_user_authenticated():
         context = {**context, "user_authenticated": True}
         if context.get("fixture") == "public_serial_session":
@@ -43,7 +49,7 @@ def emit(
         OBSERVATION_PROPERTY,
         {
             "operation": operation,
-            "mechanism": mechanism,
+            "mechanism": str(mechanism) if mechanism is not None else None,
             "parameters": parameters,
             "context": context,
             "ckr": ckr,
@@ -51,3 +57,16 @@ def emit(
             "oracle": None if oracle_id is None else {"id": oracle_id, "comparison": comparison},
         },
     )
+
+
+def inventory_checkpoint(request: pytest.FixtureRequest, value: dict[str, Any]) -> None:
+    """Flush before the next provider call, as for the native timeout records."""
+    plugin = getattr(request.config, "_report_log_plugin", None)
+    if plugin is not None:
+        plugin._write_json_data(
+            {
+                "$report_type": CHECKPOINT,
+                "nodeid": request.node.nodeid,
+                INVENTORY_PROPERTY: value,
+            }
+        )

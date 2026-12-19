@@ -69,7 +69,7 @@ def test_advertised_digest_metadata(
         emit(
             record_property,
             operation=operation,
-            mechanism=name,
+            mechanism=mechanism,
             parameters={},
             context=context,
             ckr=rv,
@@ -81,7 +81,7 @@ def test_advertised_digest_metadata(
     emit(
         record_property,
         operation=operation,
-        mechanism=name,
+        mechanism=mechanism,
         parameters={},
         context={
             **context,

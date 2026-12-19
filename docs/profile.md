@@ -114,6 +114,36 @@ reports without a provider; see the [reporter guide](characterization-reporter.m
 A measured mismatch or refusal is distinct from whether the test collected
 its evidence successfully. Missing or partial evidence is unknown.
 
+## What the selected slot advertises
+
+Both the default and quick selections include
+`characterization/probe_inventory.py::test_selected_slot_inventory`.
+For a narrower run, pass that target explicitly alongside the operation
+targets. To avoid a full walk of a remote token's metadata, use
+`--ignore characterization/probe_inventory.py`.
+
+The inventory probe checks the numeric list twice after the count query.
+A stable list includes every reported ID, even duplicates, aliases and
+unknown vendor mechanisms. The probe calls `C_GetMechanismInfo` up to twice
+per distinct ID and retains the CKRs, stable flags and unconverted key size
+fields. A changing or unwritten field stays unknown. The probe never invokes
+a vendor operation based on its ID. It records the selected slot index,
+requested and negotiated interface, inspected function table entries, NULL
+slots, available functions and a file digest and size where available.
+A callable entry can still return a refusal.
+
+In the offline JSON, `profiles[LABEL].inventories` preserves each snapshot
+with its source line, native segment, case and collection state. The file
+digest identifies the configured module file at read time. Slot indices
+are local to that invocation. Neither identifies a physical device.
+The native log saves a checkpoint after the list and around each metadata
+request. An interrupted run can preserve a prefix under `binding=checkpoint`.
+A pending ID identifies the next scheduled read. It proves neither entry
+into provider code nor a returned CKR.
+A merged log without trusted boundaries can supply a self-contained
+`call-only` snapshot, with no phase or checkpoint join. Earlier logs
+can lack snapshots entirely. A missing list leaves advertisement unknown.
+
 ## Why a digest was not attempted
 
 A digest case is skipped, not failed, when the selected slot's mechanism list

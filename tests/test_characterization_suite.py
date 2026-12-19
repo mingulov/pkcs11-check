@@ -13,6 +13,7 @@ def test_native_planner_keeps_suites_separate() -> None:
     root = get_testcases_root()
     probes = probe_files(root)
     assert {p.relative_to(root).as_posix() for p in probes} == {
+        "characterization/probe_inventory.py",
         "characterization/probe_public_digest.py",
         "characterization/probe_public_session.py",
         "characterization/probe_public_platform.py",
