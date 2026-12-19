@@ -79,12 +79,16 @@ class TestRepeatedInit:
         first_names = p11_module.raw.available_function_names()
         second_names = second.available_function_names()
         if second_names != first_names or second.interface_version != p11_module.interface_version:
+            first_api = p11_module.raw.function_table_source
+            second_api = second.function_table_source
             fail_as(
                 "wrong_result",
                 label="second library load",
-                operation="C_GetFunctionList",
+                # Name the API only when both handles obtained their table the same way.
+                operation=first_api if first_api == second_api else None,
                 expected=f"{p11_module.interface_version} / {len(first_names)} functions",
                 actual=f"{second.interface_version} / {len(second_names)} functions",
+                detail={"first_table_api": first_api, "second_table_api": second_api},
                 summary=(
                     "second load of the library exposed a different function table "
                     f"(interface {second.interface_version!r} vs "

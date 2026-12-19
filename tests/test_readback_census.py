@@ -86,35 +86,40 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Init/discovery cases now observe their named operation: six new typed emitters
 # (five fail_as, one xfail_as) each name C_GetTokenInfo or C_GetFunctionList, so
 # all six are non-readback; unresolved and unsafe counts do not move.
+# Init/discovery cases now observe their named operation: nine new typed emitters
+# (seven fail_as, two xfail_as) name C_GetTokenInfo, C_GetFunctionList or, for the
+# second-load comparison, the handle's recorded table source. Eight are
+# non-readback; the second-load site's operation is computed at run time (named
+# only when both handles agree), so the census conservatively keeps it unresolved.
 _PINNED = CensusDigest(
-    total=2527,
-    candidate_total=1992,
-    file_total=279,
+    total=2530,
+    candidate_total=1993,
+    file_total=280,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 535),
+        ("non_readback", 537),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 826),
+        ("unresolved", 827),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
         ("explicit_mechanism_grouping", 2146),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1736),
+        ("non_readback", 1738),
         ("safe_mechanism_free_readback", 3374),
-        ("unresolved", 2579),
+        ("unresolved", 2580),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="7da119cd1c6d203ea797e42eaa1aa16da4d2703a10e1dccbb4e29c2d40069d70",
-    candidate_digest="f6ba0632aca65e28759b854cddd23432fe1ee5444c2c5630542e45815b52a25a",
+    digest="ebbd9b8c658532e93e1bdcb806b392d514004b0678d46093d18fb619a9e52a43",
+    candidate_digest="369ad2c9f146efc3a707299c3c09bf9fff7fa4424094d80973534468a5cb613e",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
-        ("fail_as", 498),
+        ("fail_as", 500),
         ("record_as", 487),
-        ("xfail_as", 408),
+        ("xfail_as", 409),
     ),
 )
 
