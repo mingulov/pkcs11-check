@@ -477,7 +477,7 @@ def test_query_function_list_instruments_journal_and_central_counters(tmp_path: 
 
         rows = [r for r in call_counters.flatten_current() if r[1] == "C_GetFunctionList"]
         assert [r[:4] for r in rows] == [["fake", "C_GetFunctionList", 0, 1]]
-        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        events = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
         assert [(e["ev"], e.get("fn")) for e in events] == [
             ("call", "C_GetFunctionList"),
             ("ret", None),
