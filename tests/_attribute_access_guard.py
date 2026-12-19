@@ -457,7 +457,7 @@ class _Analyzer:
                             # as refusal_rv_for() plus leaked_len (an
                             # int): no provider bytes, untainted result.
                             bindings[bound] = "refusal-rv"
-                        elif alias.name == "delivery_unproved":
+                        elif alias.name in {"delivery_unproved", "sentinel_without_ckr"}:
                             # R12-1: bool membership test over the
                             # additive channel: no provider bytes,
                             # untainted result.
@@ -1952,7 +1952,7 @@ class _Analyzer:
                         state.bindings[bound] = "helper"
                     elif alias.name in {"refusal_rv_for", "refusal_for"}:
                         state.bindings[bound] = "refusal-rv"
-                    elif alias.name == "delivery_unproved":
+                    elif alias.name in {"delivery_unproved", "sentinel_without_ckr"}:
                         state.bindings[bound] = "refusal-rv"
                     elif alias.name == "MISSING_ATTRIBUTE":
                         state.bindings[bound] = "sentinel"
@@ -2094,6 +2094,7 @@ class _Analyzer:
                 "refusal_rv_for",
                 "refusal_for",
                 "delivery_unproved",
+                "sentinel_without_ckr",
             }:
                 return _Value(callable_kind="refusal-rv")
             if module_name == _ATTRIBUTE_HELPER_MODULE and node.attr == "MISSING_ATTRIBUTE":

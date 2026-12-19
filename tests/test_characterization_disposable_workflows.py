@@ -548,8 +548,11 @@ def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
         assert value["context"]["returned_stage"] == "C_GenerateKey"
         assert value["context"]["completed_steps"] == 1
         # The exact read CKR survives in the failure, never in the measurement.
-        assert _failure_fragment(blocked, shape, ckr) in failure
-        assert "0x" not in failure
+        # Complete string: no byte, number or provider text can ride along.
+        assert failure == (
+            "Could not verify required AES key metadata delivery "
+            f"({_failure_fragment(blocked, shape, ckr)})"
+        )
 
 
 @pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
@@ -656,8 +659,10 @@ def test_keypair_point_not_delivered_never_signs_or_matches(
     values, error = _run_keypair_probe(monkeypatch, raw, read)
     [value] = values
     assert isinstance(error, RuntimeError)
-    assert "Could not obtain the fresh public EC point" in str(error)
-    assert _failure_fragment(CKA_EC_POINT, shape, ckr) in str(error)
+    assert str(error) == (
+        "Could not obtain the fresh public EC point for verification "
+        f"({_failure_fragment(CKA_EC_POINT, shape, ckr)})"
+    )
     assert "sign_init" not in raw.operations and "sign" not in raw.operations
     assert value["oracle"]["comparison"] == "not_applicable"
     assert value["ckr"] == int(CKR_OK) and value["behavior"] == "returned"
@@ -822,14 +827,108 @@ _FORMATTER_TABLE = [
 def test_delivery_failure_formatter_renders_every_applicable_bit(
     refusal: AttrRefusal | None, unproved: bool, expected: str
 ) -> None:
-    assert describe_delivery_failure([(CKA_TOKEN, refusal, unproved)]) == f"CKA_TOKEN: {expected}"
+    assert (
+        describe_delivery_failure([(CKA_TOKEN, refusal, unproved, False)])
+        == f"CKA_TOKEN: {expected}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("refusal", "unproved", "expected"),
+    [
+        (None, False, "[unavailable length on success]"),
+        (None, True, "[unavailable length on success, unproved delivery]"),
+        (
+            AttrRefusal(_S, malformed=True),
+            False,
+            "CKR_ATTRIBUTE_SENSITIVE [unavailable length on success, malformed length]",
+        ),
+        (AttrRefusal(_S), False, "CKR_ATTRIBUTE_SENSITIVE [unavailable length on success]"),
+    ],
+)
+def test_delivery_failure_formatter_names_the_sentinel_on_success(
+    refusal: AttrRefusal | None, unproved: bool, expected: str
+) -> None:
+    assert (
+        describe_delivery_failure([(CKA_TOKEN, refusal, unproved, True)])
+        == f"CKA_TOKEN: {expected}"
+    )
+
+
+def test_keypair_sentinel_on_success_derived_by_the_real_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def get_attribute(_session: int, _handle: int, tmpl: Any, _count: int) -> int:
+        tmpl[0].ulValueLen = CK_UNAVAILABLE_INFORMATION
+        return int(CKR_OK)
+
+    fake = SimpleNamespace(C_GetAttributeValue=get_attribute)
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        return read_attributes(fake, 1, 1, [CKA_EC_POINT], verify_delivery=True)
+
+    assert CKA_EC_POINT in read().unavailable_without_ckr
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    assert isinstance(error, RuntimeError)
+    assert str(error) == (
+        "Could not obtain the fresh public EC point for verification "
+        "(CKA_EC_POINT: [unavailable length on success])"
+    )
+    assert "sign_init" not in raw.operations
+    assert values[0]["oracle"]["comparison"] == "not_applicable"
+    assert values[0]["ckr"] == int(CKR_OK)
+
+
+def test_keygen_sentinel_on_success_derived_by_the_real_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    widths = {int(CKA_KEY_TYPE): 8, int(CKA_VALUE_LEN): 8}
+
+    def get_attribute(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        for i in range(count):
+            kind = int(tmpl[i].type)
+            if kind == int(CKA_KEY_TYPE):
+                tmpl[i].ulValueLen = CK_UNAVAILABLE_INFORMATION
+                continue
+            width = widths.get(kind, 1)
+            if tmpl[i].pValue is not None:
+                ctypes.memmove(tmpl[i].pValue, bytes([1]) + bytes(width - 1), width)
+            tmpl[i].ulValueLen = width
+        return int(CKR_OK)
+
+    real = read_attributes(
+        SimpleNamespace(C_GetAttributeValue=get_attribute),
+        1,
+        1,
+        list(_AES_METADATA),
+        verify_delivery=True,
+    )
+    assert set(real.unavailable_without_ckr) == {CKA_KEY_TYPE} and not real.refusals
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(probe_key_workflows, "read_attributes", lambda *_a, **_k: real)
+    values: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
+    finally:
+        objects.close()
+    assert str(caught.value) == (
+        "Could not verify required AES key metadata delivery "
+        "(CKA_KEY_TYPE: [unavailable length on success])"
+    )
+    assert values[0]["oracle"]["comparison"] == "not_applicable"
+    assert values[0]["ckr"] == int(CKR_OK)
 
 
 def test_delivery_failure_formatter_joins_attributes_and_carries_no_provider_text() -> None:
     text = describe_delivery_failure(
         [
-            (CKA_TOKEN, AttrRefusal(_S, malformed=True, reported_len=1234567), False),
-            (CKA_SENSITIVE, None, False),
+            (CKA_TOKEN, AttrRefusal(_S, malformed=True, reported_len=1234567), False, False),
+            (CKA_SENSITIVE, None, False, False),
         ]
     )
     assert (
@@ -880,7 +979,9 @@ def test_keygen_aggregate_refusal_derived_by_the_real_reader_keeps_its_provenanc
         objects.close()
     text = str(e.value)
     for attr, refusal in refusals.items():
-        fragment = describe_delivery_failure([(attr, refusal, attr in real.unproved_delivery)])
+        fragment = describe_delivery_failure(
+            [(attr, refusal, attr in real.unproved_delivery, False)]
+        )
         assert fragment in text
     assert "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed" in text
     assert "leaked length" in text and "malformed length" in text

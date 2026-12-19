@@ -75,6 +75,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     delivery_unproved,
     refusal_for,
+    sentinel_without_ckr,
 )
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
@@ -502,7 +503,13 @@ def test_aes_session_keygen_and_readback_public_attributes(
     missing = [name for name in fields if name not in values]
     if missing:
         rows = [
-            (name, refusal_for(attrs, name), delivery_unproved(attrs, name)) for name in missing
+            (
+                name,
+                refusal_for(attrs, name),
+                delivery_unproved(attrs, name),
+                sentinel_without_ckr(attrs, name),
+            )
+            for name in missing
         ]
         clean_rv = clean_refusal_ckr(rows)
         if clean_rv is not None:

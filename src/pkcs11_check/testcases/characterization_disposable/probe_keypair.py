@@ -28,6 +28,7 @@ from pkcs11_check.testcases._attribute_values import (
     attr_or_record,
     delivery_unproved,
     refusal_for,
+    sentinel_without_ckr,
 )
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
@@ -113,6 +114,7 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
                     CKA_EC_POINT,
                     refusal_for(delivered, CKA_EC_POINT),
                     delivery_unproved(delivered, CKA_EC_POINT),
+                    sentinel_without_ckr(delivered, CKA_EC_POINT),
                 )
             ]
             refused = clean_refusal_ckr(rows)
