@@ -378,9 +378,19 @@ def test_shard_plan_merge_tampered_receipt_refused(tmp_path: Path) -> None:
     assert not (out / "results.json").exists()
 
 
-def test_shard_plan_merge_worker_exit_diagnostic(tmp_path: Path) -> None:
-    """E8: a worker receipt recording public exit 2 publishes a
-    diagnostic bundle at aggregate exit 2, findings retained."""
+@pytest.mark.parametrize(
+    ("exit_code", "exit_class", "reason"),
+    [
+        (2, "harness_or_config", "harness_error"),
+        (3, "module_unloadable", "module_missing"),
+    ],
+)
+def test_shard_plan_merge_worker_exit_diagnostic(
+    tmp_path: Path, exit_code: int, exit_class: str, reason: str
+) -> None:
+    """E8: a worker receipt recording public exit 2 (harness) or 3 (module
+    unloadable) beside a valid sibling publishes a diagnostic bundle at
+    aggregate exit 2, retaining the sibling's passes and naming the exit."""
     plan, plan_file = _plan_file(tmp_path)
     s0 = _planned_shard(tmp_path, plan, 0)
     first = plan.shards[1].nodeids[0]
@@ -390,9 +400,9 @@ def test_shard_plan_merge_worker_exit_diagnostic(tmp_path: Path) -> None:
         1,
         outcomes={first: "failed"},
         state="incomplete",
-        terminal_reason="harness_error",
-        public_exit_class="harness_or_config",
-        worker_exit_code=2,
+        terminal_reason=reason,
+        public_exit_class=exit_class,
+        worker_exit_code=exit_code,
         unaccounted=(plan.shards[1].nodeids[1],),
     )
     out = tmp_path / "merged"
@@ -400,9 +410,11 @@ def test_shard_plan_merge_worker_exit_diagnostic(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
     merged = json.loads((out / "results.json").read_text(encoding="utf-8"))
     assert merged["summary"]["failed"] == 1
-    shard1 = merged["shards"]["plan"]["shards"][1]
-    assert shard1["terminal_reason"] == "harness_error"
-    assert shard1["worker_exit_code"] == 2
+    assert merged["summary"]["passed"] == len(plan.shards[0].nodeids)
+    shard0, shard1 = merged["shards"]["plan"]["shards"][:2]
+    assert shard0["worker_exit_code"] == 0
+    assert shard1["terminal_reason"] == reason
+    assert shard1["worker_exit_code"] == exit_code
 
 
 def test_shard_plan_merge_publication_atomic(tmp_path: Path) -> None:

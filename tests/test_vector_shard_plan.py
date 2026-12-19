@@ -75,6 +75,61 @@ def test_chain_stays_atomic_and_prefix_classes_are_spread(tmp_path: Path) -> Non
     assert set(cases(CHAIN, 100)).issubset(owners[0].nodeids)
 
 
+_FEEDBACK = tuple(f"{CHAIN}::test_{step}" for step in ("seed", "mix", "absorb", "extract", "check"))
+
+_WIRE_CHAIN = tuple(sorted(_FEEDBACK))
+
+
+def _chain_plan(root: Path, k: int) -> sp.ShardPlan:
+    # The chain is declared out of lexicographic order; the plan's wire form
+    # stores each shard roster sorted, so every worker count must carry the
+    # same complete sorted chain in one place.
+    roster = cases(FILE, 180) + _FEEDBACK
+    return vector_plan(
+        root,
+        k,
+        180,
+        eligible=roster,
+        selected=roster,
+        admitted=roster,
+        affinity_groups=((FILE, cases(FILE, 180)), (CHAIN, _FEEDBACK)),
+    )
+
+
+@pytest.mark.parametrize("k", [1, 2, 6])
+def test_worker_count_keeps_ownership_disjoint_union_exact_and_chain_in_order(
+    tmp_path: Path, k: int
+) -> None:
+    roster = cases(FILE, 180) + _FEEDBACK
+    first = _chain_plan(tmp_path / "first", k)
+    # Identical inputs place identically, including after a reload.
+    assert first == _chain_plan(tmp_path / "second", k)
+    assert first == sp.load_shard_plan(tmp_path / "first")
+    placed = [node for shard in first.shards for node in shard.nodeids]
+    assert len(placed) == len(set(placed))
+    assert sorted(placed) == sorted(roster)
+    owners = [shard for shard in first.shards if CHAIN in shard.files]
+    assert len(owners) == 1
+    assert tuple(n for n in owners[0].nodeids if n.startswith(CHAIN + "::")) == _WIRE_CHAIN
+    assert all(
+        sum(n.startswith(FILE + "::") for n in shard.nodeids) >= 180 // k - 1
+        for shard in first.shards
+    )
+
+
+def test_chain_placement_does_not_depend_on_worker_count(tmp_path: Path) -> None:
+    chains = {
+        k: tuple(
+            n
+            for shard in _chain_plan(tmp_path / f"k{k}", k).shards
+            for n in shard.nodeids
+            if n.startswith(CHAIN + "::")
+        )
+        for k in (1, 2, 6)
+    }
+    assert set(chains.values()) == {_WIRE_CHAIN}
+
+
 @pytest.mark.parametrize(
     "options",
     [
