@@ -16,6 +16,8 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
 )
 from pkcs11_check.testcases.characterization._digest import (
+    _UNWRITTEN_A,
+    _UNWRITTEN_B,
     _require_digest_mechanism,
     _strict_inventory,
 )
@@ -30,7 +32,7 @@ class Step:
     """One C_GetMechanismList reply: an rv, or (entries written, reported count)."""
 
     rv: int = 0
-    writes: tuple[int, ...] = ()
+    writes: tuple[int, ...] | dict[int, int] = ()
     count: int = 0
 
 
@@ -51,7 +53,8 @@ class Scripted:
         self.buffers.append(arr)
         if step.rv:
             return step.rv
-        for i, mech in enumerate(step.writes):
+        items = step.writes.items() if isinstance(step.writes, dict) else enumerate(step.writes)
+        for i, mech in items:
             arr[i] = mech
         count_ref._obj.value = step.count
         return 0
@@ -106,6 +109,19 @@ PROVEN_OR_NOT = [
         (Step(count=1), Step(writes=(AES,), count=1), Step(writes=(SHA,), count=1)),
         "unproven",
     ),
+    ("legitimate-vendor-value", listing(AES, 0xFFFFFFF1), "absent"),
+    ("reported-sentinel-entry", listing(AES, _UNWRITTEN_A), "unproven"),
+    ("reported-other-sentinel", listing(AES, _UNWRITTEN_B), "unproven"),
+    (
+        "complementary-short-fills-cancel",
+        (Step(count=2), Step(writes={0: 0xFFFFFFF1}, count=2), Step(writes={1: SHA}, count=2)),
+        "unproven",
+    ),
+    (
+        "complementary-short-fills-hiding-presence",
+        (Step(count=2), Step(writes={0: SHA}, count=2), Step(writes={1: SHA}, count=2)),
+        "unproven",
+    ),
     (
         "second-fill-shrinks",
         (Step(count=2), Step(writes=(AES, SHA), count=2), Step(writes=(AES,), count=1)),
@@ -115,18 +131,34 @@ PROVEN_OR_NOT = [
 
 # (id, steps) where a call is refused or the reply cannot be a list.
 RAISES = [
-    ("query-refused", (Step(rv=DEVICE_ERROR),), CkrAssertionError),
-    ("first-fill-refused", (Step(count=1), Step(rv=DEVICE_ERROR)), CkrAssertionError),
+    ("query-refused", (Step(rv=DEVICE_ERROR),), DEVICE_ERROR),
+    ("first-fill-refused", (Step(count=1), Step(rv=DEVICE_ERROR)), DEVICE_ERROR),
     (
         "second-fill-refused",
         (Step(count=1), Step(writes=(AES,), count=1), Step(rv=DEVICE_ERROR)),
-        CkrAssertionError,
+        DEVICE_ERROR,
     ),
-    ("fill-too-small", (Step(count=1), Step(rv=TOO_SMALL)), CkrAssertionError),
-    ("empty-fill-refused", (Step(count=0), Step(rv=DEVICE_ERROR)), CkrAssertionError),
-    ("absurd-count", (Step(count=10**9),), AssertionError),
-    ("count-above-announced", (Step(count=1), Step(writes=(AES,), count=5)), AssertionError),
-    ("empty-count-above-announced", (Step(count=0), Step(count=1)), AssertionError),
+    ("fill-too-small", (Step(count=1), Step(rv=TOO_SMALL)), TOO_SMALL),
+    ("empty-fill-refused", (Step(count=0), Step(rv=DEVICE_ERROR)), DEVICE_ERROR),
+    ("second-empty-fill-refused", (Step(count=0), Step(), Step(rv=TOO_SMALL)), TOO_SMALL),
+    ("absurd-count", (Step(count=10**9),), "implausible"),
+    ("count-above-announced", (Step(count=1), Step(writes=(AES,), count=5)), "more than"),
+    ("empty-count-above-announced", (Step(count=0), Step(count=1)), "more than"),
+    (
+        "zero-count-fill-writes",
+        (Step(count=0), Step(writes={0: AES}, count=0)),
+        "outside the declared capacity",
+    ),
+    (
+        "guard-write-beyond-count",
+        (Step(count=1), Step(writes={0: AES, 1: AES}, count=1)),
+        "outside the declared capacity",
+    ),
+    (
+        "second-fill-guard-write",
+        (Step(count=1), Step(writes=(AES,), count=1), Step(writes={0: AES, 1: AES}, count=1)),
+        "outside the declared capacity",
+    ),
 ]
 
 
@@ -143,14 +175,31 @@ def test_empty_list_is_read_into_a_real_backing_buffer():
     raw = Scripted(*listing())
     assert _strict_inventory(session(raw), CKM_SHA256) == "absent"
     assert raw.buffers[0] is None and all(b is not None for b in raw.buffers[1:])
+    assert all(len(b) == 1 for b in raw.buffers[1:])  # announced 0 + one guard element
 
 
-@pytest.mark.parametrize(("steps", "error"), [p[1:] for p in RAISES], ids=[p[0] for p in RAISES])
-def test_refusals_and_impossible_replies_raise(steps, error):
-    with pytest.raises(error) as raised:
+@pytest.mark.parametrize(("steps", "expect"), [p[1:] for p in RAISES], ids=[p[0] for p in RAISES])
+def test_refusals_and_impossible_replies_raise(steps, expect):
+    with pytest.raises((CkrAssertionError, AssertionError)) as raised:
         _strict_inventory(session(Scripted(*steps)), CKM_SHA256)
-    if error is CkrAssertionError:
-        assert int(raised.value.rv) in (DEVICE_ERROR, TOO_SMALL)  # type: ignore[attr-defined]
+    if isinstance(expect, int):
+        assert isinstance(raised.value, CkrAssertionError)
+        assert int(raised.value.rv) == expect  # the exact CKR, not just some refusal
+    else:
+        assert expect in str(raised.value)
+
+
+def test_prefill_sentinels_are_not_assigned_mechanisms():
+    from pkcs11_check.raw import types_std
+    from pkcs11_check.raw.metadata_std import MECHANISM_NAMES
+
+    assigned = {
+        int(v) for k, v in vars(types_std).items() if k.startswith("CKM_") and isinstance(v, int)
+    }
+    assigned |= set(MECHANISM_NAMES)
+    for sentinel in (_UNWRITTEN_A, _UNWRITTEN_B):
+        assert sentinel < 0x80000000 and sentinel not in assigned
+    assert _UNWRITTEN_A != _UNWRITTEN_B and SHA not in (_UNWRITTEN_A, _UNWRITTEN_B)
 
 
 def test_session_without_a_slot_identity_cannot_prove_anything():
