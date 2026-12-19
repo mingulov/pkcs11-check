@@ -104,6 +104,9 @@ These can move verdicts in an existing report.
   did not finish or did not end normally. A `results.json` from an
   isolated run that recovered from a provider crash still counts as
   complete.
+- A crash while no test was running, for example in the final
+  `C_Finalize` of a test file, was lost when the other tests passed, and
+  the run could exit 0. It is now counted as a crash of that file.
 - `--isolation none` reported every clean run as incomplete and exited 1,
   with one invented harness error in JSON output. The records of the
   capability probe that runs first were counted as extra test sessions.
