@@ -67,7 +67,8 @@ These can move verdicts in an existing report.
   new results: on the providers tried they report, for example, a crash
   when `C_Initialize` gets a non-NULL reserved pointer (Kryoptic, NSS).
   `--destructive` is still needed for tests that change PINs, initialize
-  a token, log in as the security officer or store objects.
+  a token or log in as the security officer, and for some that store
+  objects. Other tests can store objects too, and try to remove them.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
