@@ -91,14 +91,16 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # second-load comparison, the handle's recorded table source. Eight are
 # non-readback; the second-load site's operation is computed at run time (named
 # only when both handles agree), so the census conservatively keeps it unresolved.
+# The re-initialize check adds one xfail_as naming C_GetSlotList (non-readback) for a
+# finalized module that does not answer CKR_CRYPTOKI_NOT_INITIALIZED.
 _PINNED = CensusDigest(
-    total=2530,
+    total=2531,
     candidate_total=1993,
     file_total=280,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 537),
+        ("non_readback", 538),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 827),
         ("unsafe_inherited_readback", 0),
@@ -106,20 +108,20 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2146),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1738),
+        ("non_readback", 1739),
         ("safe_mechanism_free_readback", 3374),
         ("unresolved", 2580),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="ebbd9b8c658532e93e1bdcb806b392d514004b0678d46093d18fb619a9e52a43",
+    digest="f38dcab8093f56a55703c3287653a4b301b14672e931ee871385597be80f4da3",
     candidate_digest="369ad2c9f146efc3a707299c3c09bf9fff7fa4424094d80973534468a5cb613e",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
         ("fail_as", 500),
         ("record_as", 487),
-        ("xfail_as", 409),
+        ("xfail_as", 410),
     ),
 )
 
