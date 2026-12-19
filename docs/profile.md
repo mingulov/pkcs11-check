@@ -144,6 +144,62 @@ A merged log without trusted boundaries can supply a self-contained
 `call-only` snapshot, with no phase or checkpoint join. Earlier logs
 can lack snapshots entirely. A missing list leaves advertisement unknown.
 
+## AES-GCM buffers and HMAC inputs
+
+For a focused run on an authorized disposable token, select the two families
+together. Add the inventory target if you want advertisement in the same report.
+
+```sh
+pkcs11-check profile --module /path/to/authorized-disposable-module.so --slot 0 \
+  --disposable --target characterization/probe_inventory.py \
+  --target characterization_disposable/probe_gcm.py \
+  --target characterization_disposable/probe_mac.py \
+  --target characterization_disposable/probe_hmac.py --run-dir new-buffer-run
+pkcs11-check-report profile --report new-buffer-run/report.jsonl \
+  --selection new-buffer-run/profile-selection.json --json
+```
+
+The dedicated one-shot GCM cases use a public 32-byte message, 16 bytes of AAD
+and a 128-bit tag appended to the ciphertext. Decryption receives 48 bytes.
+Separate cases offer 31, 32 or 48 bytes of output space. The query case first
+passes a null output pointer, then uses a fixed 48-byte allocation on success.
+A reported query length of 48 followed by a verified 32-byte plaintext is
+distinguishable from a refusal at capacity 32. The original fixed answers,
+multipart checks and message API cases remain separate.
+
+After `CKR_BUFFER_TOO_SMALL`, the case makes one bounded 64-byte completion
+call to release an active operation before destroying its key. The observed
+`cleanup_ckr`, `cleanup_capacity` and `cleanup_length` describe only this call.
+Its output is discarded. The measured refusal and its lengths remain intact.
+
+Encryption uses 12 bytes of owned writable IV storage. Each input form records
+its initial length and bit count.
+
+| Form | Initial bytes | `ulIvLen` | `ulIvBits` |
+| --- | --- | ---: | ---: |
+| `caller` | Vector IV | 12 | 96 |
+| `strict` | Zero-filled | 0 | 96 |
+| `zeroed` | Zero-filled | 12 | 0 |
+| `zeroed-bits` | Zero-filled | 12 | 96 |
+
+Read `parameters` for the supplied capacity, tag layout and pointer presence.
+The observed context preserves init, query and data facts for the stages reached.
+Lengths describe the fields after the call, including on a measured refusal.
+An unchanged value cannot tell whether the module wrote the same value.
+`iv_changed_at_init`, `iv_changed_at_query` and `iv_changed_after_data` compare
+the buffer to its initial contents. `iv_changed_on_data` compares the last two
+samples. A change alone says nothing about how an IV was generated. The host
+checks the actual ciphertext and tag using the observed IV in the original
+buffer. A replaced pointer is never followed. An unresolved IV leaves the
+check `not_applicable`. Reports omit the IV and all other payload bytes.
+
+The original RFC 4231 case 1 input uses a 20-byte key and an 8-byte message.
+Separate HMAC sign and verify cases use a digest-width key, a full or truncated
+tag, and for SHA-224/256/384/512 the 131-byte key and 54-byte message of case 6.
+Signing compares the returned tag to a host reference. Verification submits
+the independently computed tag. A missing host digest leaves the operation
+unmeasured.
+
 ## Why a digest was not attempted
 
 A digest case is skipped, not failed, when the selected slot's mechanism list
