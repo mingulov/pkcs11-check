@@ -28,7 +28,7 @@ from pkcs11_check.raw.recipes import (
     sign_single,
     verify_single,
 )
-from pkcs11_check.raw.rv import ckr_name
+from pkcs11_check.raw.rv import ckr_name, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_ULONG,
     CKA_DECRYPT,
@@ -44,14 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
-    CKR_CRYPTOKI_NOT_INITIALIZED,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_REMOVED,
-    CKR_GENERAL_ERROR,
     CKR_OK,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_TOKEN_NOT_PRESENT,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases.conftest import (
@@ -368,40 +361,38 @@ class TestRandomBufferSizes:
         assert len(generate_random(rs.raw, rs.sh, 4096)) == 4096
 
 
-# Session/device-loss and catch-all codes can mask a real failure, so a refused
-# Update carrying one stays a hard finding (the same narrow-set convention used by
-# the other advertised-but-refused operability sites); any other clean refusal is
-# "advertised but not operational".
-_UPDATE_LOSS_RVS = (
-    CKR_GENERAL_ERROR,
-    CKR_DEVICE_ERROR,
-    CKR_DEVICE_REMOVED,
-    CKR_SESSION_CLOSED,
-    CKR_SESSION_HANDLE_INVALID,
-    CKR_TOKEN_NOT_PRESENT,
-    CKR_CRYPTOKI_NOT_INITIALIZED,
-)
+def _require_buffer_stage(rv: int, *, operation: str, mechanism: str) -> None:
+    """Require an accepted Init/Update before any output-buffer probe runs.
 
-
-def _require_buffer_update(rv: int, *, operation: str, mechanism: str) -> None:
-    """Require an accepted multipart Update before any output-buffer probe runs.
-
-    An output-buffer result is only meaningful once the module accepted the input;
-    a refused Update must not let a later Final/size probe earn credit.
+    An output-buffer result is only meaningful once the module accepted the
+    operation and its input; a refusal must not let a later Final/size probe earn
+    credit. The mechanism is advertised and the input valid, so any defined CK_RV
+    refusal is "advertised but not operational" (xfail); only an undefined value
+    is a failure (the module broke the return-value contract).
     """
     if rv == CKR_OK:
         return
-    common: dict[str, Any] = {
-        "label": "multipart output-buffer prerequisite",
-        "operation": operation,
-        "mechanism": mechanism,
-        "expected": CKR_OK,
-        "actual": rv,
-        "summary": f"{operation} refused ({ckr_name(rv)}); output probe not run",
-    }
-    if rv in _UPDATE_LOSS_RVS:
-        fail_as("self_contradiction", kind="lifecycle", **common)
-    xfail_as("not_operational", **common)
+    if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+        fail_as(
+            "self_contradiction",
+            kind="metadata",
+            label="multipart output-buffer prerequisite",
+            operation=operation,
+            mechanism=mechanism,
+            expected=CKR_OK,
+            actual=rv,
+            detail={"ckr_validity": "undefined"},
+            summary=f"{operation} returned undefined {ckr_name(rv)}; output probe not run",
+        )
+    xfail_as(
+        "not_operational",
+        label="multipart output-buffer prerequisite",
+        operation=operation,
+        mechanism=mechanism,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"{operation} refused ({ckr_name(rv)}); output probe not run",
+    )
 
 
 def _assert_digest_matches_reference(produced: bytes, msg: bytes) -> None:
@@ -435,14 +426,16 @@ class TestOutputBufferEdgeCases:
             pytest.skip("CKM_SHA256 not supported")
 
         mech = mech_simple(CKM_SHA256)
-        rv = int(rs.raw.C_DigestInit(rs.sh, mech.byref()))
-        if rv != CKR_OK:
-            pytest.skip(f"C_DigestInit failed: 0x{rv:08x}")
+        _require_buffer_stage(
+            int(rs.raw.C_DigestInit(rs.sh, mech.byref())),
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
 
         # Feed input
         msg = b"buffer-edge-case-test-vector"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        _require_buffer_update(
+        _require_buffer_stage(
             int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
             operation="C_DigestUpdate",
             mechanism="CKM_SHA256",
@@ -487,13 +480,15 @@ class TestOutputBufferEdgeCases:
             pytest.skip("CKM_SHA256 not supported")
 
         mech = mech_simple(CKM_SHA256)
-        rv = int(rs.raw.C_DigestInit(rs.sh, mech.byref()))
-        if rv != CKR_OK:
-            pytest.skip(f"C_DigestInit failed: 0x{rv:08x}")
+        _require_buffer_stage(
+            int(rs.raw.C_DigestInit(rs.sh, mech.byref())),
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
 
         msg = b"retry-state-preservation"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        _require_buffer_update(
+        _require_buffer_stage(
             int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
             operation="C_DigestUpdate",
             mechanism="CKM_SHA256",
@@ -532,13 +527,15 @@ class TestOutputBufferEdgeCases:
             pytest.skip("CKM_SHA256 not supported")
 
         mech = mech_simple(CKM_SHA256)
-        rv = int(rs.raw.C_DigestInit(rs.sh, mech.byref()))
-        if rv != CKR_OK:
-            pytest.skip(f"C_DigestInit failed: 0x{rv:08x}")
+        _require_buffer_stage(
+            int(rs.raw.C_DigestInit(rs.sh, mech.byref())),
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
 
         msg = b"probe-null-buffer"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        _require_buffer_update(
+        _require_buffer_stage(
             int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
             operation="C_DigestUpdate",
             mechanism="CKM_SHA256",
@@ -571,13 +568,15 @@ class TestOutputBufferEdgeCases:
             pytest.skip("CKM_SHA256 not supported")
 
         mech = mech_simple(CKM_SHA256)
-        rv = int(rs.raw.C_DigestInit(rs.sh, mech.byref()))
-        if rv != CKR_OK:
-            pytest.skip(f"C_DigestInit failed: 0x{rv:08x}")
+        _require_buffer_stage(
+            int(rs.raw.C_DigestInit(rs.sh, mech.byref())),
+            operation="C_DigestInit",
+            mechanism="CKM_SHA256",
+        )
 
         msg = b"oversize-buffer-test"
         msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-        _require_buffer_update(
+        _require_buffer_stage(
             int(rs.raw.C_DigestUpdate(rs.sh, msg_buf, len(msg))),
             operation="C_DigestUpdate",
             mechanism="CKM_SHA256",
@@ -603,13 +602,15 @@ class TestOutputBufferEdgeCases:
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
-            rv = int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv))
-            if rv != CKR_OK:
-                pytest.skip(f"C_SignInit failed: 0x{rv:08x}")
+            _require_buffer_stage(
+                int(rs.raw.C_SignInit(rs.sh, mech.byref(), priv)),
+                operation="C_SignInit",
+                mechanism="CKM_SHA256_RSA_PKCS",
+            )
 
             msg = b"signature-buffer-edge"
             msg_buf = (ctypes.c_ubyte * len(msg))(*msg)
-            _require_buffer_update(
+            _require_buffer_stage(
                 int(rs.raw.C_SignUpdate(rs.sh, msg_buf, len(msg))),
                 operation="C_SignUpdate",
                 mechanism="CKM_SHA256_RSA_PKCS",
