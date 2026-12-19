@@ -1,6 +1,9 @@
-"""The digest gate proves absence with one strict mechanism-list read, or says nothing."""
+"""The digest gate proves a mechanism list with one strict, twice-filled read, or says nothing."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
@@ -9,50 +12,160 @@ from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKM_AES_ECB,
     CKM_SHA256,
+    CKR_BUFFER_TOO_SMALL,
     CKR_DEVICE_ERROR,
 )
-from pkcs11_check.testcases.characterization._digest import _require_digest_mechanism
+from pkcs11_check.testcases.characterization._digest import (
+    _require_digest_mechanism,
+    _strict_inventory,
+)
 
 ADMISSION = "pkcs11_admission_v1"
 AES, SHA = int(CKM_AES_ECB), int(CKM_SHA256)
+DEVICE_ERROR, TOO_SMALL = int(CKR_DEVICE_ERROR), int(CKR_BUFFER_TOO_SMALL)
 
 
-class ListRaw:
-    """C_GetMechanismList stand-in; ``script`` maps call number -> (rv, listing, count)."""
+@dataclass
+class Step:
+    """One C_GetMechanismList reply: an rv, or (entries written, reported count)."""
+
+    rv: int = 0
+    writes: tuple[int, ...] = ()
+    count: int = 0
+
+
+class Scripted:
+    """A module answering the strict read: query, first fill, second fill."""
 
     call_log: dict[str, int] = {}
     call_log_ok: dict[str, int] = {}
 
-    def __init__(self, script):
-        self.script = script
+    def __init__(self, *steps: Step) -> None:
+        self.steps = list(steps)
         self.calls = 0
+        self.buffers: list[Any] = []
 
-    def C_GetMechanismList(self, slot, arr, count_ref):  # noqa: N802
+    def C_GetMechanismList(self, slot: int, arr: Any, count_ref: Any) -> int:  # noqa: N802
+        step = self.steps[self.calls]
         self.calls += 1
-        rv, listing, count = self.script(self.calls, arr is None)
-        if rv:
-            return rv
-        if arr is not None:
-            for i, mech in enumerate(listing[: len(arr)]):
-                arr[i] = mech
-        count_ref._obj.value = count
+        self.buffers.append(arr)
+        if step.rv:
+            return step.rv
+        for i, mech in enumerate(step.writes):
+            arr[i] = mech
+        count_ref._obj.value = step.count
         return 0
 
 
-def steady(*mechs):
-    """Cache read (calls 1-2) and the strict read (3-4) all agree."""
-
-    def script(_call, query):
-        return 0, list(mechs), len(mechs)
-
-    return script
+def listing(*mechs: int) -> tuple[Step, Step, Step]:
+    n = len(mechs)
+    return Step(count=n), Step(writes=mechs, count=n), Step(writes=mechs, count=n)
 
 
-def gate(raw, *, slot=7, mechs_cached=None):
-    properties: list[tuple[str, object]] = []
-    session = RawSession(raw, 3, slot)
+def session(raw: Scripted, *, advertised: bool = False) -> RawSession:
+    """A session whose cached inventory is fixed, so only the strict read reaches the module."""
+    ids = frozenset({AES, SHA} if advertised else {AES})
+    names = frozenset(
+        {"AES_ECB", "CKM_AES_ECB"} | ({"SHA256", "CKM_SHA256"} if advertised else set())
+    )
+    return RawSession(raw, 3, 7, _mechanisms=names, _mechanism_ids=ids)  # type: ignore[arg-type]
+
+
+# (id, steps, expected state) for lists that complete or fail to prove themselves.
+PROVEN_OR_NOT = [
+    ("complete-absent", listing(AES), "absent"),
+    ("complete-present", listing(AES, SHA), "present"),
+    (
+        "order-may-differ",
+        (Step(count=2), Step(writes=(AES, SHA), count=2), Step(writes=(SHA, AES), count=2)),
+        "present",
+    ),
+    ("confirmed-empty", listing(), "absent"),
+    (
+        "short-fill-count-stable",
+        (Step(count=2), Step(writes=(AES,), count=2), Step(writes=(AES,), count=2)),
+        "unproven",
+    ),
+    (
+        "short-fill-hides-presence",
+        (Step(count=2), Step(writes=(SHA,), count=2), Step(writes=(SHA,), count=2)),
+        "unproven",
+    ),
+    (
+        "shrinks-absent",
+        (Step(count=2), Step(writes=(AES,), count=1), Step(writes=(AES,), count=1)),
+        "unproven",
+    ),
+    (
+        "shrinks-present",
+        (Step(count=2), Step(writes=(SHA,), count=1), Step(writes=(SHA,), count=1)),
+        "unproven",
+    ),
+    (
+        "fills-disagree",
+        (Step(count=1), Step(writes=(AES,), count=1), Step(writes=(SHA,), count=1)),
+        "unproven",
+    ),
+    (
+        "second-fill-shrinks",
+        (Step(count=2), Step(writes=(AES, SHA), count=2), Step(writes=(AES,), count=1)),
+        "unproven",
+    ),
+]
+
+# (id, steps) where a call is refused or the reply cannot be a list.
+RAISES = [
+    ("query-refused", (Step(rv=DEVICE_ERROR),), CkrAssertionError),
+    ("first-fill-refused", (Step(count=1), Step(rv=DEVICE_ERROR)), CkrAssertionError),
+    (
+        "second-fill-refused",
+        (Step(count=1), Step(writes=(AES,), count=1), Step(rv=DEVICE_ERROR)),
+        CkrAssertionError,
+    ),
+    ("fill-too-small", (Step(count=1), Step(rv=TOO_SMALL)), CkrAssertionError),
+    ("empty-fill-refused", (Step(count=0), Step(rv=DEVICE_ERROR)), CkrAssertionError),
+    ("absurd-count", (Step(count=10**9),), AssertionError),
+    ("count-above-announced", (Step(count=1), Step(writes=(AES,), count=5)), AssertionError),
+    ("empty-count-above-announced", (Step(count=0), Step(count=1)), AssertionError),
+]
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"), [p[1:] for p in PROVEN_OR_NOT], ids=[p[0] for p in PROVEN_OR_NOT]
+)
+def test_strict_read_matrix(steps, expected):
+    raw = Scripted(*steps)
+    assert _strict_inventory(session(raw), CKM_SHA256) == expected
+    assert raw.calls == 3
+
+
+def test_empty_list_is_read_into_a_real_backing_buffer():
+    raw = Scripted(*listing())
+    assert _strict_inventory(session(raw), CKM_SHA256) == "absent"
+    assert raw.buffers[0] is None and all(b is not None for b in raw.buffers[1:])
+
+
+@pytest.mark.parametrize(("steps", "error"), [p[1:] for p in RAISES], ids=[p[0] for p in RAISES])
+def test_refusals_and_impossible_replies_raise(steps, error):
+    with pytest.raises(error) as raised:
+        _strict_inventory(session(Scripted(*steps)), CKM_SHA256)
+    if error is CkrAssertionError:
+        assert int(raised.value.rv) in (DEVICE_ERROR, TOO_SMALL)  # type: ignore[attr-defined]
+
+
+def test_session_without_a_slot_identity_cannot_prove_anything():
+    class NoSlot:
+        sh = 3
+        raw = Scripted(*listing(AES))
+
+    with pytest.raises(AssertionError, match="slot"):
+        _strict_inventory(NoSlot(), CKM_SHA256)  # type: ignore[arg-type]
+
+
+def run_gate(raw: Scripted, *, advertised: bool = False):
+    properties: list[tuple[str, Any]] = []
     _require_digest_mechanism(
-        session,
+        session(raw, advertised=advertised),
         CKM_SHA256,
         record_property=lambda k, v: properties.append((k, v)),
         operation="C_Digest",
@@ -60,113 +173,41 @@ def gate(raw, *, slot=7, mechs_cached=None):
     return properties
 
 
-def skip_text(excinfo) -> str:
-    return str(excinfo.value)
-
-
-@pytest.mark.parametrize("mechs", [(AES,), ()])
-def test_stable_complete_list_without_the_mechanism_records_then_skips(mechs):
-    raw = ListRaw(steady(*mechs))
-    properties = []
-    session = RawSession(raw, 3, 7)
+def test_gate_proven_absent_records_then_skips():
+    properties: list[tuple[str, Any]] = []
     with pytest.raises(pytest.skip.Exception) as skipped:
         _require_digest_mechanism(
-            session,
+            session(Scripted(*listing(AES))),
             CKM_SHA256,
             record_property=lambda k, v: properties.append((k, v)),
             operation="C_Digest",
         )
-    assert "not advertised" in skip_text(skipped)
+    assert "not advertised" in str(skipped.value)
     assert [k for k, _ in properties] == [ADMISSION]
     assert properties[0][1]["inventory_check"] == "completed"
 
 
-def test_advertised_mechanism_adds_no_provider_calls():
-    raw = ListRaw(steady(AES, SHA))
-    assert gate(raw) == []
-    assert raw.calls == 2  # the one cached inventory read, nothing more
+def test_gate_proven_present_proceeds_without_a_record():
+    assert run_gate(Scripted(*listing(AES, SHA))) == []
 
 
-def test_strict_read_refusal_raises_the_exact_ckr_and_records_nothing():
-    def script(call, query):
-        if call <= 2:
-            return 0, [AES], 1
-        return int(CKR_DEVICE_ERROR), [], 0
-
-    properties = []
-    with pytest.raises(CkrAssertionError) as error:
-        _require_digest_mechanism(
-            RawSession(ListRaw(script), 3, 7),
-            CKM_SHA256,
-            record_property=lambda k, v: properties.append((k, v)),
-            operation="C_Digest",
-        )
-    assert int(error.value.rv) == int(CKR_DEVICE_ERROR)
-    assert properties == []
-
-
-def test_strict_read_proving_presence_proceeds_to_the_attempt():
-    def script(call, query):
-        return (0, [AES], 1) if call <= 2 else (0, [AES, SHA], 2)
-
-    raw = ListRaw(script)
-    assert gate(raw) == []  # returns normally: no skip, no record
-    assert raw.calls == 4
-
-
-def test_count_that_shrinks_skips_without_claiming_absence():
-    def script(call, query):
-        if query:
-            return 0, [], 2
-        return 0, [AES], 1
-
-    properties = []
+@pytest.mark.parametrize("name", ["short-fill-count-stable", "shrinks-present", "fills-disagree"])
+def test_gate_unproven_skips_claiming_neither_absence_nor_presence(name):
+    steps = dict((p[0], p[1]) for p in PROVEN_OR_NOT)[name]
+    properties: list[tuple[str, Any]] = []
     with pytest.raises(pytest.skip.Exception) as skipped:
         _require_digest_mechanism(
-            RawSession(ListRaw(script), 3, 7),
+            session(Scripted(*steps)),
             CKM_SHA256,
             record_property=lambda k, v: properties.append((k, v)),
             operation="C_Digest",
         )
-    text = skip_text(skipped)
-    assert "size changed between calls" in text and "absence unconfirmed" in text
-    assert "not advertised" not in text
+    text = str(skipped.value)
+    assert "unproven" in text and "not advertised" not in text and "is advertised" not in text
     assert properties == []
 
 
-@pytest.mark.parametrize("announced", [10**9, 100_001])
-def test_absurd_count_is_an_error_not_an_absence(announced):
-    def script(call, query):
-        if call <= 2:  # a sane cached inventory first
-            return 0, [AES], 1
-        return 0, [AES], announced if query else 1
-
-    with pytest.raises(AssertionError, match="count"):
-        gate(ListRaw(script))
-
-
-def test_count_above_announced_capacity_is_an_error():
-    def script(call, query):
-        if call <= 2:
-            return 0, [AES], 1
-        return (0, [AES], 1) if query else (0, [AES], 5)
-
-    with pytest.raises(AssertionError, match="more than"):
-        gate(ListRaw(script))
-
-
-def test_session_without_a_slot_identity_cannot_prove_absence():
-    class NoSlot:
-        sh = 3
-        raw = ListRaw(steady(AES))
-
-        def has_mechanism(self, name):
-            return False
-
-    with pytest.raises(AssertionError, match="slot"):
-        _require_digest_mechanism(
-            NoSlot(),  # type: ignore[arg-type]
-            CKM_SHA256,
-            record_property=lambda k, v: None,
-            operation="C_Digest",
-        )
+def test_advertised_in_cache_adds_no_provider_call():
+    raw = Scripted()
+    assert run_gate(raw, advertised=True) == []
+    assert raw.calls == 0

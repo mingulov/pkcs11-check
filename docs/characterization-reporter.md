@@ -190,7 +190,7 @@ JSON integers; readers that use binary64 must parse them with a lossless adapter
 A dedicated digest case that is skipped because the slot's completed mechanism
 list lacks its mechanism (or, for `C_DigestKey`, because the module has no such
 function) calls `record_property("pkcs11_admission_v1", record)` immediately before
-the native skip. The record has exactly six keys: `operation`
+the native skip, only when the mechanism list is proven (two reads agree on count and entries). The record has exactly six keys: `operation`
 (`C_Digest`, `C_DigestFinal` or `C_DigestKey`), `mechanism` (a standard `CKM_`
 name), `inventory_check` (`completed`), `advertisement` (`not_advertised` or
 `advertised`), `operation_attempted` (`false`) and `reason`

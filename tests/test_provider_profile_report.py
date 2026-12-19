@@ -601,4 +601,5 @@ def test_merged_shards_keep_each_scopes_admission_beside_a_foreign_inventory(
     assert text.returncode == 0, text.stderr
     assert text.stdout.count("Not advertised by the selected slot.") == 2
     assert "invalid observation property" not in text.stdout
-    assert "distinct mechanism" in text.stdout
+    assert "1 distinct mechanism(s) across 2 session scopes" not in text.stdout  # one scope
+    assert "1 distinct mechanism inventory finding(s)" in text.stdout
