@@ -8,7 +8,8 @@ from ctypes import byref
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
 
-from .api import RawPKCS11
+from .api import _PTR_SIZE, RawPKCS11, function_list_header_size
+from .metadata_std import FUNCTION_INDICES
 from .rv import expect_rv
 from .types_std import (
     CK_NOTIFY,
@@ -49,6 +50,21 @@ def get_slot_ids(raw: RawPKCS11, token_present: bool = True, label: str | None =
             if label in token_label:
                 matching.append(slot_id)
     return matching
+
+
+def null_function_list_entries(table_address: int, names: Sequence[str]) -> list[str]:
+    """Return the *names* whose slot in the CK_FUNCTION_LIST at *table_address* is NULL.
+
+    Reads the table directly (ABI-aware header offset), so it observes what the
+    module's own ``C_GetFunctionList`` returned rather than what the loader kept.
+    """
+    null: list[str] = []
+    for name in names:
+        offset = function_list_header_size() + FUNCTION_INDICES[name] * _PTR_SIZE
+        entry = ctypes.cast(table_address + offset, ctypes.POINTER(ctypes.c_void_p))
+        if not entry.contents.value:
+            null.append(name)
+    return null
 
 
 def resolve_slot_id[T](slots: Sequence[T], slot_index: int | None) -> T:

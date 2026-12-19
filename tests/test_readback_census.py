@@ -83,14 +83,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Proved Profile metadata adds ten mechanism-free states; none inherits an operation mechanism.
 # Multipart buffer prerequisite: one shared helper adds a fail_as and an xfail_as emitter.
 # Multipart buffer prerequisite: one helper adds explicit fail_as and xfail_as emitters.
+# Init/discovery cases now observe their named operation: six new typed emitters
+# (five fail_as, one xfail_as) each name C_GetTokenInfo or C_GetFunctionList, so
+# all six are non-readback; unresolved and unsafe counts do not move.
 _PINNED = CensusDigest(
-    total=2521,
+    total=2527,
     candidate_total=1992,
     file_total=279,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 529),
+        ("non_readback", 535),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 826),
         ("unsafe_inherited_readback", 0),
@@ -98,20 +101,20 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2146),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1730),
+        ("non_readback", 1736),
         ("safe_mechanism_free_readback", 3374),
         ("unresolved", 2579),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="bdfba808c0a3bf38fa15369e4518cafdadd75f2d32a504281b05e7fbca27120f",
+    digest="7da119cd1c6d203ea797e42eaa1aa16da4d2703a10e1dccbb4e29c2d40069d70",
     candidate_digest="f6ba0632aca65e28759b854cddd23432fe1ee5444c2c5630542e45815b52a25a",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
-        ("fail_as", 493),
+        ("fail_as", 498),
         ("record_as", 487),
-        ("xfail_as", 407),
+        ("xfail_as", 408),
     ),
 )
 

@@ -10,6 +10,9 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
+from pkcs11_check.raw.api import RawPKCS11
+
 pytestmark = pytest.mark.access
 
 
@@ -65,16 +68,32 @@ class TestSlotDiscovery:
 class TestRepeatedInit:
     """Test that the module handles repeated operations gracefully."""
 
-    def test_multiple_lib_loads(self) -> None:
-        """Loading the library multiple times should work or fail cleanly.
+    def test_multiple_lib_loads(self, p11_module: Any, p11_config: Any) -> None:
+        """Loading the library a second time yields an equivalent, working handle.
 
-        Per PKCS#11 spec, calling C_Initialize when already initialized
-        returns CKR_CRYPTOKI_ALREADY_INITIALIZED. python-pkcs11 may
-        handle this internally.
+        The session-scoped module keeps ownership of C_Initialize/C_Finalize: the
+        second load only opens a further handle on the shared library (no
+        C_Initialize, no C_Finalize), and the first module must still answer.
         """
-        # The fixture already loaded the library, so we just verify
-        # the module is in a good state
-        pass  # If we got here, the fixture worked
+        second = RawPKCS11.from_lib(str(p11_module.path), interface=p11_config.interface)
+        first_names = p11_module.raw.available_function_names()
+        second_names = second.available_function_names()
+        if second_names != first_names or second.interface_version != p11_module.interface_version:
+            fail_as(
+                "wrong_result",
+                label="second library load",
+                operation="C_GetFunctionList",
+                expected=f"{p11_module.interface_version} / {len(first_names)} functions",
+                actual=f"{second.interface_version} / {len(second_names)} functions",
+                summary=(
+                    "second load of the library exposed a different function table "
+                    f"(interface {second.interface_version!r} vs "
+                    f"{p11_module.interface_version!r}; "
+                    f"differing entries: {sorted(first_names ^ second_names)})"
+                ),
+            )
+        # The shared initialization must be undisturbed by the second load.
+        assert isinstance(p11_module.get_slots(), list)
 
     def test_repeated_slot_queries(self, p11_module: Any) -> None:
         """Querying slots repeatedly should give consistent results."""

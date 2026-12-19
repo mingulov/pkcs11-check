@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.pack import mech_bytes
 from pkcs11_check.raw.recipes import decrypt_single, destroy_quietly, encrypt_single
 from pkcs11_check.raw.types_std import (
@@ -43,11 +44,41 @@ class TestSlotEnumeration:
         assert len(slots) > 0
 
     def test_slot_has_token_info(self, p11_module: Any) -> None:
-        """Token in slot has readable info."""
+        """Token in a token-present slot has readable C_GetTokenInfo data."""
         slots = p11_module.get_slots(token_present=True)
-        token = slots[0]
-        # python-pkcs11 Slot has .get_token() or token attributes
-        assert token is not None
+        if not slots:
+            pytest.skip("No token-present slot to read token info from")
+        token = slots[0].get_token()
+        # RawToken is lazy: each property read performs/consumes C_GetTokenInfo.
+        # A failed C_GetTokenInfo raises and is deliberately not swallowed.
+        fields = {
+            "label": (token.label, 32),
+            "manufacturer_id": (token.manufacturer_id, 32),
+            "model": (token.model, 16),
+        }
+        flags = token.flags
+        for name, (value, width) in fields.items():
+            if not isinstance(value, str) or len(value) > width:
+                fail_as(
+                    "wrong_result",
+                    label=f"token {name}",
+                    operation="C_GetTokenInfo",
+                    expected=f"text of at most {width} characters",
+                    actual=f"{type(value).__name__} of length {len(value)}",
+                    summary=(
+                        f"C_GetTokenInfo {name} is not a fixed-width text field "
+                        f"(max {width} characters)"
+                    ),
+                )
+        if not isinstance(flags, int) or isinstance(flags, bool) or flags < 0:
+            fail_as(
+                "wrong_result",
+                label="token flags",
+                operation="C_GetTokenInfo",
+                expected="non-negative CK_FLAGS integer",
+                actual=type(flags).__name__,
+                summary="C_GetTokenInfo flags is not a non-negative integer",
+            )
 
 
 @pytest.mark.v30

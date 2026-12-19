@@ -572,6 +572,27 @@ class RawPKCS11:
             return None
         return int(function_list_ptr)
 
+    def query_function_list(self) -> tuple[int, int | None]:
+        """Call the module's exported ``C_GetFunctionList`` and return ``(rv, table_address)``.
+
+        An observation helper: it does not alter the function table this handle
+        already loaded. ``table_address`` is ``None`` when the module returned a
+        NULL table pointer. Raises ``RuntimeError`` for handles built from a bare
+        function-list pointer (no library to query).
+        """
+        if self._lib is None:
+            raise RuntimeError("query_function_list requires a handle loaded from a library")
+        get_function_list = self._lib.C_GetFunctionList
+        get_function_list.restype = CK_RV
+        get_function_list.argtypes = [CK_FUNCTION_LIST_PTR_PTR]
+        table = CK_FUNCTION_LIST_PTR()
+        bucket = current_bucket()
+        record_call("C_GetFunctionList", bucket=bucket, module=self._module_id)
+        rv = int(get_function_list(byref(table)))
+        record_return("C_GetFunctionList", rv, bucket=bucket, module=self._module_id)
+        address = cast(table, c_void_p).value if bool(table) else None
+        return rv, address
+
     def _load_from_lib(self, lib_path: str, interface: str = "auto") -> None:
         if interface not in _SUPPORTED_INTERFACES:
             msg = f"Unknown interface {interface!r}; must be one of {_SUPPORTED_INTERFACES}"
