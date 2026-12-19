@@ -244,6 +244,23 @@ def check(raw, session, handle):
     assert _kinds(source) == ["taint_escape"]
 
 
+def test_sentinel_without_ckr_accessor_is_recognized_as_a_bool_only() -> None:
+    """The success-with-sentinel channel accessor is recognized like delivery_unproved."""
+    source = """
+from pkcs11_check.raw.recipes import read_attributes
+from pkcs11_check.testcases._attribute_values import sentinel_without_ckr
+
+def check(raw, session, handle):
+    attrs = read_attributes(raw, session, handle, [CKA_VALUE])
+    if sentinel_without_ckr(attrs, CKA_VALUE):
+        return None
+    return attrs
+"""
+
+    # Only the final return of the mapping is reported; the accessor call is not.
+    assert _kinds(source) == ["taint_escape"]
+
+
 def test_for_loop_over_provider_mapping_reports_taint_escape() -> None:
     """``for k in attrs:`` iterates a provider-backed mapping directly, so it must
     be flagged the same as ``list(attrs)``/``attrs.items()`` -- ``_exec_loop`` did

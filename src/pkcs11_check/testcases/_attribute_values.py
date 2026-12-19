@@ -123,6 +123,17 @@ def delivery_unproved(attrs: Mapping[Any, Any], attr: Any) -> bool:
         return False
 
 
+def sentinel_without_ckr(attrs: Mapping[Any, Any], attr: Any) -> bool:
+    """Whether ``read_attributes`` saw ``CKR_OK`` with the unavailable-information sentinel.
+
+    Public accessor for the reader's additive ``unavailable_without_ckr``
+    channel ("success claimed, no value delivered"), for probes that report
+    delivery state without emitting a verdict. A plain ``Mapping`` with no
+    such channel reports ``False``.
+    """
+    return _sentinel_without_ckr(attrs, attr)
+
+
 def attr_or_record(
     attrs: Mapping[Any, Any],
     attr: Any,

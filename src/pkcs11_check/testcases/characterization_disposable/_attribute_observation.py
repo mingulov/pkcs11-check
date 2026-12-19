@@ -19,8 +19,9 @@ def profile_attr_is_delivered(attrs: Mapping[Any, Any], attr: int) -> bool:
     return attr in attrs and not delivery_unproved(attrs, attr) and refusal_for(attrs, attr) is None
 
 
-# (attribute, refusal_for(...), delivery_unproved(...)) for one undelivered attribute.
-type DeliveryRow = tuple[int, AttrRefusal | None, bool]
+# (attribute, refusal_for(...), delivery_unproved(...), sentinel_without_ckr(...)) for one
+# undelivered attribute.
+type DeliveryRow = tuple[int, AttrRefusal | None, bool, bool]
 
 
 def clean_refusal_ckr(observed: Iterable[DeliveryRow]) -> int | None:
@@ -35,7 +36,7 @@ def clean_refusal_ckr(observed: Iterable[DeliveryRow]) -> int | None:
     rows = list(observed)
     clean = [
         refusal.ckr
-        for _attr, refusal, unproved in rows
+        for _attr, refusal, unproved, _sentinel in rows
         if refusal is not None
         and refusal.capacity is None
         and refusal.paired_ckr is None
@@ -60,9 +61,11 @@ def _provenance(refusal: AttrRefusal) -> str:
     return name
 
 
-def _delivery_bits(refusal: AttrRefusal | None, unproved: bool) -> list[str]:
+def _delivery_bits(refusal: AttrRefusal | None, unproved: bool, sentinel: bool) -> list[str]:
     """Every applicable bounded shape bit, not one mutually exclusive word."""
     bits = []
+    if sentinel:
+        bits.append("unavailable length on success")
     if refusal is not None:
         if refusal.leaked_len is not None:
             bits.append("leaked length")
@@ -85,10 +88,10 @@ def describe_delivery_failure(observed: Iterable[DeliveryRow]) -> str:
     Carries no attribute bytes and no provider text.
     """
     parts = []
-    for attr, refusal, unproved in observed:
+    for attr, refusal, unproved, sentinel in observed:
         name = lookup_symbol_name("attributes", int(attr)) or f"attribute 0x{int(attr):x}"
         provenance = _provenance(refusal) if refusal is not None else ""
-        bits = _delivery_bits(refusal, unproved)
+        bits = _delivery_bits(refusal, unproved, sentinel)
         shape = f"[{', '.join(bits)}]" if bits else ""
         parts.append(f"{name}: {' '.join(piece for piece in (provenance, shape) if piece)}")
     return "; ".join(parts)
