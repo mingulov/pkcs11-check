@@ -419,16 +419,17 @@ class SyntheticRaw:
         if case.startswith("available-"):
             mechs = [int(CKM_AES_ECB)]  # the cached inventory lacks SHA-256
         if case.endswith("complementary") and self.list_calls > 2:
-            # Strict read: each fill writes only one of the two announced entries, so
-            # a multiset comparison alone would see the same two values twice.
+            # Strict read of four announced entries. Fill one leaves the last unwritten and
+            # cross-writes the other sentinel at index 2; fill two does the mirror image.
+            # Both reads then hold the same multiset including SHA-256, so only the
+            # sentinel rejection stops a false proof.
             if self.list_calls == 3:
-                count_ref._obj.value = 2
-            elif self.list_calls == 4:
-                arr[0] = 0xFFFFFFF1
-                count_ref._obj.value = 2
+                count_ref._obj.value = 4
             else:
+                arr[0] = 0xFFFFFFF1
                 arr[1] = int(CKM_SHA256)
-                count_ref._obj.value = 2
+                arr[2] = 0x7FFFFFF2 if self.list_calls == 4 else 0x7FFFFFF1
+                count_ref._obj.value = 4
             return 0
         if case in ("shrink-present", "available-shrink-present") and self.list_calls <= 2:
             mechs = [int(CKM_AES_ECB)]  # the cached inventory lacks SHA-256

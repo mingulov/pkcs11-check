@@ -41,7 +41,9 @@ _MAX_INVENTORY = 100_000
 # Prefill sentinels: below CKM_VENDOR_DEFINED (0x80000000) and assigned by no table in
 # this repository, so a conformant list for the supported specification versions cannot
 # contain them. An entry that still holds a sentinel after a fill was never written.
-# Two distinct values stop two partial fills from cancelling each other.
+# Two distinct values make an unwritten position differ between the fills; rejecting a
+# reported sentinel is what stops two partial fills that cross-write each other's
+# sentinel from agreeing as multisets.
 _UNWRITTEN_A = 0x7FFFFFF1
 _UNWRITTEN_B = 0x7FFFFFF2
 
@@ -113,8 +115,8 @@ def _require_digest_mechanism(
     state = _strict_inventory(session, mechanism)
     if state == "unproven":
         pytest.skip(
-            f"{name}: mechanism inventory unproven (size or contents differed between "
-            "reads); neither absence nor presence established; operation not attempted"
+            f"{name}: mechanism inventory unproven (the reads did not show one complete, "
+            "consistent list); neither absence nor presence established; operation not attempted"
         )
     if state == "present":
         return
