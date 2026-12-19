@@ -4698,19 +4698,22 @@ def _run_isolated_pytest_units_impl(
                                     # No test was running, as in the final
                                     # C_Finalize. The retry leaves out every
                                     # finished test and can pass, so record
-                                    # the crash for the file itself.
+                                    # the crash or hang for the file itself.
+                                    timed_out = iter_status == "timeout"
                                     accumulated_detail = _merge_special_entries_into_detail(
                                         accumulated_detail,
                                         [
                                             {
                                                 "nodeid": unit,
-                                                "outcome": "crashed",
+                                                "outcome": ("timeout" if timed_out else "crashed"),
                                                 "evidence_type": "provider",
                                                 "returncode": iter_returncode,
                                                 "longrepr": (
-                                                    "The test process crashed while no test was "
-                                                    "running, for example in the final C_Finalize. "
-                                                    f"Crash detail: {iter_crash_output}"
+                                                    "The test process "
+                                                    f"{'timed out' if timed_out else 'crashed'} "
+                                                    "while no test was running, for example in "
+                                                    "the final C_Finalize. "
+                                                    f"Detail: {iter_crash_output}"
                                                 ),
                                             }
                                         ],
