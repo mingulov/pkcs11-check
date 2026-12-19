@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from pkcs11_check.core.characterization.coverage import Profiles, Records
+from pkcs11_check.core.nodeids import testcases_tail
 
 
 def _groups(entries: dict[str, str]) -> Iterator[str]:
@@ -79,6 +80,20 @@ def overview(
             f"{label}  {counts}  {data['observed_ids']} IDs measured, "
             f"{data['matched_ids']} with a match, {data['recorded_ids']} including partial receipts"
         )
+        reasons = Counter(a["admission"]["reason"] for a in view["attempts"] if a.get("admission"))
+        if reasons:
+            yield "  Not attempted  " + ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+        for attempt in view["attempts"]:
+            error = attempt.get("measurement_error")
+            if error is not None:
+                node = json.dumps(testcases_tail(attempt["node"]), ensure_ascii=True)
+                stage = error["stage"] or "unknown stage"
+                mid = error["mechanism_id"]
+                mechanism = "" if mid is None else f" mechanism=0x{mid:x}"
+                yield (
+                    f"  {node}  measurement failed  {error['operation']}{mechanism}"
+                    f" at {stage} CKR=0x{error['ckr']:x}"
+                )
         if not data["inventories"]:
             yield "  No numeric inventory snapshot. Advertisement unknown."
         for item in data["inventories"]:
@@ -113,9 +128,15 @@ def overview(
         }
         for index, row in enumerate(matrix):
             partial = any(cell and cell["partial"] for cell in row["profiles"].values())
-            if index not in selected and not partial:
+            noteworthy = any(
+                result["behavior"] != "returned" or result["comparison"] == "mismatch"
+                for cell in row["profiles"].values()
+                if cell
+                for result in cell["outcomes"]
+            )
+            if index not in selected and not partial and not noteworthy:
                 continue
-            kind = selected.get(index, "partial evidence")
+            kind = selected.get(index, "partial evidence" if partial else "observed")
             yield f"{kind}  " + json.dumps(row["scope"], sort_keys=True)
             yield from _groups(
                 {label: _summary_cell(cell) for label, cell in row["profiles"].items()}

@@ -10,7 +10,6 @@ from pkcs11_check.raw.pack import mech_simple
 from pkcs11_check.raw.pack_mechanisms import mech_gcm, mech_gcm_message
 from pkcs11_check.raw.recipes import (
     _two_call_output,
-    get_mechanism_info,
     import_secret_key,
     to_ubyte_buf,
 )
@@ -31,7 +30,12 @@ from pkcs11_check.raw.types_std import (
     CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._measure import RecordProperty
+from pkcs11_check.testcases.characterization._inventory import read_metadata
+from pkcs11_check.testcases.characterization._measure import (
+    RecordProperty,
+    fail_measurement,
+    public_vector_or_skip,
+)
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
     OwnedObjects,
@@ -52,14 +56,26 @@ _MODE_STAGES = {
 _AUTH_REJECT = tuple(map(int, (CKR_ENCRYPTED_DATA_INVALID, CKR_ENCRYPTED_DATA_LEN_RANGE)))
 
 
-def _require_message_api(s: RawSession, stages: tuple[str, str, str], encrypt: bool) -> None:
+def _require_message_api(
+    s: RawSession, stages: tuple[str, str, str], encrypt: bool, obs: CryptoObservation
+) -> None:
     # A missing entry point is not a returned CKR. Do not import an object
     # before checking the negotiated function availability and advertised flag.
-    if not set(stages) <= s.raw.available_function_names():
-        pytest.skip("Required message functions unavailable; operation not attempted")
-    info = get_mechanism_info(s.raw, s.slot_id, CKM_AES_GCM)
+    available = s.raw.available_function_names()
+    for entry in stages:
+        if entry not in available:
+            obs.not_attempted("function_entry_point_unavailable", entry)
+    info = read_metadata(s, CKM_AES_GCM)
+    if info["ckrs"][-1] != CKR_OK:
+        rv = info["ckrs"][-1]
+        fail_measurement(obs.record_property, "C_GetMechanismInfo", rv, CKM_AES_GCM)
+    if "flags" not in info:
+        pytest.skip("Message flags unproven. Operation not attempted.")
     if not info["flags"] & (CKF_MESSAGE_ENCRYPT if encrypt else CKF_MESSAGE_DECRYPT):
-        pytest.skip("Message capability not advertised; operation not attempted")
+        obs.not_attempted(
+            "mechanism_flag_not_advertised",
+            "CKF_MESSAGE_ENCRYPT" if encrypt else "CKF_MESSAGE_DECRYPT",
+        )
 
 
 def _multipart(
@@ -133,19 +149,21 @@ def test_aes_gcm_public_answer_by_call_shape(
     shape: Literal["multipart", "message"],
 ) -> None:
     s = disposable_objects.session
-    vector = aes_vector("gcm", vector_id)
+    enc = direction == "encrypt"
+    stages = _MODE_STAGES[shape, enc]
+    operation = ("C_Encrypt" if enc else "C_Decrypt") if shape == "multipart" else stages[1]
+    vector = public_vector_or_skip(
+        lambda: aes_vector("gcm", vector_id), record_property, operation, CKM_AES_GCM, shape
+    )
     plaintext = bytes.fromhex(vector["plaintext_hex"])
     ciphertext = bytes.fromhex(vector["ciphertext_hex"])
     tag = bytes.fromhex(vector["tag_hex"])
     iv = bytes.fromhex(vector["params"]["iv_hex"])
     aad = bytes.fromhex(vector["params"]["aad_hex"])
     tag_bits = vector["params"]["tag_bits"]
-    enc = direction == "encrypt"
-    stages = _MODE_STAGES[shape, enc]
     data = plaintext if enc else ciphertext + (tag if shape == "multipart" else b"")
     # Classic multipart belongs to the same operation family as classic one
     # shot. Its distinct call_shape/chunks, unlike a provider name, are scope.
-    operation = ("C_Encrypt" if enc else "C_Decrypt") if shape == "multipart" else stages[1]
     obs = CryptoObservation(
         operation=operation,
         mechanism=CKM_AES_GCM,
@@ -166,7 +184,7 @@ def test_aes_gcm_public_answer_by_call_shape(
     )
     obs.no_operation_if_unadvertised(s)
     if shape == "message":
-        _require_message_api(s, stages, enc)
+        _require_message_api(s, stages, enc, obs)
     handle = obs.import_handle(
         disposable_objects,
         lambda: import_secret_key(

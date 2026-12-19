@@ -207,4 +207,10 @@ def test_mldsa65_unavailable_prerequisite_creates_no_objects(
             )
     finally:
         objects.close()
-    assert not raw.operations and not raw.objects and not values
+    assert not raw.operations and not raw.objects
+    if reason == "host":
+        [claim] = values
+        assert claim["reason"] == "host_oracle_unavailable"
+        assert claim["operation"] == "C_Sign" and claim["operation_attempted"] is False
+    else:
+        assert not values  # no slot identity on this double

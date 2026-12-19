@@ -260,6 +260,8 @@ class InertRaw(RawPKCS11):
                 if _MODE.startswith("keypair-"):
                     assert name == "C_SignInit" and args[1]._obj.mechanism == ck.CKM_ECDSA
                     assert not _EC_PAIRS[args[2]][1]
+                    if _MODE == "keypair-init-refusal":
+                        return ck.CKR_FUNCTION_NOT_SUPPORTED
                     _EC_SIGN[args[0]] = args[2]
                 if _MODE.startswith("xof-"):
                     assert name == "C_EncryptInit" and args[1]._obj.mechanism == ck.CKM_AES_ECB
@@ -315,6 +317,8 @@ class InertRaw(RawPKCS11):
             elif name in {"C_MessageEncryptFinal", "C_MessageDecryptFinal"}:
                 assert _AEAD.pop(args[0])
             elif name == "C_Encrypt" and _MODE.startswith("xof-"):
+                if _MODE == "xof-effect-device":
+                    return ck.CKR_DEVICE_ERROR
                 if _MODE == "xof-effect-refusal":
                     return ck.CKR_FUNCTION_NOT_SUPPORTED
                 key = _VALUES[_XOF_AES.pop(args[0])]
@@ -335,6 +339,10 @@ class InertRaw(RawPKCS11):
                     assert 0 <= size.value <= 512
                     ctypes.memset(args[-2], 0, size.value)
             elif name == "C_Sign" and _MODE.startswith("keypair-"):
+                if _MODE == "keypair-sign-unknown":
+                    return 0x80000022
+                if _MODE == "keypair-sign-refusal":
+                    return ck.CKR_FUNCTION_NOT_SUPPORTED
                 private_key, is_public = _EC_PAIRS[_EC_SIGN.pop(args[0])]
                 assert not is_public
                 digest = ctypes.string_at(args[1], args[2])
@@ -366,6 +374,8 @@ class InertRaw(RawPKCS11):
                 ctypes.memmove(args[1], data, len(data))
             elif name == "C_GetAttributeValue" and _MODE.startswith("keypair-"):
                 session, handle, ptr, count = args
+                if _MODE == "keypair-read-device":
+                    return ck.CKR_DEVICE_ERROR
                 key, public = _EC_PAIRS[handle]
                 assert public and count == 1 and _HANDLES[handle] == session
                 entry = ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[0]
@@ -381,6 +391,8 @@ class InertRaw(RawPKCS11):
             elif name == "C_GetAttributeValue" and args[1] in _AES_KEY_METADATA:
                 session, handle, ptr, count = args
                 assert _HANDLES[handle] == session
+                if _MODE == "keygen-read-device":
+                    return ck.CKR_DEVICE_ERROR
                 metadata = _AES_KEY_METADATA[handle]
                 for attr in ctypes.cast(ptr, ck.CK_ATTRIBUTE_PTR)[:count]:
                     value = metadata[attr.type]
@@ -488,7 +500,7 @@ elif _MODE.startswith("digest-"):
     argv.append(str(_ROOT / "probe_digest_key.py"))
 elif _MODE == "cipher-match":
     argv.append(str(_ROOT / "probe_cipher_modes.py"))
-elif _MODE == "keygen-attribute-undelivered":
+elif _MODE.startswith("keygen-"):
     argv.append(
         str(_ROOT / "probe_key_workflows.py")
         + "::test_aes_session_keygen_and_readback_public_attributes[128]"

@@ -2,8 +2,6 @@
 
 from ctypes import byref
 
-import pytest
-
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.bootstrap import close_session_quietly, open_session
 from pkcs11_check.raw.recipes import get_slot_info
@@ -12,6 +10,7 @@ from pkcs11_check.raw.types_std import (
     CK_INFO,
     CK_TOKEN_INFO,
     CKF_SERIAL_SESSION,
+    CKR_FUNCTION_NOT_PARALLEL,
     CKR_OK,
     CKR_SESSION_COUNT,
 )
@@ -21,6 +20,9 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    fail_measurement,
+    not_attempted,
+    record_error,
 )
 
 
@@ -53,6 +55,7 @@ def _explicit_refusal(
 ) -> None:
     rv = int(exc.rv)
     if rv not in EXPLICIT_REFUSALS:
+        record_error(record_property, operation, operation, None, rv)
         raise exc
     _record(record_property, operation, rv, "refused")
 
@@ -143,6 +146,7 @@ def test_second_public_session(
         if rv == int(CKR_SESSION_COUNT):
             _record(record_property, "C_OpenSession", rv, "rejected")
             return
+        record_error(record_property, "C_OpenSession", "C_OpenSession", None, rv)
         raise
     try:
         _record(record_property, "C_OpenSession", int(CKR_OK), "returned")
@@ -166,8 +170,17 @@ def test_function_status(
     """Record an idle-session status call only when the selected pointer exists."""
     s = p11_public_raw_session
     if "C_GetFunctionStatus" not in s.raw.available_function_names():
-        pytest.skip("status function pointer was not available; no call made")
+        not_attempted(
+            record_property,
+            "C_GetFunctionStatus",
+            None,
+            "single",
+            "function_entry_point_unavailable",
+            "C_GetFunctionStatus",
+        )
     rv = int(s.raw.C_GetFunctionStatus(s.sh))
+    if rv not in EXPLICIT_REFUSALS and rv not in (CKR_OK, CKR_FUNCTION_NOT_PARALLEL):
+        fail_measurement(record_property, "C_GetFunctionStatus", rv)
     behavior: Behavior = (
         "returned" if rv == int(CKR_OK) else ("refused" if rv in EXPLICIT_REFUSALS else "rejected")
     )

@@ -14,6 +14,9 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from pkcs11_check.core.characterization.mechanisms import OPERATIONS, mechanism_id
+from pkcs11_check.raw.metadata_std import FUNCTION_SIGNATURES
+
 ADMISSION_PROPERTY = "pkcs11_admission_v1"
 
 REASON_NOT_ADVERTISED = "mechanism_not_advertised"
@@ -88,6 +91,122 @@ def contradicts_inventory(value: Mapping[str, Any], advertised: set[str] | None)
     """True when the report's own recorded inventory disproves the producer's claim."""
     if advertised is None:
         return False
+    if "source" in value:
+        if value["source"] != "mechanism_list":
+            return False
+        missing = value["prerequisite"]
+        return any(
+            mechanism_id(n if n.startswith("CKM_") else "CKM_" + n) == mechanism_id(missing)
+            for n in advertised
+        )
     name = value["mechanism"]
     present = name in advertised or name.removeprefix("CKM_") in advertised
     return present if value["advertisement"] == "not_advertised" else not present
+
+
+PREREQUISITE_PROPERTY = "pkcs11_admission_v2"
+ERROR_PROPERTY = "pkcs11_profile_error_v1"
+
+_SOURCES = {
+    REASON_NOT_ADVERTISED: "mechanism_list",
+    "prerequisite_not_advertised": "mechanism_list",
+    REASON_ENTRY_POINT: "function_table",
+    "mechanism_flag_not_advertised": "mechanism_info",
+    "token_flag_not_advertised": "token_info",
+    "vector_unavailable": "package",
+    "host_oracle_unavailable": "host",
+}
+_SHAPES = {"single", "sequence", "multipart", "message", "message_multipart", "query"}
+
+
+def prerequisite_record(
+    operation: str,
+    mechanism: int | None,
+    shape: str,
+    reason: str,
+    prerequisite: str | None,
+) -> dict[str, Any]:
+    """Describe what blocked this recipe without claiming a CK_RV or attempted operation."""
+    return {
+        "operation": operation,
+        "operation_attempted": False,
+        "mechanism": None if mechanism is None else str(mechanism),
+        "mechanism_id": None if mechanism is None else int(mechanism),
+        "call_shape": shape,
+        "reason": reason,
+        "source": _SOURCES[reason],
+        "prerequisite": prerequisite,
+    }
+
+
+def valid_prerequisite(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "operation",
+        "operation_attempted",
+        "mechanism",
+        "mechanism_id",
+        "call_shape",
+        "reason",
+        "source",
+        "prerequisite",
+    }:
+        return False
+    operation, reason, shape = value["operation"], value["reason"], value["call_shape"]
+    if (
+        value["operation_attempted"] is not False
+        or not isinstance(operation, str)
+        or operation not in FUNCTION_SIGNATURES
+        or not isinstance(reason, str)
+        or reason not in _SOURCES
+        or value["source"] != _SOURCES[reason]
+        or not isinstance(shape, str)
+        or shape not in _SHAPES
+    ):
+        return False
+    name, mid = value["mechanism"], value["mechanism_id"]
+    if name is None:
+        if mid is not None:
+            return False
+        if reason == "token_flag_not_advertised":
+            return bool(operation == "C_GenerateRandom" and value["prerequisite"] == "CKF_RNG")
+        if reason == REASON_ENTRY_POINT:
+            return bool(operation == "C_GetFunctionStatus" and value["prerequisite"] == operation)
+        if reason != "vector_unavailable":
+            return False
+    elif (
+        not isinstance(name, str)
+        or not _MECHANISM.fullmatch(name)
+        or type(mid) is not int
+        or mechanism_id(name) != mid
+    ):
+        return False
+    item = value["prerequisite"]
+    if reason in ("vector_unavailable", "host_oracle_unavailable"):
+        return item is None
+    if not isinstance(item, str):
+        return False
+    if reason == REASON_ENTRY_POINT:
+        return item in FUNCTION_SIGNATURES
+    if reason == "token_flag_not_advertised":
+        return False
+    if reason == "mechanism_flag_not_advertised":
+        return item == OPERATIONS.get(operation)
+    if not _MECHANISM.fullmatch(item) or mechanism_id(item) is None:
+        return False
+    return bool((mechanism_id(item) == mid) == (reason == REASON_NOT_ADVERTISED))
+
+
+def valid_error(value: object) -> bool:
+    """A literal unclassified error has no behavior verdict or comparison."""
+    if not isinstance(value, dict) or set(value) != {"operation", "stage", "mechanism_id", "ckr"}:
+        return False
+    operation, stage, mid, rv = (value[k] for k in ("operation", "stage", "mechanism_id", "ckr"))
+    return (
+        isinstance(operation, str)
+        and operation in FUNCTION_SIGNATURES
+        and (stage is None or (isinstance(stage, str) and stage in FUNCTION_SIGNATURES))
+        and (mid is None or (type(mid) is int and 0 <= mid < 2**64))
+        and (stage != "C_CreateObject" or (operation == stage and mid is None))
+        and type(rv) is int
+        and 0 < rv < 2**64
+    )

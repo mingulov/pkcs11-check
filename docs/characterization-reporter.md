@@ -257,3 +257,25 @@ binds a record to the skipped call of one attempt and counts anything else
 (malformed, duplicated with a different content, copied from setup, on an
 executed call, beside a digest observation, or contradicted by an inventory recorded in the
 same session scope) as an invalid property value. Reports without the record stay unknown.
+
+### Other prerequisites and failed calls
+
+A dedicated recipe can attach `pkcs11_admission_v2` to a skipped call. Its
+`admission` identifies the planned operation, mechanism and numeric ID where known,
+call shape, reason, source and specific prerequisite. The operation has
+`operation_attempted=false`. Missing primary and companion mechanisms use a
+confirmed slot list. A missing function, an absent operation flag, an absent
+token RNG flag, a missing packaged vector and an unavailable host oracle have
+separate reasons. An incomplete list or unwritten flag cannot establish absence.
+No admission contributes to a comparison or a measured operation count.
+
+A refused object import has a different meaning. Its only measurement is
+`C_CreateObject`. The crypto operation that needed the object remains unmeasured.
+
+An unexpected return can attach `pkcs11_profile_error_v1`. The reader retains
+a single `measurement_error` on a failed call with a matching passed setup in
+the same scope. It records the operation, literal nonzero CKR, stage if known
+and numeric mechanism ID if applicable. Setup echoes, xfails, conflicting
+diagnostics and unbound failed calls cannot supply it. The failure stays visible
+in both text views and JSON. It has no comparison or inferred refusal. A crash
+or timeout may leave no return code at all.

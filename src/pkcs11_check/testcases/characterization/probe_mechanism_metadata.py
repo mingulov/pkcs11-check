@@ -18,12 +18,14 @@ from pkcs11_check.raw.types_std import (
     CKR_MECHANISM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases.characterization._inventory import require_advertisement
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
     PublicFields,
     RecordProperty,
     emit,
+    record_error,
 )
 
 _MECHANISMS = (
@@ -44,10 +46,8 @@ def test_advertised_digest_metadata(
 ) -> None:
     """Get exact unconverted numeric flags/range fields for one named mechanism."""
     s = p11_public_raw_session
-    name = str(mechanism)
-    if not s.has_mechanism(name):
-        pytest.skip(f"{name} not advertised for this slot; mechanism metadata not requested")
     operation = "C_GetMechanismInfo"
+    require_advertisement(s, record_property, operation, mechanism, "single", mechanism)
     context: PublicFields = {
         "profile": "common",
         "fixture": "public_serial_session",
@@ -65,6 +65,7 @@ def test_advertised_digest_metadata(
         elif rv == CKR_MECHANISM_INVALID:
             behavior = "rejected"
         else:
+            record_error(record_property, operation, operation, mechanism, rv)
             raise
         emit(
             record_property,

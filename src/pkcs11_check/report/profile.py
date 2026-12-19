@@ -38,6 +38,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     compare_selections,
     read_bound_selection,
 )
+from pkcs11_check.core.nodeids import testcases_tail
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
 from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 
@@ -172,13 +173,24 @@ def _admission_line(admission: dict[str, Any]) -> str:
 
 
 def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
-    attempts = [a for a in view["attempts"] if a.get("admission")]
+    claims = [a for a in view["attempts"] if a.get("admission")]
+    for item in claims:
+        claim = item["admission"]
+        if "source" in claim:
+            node = json.dumps(testcases_tail(item["node"]), ensure_ascii=True)
+            mechanism = claim["mechanism"] or "mechanism unknown"
+            prerequisite = " " + claim["prerequisite"] if claim["prerequisite"] else ""
+            yield (
+                f"  {node}  {mechanism} {claim['operation']} ({claim['call_shape']}) "
+                f"not attempted  {claim['reason']}{prerequisite} ({claim['source']})"
+            )
+    attempts = [a for a in claims if "source" not in a["admission"]]
     if not attempts:
         return
     scope = "call row" if view["source"]["phase_binding"] == "call-only" else "case"
     yield "Digest not attempted (recorded before the native skip; not a measurement):"
     for attempt in attempts:
-        node = json.dumps(attempt["node"], ensure_ascii=True)
+        node = json.dumps(testcases_tail(attempt["node"]), ensure_ascii=True)
         yield f"  {node}: {_admission_line(attempt['admission'])}"
     reasons = Counter(a["admission"]["reason"] for a in attempts)
     results = [

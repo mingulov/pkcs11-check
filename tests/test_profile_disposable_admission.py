@@ -346,7 +346,13 @@ def test_aes_gcm_message_profile_exposes_native_measurement_semantics(
         assert obs["oracle"]["comparison"] == comparison
         assert obs["context"]["returned_stage"] == stage
     assert counts["C_OpenSession"] == counts["C_CloseSession"] == 1
+    if mode == "aead-unknown":
+        [error] = [v for k, v in call["user_properties"] if k == "pkcs11_profile_error_v1"]
+        assert error["ckr"] == 0x30 and error["stage"] == "C_EncryptMessage"
     if mode == "aead-missing":
+        [reason] = [v for k, v in call["user_properties"] if k == "pkcs11_admission_v2"]
+        assert reason["reason"] == "function_entry_point_unavailable"
+        assert reason["prerequisite"] == "C_EncryptMessage"
         assert "C_CreateObject" not in counts
         assert "C_EncryptMessage" not in counts
     else:
@@ -374,6 +380,9 @@ def test_import_prerequisite_keeps_measured_import_but_does_not_pass_planned_cry
     props = [value for key, value in call["user_properties"] if key == "pkcs11_characterization_v2"]
     if behavior is None:
         assert not props
+        [error] = [v for k, v in call["user_properties"] if k == "pkcs11_profile_error_v1"]
+        assert error["ckr"] == 0x30 and error["stage"] == "C_CreateObject"
+        assert error["operation"] == "C_CreateObject" and error["mechanism_id"] is None
         return
     (obs,) = props
     assert obs["operation"] == obs["context"]["returned_stage"] == "C_CreateObject"
@@ -421,7 +430,7 @@ def test_shake_profile_derives_and_checks_nonextractable_aes_effect(tmp_path: Pa
     [
         ("xof-mismatch", "passed", "returned", 0, "mismatch", "C_Encrypt"),
         ("xof-derive-refusal", "passed", "refused", 0x54, "not_applicable", "C_DeriveKey"),
-        ("xof-effect-refusal", "failed", "returned", 0, "not_applicable", "C_DeriveKey"),
+        ("xof-effect-refusal", "passed", "refused", 0x54, "not_applicable", "C_Encrypt"),
     ],
 )
 def test_shake_profile_distinguishes_derive_from_effect(
@@ -589,3 +598,48 @@ def test_aes_keygen_records_partial_evidence_if_metadata_was_not_delivered(tmp_p
     assert obs["ckr"] == 0 and obs["context"]["completed_steps"] == 1
     assert obs["oracle"]["comparison"] == "not_applicable"
     assert counts["C_GenerateKey"] == counts["C_DestroyObject"] == counts["C_CloseSession"] == 1
+
+
+@pytest.mark.parametrize(
+    "mode,operation,stage,rv,completed",
+    [
+        ("keypair-init-refusal", "C_GenerateKeyPair", "C_SignInit", 0x54, 2),
+        ("keypair-sign-refusal", "C_GenerateKeyPair", "C_Sign", 0x54, 2),
+        ("keypair-sign-unknown", "C_GenerateKeyPair", "C_Sign", 0x80000022, 2),
+        ("keypair-read-device", "C_GenerateKeyPair", "C_GetAttributeValue", 0x30, 1),
+        ("keygen-read-device", "C_GenerateKey", "C_GetAttributeValue", 0x30, 1),
+        ("xof-effect-refusal", "C_DeriveKey", "C_Encrypt", 0x54, 1),
+        ("xof-effect-device", "C_DeriveKey", "C_Encrypt", 0x30, 1),
+    ],
+)
+def test_secondary_stage_binds_partial_result_and_actual_rv(
+    tmp_path, capsys, mode, operation, stage, rv, completed
+):
+    import json
+
+    from pkcs11_check.report.profile import main
+
+    child, events, counts, _ = _native_child(tmp_path, mode)
+    failed = rv != 0x54
+    assert child.returncode == int(failed), (child.stdout, child.stderr)
+    assert counts["C_DestroyObject"] == (1 if mode.startswith("keygen-") else 2)
+    assert counts[stage] == 1
+    args = ["--report", str(tmp_path / "report.jsonl")]
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    [attempt] = data["profiles"]["profile"]["attempts"]
+    assert attempt["collection"] == ("failed" if failed else "passed")
+    [result] = attempt["observations"]
+    assert result["operation"] == operation and result["context"]["completed_steps"] == completed
+    assert result["oracle"]["comparison"] == "not_applicable"
+    if failed:
+        diagnostic = attempt["measurement_error"]
+        assert diagnostic["stage"] == stage and diagnostic["ckr"] == rv
+        assert result["ckr"] == 0 and result["context"]["returned_stage"] == operation
+    else:
+        assert result["ckr"] == rv and result["behavior"] == "refused"
+        assert result["context"]["returned_stage"] == stage
+    for extra in ([], ["--summary"]):
+        assert main([*args, *extra]) == 0
+        text = capsys.readouterr().out
+        assert stage in text and f"CKR=0x{rv:x}" in text

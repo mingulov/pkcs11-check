@@ -126,9 +126,14 @@ def test_function_status_records_exact_return_code():
 
 
 def test_missing_function_pointer_does_not_invent_refusal():
+    claims = []
     raw = SimpleNamespace(available_function_names=lambda: set())
     with pytest.raises(pytest.skip.Exception):
-        p.test_function_status(SimpleNamespace(raw=raw, sh=77), Properties())
+        p.test_function_status(SimpleNamespace(raw=raw, sh=77), lambda k, v: claims.append((k, v)))
+    [(key, value)] = claims
+    assert key == "pkcs11_admission_v2"
+    assert value["prerequisite"] == "C_GetFunctionStatus"
+    assert value["operation_attempted"] is False
 
 
 def test_platform_receipts_survive_native_hook_and_reporter(tmp_path):

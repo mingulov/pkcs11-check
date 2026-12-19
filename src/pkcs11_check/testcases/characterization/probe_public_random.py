@@ -1,16 +1,21 @@
 """Observe a bounded RNG call's CKR; do not record output or infer quality."""
 
+from ctypes import byref
+
 import pytest
 
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.recipes import _token_advertises_rng, generate_random
+from pkcs11_check.raw.recipes import generate_random
 from pkcs11_check.raw.rv import CkrAssertionError
-from pkcs11_check.raw.types_std import CKR_OK, CKR_RANDOM_NO_RNG
+from pkcs11_check.raw.types_std import CK_TOKEN_INFO, CKF_RNG, CKR_OK, CKR_RANDOM_NO_RNG
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     PublicFields,
     RecordProperty,
     emit,
+    fail_measurement,
+    not_attempted,
+    record_error,
 )
 
 _REQUESTED_BYTES = 16
@@ -21,9 +26,21 @@ def test_advertised_random_return(
 ) -> None:
     """A single 16-byte request only on a token that reports CKF_RNG."""
     s = p11_public_raw_session
-    if not _token_advertises_rng(s.raw, s.slot_id):
-        pytest.skip("Token did not report CKF_RNG; random generation not attempted")
     operation = "C_GenerateRandom"
+    info = CK_TOKEN_INFO()
+    for initial in (0, CKF_RNG):
+        info.flags = initial
+        rv = int(s.raw.C_GetTokenInfo(s.slot_id, byref(info)))
+        if rv != CKR_OK:
+            fail_measurement(record_property, "C_GetTokenInfo", rv)
+        if info.flags & CKF_RNG:
+            if initial:
+                pytest.skip("RNG advertisement unproven. Operation not attempted.")
+            break
+    else:
+        not_attempted(
+            record_property, operation, None, "single", "token_flag_not_advertised", "CKF_RNG"
+        )
     parameters: PublicFields = {"requested_bytes": _REQUESTED_BYTES}
     context: PublicFields = {
         "profile": "common",
@@ -39,6 +56,7 @@ def test_advertised_random_return(
     except CkrAssertionError as exc:
         rv = int(exc.rv)
         if rv != CKR_RANDOM_NO_RNG and rv not in EXPLICIT_REFUSALS:
+            record_error(record_property, operation, operation, None, rv)
             raise
         emit(
             record_property,

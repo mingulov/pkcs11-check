@@ -1,6 +1,5 @@
 """Observe the full numeric mechanism list, metadata and selected function table."""
 
-from ctypes import byref
 from typing import Any
 
 import pytest
@@ -13,39 +12,16 @@ from pkcs11_check.core.characterization.inventory import (
 from pkcs11_check.core.characterization.profile_auth import profile_user_authenticated
 from pkcs11_check.fixtures import RawSession
 from pkcs11_check.provenance import module_file_identity
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
-from pkcs11_check.raw.types_std import CK_MECHANISM_INFO, CK_ULONG, CKR_OK
-from pkcs11_check.testcases.characterization._digest import read_inventory
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKR_OK
+from pkcs11_check.testcases.characterization._inventory import read_inventory, read_metadata
 from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    fail_measurement,
     inventory_checkpoint,
 )
-
-
-def _metadata(session: RawSession, mechanism: int) -> dict[str, Any]:
-    """Only report fields stable across two differently initialized outputs."""
-    reads = []
-    ckrs: list[int] = []
-    row: dict[str, Any] = {"id": mechanism, "ckrs": ckrs}
-    for fill in (0, CK_ULONG(-1).value):
-        info = CK_MECHANISM_INFO(fill, fill, fill)
-        rv = int(session.raw.C_GetMechanismInfo(session.slot_id, mechanism, byref(info)))
-        ckrs.append(rv)
-        if rv != CKR_OK:
-            return {**row, "status": failure_kind(rv, info=True)}
-        reads.append(
-            {
-                "min_key_size": int(info.ulMinKeySize),
-                "max_key_size": int(info.ulMaxKeySize),
-                "flags": int(info.flags),
-            }
-        )
-    first, second = reads
-    row.update({name: value for name, value in first.items() if value == second[name]})
-    row["status"] = "returned" if first == second else "unproven"
-    return row
 
 
 def test_selected_slot_inventory(
@@ -88,14 +64,14 @@ def test_selected_slot_inventory(
     first_error = None
     for index, mechanism in enumerate(dict.fromkeys(ids or [])):
         inventory_checkpoint(request, {"id": mechanism, "index": index})
-        result = _metadata(session, mechanism)
+        result = read_metadata(session, mechanism)
         inventory_checkpoint(request, result)
         snapshot["metadata"].append(result)
         if result["status"] == "error" and first_error is None:
-            first_error = result["ckrs"][-1]
+            first_error = (mechanism, result["ckrs"][-1])
     record_property(INVENTORY_PROPERTY, snapshot)
     if state == "error":
-        expect_rv(rv, CKR_OK, operation="C_GetMechanismList")
+        fail_measurement(record_property, "C_GetMechanismList", rv)
     context: PublicFields = {
         "profile": "common",
         "fixture": "public_serial_session",
@@ -115,4 +91,4 @@ def test_selected_slot_inventory(
         oracle_id=None,
     )
     if first_error is not None:
-        expect_rv(first_error, CKR_OK, operation="C_GetMechanismInfo")
+        fail_measurement(record_property, "C_GetMechanismInfo", first_error[1], first_error[0])

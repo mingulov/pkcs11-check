@@ -79,8 +79,7 @@ def test_shake_derivation_with_independent_aes_effect(
         call_shape="sequence",
     )
     obs.no_operation_if_unadvertised(session)
-    if not session.has_mechanism("CKM_AES_ECB"):
-        pytest.skip("CKM_AES_ECB not advertised; SHAKE effect not attempted")
+    obs.require_mechanism(session, CKM_AES_ECB)
     key_bytes_host = host_expand(_PUBLIC_INPUT).digest(key_bytes)
     # Independent one-block oracle over public deterministic input.
     encryptor = Cipher(algorithms.AES(key_bytes_host), modes.ECB()).encryptor()  # nosec B305
@@ -131,11 +130,9 @@ def test_shake_derivation_with_independent_aes_effect(
             len(_PUBLIC_BLOCK),
             output_size_hint=len(expected),
         )
-    except CkrAssertionError:
-        # Retain what returned successfully; an inconclusive effect does not
-        # change the earlier derive CKR nor imply that a KAT comparison passed.
-        obs.complete(comparison="not_applicable", facts={"completed_steps": 1})
-        raise
+    except CkrAssertionError as exc:
+        obs.effect_error(exc, exc.operation or "C_EncryptInit", 1)
+        return
     obs.complete(
         comparison="match" if actual == expected else "mismatch",
         facts={"completed_steps": 2},

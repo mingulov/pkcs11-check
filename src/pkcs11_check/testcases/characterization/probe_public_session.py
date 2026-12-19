@@ -16,6 +16,7 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    record_error,
 )
 
 
@@ -38,6 +39,7 @@ def test_public_session_info(
     except CkrAssertionError as exc:
         rv = int(exc.rv)
         if rv not in EXPLICIT_REFUSALS:
+            record_error(record_property, operation, operation, None, rv)
             raise
         emit(
             record_property,

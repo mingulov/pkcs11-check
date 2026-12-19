@@ -1,29 +1,28 @@
 """Coverage building blocks for safe, public digest measurements."""
 
 from collections.abc import Callable
-from ctypes import byref
 from typing import Literal
 
 import pytest
 
 from pkcs11_check.core.characterization.admission import REASON_NOT_ADVERTISED, record_admission
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
-    CK_MECHANISM_TYPE,
-    CK_ULONG,
     CKM,
     CKR_DATA_LEN_RANGE,
     CKR_MECHANISM_INVALID,
     CKR_MECHANISM_PARAM_INVALID,
     CKR_OK,
 )
+from pkcs11_check.testcases.characterization._inventory import read_inventory
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
     PublicFields,
     RecordProperty,
     emit,
+    record_error,
 )
 
 _EXPLICIT_REJECTIONS = frozenset(
@@ -35,60 +34,6 @@ type DigestOperation = Literal["C_Digest", "C_DigestFinal", "C_DigestKey"]
 
 
 type Inventory = Literal["present", "absent", "unproven"]
-
-# Bound one untrusted announced count before allocating for it.
-_MAX_INVENTORY = 100_000
-# Prefill sentinels: below CKM_VENDOR_DEFINED (0x80000000) and assigned by no table in
-# this repository, so a conformant list for the supported specification versions cannot
-# contain them. An entry that still holds a sentinel after a fill was never written.
-# Two distinct values make an unwritten position differ between the fills; rejecting a
-# reported sentinel is what stops two partial fills that cross-write each other's
-# sentinel from agreeing as multisets.
-_UNWRITTEN_A = 0x7FFFFFF1
-_UNWRITTEN_B = 0x7FFFFFF2
-
-
-def read_inventory(session: RawSession) -> list[int] | None:
-    """Read the slot's mechanism list into two differently prefilled buffers.
-
-    A refused call (including ``CKR_BUFFER_TOO_SMALL``) raises the exact CKR; a missing
-    slot identity or a reply that cannot be a list (absurd announcement, more entries
-    than the announced capacity) raises. Each buffer holds one guard element beyond the
-    announced capacity; a guard that changed means the module wrote outside the declared
-    capacity and raises. The list is proven only when no reported entry still holds a
-    sentinel, both fills report the announced count and the entries are the same
-    multiset (PKCS #11 does not promise an order). Anything else is ``unproven`` and says
-    nothing about presence or absence.
-    """
-    slot_id = getattr(session, "slot_id", None)
-    if type(slot_id) is not int:
-        raise AssertionError("mechanism inventory needs the selected slot identity")
-    raw = session.raw
-    count = CK_ULONG(_UNWRITTEN_A)
-    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
-    announced = count.value
-    if announced > _MAX_INVENTORY:
-        raise AssertionError(f"mechanism inventory announced an implausible count ({announced})")
-    reads: list[tuple[int, list[int]]] = []
-    for sentinel in (_UNWRITTEN_A, _UNWRITTEN_B):
-        # announced + 1: the last element is a guard outside the declared capacity.
-        buffer = (CK_MECHANISM_TYPE * (announced + 1))(*([sentinel] * (announced + 1)))
-        count = CK_ULONG(announced)
-        expect_rv(raw.C_GetMechanismList(slot_id, buffer, byref(count)), CKR_OK)
-        if buffer[announced] != sentinel:
-            raise AssertionError("mechanism inventory write outside the declared capacity")
-        if count.value > announced:
-            raise AssertionError(
-                f"mechanism inventory returned {count.value} entries, "
-                f"more than the {announced} announced"
-            )
-        reads.append((count.value, sorted(int(buffer[i]) for i in range(count.value))))
-    (first_count, first), (second_count, second) = reads
-    if first_count != announced or second_count != announced or first != second:
-        return None
-    if _UNWRITTEN_A in first or _UNWRITTEN_B in first:
-        return None
-    return first
 
 
 def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
@@ -119,7 +64,11 @@ def _require_digest_mechanism(
     ids = getattr(session, "_mechanism_ids", None)
     if isinstance(ids, frozenset) and int(mechanism) in ids:
         return  # advertised by id under a name no table resolves; never claim absence
-    state = _strict_inventory(session, mechanism)
+    try:
+        state = _strict_inventory(session, mechanism)
+    except CkrAssertionError as exc:
+        record_error(record_property, "C_GetMechanismList", "C_GetMechanismList", None, int(exc.rv))
+        raise
     if state == "unproven":
         pytest.skip(
             f"{name}: mechanism inventory unproven (the reads did not show one complete, "
@@ -181,6 +130,13 @@ def observe_digest(
         else:
             # E.g. device/session loss. The intended operation is inconclusive,
             # and the unmodified native hook preserves its error.
+            record_error(
+                record_property,
+                operation,
+                exc.operation if exc.operation in stages else None,
+                mechanism,
+                rv,
+            )
             raise
         if exc.operation is not None and exc.operation in stages:
             stage = exc.operation

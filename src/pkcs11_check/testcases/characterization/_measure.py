@@ -1,12 +1,20 @@
 """At-source observations for dedicated tests, not conformance verdicts."""
 
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, Never
 
 import pytest
 
+from pkcs11_check.core.characterization.admission import (
+    ERROR_PROPERTY,
+    PREREQUISITE_PROPERTY,
+    prerequisite_record,
+    valid_error,
+    valid_prerequisite,
+)
 from pkcs11_check.core.characterization.inventory import CHECKPOINT, INVENTORY_PROPERTY
 from pkcs11_check.core.characterization.profile_auth import profile_user_authenticated
+from pkcs11_check.raw.rv import CkrAssertionError, ckr_name
 from pkcs11_check.raw.types_std import (
     CKM,
     CKR_FUNCTION_NOT_SUPPORTED,
@@ -70,3 +78,66 @@ def inventory_checkpoint(request: pytest.FixtureRequest, value: dict[str, Any]) 
                 INVENTORY_PROPERTY: value,
             }
         )
+
+
+def record_error(
+    record_property: RecordProperty,
+    operation: str,
+    stage: str | None,
+    mechanism: int | None,
+    rv: int,
+) -> None:
+    """Retain the literal return for a failed collection. The caller still raises."""
+    evidence = {
+        "operation": operation,
+        "stage": stage,
+        "mechanism_id": int(mechanism) if mechanism is not None else None,
+        "ckr": int(rv),
+    }
+    if valid_error(evidence):
+        record_property(ERROR_PROPERTY, evidence)
+
+
+def unexpected_return(stage: str, rv: int) -> CkrAssertionError:
+    """Preserve the stage on the native exception as well as in Profile."""
+    return CkrAssertionError(f"{stage} returned unexpected {ckr_name(rv)}", int(rv), stage)
+
+
+def fail_measurement(
+    record_property: RecordProperty,
+    stage: str,
+    rv: int,
+    mechanism: int | None = None,
+) -> Never:
+    """Record an unexpected direct return before failing the measurement."""
+    record_error(record_property, stage, stage, mechanism, rv)
+    raise unexpected_return(stage, rv)
+
+
+def not_attempted(
+    record_property: RecordProperty,
+    operation: str,
+    mechanism: CKM | None,
+    shape: str,
+    reason: str,
+    prerequisite: str | None = None,
+) -> Never:
+    value = prerequisite_record(operation, mechanism, shape, reason, prerequisite)
+    if not valid_prerequisite(value):
+        raise ValueError("Invalid Profile prerequisite")
+    record_property(PREREQUISITE_PROPERTY, value)
+    pytest.skip(f"{operation} not attempted ({reason})")
+
+
+def public_vector_or_skip[T](
+    load: Callable[[], T],
+    record_property: RecordProperty,
+    operation: str,
+    mechanism: CKM | None,
+    shape: str = "single",
+) -> T:
+    """A missing packaged vector can stop a recipe before its exact CKM is known."""
+    try:
+        return load()
+    except pytest.skip.Exception:
+        not_attempted(record_property, operation, mechanism, shape, "vector_unavailable")

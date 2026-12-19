@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from typing import Never
 
 import pytest
 
@@ -29,6 +30,7 @@ from pkcs11_check.raw.types_std import (
     CKR_TEMPLATE_INCONSISTENT,
     CKR_USER_NOT_LOGGED_IN,
 )
+from pkcs11_check.testcases.characterization._inventory import require_advertisement
 from pkcs11_check.testcases.characterization._measure import (
     EXPLICIT_REFUSALS,
     Behavior,
@@ -36,6 +38,8 @@ from pkcs11_check.testcases.characterization._measure import (
     PublicFields,
     RecordProperty,
     emit,
+    not_attempted,
+    record_error,
 )
 
 _REFUSALS = EXPLICIT_REFUSALS | {
@@ -181,6 +185,13 @@ class CryptoObservation:
         elif rv in rejections or rv in extra_rejections:
             behavior = "rejected"
         else:
+            record_error(
+                self.record_property,
+                stage if is_import else self.operation,
+                stage,
+                None if is_import else self.mechanism,
+                rv,
+            )
             return False
         # A failed prerequisite is not evidence that the planned crypto call was attempted.
         params = (
@@ -210,6 +221,14 @@ class CryptoObservation:
         )
         return True
 
+    def effect_error(self, exc: CkrAssertionError, stage: str, completed: int) -> None:
+        """Attach an effect refusal or keep the successful prefix beside an error."""
+        facts: PublicFields = {"completed_steps": completed}
+        if self.refusal_if_measured(int(exc.rv), stage, facts=facts):
+            return
+        self.complete(comparison="not_applicable", facts=facts)
+        raise exc
+
     def import_handle(self, objects: OwnedObjects, create: Callable[[], int]) -> int:
         try:
             return objects.add(create)
@@ -220,7 +239,25 @@ class CryptoObservation:
             # measurement did not happen, so only the prerequisite has a receipt.
             pytest.skip("Session-object prerequisite not met; planned operation not attempted")
 
+    def not_attempted(self, reason: str, prerequisite: str | None = None) -> Never:
+        not_attempted(
+            self.record_property,
+            self.operation,
+            self.mechanism,
+            self.call_shape,
+            reason,
+            prerequisite,
+        )
+
+    def require_mechanism(self, session: RawSession, mechanism: CKM) -> None:
+        require_advertisement(
+            session,
+            self.record_property,
+            self.operation,
+            self.mechanism,
+            self.call_shape,
+            mechanism,
+        )
+
     def no_operation_if_unadvertised(self, session: RawSession) -> None:
-        name = str(self.mechanism)
-        if not session.has_mechanism(name):
-            pytest.skip(f"{name} not advertised; operation not attempted")
+        self.require_mechanism(session, self.mechanism)

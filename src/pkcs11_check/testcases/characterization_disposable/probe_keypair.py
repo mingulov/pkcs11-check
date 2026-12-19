@@ -78,8 +78,7 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
         call_shape="sequence",
     )
     obs.no_operation_if_unadvertised(s)
-    if not s.has_mechanism("CKM_ECDSA"):
-        pytest.skip("CKM_ECDSA not advertised; key-pair signing workflow not attempted")
+    obs.require_mechanism(s, CKM_ECDSA)
     try:
         # Check the host curve prerequisite before generating a provider key.
         ec.derive_private_key(1, curve)
@@ -87,7 +86,7 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
         host_digest.update(_MESSAGE)
         digest = host_digest.finalize()
     except UnsupportedAlgorithm:
-        pytest.skip("Host verification unavailable; key-pair workflow not attempted")
+        obs.not_attempted("host_oracle_unavailable")
 
     try:
         pub, priv = disposable_objects.add_pair(
@@ -140,7 +139,10 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
             raise RuntimeError("Could not obtain the fresh public EC point for verification")
         if not isinstance(point, bytes):
             raise RuntimeError("Could not obtain the fresh public EC point for verification")
-    except (CkrAssertionError, RuntimeError):
+    except CkrAssertionError as exc:
+        obs.effect_error(exc, "C_GetAttributeValue", 1)
+        return
+    except RuntimeError:
         obs.complete(comparison="not_applicable", facts={"completed_steps": 1})
         raise
 
@@ -157,9 +159,9 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
         signature = _two_call_output(
             s.raw, "C_Sign", s.sh, to_ubyte_buf(digest), len(digest), output_size_hint=width * 2
         )
-    except CkrAssertionError:
-        obs.complete(comparison="not_applicable", facts={"completed_steps": 2})
-        raise
+    except CkrAssertionError as exc:
+        obs.effect_error(exc, exc.operation or "C_SignInit", 2)
+        return
 
     match = len(signature) == 2 * width
     if match:

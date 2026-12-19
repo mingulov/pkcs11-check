@@ -16,11 +16,10 @@ from pkcs11_check.raw.types_std import (
     CKR_DEVICE_ERROR,
 )
 from pkcs11_check.testcases.characterization._digest import (
-    _UNWRITTEN_A,
-    _UNWRITTEN_B,
     _require_digest_mechanism,
     _strict_inventory,
 )
+from pkcs11_check.testcases.characterization._inventory import _UNWRITTEN_A, _UNWRITTEN_B
 
 ADMISSION = "pkcs11_admission_v1"
 AES, SHA = int(CKM_AES_ECB), int(CKM_SHA256)

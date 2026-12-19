@@ -706,7 +706,9 @@ def test_keypair_point_refusal_outside_accepted_codes_keeps_raising(
         return result
 
     values, error = _run_keypair_probe(monkeypatch, raw, read)
-    [value] = values
+    [diagnostic, value] = values
+    assert diagnostic["stage"] == "C_GetAttributeValue"
+    assert diagnostic["ckr"] == int(CKR_TEMPLATE_INCONSISTENT)
     assert isinstance(error, RuntimeError)
     assert "sign_init" not in raw.operations
     assert str(error) == (
@@ -738,7 +740,9 @@ def test_keygen_metadata_refusal_outside_accepted_codes_keeps_raising(
             )
     finally:
         objects.close()
-    [value] = values
+    [diagnostic, value] = values
+    assert diagnostic["stage"] == "C_GetAttributeValue"
+    assert diagnostic["ckr"] == int(CKR_TEMPLATE_INCONSISTENT)
     assert str(caught.value) == (
         "Could not verify required AES key metadata delivery "
         "(CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT [refused])"
