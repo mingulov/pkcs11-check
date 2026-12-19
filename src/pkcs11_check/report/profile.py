@@ -19,6 +19,11 @@ from pkcs11_check.core.characterization.codec import (
     open_regular,
     require,
 )
+from pkcs11_check.core.characterization.coverage import (
+    comparison_index,
+    coverage_summary,
+    mechanism_matrix,
+)
 from pkcs11_check.core.characterization.native_counters import (
     format_call_counters,
     summarize_call_counters,
@@ -34,6 +39,7 @@ from pkcs11_check.core.characterization.profile_selection import (
     read_bound_selection,
 )
 from pkcs11_check.core.run_metrics import RESULT_OUTCOME_KEYS
+from pkcs11_check.report.profile_coverage import mechanism_lines, membership_lines, overview
 
 _PROGRAM = "pkcs11-check-report profile"
 _EXECUTION_LIMIT_LABELS = {
@@ -205,6 +211,11 @@ def _render_text(
     profiles: dict[str, dict[str, Any] | None],
     matrix: list[dict[str, Any]],
     coverage: dict[str, Any] | None,
+    mechanisms: list[dict[str, Any]],
+    summary: dict[str, Any],
+    comparisons: dict[str, list[int]],
+    *,
+    compact: bool,
 ) -> None:
     print("Provider Behavior Profile")
     print("Saved native evidence only. Collection status is not a behavior result.")
@@ -213,6 +224,12 @@ def _render_text(
             "Selection coverage, including held, excluded and unscheduled cases: unknown "
             "without a run-bound plan."
         )
+    for line in overview(profiles, summary, comparisons, matrix, coverage, compact=compact):
+        print(line)
+    if compact:
+        for line in membership_lines(mechanisms):
+            print(line)
+        return
     call_only = {
         label
         for label, view in profiles.items()
@@ -235,7 +252,24 @@ def _render_text(
             )
             print(f"{count_without} recorded {missing}; behavior unknown.")
         advertised = view["advertised_mechanisms"]
-        if advertised is None:
+        if view.get("inventories"):
+            for entry in view["inventories"]:
+                snap = entry["snapshot"]
+                table = snap["functions"]
+                print(
+                    f"  Inventory line {entry['line']}  slot index {snap['slot_index']}  "
+                    f"requested {snap['requested_interface']}  selected {snap['interface']}  "
+                    f"USER={snap['user_authenticated']}"
+                )
+                if snap["module_file"] is not None:
+                    print(f"  Module file SHA-256 {snap['module_file']['sha256']}")
+                print("  NULL table slots  " + (", ".join(table["null"]) or "none"))
+                print("  Available entries  " + (", ".join(table["available"]) or "none"))
+                if entry.get("pending") is not None:
+                    print(
+                        f"  Metadata pending for 0x{entry['pending']['id']:x}, no result recorded"
+                    )
+        elif advertised is None:
             print("Advertised mechanism inventory: unknown.")
         else:
             print(
@@ -257,6 +291,8 @@ def _render_text(
                 )
             for line in format_call_counters(diagnostic["call_counters"]):
                 print(line)
+    for line in mechanism_lines(mechanisms):
+        print(line)
     print("\nExact observed parameter tuples (advertisement is not an observation):")
     for row in matrix:
         print(json.dumps(row["scope"], sort_keys=True, ensure_ascii=True))
@@ -310,7 +346,13 @@ def main(args: list[str]) -> int:
         action="store_true",
         help="Treat all supplied reports as merged without verified shard offsets; calls only",
     )
-    parser.add_argument("--json", action="store_true", help="Emit complete machine-readable output")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--json", action="store_true", help="Emit complete machine-readable output")
+    mode.add_argument(
+        "--summary",
+        action="store_true",
+        help="Summarize coverage and show different or conflicting outcomes",
+    )
     parsed = parser.parse_args(args)
     try:
         reports = _paths(parsed.report, "--report")
@@ -375,12 +417,18 @@ def main(args: list[str]) -> int:
         print(f"{issue['label']} {issue['artifact']}: {issue['error']}", file=sys.stderr)
     matrix = compare_profiles(profiles)
     coverage = compare_selections(plans, profiles)
+    mechanisms = mechanism_matrix(profiles)
+    summary = coverage_summary(profiles, mechanisms)
+    comparisons = comparison_index(matrix)
     if parsed.json:
         json.dump(
             {
                 "schema": "pkcs11-check/native-comparison/1",
                 "profiles": profiles,
                 "matrix": matrix,
+                "mechanism_matrix": mechanisms,
+                "coverage": summary,
+                "comparison": comparisons,
                 "input_errors": input_errors,
                 **({"selection_coverage": coverage} if coverage is not None else {}),
             },
@@ -390,5 +438,7 @@ def main(args: list[str]) -> int:
         )
         print()
     else:
-        _render_text(profiles, matrix, coverage)
+        _render_text(
+            profiles, matrix, coverage, mechanisms, summary, comparisons, compact=parsed.summary
+        )
     return 2 if input_errors else 0
