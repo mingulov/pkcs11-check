@@ -38,9 +38,12 @@ type Inventory = Literal["present", "absent", "unproven"]
 
 # Bound one untrusted announced count before allocating for it.
 _MAX_INVENTORY = 100_000
-# A second prefill that differs from any queried mechanism, so an entry the module
-# never wrote shows up as a difference between the two reads.
-_OTHER_PREFILL = 0xFFFFFFF1
+# Prefill sentinels: below CKM_VENDOR_DEFINED (0x80000000) and assigned by no table in
+# this repository, so a conformant list for the supported specification versions cannot
+# contain them. An entry that still holds a sentinel after a fill was never written.
+# Two distinct values stop two partial fills from cancelling each other.
+_UNWRITTEN_A = 0x7FFFFFF1
+_UNWRITTEN_B = 0x7FFFFFF2
 
 
 def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
@@ -48,12 +51,12 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
 
     A refused call (including ``CKR_BUFFER_TOO_SMALL``) raises the exact CKR; a missing
     slot identity or a reply that cannot be a list (absurd announcement, more entries
-    than the announced capacity) raises. The list is proven only when both fills report
-    the announced count and hold the same entries: identical entries under different
-    prefills mean the module wrote every one of them. Entries are compared as multisets
-    because PKCS #11 does not promise an order. A zero announcement is read into a real
-    one-element buffer and must report zero both times. Anything else is ``unproven``
-    and says nothing about presence or absence.
+    than the announced capacity) raises. Each buffer holds one guard element beyond the
+    announced capacity; a guard that changed means the module wrote outside the declared
+    capacity and raises. The list is proven only when no reported entry still holds a
+    sentinel, both fills report the announced count and the entries are the same
+    multiset (PKCS #11 does not promise an order). Anything else is ``unproven`` and says
+    nothing about presence or absence.
     """
     slot_id = getattr(session, "slot_id", None)
     if type(slot_id) is not int:
@@ -64,12 +67,14 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
     announced = count.value
     if announced > _MAX_INVENTORY:
         raise AssertionError(f"mechanism inventory announced an implausible count ({announced})")
-    capacity = max(announced, 1)  # never hand the module a NULL buffer after a query
     reads: list[tuple[int, list[int]]] = []
-    for prefill in (int(mechanism), _OTHER_PREFILL):
-        buffer = (CK_MECHANISM_TYPE * capacity)(*([prefill] * capacity))
+    for sentinel in (_UNWRITTEN_A, _UNWRITTEN_B):
+        # announced + 1: the last element is a guard outside the declared capacity.
+        buffer = (CK_MECHANISM_TYPE * (announced + 1))(*([sentinel] * (announced + 1)))
         count = CK_ULONG(announced)
         expect_rv(raw.C_GetMechanismList(slot_id, buffer, byref(count)), CKR_OK)
+        if buffer[announced] != sentinel:
+            raise AssertionError("mechanism inventory write outside the declared capacity")
         if count.value > announced:
             raise AssertionError(
                 f"mechanism inventory returned {count.value} entries, "
@@ -78,6 +83,8 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
         reads.append((count.value, sorted(int(buffer[i]) for i in range(count.value))))
     (first_count, first), (second_count, second) = reads
     if first_count != announced or second_count != announced or first != second:
+        return "unproven"
+    if _UNWRITTEN_A in first or _UNWRITTEN_B in first:
         return "unproven"
     return "present" if int(mechanism) in first else "absent"
 

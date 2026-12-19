@@ -409,16 +409,30 @@ class SyntheticRaw:
     list_calls = 0
 
     def available_function_names(self):
-        return {"C_DigestKey"} if case == "absent-entry-present" else set()
+        return {"C_DigestKey"} if case.startswith("available-") else set()
 
     def C_GetMechanismList(self, slot, arr, count_ref):
         self.list_calls += 1
         if case == "entry-missing-refused" and self.list_calls > 2:
             return int(CKR_DEVICE_ERROR)  # the strict read, after the cached inventory
         mechs = [int(CKM_AES_ECB)] if case == "absent" else [int(CKM_AES_ECB), int(CKM_SHA256)]
-        if case == "shrink-present" and self.list_calls <= 2:
+        if case.startswith("available-"):
             mechs = [int(CKM_AES_ECB)]  # the cached inventory lacks SHA-256
-        elif case == "shrink-present":
+        if case.endswith("complementary") and self.list_calls > 2:
+            # Strict read: each fill writes only one of the two announced entries, so
+            # a multiset comparison alone would see the same two values twice.
+            if self.list_calls == 3:
+                count_ref._obj.value = 2
+            elif self.list_calls == 4:
+                arr[0] = 0xFFFFFFF1
+                count_ref._obj.value = 2
+            else:
+                arr[1] = int(CKM_SHA256)
+                count_ref._obj.value = 2
+            return 0
+        if case in ("shrink-present", "available-shrink-present") and self.list_calls <= 2:
+            mechs = [int(CKM_AES_ECB)]  # the cached inventory lacks SHA-256
+        elif case in ("shrink-present", "available-shrink-present"):
             # The strict read: two announced, one written and reported, and it is SHA-256.
             if arr is None:
                 count_ref._obj.value = 2
@@ -536,6 +550,9 @@ def test_digest_key_gate_records_why_the_operation_was_not_attempted(
         ("entry-missing-shrinks", "skipped", "C_DigestKey is unavailable"),
         ("entry-missing-shortfill", "skipped", "C_DigestKey is unavailable"),
         ("shrink-present", "skipped", "unproven"),
+        ("available-complementary", "skipped", "unproven"),
+        ("available-shrink-present", "skipped", "unproven"),
+        ("entry-missing-complementary", "skipped", "C_DigestKey is unavailable"),
         ("entry-missing-refused", "failed", "CKR_DEVICE_ERROR"),
     ],
 )
@@ -566,8 +583,9 @@ def test_digest_key_entry_point_record_needs_a_proven_stable_inventory(
     for call in calls:
         assert not [k for k, _ in call["user_properties"] if k == "pkcs11_admission_v1"]
         assert message in json.dumps(call["longrepr"])
-    assert (
-        json.loads(counts.read_text(encoding="utf-8"))["create_object"] == 0
-        if outcome == "skipped"
-        else True
-    )
+    if outcome == "skipped":
+        assert json.loads(counts.read_text(encoding="utf-8")) == {
+            "create_object": 0,
+            "digest_init": 0,
+            "digest_key": 0,
+        }

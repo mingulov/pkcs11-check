@@ -135,11 +135,13 @@ Limits that keep this honest:
   into differently prefilled buffers, both reads report the announced count and
   hold the same entries, and the mechanism is not among them (an empty list
   counts). A refused read is an error with its original return code, and a reply
-  that cannot be a list (absurd or inflated count, no slot identity) is an error
-  too; neither produces an explanation. A list that is not proven (a count that
+  that cannot be a list (absurd or inflated count, a write outside the declared
+  capacity, no slot identity) is an error too; neither produces an explanation. A list that is not proven (a count that
   changed, entries the module did not write, reads that disagree) skips the case
   with a message that claims neither absence nor presence, and writes no record.
-  If a proven list holds the mechanism, the case simply runs.
+  If a proven list holds the mechanism, the case simply runs. Unwritten entries are
+  detected with two marker values below the vendor range that no mechanism table
+  assigns, so a conformant list cannot contain them.
 - It says the operation was not attempted and the mechanism was absent from
   that list. It does not say the provider cannot perform the operation, and
   it is never counted as a measurement, a match, a refusal or a pass.
