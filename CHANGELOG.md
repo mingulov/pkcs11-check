@@ -44,11 +44,11 @@ These can move verdicts in an existing report.
 
 - An operation whose capability flag the module does not advertise is now
   skipped instead of reported as an expected failure. On SoftHSM2, 3600
-  ACVP AES key-wrap unwrap cases moved from expected failure to skip,
-  because SoftHSM2 does not advertise the decrypt flag for that mechanism.
+  ACVP AES key-wrap cases (1800 wrap and 1800 unwrap) moved from expected
+  failure to skip, because SoftHSM2 advertises neither the encrypt nor the
+  decrypt flag for that mechanism.
 - On SoftHSM2, the AES key-wrap flag check moved from pass to expected
-  failure, because the mechanism advertises neither the encrypt nor the
-  decrypt flag.
+  failure for the same reason.
 - An interface entry outside the selected function table is skipped
   instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.
@@ -62,9 +62,10 @@ These can move verdicts in an existing report.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
-  are skipped or reported as not checked. On SoftHSM2, 2 ECDSA
-  known-answer cases moved from pass to skip because no vectors were
-  available.
+  are skipped or reported as not checked. On SoftHSM2, two known-answer
+  signing cases moved from pass to skip: ECDSA, which has no vectors in
+  this check, and EdDSA, which signs its inputs but has no reference
+  comparison.
 
 ### Fixed
 
