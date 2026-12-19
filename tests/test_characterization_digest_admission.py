@@ -113,13 +113,24 @@ PROVEN_OR_NOT = [
     ("reported-sentinel-entry", listing(AES, _UNWRITTEN_A), "unproven"),
     ("reported-other-sentinel", listing(AES, _UNWRITTEN_B), "unproven"),
     (
-        "complementary-short-fills-cancel",
-        (Step(count=2), Step(writes={0: 0xFFFFFFF1}, count=2), Step(writes={1: SHA}, count=2)),
+        # [V, SHA, B, A] vs [V, SHA, A, B]: same multiset, one position unwritten in each
+        # fill and cross-filled with the other fill's sentinel. Only the sentinel
+        # rejection keeps this from being proven present.
+        "cross-written-sentinels-cannot-cancel",
+        (
+            Step(count=4),
+            Step(writes={0: 0xFFFFFFF1, 1: SHA, 2: _UNWRITTEN_B}, count=4),
+            Step(writes={0: 0xFFFFFFF1, 1: SHA, 2: _UNWRITTEN_A}, count=4),
+        ),
         "unproven",
     ),
     (
-        "complementary-short-fills-hiding-presence",
-        (Step(count=2), Step(writes={0: SHA}, count=2), Step(writes={1: SHA}, count=2)),
+        "cross-written-sentinels-hiding-absence",
+        (
+            Step(count=4),
+            Step(writes={0: AES, 1: 0xFFFFFFF1, 2: _UNWRITTEN_B}, count=4),
+            Step(writes={0: AES, 1: 0xFFFFFFF1, 2: _UNWRITTEN_A}, count=4),
+        ),
         "unproven",
     ),
     (
