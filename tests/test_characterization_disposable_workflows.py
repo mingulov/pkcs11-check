@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import (
 )
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.core._unit_discovery import discover_pytest_units
 from pkcs11_check.core.test_selection import get_testcases_root
@@ -28,6 +29,7 @@ from pkcs11_check.raw.types_std import (
     CK_UNAVAILABLE_INFORMATION,
     CKA_CLASS,
     CKA_COEFFICIENT,
+    CKA_EC_POINT,
     CKA_EXPONENT_1,
     CKA_EXPONENT_2,
     CKA_EXTRACTABLE,
@@ -52,12 +54,17 @@ from pkcs11_check.raw.types_std import (
     CKM_RSA_PKCS_PSS,
     CKM_SHA256_KEY_DERIVATION,
     CKM_SHA256_RSA_PKCS_PSS,
+    CKR_ATTRIBUTE_SENSITIVE,
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases.characterization import probe_files
-from pkcs11_check.testcases.characterization_disposable import probe_key_workflows, probe_sign
+from pkcs11_check.testcases.characterization_disposable import (
+    probe_key_workflows,
+    probe_keypair,
+    probe_sign,
+)
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 
 
@@ -375,3 +382,210 @@ def test_valid_positive_derive_template_rejection_is_a_precise_observation() -> 
     assert value["context"]["returned_stage"] == "C_DeriveKey"
     assert value["behavior"] == "rejected" and value["ckr"] == int(CKR_TEMPLATE_INCONSISTENT)
     assert value["oracle"]["comparison"] == "not_applicable"
+
+
+_AES_METADATA = (CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTRACTABLE)
+_REFUSAL_CKRS = (int(CKR_ATTRIBUTE_SENSITIVE), int(CKR_ATTRIBUTE_TYPE_INVALID))
+
+
+def _aes_metadata_read(blocked: int, shape: str, ckr: int) -> AttrReadResult:
+    """Fully proved AES metadata with exactly one attribute degraded."""
+    result = AttrReadResult()
+    result.update(
+        {
+            CKA_KEY_TYPE: int(CKK_AES),
+            CKA_VALUE_LEN: 16,
+            CKA_TOKEN: 0,
+            CKA_SENSITIVE: 1,
+            CKA_EXTRACTABLE: 0,
+        }
+    )
+    if shape == "missing":
+        del result[blocked]
+    elif shape == "refused":
+        del result[blocked]
+        result.refusals[blocked] = AttrRefusal(ckr)
+    elif shape == "unproved":
+        result.unproved_delivery.add(blocked)
+    else:
+        assert shape == "malformed_length"
+        del result[blocked]
+        result.refusals[blocked] = AttrRefusal(ckr, malformed=True, reported_len=3)
+    return result
+
+
+@pytest.mark.parametrize("shape", ("missing", "refused", "unproved", "malformed_length"))
+@pytest.mark.parametrize("blocked", _AES_METADATA)
+def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
+    monkeypatch: pytest.MonkeyPatch, blocked: int, shape: str
+) -> None:
+    ckr = int(CKR_ATTRIBUTE_SENSITIVE)
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(
+        probe_key_workflows,
+        "read_attributes",
+        lambda *_a, **_k: _aes_metadata_read(blocked, shape, ckr),
+    )
+    values: list[dict[str, Any]] = []
+    try:
+        if shape == "refused":
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
+        else:
+            with pytest.raises(RuntimeError, match="Could not verify required AES key metadata"):
+                probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                    objects, lambda _, value: values.append(value), 128
+                )
+    finally:
+        objects.close()
+    [value] = values
+    assert raw.operations == ["generate", "destroy"]
+    assert value["oracle"]["comparison"] == "not_applicable"
+    assert not any(key.startswith("observed_") for key in value["context"])
+    if shape == "refused":
+        assert value["behavior"] == "rejected" and value["ckr"] == ckr
+        assert value["context"]["returned_stage"] == "C_GetAttributeValue"
+    else:
+        assert value["behavior"] == "returned" and value["ckr"] == int(CKR_OK)
+        assert value["context"]["returned_stage"] == "C_GenerateKey"
+        assert value["context"]["completed_steps"] == 1
+
+
+@pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
+def test_keygen_metadata_refusal_retains_the_exact_ckr(
+    monkeypatch: pytest.MonkeyPatch, ckr: int
+) -> None:
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(
+        probe_key_workflows,
+        "read_attributes",
+        lambda *_a, **_k: _aes_metadata_read(CKA_VALUE_LEN, "refused", ckr),
+    )
+    values: list[dict[str, Any]] = []
+    try:
+        probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+            objects, lambda _, value: values.append(value), 128
+        )
+    finally:
+        objects.close()
+    [value] = values
+    assert value["ckr"] == ckr and value["behavior"] == "rejected"
+
+
+class KeypairDouble(WorkflowDouble):
+    """Signs with a host P-256 key so the probe's own verification can run."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.key = ec.generate_private_key(ec.SECP256R1())
+
+    def point(self) -> bytes:
+        raw_point = self.key.public_key().public_bytes(
+            Encoding.X962, PublicFormat.UncompressedPoint
+        )
+        return b"\x04" + bytes([len(raw_point)]) + raw_point
+
+    def C_Sign(self, s, data, n, output, output_len) -> int:  # noqa: N802
+        assert s == 3 and self.initialized is not None
+        self.operations.append("sign")
+        r, sig_s = utils.decode_dss_signature(
+            self.key.sign(bytes(data[:n]), ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+        )
+        return self._write(r.to_bytes(32, "big") + sig_s.to_bytes(32, "big"), output, output_len)
+
+
+def _run_keypair_probe(
+    monkeypatch: pytest.MonkeyPatch, raw: KeypairDouble, read: Any
+) -> tuple[list[dict[str, Any]], BaseException | None]:
+    monkeypatch.setattr(probe_keypair, "gen_ec_keypair", lambda *_a, **_k: (7, 8))
+    monkeypatch.setattr(probe_keypair, "read_attributes", lambda *_a, **_k: read())
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    values: list[dict[str, Any]] = []
+    error: BaseException | None = None
+    try:
+        probe_keypair.test_generated_ec_keypair_signs_under_its_own_public_key(
+            objects, lambda _, value: values.append(value), "P-256"
+        )
+    except RuntimeError as exc:
+        error = exc
+    finally:
+        # The double never created these handles; closing only walks them.
+        raw.objects = {7: ({}, b""), 8: ({}, b"")}
+        objects.close()
+    return values, error
+
+
+def test_keypair_point_with_proved_delivery_is_credited_as_a_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        result = AttrReadResult()
+        result[CKA_EC_POINT] = raw.point()
+        return result
+
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    [value] = values
+    assert error is None
+    assert raw.operations[:2] == ["sign_init", "sign"]
+    assert value["oracle"]["comparison"] == "match"
+    assert value["context"]["completed_steps"] == 3
+
+
+@pytest.mark.parametrize(
+    "shape", ("missing", "refused_sensitive", "refused_invalid", "unproved", "malformed_length")
+)
+def test_keypair_point_not_delivered_never_signs_or_matches(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        result = AttrReadResult()
+        if shape == "unproved":
+            result[CKA_EC_POINT] = raw.point()
+            result.unproved_delivery.add(CKA_EC_POINT)
+        elif shape.startswith("refused"):
+            ckr = _REFUSAL_CKRS[0 if shape.endswith("sensitive") else 1]
+            result.refusals[CKA_EC_POINT] = AttrRefusal(ckr)
+        elif shape == "malformed_length":
+            result.refusals[CKA_EC_POINT] = AttrRefusal(
+                int(CKR_ATTRIBUTE_SENSITIVE), malformed=True, reported_len=3
+            )
+        return result
+
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    [value] = values
+    assert isinstance(error, RuntimeError)
+    assert "Could not obtain the fresh public EC point" in str(error)
+    assert "sign_init" not in raw.operations and "sign" not in raw.operations
+    assert value["oracle"]["comparison"] == "not_applicable"
+    assert value["context"]["completed_steps"] == 1
+    assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
+
+
+@pytest.mark.parametrize(
+    "point",
+    (b"\x04\x03abc", b"\x04\x41" + b"\x00" * 65),
+    ids=("truncated", "not_on_curve"),
+)
+def test_keypair_delivered_but_undecodable_point_is_a_mismatch_without_signing(
+    monkeypatch: pytest.MonkeyPatch, point: bytes
+) -> None:
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        result = AttrReadResult()
+        result[CKA_EC_POINT] = point
+        return result
+
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    [value] = values
+    assert error is None
+    assert "sign_init" not in raw.operations
+    assert value["oracle"]["comparison"] == "mismatch"
+    assert value["context"]["completed_steps"] == 2
