@@ -239,18 +239,23 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
 
 
 _HARNESS_ERROR_GAP = "the run recorded a harness error"
-_STOPPED_SESSION_GAP = "pytest stopped a test session early"
+_BAD_FINISH_GAP = "a test session in the report log did not end normally"
 _OPEN_SESSION_GAP = "a test session in the report log did not finish"
 
 
 def _recovered_run(payload: dict[str, Any]) -> bool:
-    """Whether the results say that an isolated run completed after a provider crash.
+    """Whether the results say that an isolated run completed after a crash or timeout.
 
     Older releases do not record the isolation mode.
     """
     summary, run = payload.get("summary"), payload.get("run")
     shared = isinstance(run, dict) and run.get("isolation") == "none"
-    return isinstance(summary, dict) and summary.get("incomplete") is False and not shared
+    return (
+        isinstance(summary, dict)
+        and summary.get("incomplete") is False
+        and bool(summary.get("crashed") or summary.get("timeout"))
+        and not shared
+    )
 
 
 def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str | None]:
@@ -276,10 +281,11 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
         "records": 0,
         "invalid": 0,
         "harness_error": False,
-        "stopped": False,
+        "bad_finish": False,
         "open_error": None,
     }
     completion = _SessionCompletionTracker()
+    normal_exits: set[int] = set()
 
     def _on_open_error(exc: OSError) -> None:
         state["open_error"] = exc
@@ -292,9 +298,16 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
             state["records"] += 1
         if record.get("$report_type") in ("SessionStart", "SessionFinish"):
             completion.observe(record)
-            # pytest uses 2, 3 and 4 for an interrupted, broken or unusable session.
-            if record.get("exitstatus") in (2, 3, 4):
-                state["stopped"] = True
+            if record["$report_type"] == "SessionStart":
+                normal_exits = {0, 1, 5}
+            else:
+                # No later crash or recovery explains an extra or abnormal finish.
+                exitstatus = record.get("exitstatus")
+                if type(exitstatus) is not int or exitstatus not in normal_exits:
+                    state["bad_finish"] = True
+                normal_exits = set()
+        elif record.get("$report_type") == "TestReport":
+            normal_exits.discard(5)  # pytest uses 5 when it ran no tests
         elif record.get("$report_type") == "HarnessError":
             completion.invalidate()
             state["harness_error"] = True
@@ -315,8 +328,8 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
     gap = None
     if state["harness_error"]:
         gap = _HARNESS_ERROR_GAP
-    elif state["stopped"]:
-        gap = _STOPPED_SESSION_GAP
+    elif state["bad_finish"]:
+        gap = _BAD_FINISH_GAP
     elif completion.starts + completion.finishes > 0 and not completion.complete:
         gap = _OPEN_SESSION_GAP
     return state["invalid"], gap, None

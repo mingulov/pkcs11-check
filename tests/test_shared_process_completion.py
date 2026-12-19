@@ -179,6 +179,7 @@ def test_profile_source_is_incomplete_without_its_test_session(tmp_path: Path) -
 
 _COMPLETE = {"summary": {"passed": 1, "incomplete": False}}
 _SHARED = {**_COMPLETE, "run": {"isolation": "none"}}
+_CRASHED = {"summary": {"passed": 1, "crashed": 1, "incomplete": False}}
 _OPEN = [_START, _TEST, _FINISH, _START]
 
 
@@ -188,21 +189,31 @@ _OPEN = [_START, _TEST, _FINISH, _START]
         ([_START, _TEST, _HARNESS_ERROR, _START, _FINISH], None, True, True),
         (_OPEN, None, True, True),
         (_OPEN, {}, True, True),
-        (_OPEN, _SHARED, True, True),
+        (_OPEN, _COMPLETE, True, True),
+        (_OPEN, {**_SHARED, **_CRASHED}, True, True),
+        ([_START, _TEST, _FINISH, _FINISH], _CRASHED, True, True),
+        ([_START, _TEST, {**_FINISH, "exitstatus": "0"}], _CRASHED, True, True),
+        ([_START, _TEST, {**_FINISH, "exitstatus": 5}], _CRASHED, True, True),
+        ([_START, {**_FINISH, "exitstatus": 5}, _START, _TEST, _FINISH], None, False, False),
         ([_START, _TEST, {**_FINISH, "exitstatus": 2}], None, True, True),
         ([_START, _TEST, {**_FINISH, "exitstatus": 3}], _COMPLETE, True, True),
         ([_START, _TEST, _FINISH, _START, _FINISH], None, False, False),
         ([_TEST], None, False, False),
         ([_TEST, _HARNESS_ERROR], _COMPLETE, True, True),
         # A provider crash ends a session early; the isolated run then recovers.
-        ([_START, _TEST, _START, _TEST, _FINISH], _COMPLETE, False, False),
+        ([_START, _TEST, _START, _TEST, _FINISH], _CRASHED, False, False),
         ([_TEST, _FINISH], {"summary": {"passed": 1, "incomplete": True}}, True, False),
     ],
     ids=[
         "cut-off",
         "open-session",
         "open-session-empty-results",
+        "open-session-no-crash",
         "open-session-shared-process",
+        "extra-finish",
+        "malformed-finish",
+        "no-tests-exit-after-a-test",
+        "unit-without-tests",
         "interrupted",
         "internal-error-beats-summary",
         "complete",
