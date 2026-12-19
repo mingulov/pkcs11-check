@@ -238,6 +238,8 @@ def profile_report(
                 continue
             if isinstance(kind, str) and kind in _LIFECYCLE:
                 lifecycle[kind] += 1
+                if kind == "HarnessError":
+                    completion.invalidate()
                 if kind in {"TimeoutExpired", "HarnessError"}:
                     boundary()
                     marker_pending = False

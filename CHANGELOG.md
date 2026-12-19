@@ -72,6 +72,10 @@ These can move verdicts in an existing report.
 - `--isolation none` reported every clean run as incomplete and exited 1,
   with one invented harness error in JSON output. The records of the
   capability probe that runs first were counted as extra test sessions.
+- `pkcs11-check-report` could present a run as finished although its own
+  test session was missing. A recorded harness error now counts: the
+  report is refused when it holds no test evidence, and `profile` marks
+  its source as incomplete.
 - The disposable Profile treated a refused read of the generated EC
   public point as a successful key generation. It now records the
   refusal and the module's return code.

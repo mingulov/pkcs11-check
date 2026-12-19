@@ -6748,12 +6748,14 @@ def test_command(
             )
             none_scan = (file_counts, markers_by_target, completion)
             jsonl_path.unlink(missing_ok=True)
-            if not completion_verified and output == "rich":
+            # Damaged preflight evidence also makes the run incomplete.
+            evidence_complete = completion_verified and completion.complete
+            if not evidence_complete and output == "rich":
                 console.print(
                     f"[red]INCOMPLETE[/red] non-isolated pytest run: report log completion "
                     f"could not be verified for raw exit code {exit_code}"
                 )
-            if not completion_verified and output == "junit":
+            if not evidence_complete and output == "junit":
                 report_target = "<non-isolated>"
                 report_detail = detail or {"counts": {}, "tests": []}
                 counts = report_detail.get("counts", {})

@@ -274,6 +274,8 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
             state["records"] += 1
         if record.get("$report_type") in ("SessionStart", "SessionFinish"):
             completion.observe(record)
+        elif record.get("$report_type") == "HarnessError":
+            completion.invalidate()
     exc = state["open_error"]
     if exc is not None:
         return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
