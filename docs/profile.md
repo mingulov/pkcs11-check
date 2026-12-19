@@ -167,6 +167,8 @@ equivalence and worker-admission requirements. Do not invent the equivalence
 digest. Session-object admission is not part of this planner opt-in.
 
 ```sh
+# Planning refuses without a fetched corpus receipt, even for these files.
+pkcs11-check fetch-data all
 pkcs11-check plan-shards --module "$MODULE" --slot 0 \
   --runtime-equivalence-sha256 "$RUNTIME_SHA256" --shards 2 --whole-files \
   --profile-target testcases/characterization/probe_public_digest.py \
@@ -191,3 +193,58 @@ credentials from configuration. With zero `--profile-target` flags the
 planner retains its ordinary discovery. Keep the plan and original shard directories as well as
 the separate merge. A missing shard is incomplete even if the native merge
 can produce partial artifacts; foreign or duplicate inputs are refused.
+
+### Sample: one of two planned shards is missing
+
+This output is from a real run on SoftHSM2 with two planned shards, run
+as above with only shard 0 executed. The planner put the two
+digest cases on shard 0 and the five platform cases on shard 1. Shard
+1's directory was not supplied to the merge. Paths are shortened.
+
+```text
+$ pkcs11-check merge-shards --plan plan shard-0 --output merged
+Merged planned 1 shard(s) (missing=[1]) -> merged  total=2 passed=2 failed=0
+crashed=0 timeout=0 xfailed=0 xpassed=0 skipped=0 error=0 crash_limited=0
+incomplete=True
+$ echo $?
+1
+```
+
+The merge exits 1 and still publishes `merged/`. In
+`merged/results.json`, `summary.incomplete` is `true`, and
+`shards.plan` names the missing work. The five cases of shard 1 are
+absent, not passed:
+
+```json
+"missing_shard_ids": [1],
+"missing_nodeids": [
+  "characterization/probe_public_platform.py::test_function_status",
+  "characterization/probe_public_platform.py::test_library_version",
+  "characterization/probe_public_platform.py::test_second_public_session",
+  "characterization/probe_public_platform.py::test_slot_metadata",
+  "characterization/probe_public_platform.py::test_token_metadata"
+]
+```
+
+Read the partial result with `--merged`, which treats the reports as merged
+without verified shard offsets, so it shows recorded calls and does not join
+attempt phases:
+
+```text
+$ pkcs11-check-report profile --report merged/report.jsonl \
+    --results-json merged/results.json --merged
+Provider Behavior Profile
+Saved native evidence only. Collection status is not a behavior result.
+Selection coverage, including held, excluded and unscheduled cases: unknown without a run-bound plan.
+
+profile:
+Native report SHA-256 <digest>: 2 call receipt(s), attempts unbound
+2 recorded call row(s); attempt phases not joined.
+Observed call receipts: match=2
+Shard boundaries unbound: showing recorded calls without joining their phases.
+Native results summary reports incomplete (binding unverified).
+```
+
+The profile does not list the five missing cases; only `results.json`
+says they are missing. Treat a missing shard as incomplete evidence, never as
+a pass.

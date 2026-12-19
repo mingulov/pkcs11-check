@@ -48,7 +48,7 @@ project.
 pip install pkcs11-check
 
 # Or from source, pinned to this release (prefix the commands below with `uv run`)
-git clone --branch v0.3.2 https://github.com/mingulov/pkcs11-check
+git clone --branch v0.4.0 https://github.com/mingulov/pkcs11-check
 cd pkcs11-check
 uv sync
 
@@ -136,6 +136,24 @@ On an authorized, already configured test module, `pkcs11-check profile` writes
 native run evidence. `pkcs11-check-report profile --report report.jsonl` reads
 that evidence offline as a Provider Behavior Profile. See the [Profile
 guide](docs/profile.md) for run options and interpretation limits.
+
+A first run on a test token, with no PIN and a small fixed sample:
+
+```bash
+pkcs11-check profile --quick --module /usr/lib/softhsm/libsofthsm2.so \
+    --slot 0 --pin '' --run-dir my-profile
+pkcs11-check-report profile --report my-profile/report.jsonl \
+    --results-json my-profile/results.json \
+    --selection my-profile/profile-selection.json
+```
+
+### Split a run across CI jobs
+
+`pkcs11-check plan-shards` writes a plan, each CI job runs one shard with
+`pkcs11-check test --shard-plan ... --shard-index N`, and
+`pkcs11-check merge-shards` joins the results and refuses a missing or foreign
+shard. See [docs/ci-sharding.md](https://github.com/mingulov/pkcs11-check/blob/main/docs/ci-sharding.md)
+and the copy-paste pipelines in `examples/ci/`.
 
 ### Files a run creates
 
