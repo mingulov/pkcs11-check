@@ -79,6 +79,7 @@ from pkcs11_check.testcases._attribute_values import (
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
     clean_refusal_ckr,
+    describe_delivery_failure,
     profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -500,9 +501,10 @@ def test_aes_session_keygen_and_readback_public_attributes(
             values[name] = value
     missing = [name for name in fields if name not in values]
     if missing:
-        clean_rv = clean_refusal_ckr(
-            [(refusal_for(attrs, name), delivery_unproved(attrs, name)) for name in missing]
-        )
+        rows = [
+            (name, refusal_for(attrs, name), delivery_unproved(attrs, name)) for name in missing
+        ]
+        clean_rv = clean_refusal_ckr(rows)
         if clean_rv is not None:
             if obs.refusal_if_measured(
                 clean_rv,
@@ -512,7 +514,8 @@ def test_aes_session_keygen_and_readback_public_attributes(
             ):
                 return
         obs.complete(comparison="not_applicable", facts=facts)
-        raise RuntimeError("Could not verify required AES key metadata delivery")
+        detail = describe_delivery_failure(rows)
+        raise RuntimeError(f"Could not verify required AES key metadata delivery ({detail})")
     value_len = values[CKA_VALUE_LEN]
     key_type = values[CKA_KEY_TYPE]
     if (

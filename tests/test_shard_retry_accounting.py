@@ -94,11 +94,26 @@ def test_second_crash_in_retry_setup_is_counted_and_never_merges_clean(
             json.loads, (attempt / "outcomes.jsonl").read_text(encoding="utf-8").splitlines()
         )
     }
-    assert outcomes["test_pair.py::test_a"] == "crashed"
-    assert outcomes["test_pair.py::test_c"] == "passed"
+    assert outcomes == {
+        "test_pair.py::test_a": "crashed",
+        "test_pair.py::test_b": "passed",
+        "test_pair.py::test_c": "passed",
+    }
+    diagnostics = [
+        json.loads(line)
+        for line in (attempt / "diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert [(row["kind"], row["outcome"], row["count"]) for row in diagnostics] == [
+        ("harness", "crashed", 1)
+    ]
     merged = runner.invoke(
         app, ["merge-shards", "--plan", str(root / "plan"), str(attempt), "-o", str(root / "out")]
     )
     assert merged.exit_code == 1, merged.output
     summary = json.loads((root / "out" / "results.json").read_text(encoding="utf-8"))["summary"]
-    assert summary["crashed"] >= 1 and summary["incomplete"] is True
+    # Both injected crashes stay counted: the call crash and the retry-setup
+    # crash (the latter as the file's single harness diagnostic).
+    assert summary["crashed"] == 2
+    assert summary["passed"] == 2 + 1
+    assert summary["incomplete"] is True

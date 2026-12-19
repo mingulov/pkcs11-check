@@ -408,18 +408,64 @@ def _aes_metadata_read(blocked: int, shape: str, ckr: int) -> AttrReadResult:
     elif shape == "unproved":
         result.unproved_delivery.add(blocked)
     else:
-        assert shape == "malformed_length"
         del result[blocked]
-        result.refusals[blocked] = AttrRefusal(ckr, malformed=True, reported_len=3)
+        result.refusals[blocked] = _SIDE_REFUSALS[shape](ckr)
     return result
 
 
-@pytest.mark.parametrize("shape", ("missing", "refused", "unproved", "malformed_length"))
+_SIDE_REFUSALS: dict[str, Any] = {
+    "malformed_length": lambda ckr: AttrRefusal(ckr, malformed=True, reported_len=3),
+    "leaked_length": lambda ckr: AttrRefusal(ckr, leaked_len=4, reported_len=4),
+    "aggregate_capacity": lambda ckr: AttrRefusal(ckr, capacity=8, reported_len=4),
+    "paired_ckr": lambda ckr: AttrRefusal(ckr, paired_ckr=int(CKR_OK)),
+}
+_CKR_NAMES = {
+    int(CKR_ATTRIBUTE_SENSITIVE): "CKR_ATTRIBUTE_SENSITIVE",
+    int(CKR_ATTRIBUTE_TYPE_INVALID): "CKR_ATTRIBUTE_TYPE_INVALID",
+}
+_ATTR_NAMES = {
+    CKA_KEY_TYPE: "CKA_KEY_TYPE",
+    CKA_VALUE_LEN: "CKA_VALUE_LEN",
+    CKA_TOKEN: "CKA_TOKEN",
+    CKA_SENSITIVE: "CKA_SENSITIVE",
+    CKA_EXTRACTABLE: "CKA_EXTRACTABLE",
+    CKA_EC_POINT: "CKA_EC_POINT",
+}
+# Fixed shape words carried by the failure text for each undelivered shape.
+_SHAPE_WORDS = {
+    "missing": "no reply",
+    "unproved": "unproved delivery",
+    "malformed_length": "malformed length",
+    "leaked_length": "leaked length",
+    "aggregate_capacity": "aggregate refusal",
+    "paired_ckr": "aggregate refusal",
+}
+
+
+def _failure_fragment(attribute: int, shape: str, ckr: int) -> str:
+    """Expected failure text: attribute, exact CKR name where one was returned, shape word."""
+    returned = shape in _SIDE_REFUSALS
+    prefix = f"{_CKR_NAMES[ckr]} " if returned else ""
+    return f"{_ATTR_NAMES[attribute]}: {prefix}{_SHAPE_WORDS[shape]}"
+
+
+@pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
+@pytest.mark.parametrize(
+    "shape",
+    (
+        "missing",
+        "refused",
+        "unproved",
+        "malformed_length",
+        "leaked_length",
+        "aggregate_capacity",
+        "paired_ckr",
+    ),
+)
 @pytest.mark.parametrize("blocked", _AES_METADATA)
 def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
-    monkeypatch: pytest.MonkeyPatch, blocked: int, shape: str
+    monkeypatch: pytest.MonkeyPatch, blocked: int, shape: str, ckr: int
 ) -> None:
-    ckr = int(CKR_ATTRIBUTE_SENSITIVE)
     raw = WorkflowDouble()
     objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
     monkeypatch.setattr(
@@ -428,16 +474,20 @@ def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
         lambda *_a, **_k: _aes_metadata_read(blocked, shape, ckr),
     )
     values: list[dict[str, Any]] = []
+    failure = ""
     try:
         if shape == "refused":
             probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
                 objects, lambda _, value: values.append(value), 128
             )
         else:
-            with pytest.raises(RuntimeError, match="Could not verify required AES key metadata"):
+            with pytest.raises(
+                RuntimeError, match="Could not verify required AES key metadata"
+            ) as caught:
                 probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
                     objects, lambda _, value: values.append(value), 128
                 )
+            failure = str(caught.value)
     finally:
         objects.close()
     [value] = values
@@ -451,6 +501,9 @@ def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
         assert value["behavior"] == "returned" and value["ckr"] == int(CKR_OK)
         assert value["context"]["returned_stage"] == "C_GenerateKey"
         assert value["context"]["completed_steps"] == 1
+        # The exact read CKR survives in the failure, never in the measurement.
+        assert _failure_fragment(blocked, shape, ckr) in failure
+        assert "0x" not in failure
 
 
 @pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
@@ -536,9 +589,20 @@ def test_keypair_point_with_proved_delivery_is_credited_as_a_match(
     assert value["context"]["completed_steps"] == 3
 
 
-@pytest.mark.parametrize("shape", ("missing", "unproved", "malformed_length", "leaked_length"))
+@pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
+@pytest.mark.parametrize(
+    "shape",
+    (
+        "missing",
+        "unproved",
+        "malformed_length",
+        "leaked_length",
+        "aggregate_capacity",
+        "paired_ckr",
+    ),
+)
 def test_keypair_point_not_delivered_never_signs_or_matches(
-    monkeypatch: pytest.MonkeyPatch, shape: str
+    monkeypatch: pytest.MonkeyPatch, shape: str, ckr: int
 ) -> None:
     raw = KeypairDouble()
 
@@ -547,20 +611,15 @@ def test_keypair_point_not_delivered_never_signs_or_matches(
         if shape == "unproved":
             result[CKA_EC_POINT] = raw.point()
             result.unproved_delivery.add(CKA_EC_POINT)
-        elif shape == "malformed_length":
-            result.refusals[CKA_EC_POINT] = AttrRefusal(
-                int(CKR_ATTRIBUTE_SENSITIVE), malformed=True, reported_len=3
-            )
-        elif shape == "leaked_length":
-            result.refusals[CKA_EC_POINT] = AttrRefusal(
-                int(CKR_ATTRIBUTE_SENSITIVE), leaked_len=4, reported_len=4
-            )
+        elif shape in _SIDE_REFUSALS:
+            result.refusals[CKA_EC_POINT] = _SIDE_REFUSALS[shape](ckr)
         return result
 
     values, error = _run_keypair_probe(monkeypatch, raw, read)
     [value] = values
     assert isinstance(error, RuntimeError)
     assert "Could not obtain the fresh public EC point" in str(error)
+    assert _failure_fragment(CKA_EC_POINT, shape, ckr) in str(error)
     assert "sign_init" not in raw.operations and "sign" not in raw.operations
     assert value["oracle"]["comparison"] == "not_applicable"
     assert value["ckr"] == int(CKR_OK) and value["behavior"] == "returned"
@@ -584,7 +643,7 @@ def test_keypair_point_clean_refusal_is_recorded_with_its_exact_ckr(
     assert error is None
     assert "sign_init" not in raw.operations and "sign" not in raw.operations
     assert value["ckr"] == ckr
-    assert value["behavior"] in ("refused", "rejected")
+    assert value["behavior"] == "rejected"
     assert value["operation"] == "C_GenerateKeyPair"
     assert value["context"]["returned_stage"] == "C_GetAttributeValue"
     assert value["context"]["completed_steps"] == 1
@@ -605,6 +664,7 @@ def test_keypair_point_refusal_outside_accepted_codes_keeps_raising(
     [value] = values
     assert isinstance(error, RuntimeError)
     assert "sign_init" not in raw.operations
+    assert "CKA_EC_POINT: CKR_TEMPLATE_INCONSISTENT refused" in str(error)
     # Same as the AES readback: the record still describes the generate call.
     assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
     assert value["oracle"]["comparison"] == "not_applicable"
@@ -622,13 +682,16 @@ def test_keygen_metadata_refusal_outside_accepted_codes_keeps_raising(
     )
     values: list[dict[str, Any]] = []
     try:
-        with pytest.raises(RuntimeError, match="Could not verify required AES key metadata"):
+        with pytest.raises(
+            RuntimeError, match="Could not verify required AES key metadata"
+        ) as caught:
             probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
                 objects, lambda _, value: values.append(value), 128
             )
     finally:
         objects.close()
     [value] = values
+    assert "CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT refused" in str(caught.value)
     assert value["context"]["returned_stage"] == "C_GenerateKey"
     assert value["oracle"]["comparison"] == "not_applicable"
 

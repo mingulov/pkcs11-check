@@ -97,7 +97,7 @@ def _chain_plan(root: Path, k: int) -> sp.ShardPlan:
 
 
 @pytest.mark.parametrize("k", [1, 2, 6])
-def test_worker_count_keeps_ownership_disjoint_union_exact_and_chain_in_order(
+def test_worker_count_keeps_ownership_disjoint_union_exact_and_chain_roster_atomic_and_sorted(
     tmp_path: Path, k: int
 ) -> None:
     roster = cases(FILE, 180) + _FEEDBACK
@@ -117,7 +117,7 @@ def test_worker_count_keeps_ownership_disjoint_union_exact_and_chain_in_order(
     )
 
 
-def test_chain_placement_does_not_depend_on_worker_count(tmp_path: Path) -> None:
+def test_chain_wire_roster_is_atomic_sorted_and_independent_of_worker_count(tmp_path: Path) -> None:
     chains = {
         k: tuple(
             n
