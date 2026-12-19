@@ -487,7 +487,8 @@ def _run_finalize_case(
     context: str,
 ) -> None:
     """Run one #116 leg: throwaway-or-configured child, crash gate, verdict."""
-    cap = throwaway_capability()
+    # Minting a token is destructive, so without consent use the configured one.
+    cap = throwaway_capability() if p11_config.destructive else None
     if cap is not None:
         with admin_session(cap, prefix="finalize-live-threads") as minted:
             result = run_probe(

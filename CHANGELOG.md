@@ -83,6 +83,9 @@ These can move verdicts in an existing report.
   after `C_Finalize`, as NSS does. It is now an expected failure that
   names the answer; the standard asks for
   `CKR_CRYPTOKI_NOT_INITIALIZED`.
+- The re-initialize and session-object checks ignored a failed
+  `C_Finalize` or `C_CloseSession`, and accepted a session opened before
+  `C_Finalize` as still valid. Each is now reported.
 - The disposable Profile treated a refused read of the generated EC
   public point as a successful key generation. It now records the
   refusal and the module's return code.

@@ -51,6 +51,7 @@ from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
     CK_TOKEN_INFO,
+    CKA_TOKEN,
     CKF_OS_LOCKING_OK,
     CKF_RNG,
     CKF_RW_SESSION,
@@ -157,11 +158,17 @@ def _worker(
         handles: list[int] = []
         if stimulus["aes"]:
             op = "aes_keygen"
-            handles.append(gen_aes_key(raw, sh, 256))
+            handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
         if stimulus["rsa"]:
             op = "rsa_keygen"
             try:
-                pub, priv = gen_rsa_keypair(raw, sh, RSA_STIMULUS_BITS)
+                pub, priv = gen_rsa_keypair(
+                    raw,
+                    sh,
+                    RSA_STIMULUS_BITS,
+                    public_attrs={CKA_TOKEN: False},
+                    private_attrs={CKA_TOKEN: False},
+                )
             except CkrAssertionError as exc:
                 if exc.rv in _RSA_CAPABILITY_RVS:
                     _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")

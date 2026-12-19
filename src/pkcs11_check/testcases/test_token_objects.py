@@ -31,6 +31,7 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     read_attributes,
 )
+from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -39,6 +40,7 @@ from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKM_AES_ECB,
+    CKR_OK,
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
@@ -174,18 +176,22 @@ class TestTokenObjectLifecycle:
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
-            gen_aes_key(rs.raw, s1, 256, attrs={CKA_LABEL: label})
+            gen_aes_key(rs.raw, s1, 256, attrs={CKA_LABEL: label, CKA_TOKEN: False})
             # Visible in same session
             tmpl = template_from_dict({CKA_LABEL: label})
             assert len(find_objects(rs.raw, s1, tmpl)) >= 1
-        finally:
+        except BaseException:
             close_session_quietly(rs.raw, s1)
+            raise
+        expect_rv(int(rs.raw.C_CloseSession(s1)), CKR_OK, operation="C_CloseSession")
 
         # Session 2: should NOT be visible
         s2 = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
             login_user(rs.raw, s2, CKU_USER, pin_bytes)
             found = find_objects(rs.raw, s2, tmpl)
+            for survivor in found:
+                destroy_quietly(rs.raw, s2, survivor)
             assert len(found) == 0, "Session object survived session close"
         finally:
             close_session_quietly(rs.raw, s2)

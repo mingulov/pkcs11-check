@@ -15,7 +15,7 @@ from pkcs11_check.raw import metadata_std
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
 from pkcs11_check.raw.rv import expect_rv
-from pkcs11_check.raw.types_std import CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
+from pkcs11_check.raw.types_std import CKA_TOKEN, CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
 
 pytestmark = pytest.mark.smoke
 
@@ -103,7 +103,7 @@ class TestInterfaceVersion:
     def test_module_functional_after_negotiation(self, p11_raw_session: Any) -> None:
         """Module works after interface negotiation - can generate keys."""
         rs = p11_raw_session
-        key = gen_aes_key(rs.raw, rs.sh, 256)
+        key = gen_aes_key(rs.raw, rs.sh, 256, attrs={CKA_TOKEN: False})
         assert key != 0, "gen_aes_key returned 0 after negotiation"
         destroy_quietly(rs.raw, rs.sh, key)
 
