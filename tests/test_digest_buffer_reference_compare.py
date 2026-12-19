@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.raw.types_std import CKR_BUFFER_TOO_SMALL, CKR_OK
+from pkcs11_check.raw.types_std import CKF_DIGEST, CKM_SHA256, CKR_BUFFER_TOO_SMALL, CKR_OK
 from pkcs11_check.testcases import test_buffers as buffers
 
 _NODES = (
@@ -63,6 +63,10 @@ def _rs(corrupt: bool) -> SimpleNamespace:
         raw=_DigestFakeRaw(corrupt=corrupt),
         sh=1,
         has_mechanism=lambda _name: True,
+        # The fake advertises exactly one capability: SHA-256 digest.
+        has_mechanism_flag=lambda mechanism, flag: (
+            int(mechanism) == int(CKM_SHA256) and int(flag) == int(CKF_DIGEST)
+        ),
     )
 
 
