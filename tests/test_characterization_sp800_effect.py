@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import hmac
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -174,10 +175,12 @@ def test_sp800_effect_and_refusal_stages_stay_distinct(
     raw = CounterEffectDouble(mode)
     objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
     values: list[dict[str, Any]] = []
+    import_failed = mode == "import-rejected"
     try:
-        probe_key_workflows.test_sp800_108_counter_derive_and_use_nonextractable_aes128(
-            objects, lambda _name, value: values.append(value)
-        )
+        with pytest.raises(pytest.skip.Exception) if import_failed else nullcontext():
+            probe_key_workflows.test_sp800_108_counter_derive_and_use_nonextractable_aes128(
+                objects, lambda _name, receipt: values.append(receipt)
+            )
     finally:
         objects.close()
     assert raw.operations == operations and raw.destroyed == destroyed
@@ -204,11 +207,14 @@ def test_sp800_effect_and_refusal_stages_stay_distinct(
         tmp_path / "report.jsonl",
         session(
             phase("setup", node=_NODE),
-            phase("call", node=_NODE, facts=[receipt]),
+            phase("call", "skipped" if import_failed else "passed", node=_NODE, facts=[receipt]),
             phase("teardown", node=_NODE, facts=[receipt]),
         ),
     )
-    [row] = compare_profiles({"profile": profile_report(raw_report)})
+    report = profile_report(raw_report)
+    assert report["attempts"][0]["collection"] == ("skipped" if import_failed else "passed")
+    [row] = compare_profiles({"profile": report})
+    assert row["profiles"]["profile"]["partial"] == int(import_failed)
     expected = (
         result
         if mode in {"match", "mismatch"}
