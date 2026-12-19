@@ -22,6 +22,9 @@ Output protocol:
   ``INIT_RV=0x{rv:08x}``   -- C_Initialize return value (lock probe).
   ``CALL_RV=0x{rv2:08x}``  -- C_GetInfo return value (lock probe, only when INIT_RV == CKR_OK).
 
+  ``CALLED={function}:{n}`` -- how often the failing callback ran during that call
+                              (create and lock probes, after the RV lines).
+
 Exactly one RV result is emitted.  The lock probe emits exactly one INIT_RV, and emits
 CALL_RV only after CKR_OK initialization.
 
@@ -53,7 +56,11 @@ from pkcs11_check.testcases._probes.raw_session import RawCtypesContext, probe_m
 
 
 def _create_returns_general_error(lib: ctypes.CDLL) -> None:
+    calls = 0
+
     def _create_fail(pp: Any) -> int:
+        nonlocal calls
+        calls += 1
         return int(CKR_GENERAL_ERROR)
 
     def _stub(p: Any) -> int:
@@ -75,6 +82,7 @@ def _create_returns_general_error(lib: ctypes.CDLL) -> None:
     c_init.argtypes = [c_void_p]
     rv = c_init(cast(byref(args), c_void_p))
     print(f"RV=0x{rv:08x}", flush=True)
+    print(f"CALLED=C_Initialize:{calls}", flush=True)
 
     # Cleanup best-effort.
     c_final = lib.C_Finalize
@@ -84,6 +92,8 @@ def _create_returns_general_error(lib: ctypes.CDLL) -> None:
 
 
 def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
+    calls = 0
+
     def _create(pp: Any) -> int:
         # Allocate a unique sentinel for each mutex.
         # Module passes a void** -- we write a non-NULL value.
@@ -94,6 +104,8 @@ def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
         return int(CKR_OK)
 
     def _lock_fail(p: Any) -> int:
+        nonlocal calls
+        calls += 1
         return int(CKR_GENERAL_ERROR)
 
     def _unlock(p: Any) -> int:
@@ -116,6 +128,8 @@ def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
     rv = c_init(cast(byref(args), c_void_p))
     print(f"INIT_RV=0x{rv:08x}", flush=True)
 
+    during_init = calls
+
     if rv == CKR_OK:
         # Try a trivial call that should internally lock.
         # C_GetInfo is the safest probe.
@@ -125,6 +139,8 @@ def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
         c_getinfo.argtypes = [c_void_p]
         rv2 = c_getinfo(cast(byref(info), c_void_p))
         print(f"CALL_RV=0x{rv2:08x}", flush=True)
+        print(f"CALLED=C_Initialize:{during_init}", flush=True)
+        print(f"CALLED=C_GetInfo:{calls - during_init}", flush=True)
 
         c_final = lib.C_Finalize
         c_final.restype = CK_RV

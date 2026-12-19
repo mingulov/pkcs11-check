@@ -25,18 +25,15 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
 )
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.pack import mech_simple, template_from_dict
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly, get_session_info
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
-    CK_OBJECT_HANDLE,
+    CK_SESSION_INFO,
     CK_ULONG,
     CK_UNAVAILABLE_INFORMATION,
     CKA_TOKEN,
-    CKA_VALUE_LEN,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
-    CKM_AES_KEY_GEN,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
     CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_OK,
@@ -44,7 +41,13 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_HANDLE_INVALID,
     CKU_USER,
 )
-from pkcs11_check.testcases.conftest import classify_negative_rv, get_pin_bytes
+from pkcs11_check.testcases.conftest import (
+    classify_lifecycle_refusal,
+    classify_negative_rv,
+    gen_aes_key_or_xfail,
+    get_pin_bytes,
+    lifecycle_refusal_record,
+)
 
 pytestmark = [pytest.mark.access]
 
@@ -61,39 +64,48 @@ def _ensure_initialized(raw: Any) -> None:
 
 @pytest.fixture(autouse=True)
 def _restore_initialization(p11_module: Any) -> Generator[None]:
-    """Give the library back initialized; ``p11_module`` finalizes it when the session ends."""
+    """Give the library back initialized, as later tests in this process expect."""
     yield
     _ensure_initialized(p11_module.raw)
 
 
 @contextmanager
 def _then_finalize(raw: Any) -> Generator[None]:
-    """Finalize after the block; a refusal is an error unless the block failed first."""
+    """Finalize after the block and report a refusal; a problem in the block comes first."""
     try:
         yield
     except BaseException:
-        raw.C_Finalize(None)
+        lifecycle_refusal_record(int(raw.C_Finalize(None)), operation="C_Finalize")
         raise
-    expect_rv(int(raw.C_Finalize(None)), CKR_OK, operation="C_Finalize")
+    classify_lifecycle_refusal(int(raw.C_Finalize(None)), operation="C_Finalize")
+
+
+def _open_working_session(raw: Any, p11_config: Any) -> int:
+    """Open a session, log in when a PIN is set, and show that the session works."""
+    from pkcs11_check.fixtures import RawSession
+
+    slots = get_slot_ids(raw)
+    slot_idx = p11_config.slot if p11_config.slot is not None else 0
+    slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
+    sh = raw_open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    pin_bytes = get_pin_bytes(p11_config)
+    if pin_bytes is not None:
+        login_user(raw, sh, CKU_USER, pin_bytes)
+    get_session_info(raw, sh)
+    rs = RawSession(raw, sh, slot_id)
+    if rs.has_mechanism("AES_KEY_GEN"):
+        destroy_quietly(raw, sh, gen_aes_key_or_xfail(rs, 128, attrs={CKA_TOKEN: False}))
+    return sh
 
 
 def _check_stale_session(raw: Any, session: int) -> None:
     """A session opened before C_Finalize must be rejected after re-initialization."""
-    attributes = template_from_dict({CKA_VALUE_LEN: 16, CKA_TOKEN: False})
-    mechanism = mech_simple(CKM_AES_KEY_GEN)
-    key = CK_OBJECT_HANDLE(0)
-    rv = int(
-        raw.C_GenerateKey(session, mechanism.byref(), attributes.ptr, attributes.count, byref(key))
-    )
-    if rv == CKR_OK:
-        destroy_quietly(raw, session, key.value)
     classify_negative_rv(
-        rv,
+        int(raw.C_GetSessionInfo(session, byref(CK_SESSION_INFO()))),
         (CKR_SESSION_HANDLE_INVALID, CKR_SESSION_CLOSED),
-        label="C_GenerateKey with a session from before C_Finalize",
+        label="C_GetSessionInfo with a session from before C_Finalize",
         kind="lifecycle",
-        operation="C_GenerateKey",
-        mechanism="CKM_AES_KEY_GEN",
+        operation="C_GetSessionInfo",
     )
 
 
@@ -147,7 +159,6 @@ class TestReinitialize:
         module_path = p11_config.module
         if hasattr(module_path, "get_secret_value"):
             module_path = module_path.get_secret_value()
-        pin_bytes = get_pin_bytes(p11_config)
 
         # Load and initialize
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
@@ -158,38 +169,19 @@ class TestReinitialize:
         )
 
         with _then_finalize(raw):
-            slots = get_slot_ids(raw)
-            slot_idx = p11_config.slot if p11_config.slot is not None else 0
-            slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
-            flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-            sh = raw_open_session(raw, slot_id, flags)
-            if pin_bytes is not None:
-                login_user(raw, sh, CKU_USER, pin_bytes)
-            key = gen_aes_key(raw, sh, 128, attrs={CKA_TOKEN: False})
-            assert key != 0
-            destroy_quietly(raw, sh, key)
-            close_session_quietly(raw, sh)
+            close_session_quietly(raw, _open_working_session(raw, p11_config))
 
         # Re-initialize
         rv = raw.C_Initialize(None)
         expect_rv(rv, CKR_OK)
         with _then_finalize(raw):
-            slots = get_slot_ids(raw)
-            slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
-            sh = raw_open_session(raw, slot_id, flags)
-            if pin_bytes is not None:
-                login_user(raw, sh, CKU_USER, pin_bytes)
-            key = gen_aes_key(raw, sh, 128, attrs={CKA_TOKEN: False})
-            assert key != 0
-            destroy_quietly(raw, sh, key)
-            close_session_quietly(raw, sh)
+            close_session_quietly(raw, _open_working_session(raw, p11_config))
 
     def test_finalize_closes_sessions(self, p11_config: Any) -> None:
         """After finalize, previously opened sessions are invalid."""
         module_path = p11_config.module
         if hasattr(module_path, "get_secret_value"):
             module_path = module_path.get_secret_value()
-        pin_bytes = get_pin_bytes(p11_config)
 
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
         rv = raw.C_Initialize(None)
@@ -198,20 +190,8 @@ class TestReinitialize:
             CKR_CRYPTOKI_ALREADY_INITIALIZED,
         )
 
-        slots = get_slot_ids(raw)
-        slot_idx = p11_config.slot if p11_config.slot is not None else 0
-        slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
-        flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-        sh = raw_open_session(raw, slot_id, flags)
-        if pin_bytes is not None:
-            login_user(raw, sh, CKU_USER, pin_bytes)
-
-        # Generate a key to prove session works
-        key = gen_aes_key(raw, sh, 128, attrs={CKA_TOKEN: False})
-        assert key != 0
-        destroy_quietly(raw, sh, key)
-
-        expect_rv(int(raw.C_Finalize(None)), CKR_OK, operation="C_Finalize")
+        sh = _open_working_session(raw, p11_config)
+        classify_lifecycle_refusal(int(raw.C_Finalize(None)), operation="C_Finalize")
 
         # After finalize, using the old session should fail
         expect_rv(raw.C_Initialize(None), CKR_OK)
@@ -230,7 +210,7 @@ class TestReinitialize:
         a real module). Leaves the library initialized on exit.
         """
         from pkcs11_check.core.loader import load_module
-        from pkcs11_check.fixtures import RawSession, _open_or_reinit
+        from pkcs11_check.fixtures import _open_or_reinit
         from pkcs11_check.raw.bootstrap import logout_quietly
 
         module = load_module(p11_config.module, interface=p11_config.interface)
@@ -243,14 +223,14 @@ class TestReinitialize:
         assert module.reinit_count == 0
 
         # De-initialize the library -- the proxy/provider-restart aftermath.
-        expect_rv(int(module.raw.C_Finalize(None)), CKR_OK, operation="C_Finalize")
+        classify_lifecycle_refusal(int(module.raw.C_Finalize(None)), operation="C_Finalize")
         _require_not_initialized_answer(module.raw)
 
         # Recovery must re-initialize and return a working session.
-        raw, sh, slot_id, logged_in = _open_or_reinit(module, p11_config)
+        raw, sh, _slot, logged_in = _open_or_reinit(module, p11_config)
         try:
             assert module.reinit_count == 1
-            assert len(RawSession(raw, sh, slot_id).generate_random(128)) == 16
+            get_session_info(raw, sh)
         finally:
             if logged_in:
                 logout_quietly(raw, sh)
@@ -262,8 +242,8 @@ class TestReinitialize:
 
         The module must tolerate repeated initialization (``CKR_OK`` once, then
         ``CKR_CRYPTOKI_ALREADY_INITIALIZED``) without leaking fds/handles/memory,
-        exhausting, or crashing. A single ``C_Finalize`` collects/undoes the
-        accumulated init at the end; the module must still operate afterward.
+        exhausting, or crashing, and must still operate after one ``C_Finalize``.
+        Repeated ``CKR_OK`` is reported as a deviation.
 
         Runs in-process: under ``--isolation auto`` a crash kills only this
         unit's subprocess and is recorded as the finding (see AGENTS.md
@@ -275,10 +255,11 @@ class TestReinitialize:
 
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
         assert int(raw.C_Initialize(None)) in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED)
-        with _then_finalize(raw):  # one finalize undoes the accumulated init
+        accepted = 0
+        with _then_finalize(raw):
             for i in range(1, 10000):
                 rv = int(raw.C_Initialize(None))
-                # Idempotent C_Initialize: ALREADY_INITIALIZED expected; CKR_OK tolerated.
+                accepted += rv == CKR_OK
                 assert rv in (  # audit-ok: positive-op init idempotency
                     CKR_OK,
                     CKR_CRYPTOKI_ALREADY_INITIALIZED,
@@ -287,15 +268,16 @@ class TestReinitialize:
         # The module must still operate after the churn.
         expect_rv(raw.C_Initialize(None), CKR_OK)
         with _then_finalize(raw):
-            slots = get_slot_ids(raw)
-            slot_idx = p11_config.slot if p11_config.slot is not None else 0
-            slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
-            flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
-            sh = raw_open_session(raw, slot_id, flags)
-            pin_bytes = get_pin_bytes(p11_config)
-            if pin_bytes is not None:
-                login_user(raw, sh, CKU_USER, pin_bytes)
-            key = gen_aes_key(raw, sh, 128, attrs={CKA_TOKEN: False})
-            assert key != 0
-            destroy_quietly(raw, sh, key)
-            close_session_quietly(raw, sh)
+            close_session_quietly(raw, _open_working_session(raw, p11_config))
+
+        if accepted:
+            xfail_as(
+                "honest_deviation",
+                kind="lifecycle",
+                label="C_Initialize while already initialized",
+                operation="C_Initialize",
+                expected=CKR_CRYPTOKI_ALREADY_INITIALIZED,
+                actual=CKR_OK,
+                summary=f"C_Initialize while already initialized returned CKR_OK "
+                f"for {accepted} of 9999 calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
+            )

@@ -42,6 +42,7 @@ from pkcs11_check.testcases._subprocess_result import assert_subprocess_complete
 pytestmark = [pytest.mark.access]
 
 _RV_VALUE_RE = re.compile(r"0x[0-9a-f]{8,16}")
+_CALLED_RE = re.compile(r"CALLED=(C_\w+):(\d+)")
 
 
 def _run_callback_probe(p11_config: Any, probe: str, timeout: int = 15) -> tuple[int, str, str]:
@@ -128,37 +129,22 @@ def _parse_marker(
 
 
 def _rv_record(
-    rv: int,
-    *,
-    label: str,
-    operation: str,
-    expected: tuple[int, ...] = (),
-    ok_summary: str | None = None,
+    rv: int, *, label: str, operation: str, expected: tuple[int, ...] = ()
 ) -> Classification | None:
-    """Return a provider record for a wrong/undefined callback result, if any."""
-    if rv == CKR_OK and ok_summary is None:
+    """Return a provider record for an undefined callback result, if any."""
+    if _is_defined_ckr(rv):
         return None
-    if rv != CKR_OK and _is_defined_ckr(rv):
-        return None
-    if rv == CKR_OK:
-        reason = "honest_deviation"
-        kind = "lifecycle"
-        summary = ok_summary or f"{label}: callback failure was ignored (CKR_OK)"
-    else:
-        reason = "self_contradiction"
-        kind = "metadata"
-        summary = f"{label}: returned undefined CK_RV {ckr_name(rv)}"
-    outcome, severity = derive_verdict(reason, kind)
+    outcome, severity = derive_verdict("self_contradiction", "metadata")
     return Classification(
-        reason=reason,
+        reason="self_contradiction",
         outcome=outcome,
         severity=severity,
-        kind=kind,
+        kind="metadata",
         label=label,
         operation=operation,
         expected_ckr=[ckr_name(code) for code in expected] or None,
         actual_ckr=ckr_name(rv),
-        summary=summary,
+        summary=f"{label}: returned undefined CK_RV {ckr_name(rv)}",
     )
 
 
@@ -188,28 +174,31 @@ def _lock_init_record(rv: int) -> Classification | None:
     )
 
 
-def _lock_call_record(rv: int) -> Classification | None:
-    return _rv_record(
-        rv,
-        label="C_GetInfo after failing LockMutex callback",
-        operation="C_GetInfo",
-        ok_summary=(
-            "Module returned CKR_OK from C_GetInfo despite LockMutex callback returning "
-            "CKR_GENERAL_ERROR; it ignored the callback failure."
+def _ignored_callback_record(callback: str, operation: str) -> Classification:
+    """The callback reported a failure to ``operation``, which then returned CKR_OK."""
+    outcome, severity = derive_verdict("honest_deviation", "lifecycle")
+    return Classification(
+        reason="honest_deviation",
+        outcome=outcome,
+        severity=severity,
+        kind="lifecycle",
+        label=f"{callback} callback returning CKR_GENERAL_ERROR",
+        operation=operation,
+        actual_ckr=ckr_name(CKR_OK),
+        summary=(
+            f"{operation} returned CKR_OK although its {callback} callback returned "
+            "CKR_GENERAL_ERROR. A module that ignores mutex errors risks data races."
         ),
     )
 
 
-def _python_exception_record(rv: int) -> Classification | None:
-    return _rv_record(
-        rv,
-        label="C_Initialize with Python exception in CreateMutex callback",
-        operation="C_Initialize",
-        ok_summary=(
-            "C_Initialize returned CKR_OK after the CreateMutex callback raised a Python "
-            "exception; the callback failure was swallowed."
-        ),
-    )
+def _callback_calls(lines: list[str], operations: tuple[str, ...]) -> dict[str, int] | None:
+    """Return how often each operation ran the failing callback, or None if not reported."""
+    found = [_CALLED_RE.fullmatch(line) for line in lines if line.startswith("CALLED=")]
+    counts = {match[1]: int(match[2]) for match in found if match is not None}
+    if len(counts) != len(found) or set(counts) != set(operations):
+        return None
+    return counts
 
 
 def _assert_normal_probe(
@@ -220,6 +209,7 @@ def _assert_normal_probe(
     context: str,
     mode: Literal["rv", "lock"] = "rv",
     provider_factory: Callable[[int], Classification | None] | None = None,
+    failing_callback: str | None = None,
 ) -> _ProbeValues | None:
     """Parse one complete callback result, then apply process disposition once."""
     protocol_errors: list[Classification] = []
@@ -322,9 +312,25 @@ def _assert_normal_probe(
             and values.init_rv == CKR_OK
             and values.call_rv is not None
         ):
-            provider_record = _lock_call_record(values.call_rv)
+            provider_record = _rv_record(
+                values.call_rv,
+                label="C_GetInfo after failing LockMutex callback",
+                operation="C_GetInfo",
+            )
         elif mode == "lock" and values.init_rv is not None and values.init_rv != CKR_OK:
             provider_record = _lock_init_record(values.init_rv)
+
+    # Success is only a finding when the module was told about a failure.
+    final_rv = values.rv if mode == "rv" else values.call_rv
+    succeeded = failing_callback is not None and complete_result and final_rv == CKR_OK
+    calls: dict[str, int] | None = None
+    if succeeded and not setup_conflict and not protocol_errors:
+        assert failing_callback is not None
+        operations = ("C_Initialize",) if mode == "rv" else ("C_Initialize", "C_GetInfo")
+        calls = _callback_calls(lines, operations)
+        ignored_by = [name for name in reversed(operations) if calls and calls[name]]
+        if ignored_by:
+            provider_record = _ignored_callback_record(failing_callback, ignored_by[0])
     if provider_record is not None:
         record(provider_record)
     for error in protocol_errors:
@@ -367,29 +373,34 @@ def _assert_normal_probe(
         )
     if provider_record is not None:
         raise_for_record(provider_record)
+    if succeeded and calls is None:
+        fail_as(
+            "probe_incomplete",
+            label=context,
+            summary=f"{context}: probe incomplete: missing or malformed callback count",
+            detail={"probe_incomplete": True, "protocol": "missing_callback_count"},
+        )
+    if succeeded:
+        pytest.skip(
+            f"module never called the {failing_callback} callback, "
+            "so how it handles a failure was not observed"
+        )
     return values
 
 
-def _ignored_create_mutex_error(rv: int) -> Classification | None:
-    if rv != CKR_OK:
-        return _rv_record(
-            rv,
-            label="CreateMutex callback returning CKR_GENERAL_ERROR",
-            operation="C_Initialize",
-        )
-    outcome, severity = derive_verdict("honest_deviation", "lifecycle")
-    return Classification(
-        reason="honest_deviation",
-        outcome=outcome,
-        severity=severity,
-        kind="lifecycle",
+def _create_result(rv: int) -> Classification | None:
+    return _rv_record(
+        rv,
         label="CreateMutex callback returning CKR_GENERAL_ERROR",
         operation="C_Initialize",
-        summary=(
-            "Module returned CKR_OK despite CreateMutex callback returning CKR_GENERAL_ERROR. "
-            "Module may be ignoring caller-side mutex errors — data-race risk in concurrent "
-            "use. Non-compliant but not a crash."
-        ),
+    )
+
+
+def _python_exception_result(rv: int) -> Classification | None:
+    return _rv_record(
+        rv,
+        label="C_Initialize with Python exception in CreateMutex callback",
+        operation="C_Initialize",
     )
 
 
@@ -409,7 +420,8 @@ class TestMutexCallbackErrorHandling:
             stderr,
             context="C_Initialize with failing CreateMutex callback",
             mode="rv",
-            provider_factory=_ignored_create_mutex_error,
+            provider_factory=_create_result,
+            failing_callback="CreateMutex",
         )
 
     def test_lock_mutex_callback_returning_general_error_during_call(self, p11_config: Any) -> None:
@@ -425,15 +437,15 @@ class TestMutexCallbackErrorHandling:
             stderr,
             context="LockMutex callback returning CKR_GENERAL_ERROR during C_GetInfo",
             mode="lock",
+            failing_callback="LockMutex",
         )
 
     def test_python_exception_in_create_mutex_callback(self, p11_config: Any) -> None:
         """A Python exception thrown from a mutex callback must not crash the module.
 
         ctypes propagates the exception by returning a default value (0)
-        and printing a traceback.  The module sees CKR_OK and proceeds —
-        this is its own kind of bug because the callback intended failure,
-        but we're testing that the *binding* doesn't segfault.
+        and printing a traceback.  The module sees CKR_OK, so success from
+        C_Initialize is correct; only a crash or an undefined value is a finding.
         """
         rc, _stdout, stderr = _run_callback_probe(p11_config, "python_exception_in_create")
         _assert_normal_probe(
@@ -442,6 +454,6 @@ class TestMutexCallbackErrorHandling:
             stderr,
             context="CreateMutex callback raising Python exception",
             mode="rv",
-            provider_factory=_python_exception_record,
+            provider_factory=_python_exception_result,
         )
         # stderr will contain the callback traceback; that is expected evidence.

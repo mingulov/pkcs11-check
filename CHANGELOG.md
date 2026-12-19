@@ -86,6 +86,14 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- The mutex callback checks no longer report a module for ignoring a
+  failure it was never told about: one that never calls the callback is
+  skipped, and success after a Python exception in our own callback
+  counts as correct. A wrong answer from `C_Finalize` with a reserved
+  pointer is no longer attributed to `C_Initialize`.
+- With `--destructive`, the check that finalizes while threads are alive
+  could run on a separately provisioned token instead of the module under
+  test. It now always uses the module under test.
 - The disposable Profile treated a refused read of the generated EC
   public point as a successful key generation. It now records the
   refusal and the module's return code.

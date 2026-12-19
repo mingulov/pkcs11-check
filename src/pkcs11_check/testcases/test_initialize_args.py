@@ -75,7 +75,8 @@ def _run_init_args_probe(p11_config: Any, probe: str, timeout: int = 15) -> tupl
         timeout=timeout,
         coverage="raw",
     )
-    return result.returncode, result.stdout.strip(), result.stderr.strip()
+    # Unchanged, so that the marker parser sees exactly what the child printed.
+    return result.returncode, result.stdout, result.stderr
 
 
 def _parse_rv(stdout: str) -> int | None:
@@ -109,6 +110,7 @@ def _negative_result_factory(
     expected: tuple[int, ...],
     label: str,
     accepted: Callable[[int], Classification | None],
+    operation: str = "C_Initialize",
 ) -> Callable[[int], Classification | None]:
     """Build a non-terminating three-way classifier for an emitted provider RV."""
 
@@ -126,7 +128,7 @@ def _negative_result_factory(
             severity=severity,
             kind=kind,
             label=label,
-            operation="C_Initialize",
+            operation=operation,
             expected_ckr=[ckr_name(code) for code in expected],
             actual_ckr=ckr_name(rv),
             summary=(
@@ -414,6 +416,7 @@ _finalize_reserved_result = _negative_result_factory(
     expected=(CKR_ARGUMENTS_BAD,),
     label="C_Finalize with a non-NULL pReserved field (spec §11.4)",
     accepted=_accepted_finalize_reserved,
+    operation="C_Finalize",
 )
 
 

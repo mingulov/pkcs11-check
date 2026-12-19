@@ -31,7 +31,6 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     read_attributes,
 )
-from pkcs11_check.raw.rv import expect_rv
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -40,12 +39,15 @@ from pkcs11_check.raw.types_std import (
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKM_AES_ECB,
-    CKR_OK,
     CKU_USER,
 )
 from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
 from pkcs11_check.testcases._object_labels import new_object_label
-from pkcs11_check.testcases.conftest import get_pin_bytes
+from pkcs11_check.testcases.conftest import (
+    classify_lifecycle_effect,
+    classify_lifecycle_refusal,
+    get_pin_bytes,
+)
 
 pytestmark = [pytest.mark.keymgmt]
 
@@ -183,7 +185,7 @@ class TestTokenObjectLifecycle:
         except BaseException:
             close_session_quietly(rs.raw, s1)
             raise
-        expect_rv(int(rs.raw.C_CloseSession(s1)), CKR_OK, operation="C_CloseSession")
+        classify_lifecycle_refusal(int(rs.raw.C_CloseSession(s1)), operation="C_CloseSession")
 
         # Session 2: should NOT be visible
         s2 = raw_open_session(rs.raw, rs.slot_id, flags)
@@ -192,7 +194,11 @@ class TestTokenObjectLifecycle:
             found = find_objects(rs.raw, s2, tmpl)
             for survivor in found:
                 destroy_quietly(rs.raw, s2, survivor)
-            assert len(found) == 0, "Session object survived session close"
+            classify_lifecycle_effect(
+                claimed_success=True,
+                effect_observed=bool(found),
+                label="session object survived C_CloseSession",
+            )
         finally:
             close_session_quietly(rs.raw, s2)
 
