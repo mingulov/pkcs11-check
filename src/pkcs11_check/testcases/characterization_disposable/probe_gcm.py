@@ -1,15 +1,13 @@
 """One-shot AES-GCM with explicit output capacities and caller-owned IV storage."""
 
-from ctypes import Array, byref
 from dataclasses import dataclass
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from pkcs11_check.fixtures import RawSession
 from pkcs11_check.raw.pack import PackedMechanism
 from pkcs11_check.raw.pack_mechanisms import mech_gcm_generated_iv
-from pkcs11_check.raw.recipes import import_secret_key, to_ubyte_buf
+from pkcs11_check.raw.recipes import import_secret_key
 from pkcs11_check.raw.types_std import (
     CK_BYTE,
     CK_ULONG,
@@ -21,17 +19,17 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKK_AES,
     CKM_AES_GCM,
-    CKR_BUFFER_TOO_SMALL,
-    CKR_OK,
-    CKR_OPERATION_NOT_INITIALIZED,
 )
 from pkcs11_check.testcases.characterization._measure import (
     Comparison,
     PublicFields,
     RecordProperty,
-    fail_measurement,
     public_vector_or_skip,
     unexpected_return,
+)
+from pkcs11_check.testcases.characterization_disposable._cipher import (
+    cipher_output,
+    record_output_rejection,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -109,38 +107,6 @@ def _check_encryption(
         return "not_applicable"
     facts["iv_check"] = "changed_buffer" if observed != initial else "unchanged_buffer"
     return "match" if matches else "mismatch"
-
-
-def _output(
-    s: RawSession, encrypt: bool, data: bytes, output: Array[CK_BYTE] | None, size: CK_ULONG
-) -> int:
-    """Issue a single one-shot query or data call with the original input."""
-    buf = to_ubyte_buf(data)
-    if encrypt:
-        return int(s.raw.C_Encrypt(s.sh, buf, len(data), output, byref(size)))
-    return int(s.raw.C_Decrypt(s.sh, buf, len(data), output, byref(size)))
-
-
-def _record_rejection(
-    s: RawSession,
-    shape: _Plan,
-    data: bytes,
-    obs: CryptoObservation,
-    rv: int,
-    facts: PublicFields,
-) -> None:
-    # CKR_BUFFER_TOO_SMALL can keep the operation (and the key) active.
-    # Finish it once, separately from the measured call. Discard these bytes.
-    if rv == CKR_BUFFER_TOO_SMALL:
-        capacity = 64
-        size = CK_ULONG(capacity)
-        cleanup = _output(s, shape.encrypt, data, (CK_BYTE * capacity)(), size)
-        facts.update(cleanup_capacity=capacity, cleanup_ckr=cleanup, cleanup_length=int(size.value))
-        if cleanup not in (CKR_OK, CKR_OPERATION_NOT_INITIALIZED):
-            obs.refusal_if_measured(rv, obs.operation, facts=facts)
-            fail_measurement(obs.record_property, obs.operation, cleanup, CKM_AES_GCM)
-    if not obs.refusal_if_measured(rv, obs.operation, facts=facts):
-        raise unexpected_return(obs.operation, rv)
 
 
 @pytest.mark.parametrize("plan", tuple(_PLANS))
@@ -223,7 +189,7 @@ def test_gcm_buffer_and_iv(
         return
     if shape.query:
         size = CK_ULONG(0)
-        rv = _output(s, shape.encrypt, data, None, size)
+        rv = cipher_output(s, shape.encrypt, data, None, size)
         facts.update(
             query_ckr=rv,
             query_length=int(size.value),
@@ -234,13 +200,13 @@ def test_gcm_buffer_and_iv(
             iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
         )
         if rv:
-            _record_rejection(s, shape, data, obs, rv, facts)
+            record_output_rejection(s, shape.encrypt, data, obs, rv, facts)
             return
     before_data = packed.buffer_bytes("iv")
     # Never allocate from the module's query response.
     output = (CK_BYTE * shape.capacity)()
     size = CK_ULONG(shape.capacity)
-    rv = _output(s, shape.encrypt, data, output, size)
+    rv = cipher_output(s, shape.encrypt, data, output, size)
     facts.update(
         output_pointer_present=True,
         returned_length=int(size.value),
@@ -251,7 +217,7 @@ def test_gcm_buffer_and_iv(
         iv_pointer_same=bool(facts["iv_pointer_same"]) and params.pIv == pointer,
     )
     if rv:
-        _record_rejection(s, shape, data, obs, rv, facts)
+        record_output_rejection(s, shape.encrypt, data, obs, rv, facts)
         return
     comparison: Comparison
     if size.value > shape.capacity:
