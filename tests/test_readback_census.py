@@ -38,6 +38,9 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # call with C_Finalize attribution. Both have fake-driven regression tests;
 # neither change suppresses a finding or changes the direct emitter counts.
 # Both versions now use the same certificate template refusal diagnostic.
+# The digest gate and the C_DigestKey probe call record_admission(operation=...), a recorder
+# of a non-verdict property. The scanner cannot resolve that callee, so it counts two
+# unresolved sites (file_total +1 for the gate file); direct emitter counts are unchanged.
 # The sole later delta is one duplicate unresolved classify site in
 # TestV30CertAttributes, not one less operation or refusal check.
 # SSL3 MAC: eight rejection sites now share one guard. A length guard
@@ -79,15 +82,15 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The disposable Profile adds 34 retained unresolved sites (39 states); no rows are hidden.
 # Proved Profile metadata adds ten mechanism-free states; none inherits an operation mechanism.
 _PINNED = CensusDigest(
-    total=2517,
-    candidate_total=1988,
-    file_total=278,
+    total=2519,
+    candidate_total=1990,
+    file_total=279,
     statuses=(
         ("explicit_mechanism_grouping", 793),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 529),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 824),
+        ("unresolved", 826),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -95,12 +98,12 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1730),
         ("safe_mechanism_free_readback", 3374),
-        ("unresolved", 2575),
+        ("unresolved", 2579),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="80d76aab1378f48277e79908245b54cf7f10f317579837a67d04c6d4fc33d3e9",
-    candidate_digest="a368fd58e833f6c6c4e39a08a0a0d84a7019808c805957f211c486028dd557c4",
+    digest="6af1a98113d406f182f0ec059c4e3aef15e7743016e4809b3ad4c7ccc4bdc5b0",
+    candidate_digest="73a77fe14c1e26eea05f51bba18d94546dbd567a62f5782b5e1ed06d73c9167e",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),

@@ -310,8 +310,8 @@ def _admission_stub(name: str, reason: str) -> str:
         "import pytest\n"
         "from pkcs11_check.core.characterization.admission import record_admission\n"
         f"def {name}(record_property):\n"
-        "    record_admission(record_property, function='C_Digest',\n"
-        f"                     ckm='CKM_SHA256', reason={reason!r})\n"
+        "    record_admission(record_property, operation='C_Digest',\n"
+        f"                     mechanism='CKM_SHA256', reason={reason!r})\n"
         "    pytest.skip('free text that differs from every other skip')\n"
     )
 

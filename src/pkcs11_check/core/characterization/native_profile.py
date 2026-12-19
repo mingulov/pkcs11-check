@@ -200,6 +200,7 @@ def profile_report(
     marker_pending = False
     scope_active = False
     advertised: set[str] = set()
+    scoped_inventory: dict[int, set[str]] = {}
     has_advertisement = False
     pending: dict[str, _Attempt] = {}
     finished: list[dict[str, Any]] = []
@@ -248,6 +249,7 @@ def profile_report(
                 if isinstance(names, list) and all(isinstance(n, str) for n in names):
                     has_advertisement = True
                     advertised.update(names)
+                    scoped_inventory.setdefault(segment, set()).update(names)
                 continue
             if kind != "TestReport":
                 continue
@@ -356,12 +358,13 @@ def profile_report(
                 finished.append(pending.pop(node).as_record())
     boundary()
 
-    # An inventory recorded anywhere in this report disproves a contradicting claim.
+    # Only an inventory recorded in the claim's own session scope can disprove it; another
+    # shard's or session's inventory says nothing about this slot.
     names = sorted(advertised) if has_advertisement else None
     for record in finished:
         claim = record["admission"]
         if claim is not None and contradicts_inventory(
-            claim, advertised if names is not None else None
+            claim, scoped_inventory.get(record["segment"])
         ):
             record["admission"] = None
             invalid_observations += 1

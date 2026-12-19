@@ -520,7 +520,8 @@ def test_saved_absent_mechanism_report_explains_the_non_attempt(tmp_path: Path, 
         assert fact in out, fact
     assert out.count("Runtime support unknown.") == 2
     assert "2 explained non-attempt(s)" in out
-    assert "0 attempted digest(s)" in out and "0 match(es)" in out
+    assert "0 recorded digest result(s)" in out and "0 match(es)" in out
+    assert "attempted digest" not in out
     assert "1 distinct mechanism inventory finding(s)" in out
     # The native skip count is unchanged and nothing was measured.
     assert "Collection: skipped=2" in out
@@ -575,3 +576,29 @@ def test_merged_unbound_text_labels_the_admission_as_call_only(tmp_path: Path) -
     assert "attempts unbound" in text.stdout
     assert "Not advertised by the selected slot." in text.stdout
     assert "2 explained non-attempt(s)" in text.stdout
+
+
+def test_merged_shards_keep_each_scopes_admission_beside_a_foreign_inventory(
+    tmp_path: Path,
+) -> None:
+    log = _saved_absent(tmp_path)
+    first = tmp_path / "first"
+    first.mkdir()
+    (first / "report.jsonl").write_bytes(log.read_bytes())
+    postprocess_jsonl_to_unified(first / "report.jsonl", first / "results.json")
+    other = tmp_path / "other"
+    other.mkdir()
+    raw = capture(
+        other / "report.jsonl",
+        session(
+            special("CoverageReport", mechanism_coverage={"advertised_names": ["CKM_SHA256"]}),
+        ),
+    )
+    postprocess_jsonl_to_unified(raw, other / "results.json")
+    merged = tmp_path / "merged"
+    merge_shard_dirs([first, other], merged)
+    text = _cli(tmp_path, "profile", "--merged", "--report", f"m={merged / 'report.jsonl'}")
+    assert text.returncode == 0, text.stderr
+    assert text.stdout.count("Not advertised by the selected slot.") == 2
+    assert "invalid observation property" not in text.stdout
+    assert "distinct mechanism" in text.stdout

@@ -885,6 +885,46 @@ def test_advertised_names_in_the_same_report_contradict_the_claim(tmp_path: Path
     assert attempt["admission"] is not None
 
 
+def _coverage(*names):
+    return special("CoverageReport", mechanism_coverage={"advertised_names": list(names)})
+
+
+def test_foreign_segment_inventory_does_not_contradict_admission(tmp_path: Path):
+    record = admission()
+    path = capture(
+        tmp_path / "report.jsonl",
+        [
+            *session(phase("setup"), skipped_call(record), phase("teardown"), _coverage()),
+            *session(_coverage("CKM_SHA256")),
+        ],
+    )
+    view = profile_report(path)
+    assert view["attempts"][0]["admission"] == record
+    assert view["source"]["invalid_observations"] == 0
+    assert view["advertised_mechanisms"] == ["CKM_SHA256"]  # the report-wide field is unchanged
+    unbound = profile_report(path, merged_unbound=True)
+    assert unbound["attempts"][0]["admission"] == record
+
+
+def test_same_segment_inventory_still_contradicts_admission(tmp_path: Path):
+    path = capture(
+        tmp_path / "report.jsonl",
+        [
+            *session(
+                phase("setup"),
+                skipped_call(admission()),
+                phase("teardown"),
+                _coverage("CKM_SHA256"),
+            ),
+            *session(_coverage()),
+        ],
+    )
+    for kwargs in ({}, {"merged_unbound": True}):
+        view = profile_report(path, **kwargs)
+        assert view["attempts"][0]["admission"] is None
+        assert view["source"]["invalid_observations"] == 1
+
+
 def test_identical_skip_prose_without_the_record_stays_unrelated(tmp_path: Path):
     profile, attempts = one_attempt(
         tmp_path,
@@ -1141,8 +1181,8 @@ def test_real_probes_record_confirmed_absence_before_the_native_skip(tmp_path: P
         assert [v for k, v in props if k == ADMISSION] == [expected[name]]
         assert not [v for k, v in props if k == PROPERTY]
     assert counts["digest_calls"] == counts["digest_init"] == counts["create_object"] == 0
-    # Cached inventory (count query, fill unless empty), then one strict re-read per skip.
-    assert counts["list_calls"] == (5 if case == "empty" else 6)
+    # Cached inventory (count query, fill unless empty), then one strict read per skip.
+    assert counts["list_calls"] == (3 if case == "empty" else 6)
     profile = profile_report(log)
     assert [a["collection"] for a in profile["attempts"]] == ["skipped", "skipped"]
     assert {a["node"]: a["admission"] for a in profile["attempts"]} == {
@@ -1171,6 +1211,8 @@ def test_inventory_that_shrinks_between_calls_proves_nothing(tmp_path: Path):
     assert {r["outcome"] for r in calls.values()} == {"skipped"}
     for row in calls.values():
         assert not [v for k, v in row["user_properties"] if k == ADMISSION]
+        text = json.dumps(row["longrepr"])
+        assert "absence unconfirmed" in text and "not advertised" not in text
     assert counts["digest_calls"] == counts["create_object"] == 0
     assert all(a["admission"] is None for a in profile_report(log)["attempts"])
 

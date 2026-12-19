@@ -52,13 +52,19 @@ def p11_public_raw_session(monkeypatch):
             raise AssertionError("an unadvertised operation must not be called")
         return b"wrong" if case == "mismatch" else digest._ABC_SHA256
     monkeypatch.setattr(digest, "digest_single", answer)
+    def empty_list(slot, arr, count_ref):
+        # An unadvertised mechanism now needs a strict, complete (empty) list to skip.
+        count_ref._obj.value = 0
+        return 0
+
     raw = SimpleNamespace(
         call_log={},
         call_log_ok={},
         available_function_names=set,
+        C_GetMechanismList=empty_list,
         C_Finalize=lambda _: 0,
     )
-    return SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: case != "unmet")
+    return SimpleNamespace(raw=raw, sh=3, slot_id=7, has_mechanism=lambda _: case != "unmet")
 
 # Override the one fixture in the actual native plugin before pytest registers it.
 plugin.p11_public_raw_session = p11_public_raw_session

@@ -175,26 +175,28 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
         node = json.dumps(attempt["node"], ensure_ascii=True)
         yield f"  {node}: {_admission_line(attempt['admission'])}"
     reasons = Counter(a["admission"]["reason"] for a in attempts)
-    attempted = sum(
-        1
+    results = [
+        obs
         for a in view["attempts"]
         for obs in a["observations"]
         if obs["operation"].startswith("C_Digest")
-    )
+    ]
     matches = sum(
-        1
-        for a in view["attempts"]
-        for obs in a["observations"]
-        if obs["operation"].startswith("C_Digest")
-        and obs["oracle"] is not None
-        and obs["oracle"]["comparison"] == "match"
+        1 for obs in results if obs["oracle"] is not None and obs["oracle"]["comparison"] == "match"
     )
     findings = {(a["admission"]["mechanism"], a["admission"]["reason"]) for a in attempts}
+    scopes = {a["segment"] for a in attempts}
     breakdown = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
+    # One session scope means one inventory; across scopes the inventories are not
+    # distinguished here, so only distinct mechanism/reason pairs are counted.
+    found = (
+        f"{len(findings)} distinct mechanism inventory finding(s)"
+        if len(scopes) == 1
+        else f"{len(findings)} distinct mechanism(s) across {len(scopes)} session scopes"
+    )
     yield (
         f"  {len(attempts)} explained non-attempt(s) ({breakdown}) by {scope}; "
-        f"{attempted} attempted digest(s); {matches} match(es); "
-        f"{len(findings)} distinct mechanism inventory finding(s)."
+        f"{len(results)} recorded digest result(s); {matches} match(es); {found}."
     )
 
 
