@@ -78,6 +78,7 @@ from pkcs11_check.testcases._attribute_values import (
 )
 from pkcs11_check.testcases.characterization._measure import PublicFields, RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    clean_refusal_ckr,
     profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -499,21 +500,12 @@ def test_aes_session_keygen_and_readback_public_attributes(
             values[name] = value
     missing = [name for name in fields if name not in values]
     if missing:
-        clean_rvs: list[int] = []
-        for name in missing:
-            refusal = refusal_for(attrs, name)
-            if (
-                refusal is not None
-                and refusal.capacity is None
-                and refusal.paired_ckr is None
-                and not refusal.malformed
-                and refusal.leaked_len is None
-                and not delivery_unproved(attrs, name)
-            ):
-                clean_rvs.append(refusal.ckr)
-        if len(clean_rvs) == len(missing) and len(set(clean_rvs)) == 1:
+        clean_rv = clean_refusal_ckr(
+            [(refusal_for(attrs, name), delivery_unproved(attrs, name)) for name in missing]
+        )
+        if clean_rv is not None:
             if obs.refusal_if_measured(
-                clean_rvs[0],
+                clean_rv,
                 "C_GetAttributeValue",
                 facts=facts,
                 extra_rejections=(int(CKR_ATTRIBUTE_TYPE_INVALID), int(CKR_ATTRIBUTE_SENSITIVE)),

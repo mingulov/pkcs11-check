@@ -18,12 +18,20 @@ from pkcs11_check.raw.types_std import (
     CKA_TOKEN,
     CKM_EC_KEY_PAIR_GEN,
     CKM_ECDSA,
+    CKR_ATTRIBUTE_SENSITIVE,
+    CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_CURVE_NOT_SUPPORTED,
     CKR_OK,
 )
-from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_record
+from pkcs11_check.testcases._attribute_values import (
+    MISSING_ATTRIBUTE,
+    attr_or_record,
+    delivery_unproved,
+    refusal_for,
+)
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    clean_refusal_ckr,
     profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -99,6 +107,16 @@ def test_generated_ec_keypair_signs_under_its_own_public_key(
     try:
         delivered = read_attributes(s.raw, s.sh, pub, [CKA_EC_POINT], verify_delivery=True)
         if not profile_attr_is_delivered(delivered, CKA_EC_POINT):
+            refused = clean_refusal_ckr(
+                [(refusal_for(delivered, CKA_EC_POINT), delivery_unproved(delivered, CKA_EC_POINT))]
+            )
+            if refused is not None and obs.refusal_if_measured(
+                refused,
+                "C_GetAttributeValue",
+                facts={"completed_steps": 1},
+                extra_rejections=(int(CKR_ATTRIBUTE_TYPE_INVALID), int(CKR_ATTRIBUTE_SENSITIVE)),
+            ):
+                return
             raise RuntimeError("Could not obtain the fresh public EC point for verification")
         point = attr_or_record(
             delivered,
