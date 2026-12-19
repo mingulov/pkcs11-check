@@ -536,9 +536,7 @@ def test_keypair_point_with_proved_delivery_is_credited_as_a_match(
     assert value["context"]["completed_steps"] == 3
 
 
-@pytest.mark.parametrize(
-    "shape", ("missing", "refused_sensitive", "refused_invalid", "unproved", "malformed_length")
-)
+@pytest.mark.parametrize("shape", ("missing", "unproved", "malformed_length", "leaked_length"))
 def test_keypair_point_not_delivered_never_signs_or_matches(
     monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
@@ -549,12 +547,13 @@ def test_keypair_point_not_delivered_never_signs_or_matches(
         if shape == "unproved":
             result[CKA_EC_POINT] = raw.point()
             result.unproved_delivery.add(CKA_EC_POINT)
-        elif shape.startswith("refused"):
-            ckr = _REFUSAL_CKRS[0 if shape.endswith("sensitive") else 1]
-            result.refusals[CKA_EC_POINT] = AttrRefusal(ckr)
         elif shape == "malformed_length":
             result.refusals[CKA_EC_POINT] = AttrRefusal(
                 int(CKR_ATTRIBUTE_SENSITIVE), malformed=True, reported_len=3
+            )
+        elif shape == "leaked_length":
+            result.refusals[CKA_EC_POINT] = AttrRefusal(
+                int(CKR_ATTRIBUTE_SENSITIVE), leaked_len=4, reported_len=4
             )
         return result
 
@@ -564,8 +563,74 @@ def test_keypair_point_not_delivered_never_signs_or_matches(
     assert "Could not obtain the fresh public EC point" in str(error)
     assert "sign_init" not in raw.operations and "sign" not in raw.operations
     assert value["oracle"]["comparison"] == "not_applicable"
+    assert value["ckr"] == int(CKR_OK) and value["behavior"] == "returned"
     assert value["context"]["completed_steps"] == 1
     assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
+
+
+@pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
+def test_keypair_point_clean_refusal_is_recorded_with_its_exact_ckr(
+    monkeypatch: pytest.MonkeyPatch, ckr: int
+) -> None:
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        result = AttrReadResult()
+        result.refusals[CKA_EC_POINT] = AttrRefusal(ckr)
+        return result
+
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    [value] = values
+    assert error is None
+    assert "sign_init" not in raw.operations and "sign" not in raw.operations
+    assert value["ckr"] == ckr
+    assert value["behavior"] in ("refused", "rejected")
+    assert value["operation"] == "C_GenerateKeyPair"
+    assert value["context"]["returned_stage"] == "C_GetAttributeValue"
+    assert value["context"]["completed_steps"] == 1
+    assert value["oracle"]["comparison"] == "not_applicable"
+
+
+def test_keypair_point_refusal_outside_accepted_codes_keeps_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = KeypairDouble()
+
+    def read() -> AttrReadResult:
+        result = AttrReadResult()
+        result.refusals[CKA_EC_POINT] = AttrRefusal(int(CKR_TEMPLATE_INCONSISTENT))
+        return result
+
+    values, error = _run_keypair_probe(monkeypatch, raw, read)
+    [value] = values
+    assert isinstance(error, RuntimeError)
+    assert "sign_init" not in raw.operations
+    # Same as the AES readback: the record still describes the generate call.
+    assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
+    assert value["oracle"]["comparison"] == "not_applicable"
+
+
+def test_keygen_metadata_refusal_outside_accepted_codes_keeps_raising(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(
+        probe_key_workflows,
+        "read_attributes",
+        lambda *_a, **_k: _aes_metadata_read(CKA_TOKEN, "refused", int(CKR_TEMPLATE_INCONSISTENT)),
+    )
+    values: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(RuntimeError, match="Could not verify required AES key metadata"):
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
+    finally:
+        objects.close()
+    [value] = values
+    assert value["context"]["returned_stage"] == "C_GenerateKey"
+    assert value["oracle"]["comparison"] == "not_applicable"
 
 
 @pytest.mark.parametrize(
