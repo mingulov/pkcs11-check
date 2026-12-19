@@ -81,16 +81,17 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # Verify benchmarks also require each actual verification result to match.
 # The disposable Profile adds 34 retained unresolved sites (39 states); no rows are hidden.
 # Proved Profile metadata adds ten mechanism-free states; none inherits an operation mechanism.
+# Multipart buffer prerequisite: one shared helper adds a fail_as and an xfail_as emitter.
 _PINNED = CensusDigest(
-    total=2519,
-    candidate_total=1990,
+    total=2521,
+    candidate_total=1992,
     file_total=279,
     statuses=(
         ("explicit_mechanism_grouping", 793),
         ("explicit_mechanism_readback", 58),
         ("non_readback", 529),
         ("safe_mechanism_free_readback", 313),
-        ("unresolved", 826),
+        ("unresolved", 828),
         ("unsafe_inherited_readback", 0),
     ),
     state_statuses=(
@@ -98,18 +99,18 @@ _PINNED = CensusDigest(
         ("explicit_mechanism_readback", 326),
         ("non_readback", 1730),
         ("safe_mechanism_free_readback", 3374),
-        ("unresolved", 2579),
+        ("unresolved", 2589),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="6af1a98113d406f182f0ec059c4e3aef15e7743016e4809b3ad4c7ccc4bdc5b0",
-    candidate_digest="73a77fe14c1e26eea05f51bba18d94546dbd567a62f5782b5e1ed06d73c9167e",
+    digest="11b5e48cb08dc9e9a10aad8f18350cbd36a93c5b6e0d46b02e4a1b3d84a05add",
+    candidate_digest="961d710b9b492da32cb9956e77878aa6d29347e8aa399a271f015483ede6e4f4",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
-        ("fail_as", 492),
+        ("fail_as", 493),
         ("record_as", 487),
-        ("xfail_as", 406),
+        ("xfail_as", 407),
     ),
 )
 
