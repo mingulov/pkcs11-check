@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as, xfail_as
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
@@ -28,12 +29,27 @@ from pkcs11_check.raw.types_std import (
     CKR_ATTRIBUTE_TYPE_INVALID,
     CKR_ATTRIBUTE_VALUE_INVALID,
     CKR_FUNCTION_NOT_SUPPORTED,
+    CKR_OK,
     CKR_TEMPLATE_INCONSISTENT,
 )
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases.conftest import reject_or_classify
 
 pytestmark = pytest.mark.security
+
+# Functions every consumer of the table in this suite relies on (all mandatory
+# in the PKCS#11 function list); a NULL entry here contradicts a CKR_OK table.
+_RELIED_ON_FUNCTIONS = (
+    "C_Initialize",
+    "C_Finalize",
+    "C_GetInfo",
+    "C_GetFunctionList",
+    "C_GetSlotList",
+    "C_GetSlotInfo",
+    "C_GetTokenInfo",
+    "C_OpenSession",
+    "C_CloseSession",
+)
 
 
 class TestResourceExhaustion:
@@ -141,12 +157,40 @@ class TestSpecAmbiguousCalls:
         self,
         p11_raw_session: Any,
     ) -> None:
-        """C_GetFunctionList should always work."""
-        from pkcs11_check.raw.bootstrap import get_slot_ids
+        """C_GetFunctionList returns CKR_OK and a table with the entries the suite relies on."""
+        from pkcs11_check.raw.bootstrap import null_function_list_entries
 
-        rs = p11_raw_session
-        slots = get_slot_ids(rs.raw)
-        assert len(slots) >= 0
+        rv, address = p11_raw_session.raw.query_function_list()
+        if rv != CKR_OK:
+            xfail_as(
+                "not_operational",
+                label="C_GetFunctionList",
+                operation="C_GetFunctionList",
+                expected=CKR_OK,
+                actual=rv,
+            )
+        if address is None:
+            fail_as(
+                "wrong_result",
+                label="C_GetFunctionList",
+                operation="C_GetFunctionList",
+                expected="non-NULL CK_FUNCTION_LIST pointer",
+                actual="NULL",
+                summary="C_GetFunctionList returned CKR_OK with a NULL function list",
+            )
+        missing = null_function_list_entries(address, _RELIED_ON_FUNCTIONS)
+        if missing:
+            fail_as(
+                "wrong_result",
+                label="C_GetFunctionList",
+                operation="C_GetFunctionList",
+                expected="non-NULL entries for core functions",
+                actual=f"NULL: {', '.join(missing)}",
+                summary=(
+                    "C_GetFunctionList returned CKR_OK but its table has NULL entries "
+                    f"for {', '.join(missing)}"
+                ),
+            )
 
     def test_multiple_get_slots(self, p11_raw_session: Any) -> None:
         """Calling get_slot_ids 100 times - must not leak or crash."""
