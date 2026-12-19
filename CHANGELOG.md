@@ -43,39 +43,59 @@ verdicts you may be used to seeing change; see "Changed".
 These can move verdicts in an existing report.
 
 - An operation whose capability flag the module does not advertise is now
-  skipped instead of reported as an expected failure. Against SoftHSM2,
-  3600 AES key-wrap unwrap cases moved from expected failure to skip
-  because the mechanism does not advertise the decrypt flag.
+  skipped instead of reported as an expected failure. On SoftHSM2, 3600
+  ACVP AES key-wrap unwrap cases moved from expected failure to skip,
+  because SoftHSM2 does not advertise the decrypt flag for that mechanism.
+- On SoftHSM2, the AES key-wrap flag check moved from pass to expected
+  failure, because the mechanism advertises neither the encrypt nor the
+  decrypt flag.
 - An interface entry outside the selected function table is skipped
-  instead of passing. Against SoftHSM2, 36 such entries moved from pass to
+  instead of passing. On SoftHSM2, 36 such entries moved from pass to
   skip.
-- A digest or signature output-buffer check whose preceding multipart
-  update was refused is now an expected failure, not a pass.
+- In the digest and signature output-buffer checks, a refused multipart
+  update used to let the case pass, and a refused digest or sign start
+  used to be a skip. Both are now an expected failure that names the
+  refused call and its return code.
 - Three init and discovery cases (a second library load, token
   information, and the function list) now perform and check the
   operation they name instead of passing without observing anything.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
-  are skipped or reported as not checked. Against SoftHSM2, 2 ECDSA
+  are skipped or reported as not checked. On SoftHSM2, 2 ECDSA
   known-answer cases moved from pass to skip because no vectors were
   available.
 
 ### Fixed
 
-- Strict merge and worker accounting: shard evidence that is ambiguous,
-  duplicated or from another session is refused, and vector phases stay
-  within one session and launch.
-- Corpus inputs are portable: archive paths can be reopened, and reads of
-  the corpus witness are bounded.
-- `fetch-data` reports exactly which cache metadata differs from the
-  pinned data, and no longer trusts an ambiguous cache receipt.
-- Several results were attributed to the wrong thing and now are not: the
-  actual direction of multipart operations, the origin of X.509 readbacks,
-  inventory policy versus digest operations in a few smoke cases, and
-  shard report identity.
-- Cold whole-file plans are checked for one worker receiving all ordinary
-  files, and the advisory appears before publication.
+- The disposable Profile treated a refused read of the generated EC
+  public point as a successful key generation. It now records the
+  refusal and the module's return code.
+- Planned merges now refuse results, outcome and diagnostic files that
+  repeat a key or hold a non-finite number. A partial merge names and
+  leaves out a shard whose worker used a different module or whose
+  recorded test list conflicts with the plan, and keeps the findings of
+  the other shards.
+- Planned merges credit a vector case only when its setup, call and
+  teardown come from the same session and run; otherwise the merge is
+  refused.
+- `fetch-data` can reopen its downloaded archive on Windows, where the
+  temporary file could not be reopened before.
+- `fetch-data --status --output json` lists every metadata field that
+  differs from the pinned data, and a cache receipt that repeats a source
+  or field is no longer trusted as current.
+- Planning no longer keeps large parsed vector files in memory just to
+  decide which cases a worker can run.
+- A cold whole-file plan that would give one worker every ordinary file,
+  while the others get only the heavy files, now spreads the ordinary
+  files across workers. `plan-shards` prints the layout it used.
+- Multipart tests now record whether they compared encryption or
+  decryption, and the X.509 attribute test records which fields came from
+  the certificate template, so reports no longer imply a comparison that
+  was not made.
+- Inventory smoke tests now state which local rule they applied, and the
+  digest smoke test records which hashes it tried and which returned
+  output.
 
 ### Migration
 
@@ -96,8 +116,8 @@ These can move verdicts in an existing report.
 - With many workers on a cold plan, the placement can be uneven.
 - A crash and its confirmation attempt are counted separately, so the
   merged total can exceed the number of tests.
-- No full provider round has been run for this release. State is
-  verified only against SoftHSM2; results against your module may differ.
+- No full provider round has been run for this release. Only SoftHSM2
+  was tested; results against your module may differ.
 
 ## [0.3.17] - 2026-12-16
 
