@@ -60,3 +60,15 @@ def assert_xfails(
     except pytest.skip.Exception as exc:
         pytest.fail(f"expected pytest.xfail(), got pytest.skip() instead: {exc}")
     pytest.fail(f"expected {fn} to call pytest.xfail(), but it returned normally")
+
+
+def assert_runs(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call ``fn`` as a positive control and fail hard if it skips or xfails.
+
+    A control that raises ``pytest.skip``/``pytest.xfail`` before its probes ran
+    would otherwise be recorded as a skipped meta-test and silently lose the control.
+    """
+    try:
+        return fn(*args, **kwargs)
+    except (pytest.skip.Exception, pytest.xfail.Exception) as exc:
+        pytest.fail(f"positive control did not run: {exc}")
