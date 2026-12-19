@@ -320,16 +320,16 @@ def _assert_normal_probe(
         elif mode == "lock" and values.init_rv is not None and values.init_rv != CKR_OK:
             provider_record = _lock_init_record(values.init_rv)
 
-    # Success is only a finding when the module was told about a failure.
+    # The result only says something about the callback if the module called it.
     final_rv = values.rv if mode == "rv" else values.call_rv
-    succeeded = failing_callback is not None and complete_result and final_rv == CKR_OK
+    answered = failing_callback is not None and complete_result and final_rv is not None
     calls: dict[str, int] | None = None
-    if succeeded and not setup_conflict and not protocol_errors:
+    if answered and not setup_conflict and not protocol_errors:
         assert failing_callback is not None
         operations = ("C_Initialize",) if mode == "rv" else ("C_Initialize", "C_GetInfo")
         calls = _callback_calls(lines, operations)
         ignored_by = [name for name in reversed(operations) if calls and calls[name]]
-        if ignored_by:
+        if ignored_by and final_rv == CKR_OK:
             provider_record = _ignored_callback_record(failing_callback, ignored_by[0])
     if provider_record is not None:
         record(provider_record)
@@ -373,14 +373,14 @@ def _assert_normal_probe(
         )
     if provider_record is not None:
         raise_for_record(provider_record)
-    if succeeded and calls is None:
+    if answered and calls is None:
         fail_as(
             "probe_incomplete",
             label=context,
             summary=f"{context}: probe incomplete: missing or malformed callback count",
             detail={"probe_incomplete": True, "protocol": "missing_callback_count"},
         )
-    if succeeded:
+    if calls is not None and not any(calls.values()):
         pytest.skip(
             f"module never called the {failing_callback} callback, "
             "so how it handles a failure was not observed"

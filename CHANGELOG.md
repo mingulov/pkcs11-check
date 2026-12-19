@@ -86,6 +86,9 @@ These can move verdicts in an existing report.
 - The re-initialize and session-object checks ignored a failed
   `C_Finalize` or `C_CloseSession`, and accepted a session opened before
   `C_Finalize` as still valid. Each is now reported.
+- The check that a session object disappears with its session deleted
+  every object the module's search returned. It now deletes an object
+  only if it carries the label the check gave it.
 - The mutex callback checks no longer report a module for ignoring a
   failure it was never told about: one that never calls the callback is
   skipped, and success after a Python exception in our own callback

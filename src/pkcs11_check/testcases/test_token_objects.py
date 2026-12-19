@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import fail_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
@@ -31,6 +32,7 @@ from pkcs11_check.raw.recipes import (
     gen_aes_key,
     read_attributes,
 )
+from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.raw.types_std import (
     CKA_DECRYPT,
     CKA_ENCRYPT,
@@ -46,10 +48,26 @@ from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import (
     classify_lifecycle_effect,
     classify_lifecycle_refusal,
+    gen_aes_key_or_xfail,
     get_pin_bytes,
+    lifecycle_refusal_record,
+    require_key_handle,
 )
 
 pytestmark = [pytest.mark.keymgmt]
+
+
+def _has_label(raw: Any, session: int, handle: int, label: str) -> bool:
+    """Whether the object has our label; a label that cannot be read is recorded, not ours."""
+    try:
+        attrs = read_attributes(raw, session, handle, [CKA_LABEL])
+    except CkrAssertionError as exc:
+        lifecycle_refusal_record(int(exc.rv), operation="C_GetAttributeValue")
+        return False
+    found = attr_or_record(
+        attrs, CKA_LABEL, label="C_FindObjects:CKA_LABEL readback", inherit_mechanism=False
+    )
+    return found is not MISSING_ATTRIBUTE and bool(found == label)
 
 
 class TestTokenObjectLifecycle:
@@ -178,7 +196,9 @@ class TestTokenObjectLifecycle:
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
-            gen_aes_key(rs.raw, s1, 256, attrs={CKA_LABEL: label, CKA_TOKEN: False})
+            require_key_handle(
+                gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: label, CKA_TOKEN: False}, sh=s1)
+            )
             # Visible in same session
             tmpl = template_from_dict({CKA_LABEL: label})
             assert len(find_objects(rs.raw, s1, tmpl)) >= 1
@@ -192,13 +212,24 @@ class TestTokenObjectLifecycle:
         try:
             login_user(rs.raw, s2, CKU_USER, pin_bytes)
             found = find_objects(rs.raw, s2, tmpl)
-            for survivor in found:
+            # The search may return objects that are not ours, so check before deleting.
+            survivors = [handle for handle in found if _has_label(rs.raw, s2, handle, label)]
+            for survivor in survivors:
                 destroy_quietly(rs.raw, s2, survivor)
             classify_lifecycle_effect(
                 claimed_success=True,
-                effect_observed=bool(found),
+                effect_observed=bool(survivors),
                 label="session object survived C_CloseSession",
             )
+            if found:
+                fail_as(
+                    "wrong_result",
+                    label="C_FindObjects by CKA_LABEL",
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    summary=f"C_FindObjects returned {len(found)} objects with another label "
+                    "or an unreadable one",
+                )
         finally:
             close_session_quietly(rs.raw, s2)
 

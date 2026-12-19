@@ -176,10 +176,12 @@ class _CountingModule:
         return int(CKR_OK)
 
 
-def _run_stress(monkeypatch: pytest.MonkeyPatch, repeated_rv: int) -> None:
+def _run_stress(
+    monkeypatch: pytest.MonkeyPatch, repeated_rv: int, *, open_session: Any = lambda *_a: 1
+) -> None:
     module = _CountingModule(repeated_rv)
     monkeypatch.setattr(subject.RawPKCS11, "from_lib", lambda *_a, **_k: module)
-    monkeypatch.setattr(subject, "_open_working_session", lambda *_a: 1)
+    monkeypatch.setattr(subject, "_open_working_session", open_session)
     monkeypatch.setattr(subject, "close_session_quietly", lambda *_a: None)
     config = SimpleNamespace(module="m.so", interface="auto")
     subject.TestReinitialize().test_repeated_initialize_then_finalize(config)
@@ -201,18 +203,115 @@ def test_repeated_initialize_success_is_a_recorded_deviation(
     assert (record.reason, record.operation) == ("honest_deviation", "C_Initialize")
 
 
-def test_working_session_does_not_need_aes(monkeypatch: pytest.MonkeyPatch) -> None:
-    asked: list[int] = []
+def test_repeated_initialize_deviation_survives_a_later_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_a: Any) -> int:
+        raise RuntimeError("no session")
 
-    def no_keys(*_a: Any, **_k: Any) -> int:
-        raise AssertionError("AES is not advertised")
+    before = len(get_records())
+    with pytest.raises(RuntimeError, match="no session"):
+        _run_stress(monkeypatch, int(CKR_OK), open_session=broken)
+    assert [r.reason for r in get_records()[before:]] == ["honest_deviation"]
 
-    monkeypatch.setattr("pkcs11_check.fixtures.RawSession.has_mechanism", lambda *_a: False)
+
+class _SessionModule:
+    """Answers C_GetSessionInfo for slot 3 with chosen values."""
+
+    def __init__(self, *, slot: int = 3, state: int = 2, flags: int = 6, rv: int = 0) -> None:
+        self.values = (slot, state, flags)
+        self.rv = rv
+
+    def C_GetSessionInfo(self, _session: int, info: Any) -> int:  # noqa: N802
+        info._obj.slotID, info._obj.state, info._obj.flags = self.values
+        return self.rv
+
+
+def _open_session_on(
+    monkeypatch: pytest.MonkeyPatch,
+    module: Any,
+    *,
+    key: int | None = None,
+    pin: bytes | None = None,
+) -> list[int]:
+    destroyed: list[int] = []
+    monkeypatch.setattr(
+        "pkcs11_check.fixtures.RawSession.has_mechanism", lambda *_a: key is not None
+    )
     monkeypatch.setattr(subject, "get_slot_ids", lambda _raw: [3])
     monkeypatch.setattr(subject, "raw_open_session", lambda *_a: 9)
-    monkeypatch.setattr(subject, "get_pin_bytes", lambda _config: None)
-    monkeypatch.setattr(subject, "get_session_info", lambda _raw, sh: asked.append(sh))
-    monkeypatch.setattr(subject, "gen_aes_key_or_xfail", no_keys)
-    config = SimpleNamespace(slot=0)
-    assert subject._open_working_session(SimpleNamespace(), config) == 9
-    assert asked == [9]
+    monkeypatch.setattr(subject, "login_user", lambda *_a: None)
+    monkeypatch.setattr(subject, "get_pin_bytes", lambda _config: pin)
+    monkeypatch.setattr(subject, "gen_aes_key_or_xfail", lambda *_a, **_k: key)
+    monkeypatch.setattr(subject, "destroy_quietly", lambda _r, _s, key: destroyed.append(key))
+    assert subject._open_working_session(module, SimpleNamespace(slot=0)) == 9
+    return destroyed
+
+
+def test_working_session_does_not_need_aes(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _open_session_on(monkeypatch, _SessionModule()) == []
+
+
+def test_token_without_login_may_report_a_user_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _open_session_on(monkeypatch, _SessionModule(state=3))
+
+
+def test_working_session_removes_its_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _open_session_on(monkeypatch, _SessionModule(state=3), key=5, pin=b"x") == [5]
+
+
+def test_key_generation_without_a_handle_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = len(get_records())
+    with pytest.raises(pytest.fail.Exception, match="handle 0"):
+        _open_session_on(monkeypatch, _SessionModule(), key=0)
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_GenerateKey")
+
+
+@pytest.mark.parametrize(
+    ("module", "pin", "outcome", "reason"),
+    [
+        (_SessionModule(slot=4), None, pytest.fail.Exception, "wrong_result"),
+        (_SessionModule(flags=4), None, pytest.fail.Exception, "wrong_result"),
+        (_SessionModule(state=2), b"x", pytest.fail.Exception, "wrong_result"),
+        (_SessionModule(state=0), None, pytest.fail.Exception, "wrong_result"),
+        (
+            _SessionModule(rv=int(CKR_FUNCTION_FAILED)),
+            None,
+            pytest.xfail.Exception,
+            "not_operational",
+        ),
+        (_SessionModule(rv=0xFFFF), None, pytest.fail.Exception, "self_contradiction"),
+    ],
+    ids=["slot", "read-only", "not-logged-in", "read-only-state", "refused", "undefined"],
+)
+def test_wrong_session_info_is_classified(
+    monkeypatch: pytest.MonkeyPatch, module: Any, pin: bytes | None, outcome: Any, reason: str
+) -> None:
+    before = len(get_records())
+    with pytest.raises(outcome):
+        _open_session_on(monkeypatch, module, pin=pin)
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == (reason, "C_GetSessionInfo")
+
+
+@pytest.mark.parametrize(
+    ("rv", "outcome", "reason"),
+    [
+        (int(CKR_FUNCTION_FAILED), pytest.xfail.Exception, "not_operational"),
+        (0xFFFF, pytest.fail.Exception, "self_contradiction"),
+    ],
+)
+def test_refused_initialize_is_classified(rv: int, outcome: Any, reason: str) -> None:
+    module = _Module(initialized=False, finalized_rv=0, init_rv=rv)
+    before = len(get_records())
+    with pytest.raises(outcome):
+        subject._initialize(module)
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == (reason, "C_Initialize")
+
+
+def test_first_initialize_accepts_an_initialized_library() -> None:
+    subject._initialize(_Module(initialized=True, finalized_rv=0), or_already=True)
+    with pytest.raises(pytest.xfail.Exception):
+        subject._initialize(_Module(initialized=True, finalized_rv=0))

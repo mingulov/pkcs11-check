@@ -1571,6 +1571,19 @@ def lifecycle_refusal_record(rv: int, *, operation: str) -> _classification.Clas
     )
 
 
+def require_key_handle(handle: int) -> int:
+    """Return the handle of a key that was just generated; handle 0 means there is none."""
+    if handle == 0:
+        _classification.fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="C_GenerateKey",
+            operation="C_GenerateKey",
+            summary="C_GenerateKey returned CKR_OK with object handle 0, which is never valid",
+        )
+    return handle
+
+
 def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, label: str) -> None:
     """Lifecycle/state self-contradiction classifier.
 

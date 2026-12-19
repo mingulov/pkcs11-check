@@ -16,7 +16,8 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import get_records
-from pkcs11_check.raw.types_std import CKR_FUNCTION_FAILED, CKR_OK
+from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.types_std import CKA_LABEL, CKR_FUNCTION_FAILED, CKR_OK
 from pkcs11_check.testcases import test_finalize_live_threads, test_token_objects
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -347,14 +348,26 @@ def test_live_thread_check_always_measures_the_configured_module(
 
 
 def _run_visibility_check(
-    monkeypatch: pytest.MonkeyPatch, *, close_rv: int, survives: bool, destroyed: list[int]
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    close_rv: int,
+    survives: bool,
+    destroyed: list[int],
+    others: tuple[int, ...] = (),
+    key: int = 5,
 ) -> None:
-    finds = iter([[5], [5] if survives else []])
+    finds = iter([[5], [*others, 5] if survives else list(others)])
     subject = test_token_objects
     monkeypatch.setattr(subject, "get_pin_bytes", lambda _config: b"1")
     monkeypatch.setattr(subject, "raw_open_session", lambda *_a: 1)
     monkeypatch.setattr(subject, "login_user", lambda *_a: None)
-    monkeypatch.setattr(subject, "gen_aes_key", lambda *_a, **_k: 5)
+    monkeypatch.setattr(subject, "new_object_label", lambda: "ours")
+    monkeypatch.setattr(subject, "gen_aes_key_or_xfail", lambda *_a, **_k: key)
+    monkeypatch.setattr(
+        subject,
+        "read_attributes",
+        lambda _raw, _sh, handle, _types: {CKA_LABEL: "ours" if handle == 5 else "theirs"},
+    )
     monkeypatch.setattr(subject, "find_objects", lambda *_a: next(finds))
     monkeypatch.setattr(subject, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key))
     session = SimpleNamespace(raw=SimpleNamespace(C_CloseSession=lambda _sh: close_rv), slot_id=0)
@@ -393,3 +406,42 @@ def test_visibility_check_removes_a_surviving_object(monkeypatch: pytest.MonkeyP
     (record,) = get_records()[before:]
     assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
     assert destroyed == [5]
+
+
+def test_visibility_check_leaves_other_objects_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search that ignores the label must not make the check delete what it returns."""
+    destroyed: list[int] = []
+    before = len(get_records())
+    with pytest.raises(pytest.fail.Exception, match="survived"):
+        _run_visibility_check(
+            monkeypatch, close_rv=int(CKR_OK), survives=True, destroyed=destroyed, others=(98, 99)
+        )
+    assert destroyed == [5]
+    with pytest.raises(pytest.fail.Exception, match="another label"):
+        _run_visibility_check(
+            monkeypatch, close_rv=int(CKR_OK), survives=False, destroyed=destroyed, others=(99,)
+        )
+    assert destroyed == [5]
+    record = get_records()[before:][-1]
+    assert (record.reason, record.operation) == ("wrong_result", "C_FindObjects")
+
+
+def test_visibility_check_needs_a_real_key_handle(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = len(get_records())
+    with pytest.raises(pytest.fail.Exception, match="handle 0"):
+        _run_visibility_check(
+            monkeypatch, close_rv=int(CKR_OK), survives=False, destroyed=[], key=0
+        )
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == ("self_contradiction", "C_GenerateKey")
+
+
+def test_refused_label_read_is_recorded_and_not_ours(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_a: Any) -> None:
+        raise CkrAssertionError("refused", rv=int(CKR_FUNCTION_FAILED))
+
+    monkeypatch.setattr(test_token_objects, "read_attributes", refuse)
+    before = len(get_records())
+    assert test_token_objects._has_label(object(), 1, 5, "ours") is False
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == ("not_operational", "C_GetAttributeValue")

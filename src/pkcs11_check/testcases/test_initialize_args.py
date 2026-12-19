@@ -490,10 +490,9 @@ class TestInitArgsMatrix:
     def test_init_app_mutex_callbacks(self, p11_config: Any) -> None:
         """Mode D: all 4 mutex callbacks set, no CKF_OS_LOCKING_OK.
 
-        Module is required to call into the supplied callbacks for any
-        synchronization.  We supply trivial no-op stubs that just return
-        CKR_OK; the module should accept them or reject with
-        CKR_CANT_LOCK if it can't use app-supplied locks.
+        The module should accept working callbacks, or reject them with
+        CKR_CANT_LOCK if it can't use app-supplied locks. This does not show
+        that the module calls them: it may not need a lock here.
         """
         rc, stdout, stderr = _run_init_args_probe(p11_config, "app_mutex_callbacks")
         rv = _normal_probe_rv(

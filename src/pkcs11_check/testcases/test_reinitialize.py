@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.classification import fail_as, raise_for_record, record_as, xfail_as
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -25,7 +25,7 @@ from pkcs11_check.raw.bootstrap import (
     login_user,
 )
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
-from pkcs11_check.raw.recipes import destroy_quietly, get_session_info
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
     CK_SESSION_INFO,
@@ -39,6 +39,8 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
+    CKS_RW_PUBLIC_SESSION,
+    CKS_RW_USER_FUNCTIONS,
     CKU_USER,
 )
 from pkcs11_check.testcases.conftest import (
@@ -47,6 +49,7 @@ from pkcs11_check.testcases.conftest import (
     gen_aes_key_or_xfail,
     get_pin_bytes,
     lifecycle_refusal_record,
+    require_key_handle,
 )
 
 pytestmark = [pytest.mark.access]
@@ -69,6 +72,13 @@ def _restore_initialization(p11_module: Any) -> Generator[None]:
     _ensure_initialized(p11_module.raw)
 
 
+def _initialize(raw: Any, *, or_already: bool = False) -> None:
+    """Initialize the library and report a refusal; ``or_already`` accepts a running one."""
+    rv = int(raw.C_Initialize(None))
+    if not (or_already and rv == CKR_CRYPTOKI_ALREADY_INITIALIZED):
+        classify_lifecycle_refusal(rv, operation="C_Initialize")
+
+
 @contextmanager
 def _then_finalize(raw: Any) -> Generator[None]:
     """Finalize after the block and report a refusal; a problem in the block comes first."""
@@ -78,6 +88,26 @@ def _then_finalize(raw: Any) -> Generator[None]:
         lifecycle_refusal_record(int(raw.C_Finalize(None)), operation="C_Finalize")
         raise
     classify_lifecycle_refusal(int(raw.C_Finalize(None)), operation="C_Finalize")
+
+
+def _check_session_info(raw: Any, session: int, slot_id: int, *, logged_in: bool) -> None:
+    """Require C_GetSessionInfo to describe the read/write session that was just opened."""
+    info = CK_SESSION_INFO()
+    classify_lifecycle_refusal(
+        int(raw.C_GetSessionInfo(session, byref(info))), operation="C_GetSessionInfo"
+    )
+    flags = CKF_SERIAL_SESSION | CKF_RW_SESSION
+    # A token that needs no login may report the user state without one.
+    states = {int(CKS_RW_USER_FUNCTIONS)} | (set() if logged_in else {int(CKS_RW_PUBLIC_SESSION)})
+    if info.slotID != slot_id or info.flags & flags != flags or info.state not in states:
+        fail_as(
+            "wrong_result",
+            label="C_GetSessionInfo",
+            operation="C_GetSessionInfo",
+            summary=f"C_GetSessionInfo returned slot {info.slotID}, state {info.state}, flags "
+            f"0x{info.flags:x} for a read/write session on slot {slot_id} "
+            f"({'logged in' if logged_in else 'not logged in'})",
+        )
 
 
 def _open_working_session(raw: Any, p11_config: Any) -> int:
@@ -91,10 +121,11 @@ def _open_working_session(raw: Any, p11_config: Any) -> int:
     pin_bytes = get_pin_bytes(p11_config)
     if pin_bytes is not None:
         login_user(raw, sh, CKU_USER, pin_bytes)
-    get_session_info(raw, sh)
+    _check_session_info(raw, sh, slot_id, logged_in=pin_bytes is not None)
     rs = RawSession(raw, sh, slot_id)
     if rs.has_mechanism("AES_KEY_GEN"):
-        destroy_quietly(raw, sh, gen_aes_key_or_xfail(rs, 128, attrs={CKA_TOKEN: False}))
+        key = gen_aes_key_or_xfail(rs, 128, attrs={CKA_TOKEN: False})
+        destroy_quietly(raw, sh, require_key_handle(key))
     return sh
 
 
@@ -162,18 +193,13 @@ class TestReinitialize:
 
         # Load and initialize
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
-        rv = raw.C_Initialize(None)
-        assert rv in (  # audit-ok: positive-op init idempotency
-            CKR_OK,
-            CKR_CRYPTOKI_ALREADY_INITIALIZED,
-        )
+        _initialize(raw, or_already=True)
 
         with _then_finalize(raw):
             close_session_quietly(raw, _open_working_session(raw, p11_config))
 
         # Re-initialize
-        rv = raw.C_Initialize(None)
-        expect_rv(rv, CKR_OK)
+        _initialize(raw)
         with _then_finalize(raw):
             close_session_quietly(raw, _open_working_session(raw, p11_config))
 
@@ -184,17 +210,13 @@ class TestReinitialize:
             module_path = module_path.get_secret_value()
 
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
-        rv = raw.C_Initialize(None)
-        assert rv in (  # audit-ok: positive-op init idempotency
-            CKR_OK,
-            CKR_CRYPTOKI_ALREADY_INITIALIZED,
-        )
+        _initialize(raw, or_already=True)
 
         sh = _open_working_session(raw, p11_config)
         classify_lifecycle_refusal(int(raw.C_Finalize(None)), operation="C_Finalize")
 
         # After finalize, using the old session should fail
-        expect_rv(raw.C_Initialize(None), CKR_OK)
+        _initialize(raw)
         with _then_finalize(raw):
             _check_stale_session(raw, sh)
 
@@ -227,10 +249,10 @@ class TestReinitialize:
         _require_not_initialized_answer(module.raw)
 
         # Recovery must re-initialize and return a working session.
-        raw, sh, _slot, logged_in = _open_or_reinit(module, p11_config)
+        raw, sh, slot, logged_in = _open_or_reinit(module, p11_config)
         try:
             assert module.reinit_count == 1
-            get_session_info(raw, sh)
+            _check_session_info(raw, sh, slot, logged_in=logged_in)
         finally:
             if logged_in:
                 logout_quietly(raw, sh)
@@ -254,7 +276,7 @@ class TestReinitialize:
             module_path = module_path.get_secret_value()
 
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
-        assert int(raw.C_Initialize(None)) in (CKR_OK, CKR_CRYPTOKI_ALREADY_INITIALIZED)
+        _initialize(raw, or_already=True)
         accepted = 0
         with _then_finalize(raw):
             for i in range(1, 10000):
@@ -265,13 +287,10 @@ class TestReinitialize:
                     CKR_CRYPTOKI_ALREADY_INITIALIZED,
                 ), f"C_Initialize #{i} returned {ckr_name(rv)}"
 
-        # The module must still operate after the churn.
-        expect_rv(raw.C_Initialize(None), CKR_OK)
-        with _then_finalize(raw):
-            close_session_quietly(raw, _open_working_session(raw, p11_config))
-
+        # Recorded now, so that a problem after the churn cannot hide it.
+        deviation = None
         if accepted:
-            xfail_as(
+            deviation = record_as(
                 "honest_deviation",
                 kind="lifecycle",
                 label="C_Initialize while already initialized",
@@ -281,3 +300,10 @@ class TestReinitialize:
                 summary=f"C_Initialize while already initialized returned CKR_OK "
                 f"for {accepted} of 9999 calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
             )
+
+        # The module must still operate after the churn.
+        _initialize(raw)
+        with _then_finalize(raw):
+            close_session_quietly(raw, _open_working_session(raw, p11_config))
+        if deviation is not None:
+            raise_for_record(deviation)

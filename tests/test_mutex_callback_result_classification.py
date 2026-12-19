@@ -322,7 +322,10 @@ def test_mutex_lock_defined_nonzero_call_result_is_clean(
         "run_probe",
         lambda *_a, **_k: ProbeResult(
             returncode=0,
-            stdout=(f"INIT_RV=0x00000000\nCALL_RV=0x{int(CKR_FUNCTION_FAILED):08x}\n"),
+            stdout=(
+                f"INIT_RV=0x00000000\nCALL_RV=0x{int(CKR_FUNCTION_FAILED):08x}\n"
+                "CALLED=C_Initialize:0\nCALLED=C_GetInfo:1\n"
+            ),
             stderr="",
         ),
     )
@@ -416,7 +419,7 @@ def test_mutex_create_defined_nonzero_callback_result_is_clean(
         "run_probe",
         lambda *_a, **_k: ProbeResult(
             returncode=0,
-            stdout=f"RV=0x{int(CKR_FUNCTION_FAILED):08x}\n",
+            stdout=f"RV=0x{int(CKR_FUNCTION_FAILED):08x}\nCALLED=C_Initialize:1\n",
             stderr="",
         ),
     )
@@ -515,6 +518,11 @@ def test_ignored_callback_failure_names_the_call_that_ignored_it(
     ("check", "stdout"),
     [
         (_CREATE, "RV=0x00000000\nCALLED=C_Initialize:0\n"),
+        (_CREATE, "RV=0x00000006\nCALLED=C_Initialize:0\n"),
+        (
+            _LOCK,
+            "INIT_RV=0x00000000\nCALL_RV=0x00000006\nCALLED=C_Initialize:0\nCALLED=C_GetInfo:0\n",
+        ),
         (
             _LOCK,
             "INIT_RV=0x00000000\nCALL_RV=0x00000000\nCALLED=C_Initialize:0\nCALLED=C_GetInfo:0\n",
@@ -533,6 +541,7 @@ def test_module_that_never_calls_the_callback_is_not_blamed(
     [
         (_CREATE, "RV=0x00000000\n"),
         (_CREATE, "RV=0x00000000\nCALLED=C_Initialize:x\n"),
+        (_CREATE, "RV=0x00000006\n"),
         (_LOCK, "INIT_RV=0x00000000\nCALL_RV=0x00000000\nCALLED=C_GetInfo:1\n"),
     ],
 )
@@ -567,6 +576,7 @@ class _CallingLibrary:
         handle = ctypes.c_void_p()
         for _ in range(self.create):
             self.args.CreateMutex(ctypes.pointer(handle))
+        self.handle = handle.value
         return 0
 
     def _get_info(self, _info: Any) -> int:
@@ -587,7 +597,9 @@ class _Function:
 def test_probe_counts_real_callback_calls(capsys: pytest.CaptureFixture[str], calls: int) -> None:
     probe._create_returns_general_error(_CallingLibrary(calls, 0))
     assert f"CALLED=C_Initialize:{calls}\n" in capsys.readouterr().out
-    probe._lock_returns_general_error(_CallingLibrary(1, calls))
+    library = _CallingLibrary(1, calls)
+    probe._lock_returns_general_error(library)
+    assert library.handle, "a successful CreateMutex must store a mutex"
     out = capsys.readouterr().out
     assert "CALLED=C_Initialize:0\n" in out
     assert f"CALLED=C_GetInfo:{calls}\n" in out

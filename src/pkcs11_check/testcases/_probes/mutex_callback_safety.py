@@ -37,7 +37,7 @@ Launch with ``coverage="raw"`` (the raw CDLL path has no RawPKCS11 wrapper; I6).
 from __future__ import annotations
 
 import ctypes
-from ctypes import byref, c_void_p, cast
+from ctypes import POINTER, byref, c_void_p, cast
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
@@ -97,7 +97,7 @@ def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
     def _create(pp: Any) -> int:
         # Allocate a unique sentinel for each mutex.
         # Module passes a void** -- we write a non-NULL value.
-        pp[0] = 0x1
+        cast(pp, POINTER(c_void_p))[0] = 0x1
         return int(CKR_OK)
 
     def _destroy(p: Any) -> int:

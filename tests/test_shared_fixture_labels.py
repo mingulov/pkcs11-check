@@ -225,6 +225,7 @@ def test_extra_session_closes_when_preparation_stops(
     monkeypatch.setattr(tokens, "login_user", setup)
     monkeypatch.setattr(tokens, "close_session_quietly", lambda raw, h: closed.append(h))
     monkeypatch.setattr(tokens, "gen_aes_key", lambda *a, **kw: 21)
+    monkeypatch.setattr(tokens, "gen_aes_key_or_xfail", lambda *a, **kw: 21)
     monkeypatch.setattr(tokens, "encrypt_single", lambda *a: b"arithmetic")
     monkeypatch.setattr(tokens, "template_from_dict", lambda attrs: attrs)
     monkeypatch.setattr(tokens, "find_objects", lambda *a: [21])
