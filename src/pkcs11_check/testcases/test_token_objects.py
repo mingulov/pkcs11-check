@@ -4,7 +4,8 @@ All other tests use TOKEN: False (session objects). These tests verify
 that TOKEN: True objects persist across session close/reopen and have
 correct visibility semantics.
 
-Marked @destructive because they create persistent objects on the token.
+Tests that create persistent objects are marked @destructive. The check that a
+session object disappears stores nothing and runs by default.
 """
 
 from __future__ import annotations
@@ -44,12 +45,13 @@ from pkcs11_check.testcases._attribute_values import MISSING_ATTRIBUTE, attr_or_
 from pkcs11_check.testcases._object_labels import new_object_label
 from pkcs11_check.testcases.conftest import get_pin_bytes
 
-pytestmark = [pytest.mark.keymgmt, pytest.mark.destructive]
+pytestmark = [pytest.mark.keymgmt]
 
 
 class TestTokenObjectLifecycle:
     """Create, find, use, and destroy persistent token objects."""
 
+    @pytest.mark.destructive
     def test_create_token_aes_key(self, p11_raw_session: Any) -> None:
         """AES key with TOKEN=True is created and findable."""
         rs = p11_raw_session
@@ -80,6 +82,7 @@ class TestTokenObjectLifecycle:
         finally:
             destroy_quietly(rs.raw, rs.sh, key_h)
 
+    @pytest.mark.destructive
     def test_token_object_survives_session(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Token object created in one session is visible in a new session."""
         rs = p11_raw_session
@@ -111,6 +114,7 @@ class TestTokenObjectLifecycle:
         finally:
             close_session_quietly(rs.raw, s2)
 
+    @pytest.mark.destructive
     def test_token_key_usable_across_sessions(self, p11_raw_session: Any, p11_config: Any) -> None:
         """Token key created in session A can encrypt in session B."""
         rs = p11_raw_session
@@ -186,6 +190,7 @@ class TestTokenObjectLifecycle:
         finally:
             close_session_quietly(rs.raw, s2)
 
+    @pytest.mark.destructive
     def test_destroy_token_object(self, p11_raw_session: Any) -> None:
         """Destroying a token object removes it permanently."""
         rs = p11_raw_session
@@ -206,6 +211,7 @@ class TestTokenObjectLifecycle:
 class TestTokenObjectAttributes:
     """Verify attributes of token objects."""
 
+    @pytest.mark.destructive
     def test_token_flag_readable(self, p11_raw_session: Any) -> None:
         """CKA_TOKEN attribute is True for token objects, False for session."""
         rs = p11_raw_session

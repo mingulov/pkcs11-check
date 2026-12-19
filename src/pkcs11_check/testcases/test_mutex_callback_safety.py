@@ -14,8 +14,8 @@ Modules that ignore caller-side error returns from mutex callbacks risk
 silent data races — they think they hold a lock that the callback
 refused to take.
 
-Marked `@pytest.mark.destructive` because of the Init/Finalize cycles
-each test performs in subprocess.
+Each test initializes and finalizes the module in its own subprocess. Nothing
+here logs in or touches the token, so the tests run by default.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from pkcs11_check.raw.types_std import CKR_CANT_LOCK, CKR_OK
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
-pytestmark = [pytest.mark.destructive, pytest.mark.access]
+pytestmark = [pytest.mark.access]
 
 _RV_VALUE_RE = re.compile(r"0x[0-9a-f]{8,16}")
 

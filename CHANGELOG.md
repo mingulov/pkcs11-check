@@ -59,6 +59,15 @@ These can move verdicts in an existing report.
 - Three init and discovery cases (a second library load, token
   information, and the function list) now perform and check the
   operation they name instead of passing without observing anything.
+- 22 checks that only ran with `--destructive` now run by default: the
+  initialization arguments, re-initialize, mutex callback and interface
+  negotiation checks, finalizing while application threads are alive, and
+  the check that a session object disappears with its session. They make
+  at most temporary session keys and leave nothing on the token. Expect
+  new results: on the providers tried they report, for example, a crash
+  when `C_Initialize` gets a non-NULL reserved pointer (Kryoptic, NSS).
+  `--destructive` is still needed for tests that change PINs, initialize
+  a token, log in as the security officer or store objects.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
@@ -69,6 +78,11 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- The check that the suite recovers from a lost initialization stopped
+  with a Python error on a module that answers success with no slots
+  after `C_Finalize`, as NSS does. It is now an expected failure that
+  names the answer; the standard asks for
+  `CKR_CRYPTOKI_NOT_INITIALIZED`.
 - The disposable Profile treated a refused read of the generated EC
   public point as a successful key generation. It now records the
   refusal and the module's return code.

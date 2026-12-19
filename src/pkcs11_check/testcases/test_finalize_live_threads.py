@@ -11,8 +11,8 @@ exit, never judges the no-op.
 Verdicts report finalize_rv, thread outcomes, termination, phases: WHAT
 happened, never WHY. Crash/hang outranks every other row.
 
-Marked ``destructive``: workers generate keys (token-state mutation) and a
-crash can preempt cleanup, stranding created objects.
+Runs by default: the workers only make temporary session keys, in a child
+process, so even a crash leaves nothing on the token.
 """
 
 from __future__ import annotations
@@ -40,8 +40,6 @@ from pkcs11_check.testcases._throwaway_token import (
     admin_session,
     throwaway_capability,
 )
-
-pytestmark = [pytest.mark.destructive]
 
 #: Outer run_probe budget: setup + workload + finalize + join bound (Task 0 pin).
 OUTER_BUDGET_SECONDS = 120

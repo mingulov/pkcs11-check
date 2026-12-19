@@ -38,7 +38,9 @@ serializing commands does not isolate objects on a shared token.
   a shared-use allowlist or a guarantee of a nonempty selection. Inspect
   the selected cases before scheduling work.
 * CLI `--destructive` (pytest `--p11-destructive`) enables tests marked
-  `destructive`. Leaving it off **does not make other tests read-only**.
+  `destructive`: they change PINs or spend PIN attempts, initialize a
+  token, log in as the security officer, or test stored objects.
+  Leaving it off **does not make other tests read-only**.
   For example, the access-level visibility matrix creates both session
   and persistent objects. The token-copy test requests a persistent
   source and expects a persistent copy. Neither example needs that marker.

@@ -2,14 +2,22 @@
 
 Tests C_Finalize + C_Initialize cycle to verify the module
 returns to a clean state and can operate normally afterward.
+
+Only temporary session keys are made, so the tests run by default. Each test
+leaves the library as initialized as it found it, because without isolation
+later tests share the same process.
 """
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
+from ctypes import byref
 from typing import Any
 
 import pytest
 
+from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw.api import RawPKCS11
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
@@ -20,15 +28,67 @@ from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
 from pkcs11_check.raw.rv import ckr_name, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_ULONG,
     CKF_RW_SESSION,
     CKF_SERIAL_SESSION,
     CKR_CRYPTOKI_ALREADY_INITIALIZED,
+    CKR_CRYPTOKI_NOT_INITIALIZED,
     CKR_OK,
     CKU_USER,
 )
 from pkcs11_check.testcases.conftest import get_pin_bytes
 
-pytestmark = [pytest.mark.access, pytest.mark.destructive]
+pytestmark = [pytest.mark.access]
+
+
+@contextmanager
+def _initialization_state_kept(raw: Any) -> Generator[None]:
+    """Leave the library initialized afterward exactly when it was before."""
+    was_initialized = int(raw.C_Initialize(None)) == CKR_CRYPTOKI_ALREADY_INITIALIZED
+    if not was_initialized:
+        raw.C_Finalize(None)
+    try:
+        yield
+    finally:
+        if was_initialized:
+            raw.C_Initialize(None)
+        else:
+            raw.C_Finalize(None)
+
+
+@pytest.fixture(autouse=True)
+def _restore_initialization(p11_config: Any) -> Generator[None]:
+    module_path = p11_config.module
+    if hasattr(module_path, "get_secret_value"):
+        module_path = module_path.get_secret_value()
+    raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
+    with _initialization_state_kept(raw):
+        yield
+
+
+def _require_not_initialized_answer(raw: Any) -> None:
+    """Report a finalized module that does not say it is not initialized.
+
+    Recovery recognizes a restarted provider by that answer. A module that
+    answers something else, such as success with no slots, never shows the
+    state the recovery check needs.
+    """
+    count = CK_ULONG(0)
+    rv = int(raw.C_GetSlotList(1, None, byref(count)))
+    if rv == CKR_CRYPTOKI_NOT_INITIALIZED:
+        return
+    answer = f"{ckr_name(rv)} with {count.value} slot(s)" if rv == CKR_OK else ckr_name(rv)
+    xfail_as(
+        "honest_deviation" if rv == CKR_OK else "nonspec_reject",
+        label="C_GetSlotList after C_Finalize",
+        operation="C_GetSlotList",
+        expected=CKR_CRYPTOKI_NOT_INITIALIZED,
+        actual=rv,
+        summary=(
+            f"C_GetSlotList after C_Finalize returned {answer}; "
+            "expected CKR_CRYPTOKI_NOT_INITIALIZED"
+        ),
+    )
 
 
 class TestReinitialize:
@@ -114,8 +174,6 @@ class TestReinitialize:
         expect_rv(rv, CKR_OK)
         try:
             # Old session handle should be invalid now -- any C_ call should fail
-            from ctypes import byref
-
             from pkcs11_check.raw.pack import attr_ulong, mech_simple, template
             from pkcs11_check.raw.types_std import CK_OBJECT_HANDLE, CKA_VALUE_LEN, CKM_AES_KEY_GEN
 
@@ -156,6 +214,7 @@ class TestReinitialize:
 
         # De-initialize the library -- the proxy/provider-restart aftermath.
         module.raw.C_Finalize(None)
+        _require_not_initialized_answer(module.raw)
 
         # Recovery must re-initialize and return a working session.
         raw, sh, slot_id, logged_in = _open_or_reinit(module, p11_config)

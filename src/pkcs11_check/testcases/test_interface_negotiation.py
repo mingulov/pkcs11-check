@@ -61,7 +61,6 @@ class TestInterfaceVersion:
             summary=f"selected function table contains NULL {name}",
         )
 
-    @pytest.mark.destructive  # loads module independently
     def test_auto_negotiation(self, p11_config: Any) -> None:
         """Check the actual auto-selected label and balance our own initialization."""
         module_path = p11_config.module
@@ -86,7 +85,6 @@ class TestInterfaceVersion:
                 operation="C_Finalize",
             )
 
-    @pytest.mark.destructive
     def test_v240_only_has_standard_functions(self, p11_raw_session: Any) -> None:
         """Check the 2.40 slot layout, not pointer presence or optional exports."""
         raw = p11_raw_session.raw
@@ -102,7 +100,6 @@ class TestInterfaceVersion:
             f"unexpected slots {sorted(selected - expected)}"
         )
 
-    @pytest.mark.destructive  # loads module independently
     def test_module_functional_after_negotiation(self, p11_raw_session: Any) -> None:
         """Module works after interface negotiation - can generate keys."""
         rs = p11_raw_session

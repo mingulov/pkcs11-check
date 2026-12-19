@@ -26,7 +26,7 @@ All tests run in subprocesses because each calls `C_Initialize` /
 `C_Finalize` independently — running in the parent process would
 collide with the shared session managed by `p11_raw_session`.
 
-Marked `@pytest.mark.destructive` because of the Init/Finalize cycles.
+Nothing here logs in or touches the token, so the tests run by default.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
-pytestmark = [pytest.mark.destructive, pytest.mark.access]
+pytestmark = [pytest.mark.access]
 
 _SETUP_REFUSAL_RE = re.compile(r"SETUP_XFAIL:C_Initialize refused with 0x([0-9a-f]{8,16})")
 _RV_MARKER_RE = re.compile(r"RV=0x[0-9a-f]{8,16}")
