@@ -11,6 +11,9 @@ import pytest
 from pkcs11_check.classification import get_records
 from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import (
+    CKF_DIGEST,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_SIGN,
     CKR_ARGUMENTS_BAD,
     CKR_BUFFER_TOO_SMALL,
     CKR_CRYPTOKI_NOT_INITIALIZED,
@@ -24,8 +27,10 @@ from pkcs11_check.raw.types_std import (
     CKR_SESSION_CLOSED,
     CKR_SESSION_HANDLE_INVALID,
     CKR_TOKEN_NOT_PRESENT,
+    CKR_VENDOR_DEFINED,
 )
 from pkcs11_check.testcases import test_buffers
+from tests._skip_assert import assert_skips, assert_xfails
 
 
 class _BufferModule:
@@ -33,14 +38,18 @@ class _BufferModule:
         self.status = status
         self.init_status = init_status
         self.updates = 0
+        self.inits = 0
+        self.keygens = 0
         self.width = width
         self.requests: list[int | None] = []
         self.message = b""
 
     def digest_init(self, _session: int, _mechanism: Any) -> int:
+        self.inits += 1
         return self.init_status
 
     def sign_init(self, _session: int, _mechanism: Any, _key: int) -> int:
+        self.inits += 1
         return self.init_status
 
     C_DigestInit = digest_init
@@ -134,11 +143,26 @@ def _run(
     operation: str,
     status: int,
     init_status: int = int(CKR_OK),
+    absent_flag: int | None = None,
 ) -> tuple[_BufferModule, list[int], Any]:
     signing = operation == "C_SignUpdate"
     module = _BufferModule(status, 256 if signing else 32, init_status)
-    session = SimpleNamespace(raw=module, sh=1, has_mechanism=lambda _name: True)
-    monkeypatch.setattr(test_buffers, "_gen_rsa_sign_buffer_keypair", lambda _rs: (31, 32))
+    flag_queries: list[tuple[Any, int]] = []
+
+    def has_flag(mechanism: Any, flag: int) -> bool:
+        flag_queries.append((mechanism, int(flag)))
+        return absent_flag is None or int(flag) != int(absent_flag)
+
+    session = SimpleNamespace(
+        raw=module, sh=1, has_mechanism=lambda _name: True, has_mechanism_flag=has_flag
+    )
+    module.keygens = 0
+
+    def keygen(_rs: Any) -> tuple[int, int]:
+        module.keygens += 1
+        return (31, 32)
+
+    monkeypatch.setattr(test_buffers, "_gen_rsa_sign_buffer_keypair", keygen)
     destroyed: list[int] = []
     monkeypatch.setattr(test_buffers, "destroy_quietly", lambda _m, _s, h: destroyed.append(h))
     return (
@@ -174,8 +198,7 @@ def test_clean_update_refusal_is_not_operational(
     status: Any,
 ) -> None:
     module, destroyed, route = _run(monkeypatch, node, operation, int(status))
-    with pytest.raises(pytest.xfail.Exception):
-        route()
+    assert_xfails(route)
     assert module.requests == []
     (record,) = get_records()
     assert (record.outcome, record.reason) == ("xfail", "not_operational")
@@ -198,8 +221,7 @@ def test_every_defined_update_refusal_is_not_operational(
 ) -> None:
     """No lifecycle claim without a measured effect: loss-class codes are xfail too."""
     module, _destroyed, route = _run(monkeypatch, node, operation, int(status))
-    with pytest.raises(pytest.xfail.Exception):
-        route()
+    assert_xfails(route)
     assert module.requests == []
     (record,) = get_records()
     assert (record.outcome, record.reason, record.kind) == ("xfail", "not_operational", None)
@@ -249,11 +271,83 @@ def test_advertised_init_refusal_is_not_operational(
     status: Any,
 ) -> None:
     module, _destroyed, route = _run(monkeypatch, node, operation, int(CKR_OK), int(status))
-    with pytest.raises(pytest.xfail.Exception):
-        route()
+    assert_xfails(route)
     assert module.updates == 0 and module.requests == []
     (record,) = get_records()
     assert (record.outcome, record.reason) == ("xfail", "not_operational")
     assert record.operation == _INIT_OP[operation] and record.mechanism == mechanism
     assert record.actual_ckr == str(status)
     assert record.expected_ckr == ["CKR_OK"]
+
+
+_VENDOR_RV = int(CKR_VENDOR_DEFINED) + 1
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _ROUTES)
+@pytest.mark.parametrize("stage", ["update", "init"])
+def test_vendor_defined_refusal_is_not_operational(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+    stage: str,
+) -> None:
+    assert is_vendor_defined_ckr(_VENDOR_RV) and not is_standard_ckr(_VENDOR_RV)
+    ok = int(CKR_OK)
+    module, _destroyed, route = _run(
+        monkeypatch,
+        node,
+        operation,
+        _VENDOR_RV if stage == "update" else ok,
+        _VENDOR_RV if stage == "init" else ok,
+    )
+    assert_xfails(route)
+    assert module.requests == []
+    (record,) = get_records()
+    assert (record.outcome, record.reason, record.kind) == ("xfail", "not_operational", None)
+    assert record.operation == (operation if stage == "update" else _INIT_OP[operation])
+    assert record.mechanism == mechanism
+    assert record.actual_ckr == f"0x{_VENDOR_RV:08x}"
+
+
+_DIGEST_ROUTES = [r for r in _ROUTES if r.values[1] == "C_DigestUpdate"]
+_SIGN_ROUTES = [r for r in _ROUTES if r.values[1] == "C_SignUpdate"]
+
+
+def _assert_absent_flag_skips(module: Any, route: Any) -> None:
+    assert_skips(route)
+    assert module.inits == 0 and module.updates == 0 and module.requests == []
+    assert module.keygens == 0
+    assert get_records() == []
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _DIGEST_ROUTES)
+def test_digest_without_digest_flag_skips_before_any_call(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+) -> None:
+    module, _destroyed, route = _run(
+        monkeypatch, node, operation, int(CKR_OK), absent_flag=int(CKF_DIGEST)
+    )
+    _assert_absent_flag_skips(module, route)
+
+
+@pytest.mark.parametrize(("node", "operation", "mechanism", "requests"), _SIGN_ROUTES)
+@pytest.mark.parametrize("absent", [CKF_SIGN, CKF_GENERATE_KEY_PAIR], ids=lambda f: str(f))
+def test_sign_without_required_flag_skips_before_keygen(
+    monkeypatch: pytest.MonkeyPatch,
+    node: str,
+    operation: str,
+    mechanism: str,
+    requests: tuple[int | None, ...],
+    absent: Any,
+) -> None:
+    module, destroyed, route = _run(
+        monkeypatch, node, operation, int(CKR_OK), absent_flag=int(absent)
+    )
+    _assert_absent_flag_skips(module, route)
+    assert destroyed == []

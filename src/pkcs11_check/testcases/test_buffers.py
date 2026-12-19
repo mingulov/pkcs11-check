@@ -38,8 +38,12 @@ from pkcs11_check.raw.types_std import (
     CKA_SIGN,
     CKA_VALUE,
     CKA_VERIFY,
+    CKF_DIGEST,
+    CKF_GENERATE_KEY_PAIR,
+    CKF_SIGN,
     CKK_AES,
     CKM_AES_ECB,
+    CKM_RSA_PKCS_KEY_PAIR_GEN,
     CKM_SHA256,
     CKM_SHA256_RSA_PKCS,
     CKR_ARGUMENTS_BAD,
@@ -53,6 +57,7 @@ from pkcs11_check.testcases.conftest import (
     gen_rsa_keypair_or_xfail,
     require_operational_aes_keygen,
     skip_unless_generate_random_supported,
+    skip_unless_mechanism_flag,
 )
 
 pytestmark = pytest.mark.boundary
@@ -424,6 +429,7 @@ class TestOutputBufferEdgeCases:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
+        skip_unless_mechanism_flag(rs, CKM_SHA256, CKF_DIGEST)
 
         mech = mech_simple(CKM_SHA256)
         _require_buffer_stage(
@@ -478,6 +484,7 @@ class TestOutputBufferEdgeCases:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
+        skip_unless_mechanism_flag(rs, CKM_SHA256, CKF_DIGEST)
 
         mech = mech_simple(CKM_SHA256)
         _require_buffer_stage(
@@ -525,6 +532,7 @@ class TestOutputBufferEdgeCases:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
+        skip_unless_mechanism_flag(rs, CKM_SHA256, CKF_DIGEST)
 
         mech = mech_simple(CKM_SHA256)
         _require_buffer_stage(
@@ -566,6 +574,7 @@ class TestOutputBufferEdgeCases:
         rs = p11_raw_session
         if not rs.has_mechanism("SHA256"):
             pytest.skip("CKM_SHA256 not supported")
+        skip_unless_mechanism_flag(rs, CKM_SHA256, CKF_DIGEST)
 
         mech = mech_simple(CKM_SHA256)
         _require_buffer_stage(
@@ -599,6 +608,8 @@ class TestOutputBufferEdgeCases:
         too-small case easy to set up.
         """
         rs = p11_raw_session
+        skip_unless_mechanism_flag(rs, CKM_SHA256_RSA_PKCS, CKF_SIGN)
+        skip_unless_mechanism_flag(rs, CKM_RSA_PKCS_KEY_PAIR_GEN, CKF_GENERATE_KEY_PAIR)
         pub, priv = _gen_rsa_sign_buffer_keypair(rs)
         try:
             mech = mech_simple(CKM_SHA256_RSA_PKCS)
