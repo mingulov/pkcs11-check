@@ -7606,6 +7606,70 @@ def test_run_isolated_pytest_units_preserves_file_crash_after_successful_retry(
         assert "-p pkcs11-check" in env["PYTEST_ADDOPTS"]
 
 
+@pytest.mark.parametrize("retry_returncode", [0, 5], ids=["tests-left", "nothing-left"])
+def test_crash_after_the_last_test_survives_a_clean_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, retry_returncode: int
+) -> None:
+    """A crash outside every test, as in the final C_Finalize, stays in the results."""
+    results_path = tmp_path / "results.json"
+    runs = 0
+
+    def fake_run(
+        cmd: list[str], *, env: dict[str, str] | None = None, timeout: int = 0
+    ) -> tuple[int, str, str]:
+        nonlocal runs
+        del env, timeout
+        runs += 1
+        assert cmd[3] == "test_a.py"
+        nodeid = "test_a.py::test_done" if runs == 1 else "test_a.py::test_other"
+        lines = [json.dumps({"$report_type": "SessionStart"})]
+        if runs == 1 or retry_returncode == 0:
+            lines += [
+                _jsonl_line(nodeid=nodeid, when=when, outcome="passed")
+                for when in ("setup", "call", "teardown")
+            ]
+        if runs > 1:
+            lines.append(
+                json.dumps({"$report_type": "SessionFinish", "exitstatus": retry_returncode})
+            )
+        Path(cmd[cmd.index("--report-log") + 1]).write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+        return (
+            (-11, "", "Segmentation fault in C_Finalize")
+            if runs == 1
+            else (retry_returncode, "", "")
+        )
+
+    monkeypatch.setattr(file_runner_mod, "_run_subprocess_tee", fake_run)
+    exit_code = run_isolated_pytest_units(
+        ["test_a.py"],
+        ["--p11-module", "/tmp/module.so"],
+        timeout=12,
+        state_file=tmp_path / "state.json",
+        policy_file=None,
+        report_config=IsolatedReportConfig(
+            "json", results_path, jsonl_path=tmp_path / "report.jsonl"
+        ),
+        resume=False,
+        stop_on_failure=False,
+        console=Console(file=StringIO(), force_terminal=False),
+        granularity="mixed",
+    )
+
+    assert exit_code == 1
+    assert runs == 2
+    report = json.loads(results_path.read_text(encoding="utf-8"))
+    (unit,) = report["units"]
+    assert (unit["status"], unit["returncode"]) == ("crashed", 11)
+    assert report["summary"]["crashed"] == 1
+    assert report["summary"]["incomplete"] is False
+    (entry,) = [entry for entry in unit["tests"] if entry["outcome"] == "crashed"]
+    assert entry["nodeid"] == "test_a.py"
+    assert "no test was running" in entry["longrepr"]
+    assert "Segmentation fault in C_Finalize" in entry["longrepr"]
+
+
 def test_run_isolated_pytest_units_resume_rejects_mismatched_state(
     tmp_path: Path,
 ) -> None:

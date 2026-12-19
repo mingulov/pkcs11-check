@@ -4391,6 +4391,11 @@ def _run_isolated_pytest_units_impl(
                         ) + ([crash_jsonl_path] if crash_jsonl_path is not None else [])
                         iter_status = status
                         iter_returncode = returncode
+                        iter_crash_output = (
+                            captured_stderr.strip()
+                            or captured_stdout.strip()
+                            or f"exit code {returncode}"
+                        )
                         escalate = False
                         all_confirmation_completion_verified = True
 
@@ -4689,6 +4694,27 @@ def _run_isolated_pytest_units_impl(
                                     # Nothing to deselect - escalate
                                     escalate = True
                                     break
+                                if not culprit:
+                                    # No test was running, as in the final
+                                    # C_Finalize. The retry leaves out every
+                                    # finished test and can pass, so record
+                                    # the crash for the file itself.
+                                    accumulated_detail = _merge_special_entries_into_detail(
+                                        accumulated_detail,
+                                        [
+                                            {
+                                                "nodeid": unit,
+                                                "outcome": "crashed",
+                                                "evidence_type": "provider",
+                                                "returncode": iter_returncode,
+                                                "longrepr": (
+                                                    "The test process crashed while no test was "
+                                                    "running, for example in the final C_Finalize. "
+                                                    f"Crash detail: {iter_crash_output}"
+                                                ),
+                                            }
+                                        ],
+                                    )
 
                                 # - retry with deselect via file --
                                 # Write deselected nodeids to a temp file
@@ -4859,6 +4885,11 @@ def _run_isolated_pytest_units_impl(
                                     f"[red]RETRY CRASHED[/red] {unit} (iteration {crash_count + 1})"
                                 )
                                 iter_jsonl_path = retry_jsonl_path
+                                iter_crash_output = (
+                                    retry_err.strip()
+                                    or retry_out.strip()
+                                    or f"exit code {retry_rc}"
+                                )
                                 # Continue the while loop
 
                         finally:
