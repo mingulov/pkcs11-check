@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from pkcs11_check.cli import test_cmd
 from pkcs11_check.cli.app import app
+from pkcs11_check.core._report_writers import append_junit_incomplete_case
 from pkcs11_check.core.characterization.native_profile import profile_report
 from pkcs11_check.core.preflight import CapabilityManifest
 from pkcs11_check.report.__main__ import main as report_main
@@ -176,25 +177,39 @@ def test_profile_source_is_incomplete_without_its_test_session(tmp_path: Path) -
     assert source["session_complete"] is False
 
 
+_COMPLETE = {"passed": 1, "incomplete": False}
+
+
 @pytest.mark.parametrize(
-    ("rows", "summary", "banner"),
+    ("rows", "summary", "banner", "warning"),
     [
-        ([_START, _TEST, _HARNESS_ERROR, _START, _FINISH], None, True),
-        ([_START, _TEST, _FINISH, _START, _FINISH], None, False),
-        ([_TEST], None, False),
-        ([_TEST, _HARNESS_ERROR], {"passed": 1, "incomplete": False}, False),
-        ([_TEST, _FINISH], {"passed": 1, "incomplete": True}, True),
+        ([_START, _TEST, _HARNESS_ERROR, _START, _FINISH], None, True, True),
+        ([_START, _TEST, _FINISH, _START], None, True, True),
+        ([_START, _TEST, _FINISH, _START, _FINISH], None, False, False),
+        ([_TEST], None, False, False),
+        ([_TEST, _HARNESS_ERROR], _COMPLETE, True, True),
+        # A provider crash ends a session early; the isolated run then recovers.
+        ([_START, _TEST, _START, _TEST, _FINISH], _COMPLETE, False, False),
+        ([_TEST, _FINISH], {"passed": 1, "incomplete": True}, True, False),
     ],
-    ids=["cut-off", "complete", "old-log", "summary-says-complete", "summary-says-incomplete"],
+    ids=[
+        "cut-off",
+        "open-session",
+        "complete",
+        "old-log",
+        "harness-error-beats-summary",
+        "recovered-crash",
+        "summary-says-incomplete",
+    ],
 )
-def test_report_says_when_the_run_did_not_finish(
+def test_report_says_when_the_run_may_be_unfinished(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     rows: list[dict[str, Any]],
     summary: dict[str, Any] | None,
     banner: bool,
+    warning: bool,
 ) -> None:
-    """The summary decides when it is given; otherwise the report log does."""
     report = tmp_path / "report.jsonl"
     report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     args = ["--report-log", f"demo={report}", "--out", str(tmp_path / "out")]
@@ -204,5 +219,13 @@ def test_report_says_when_the_run_did_not_finish(
         args += ["--results-json", f"demo={results}"]
     assert report_main(args) == 0
     rendered = (tmp_path / "out" / "demo.md").read_text(encoding="utf-8")
-    assert ("INCOMPLETE COVERAGE" in rendered) is banner
-    assert ("did not finish" in capsys.readouterr().err) is (banner and summary is None)
+    assert rendered.count("INCOMPLETE COVERAGE") == banner
+    assert ("may be missing" in capsys.readouterr().err) is warning
+
+
+@pytest.mark.parametrize("text", ["<testsuite", '<testsuite tests="one" errors="0"/>', "<other/>"])
+def test_unusable_junit_file_is_left_alone(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "junit.xml"
+    path.write_text(text, encoding="utf-8")
+    assert append_junit_incomplete_case(path, "cause") is False
+    assert path.read_text(encoding="utf-8") == text

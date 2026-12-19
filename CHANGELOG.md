@@ -70,8 +70,9 @@ These can move verdicts in an existing report.
 ### Fixed
 
 - `pkcs11-check-report` did not say so when a run broke off after some
-  tests had finished. Without a `results.json` to go by, it now prints a
-  warning and marks the report as incomplete.
+  tests had finished. It now prints a warning and marks the report as
+  incomplete when the log has a harness error or, without a
+  `results.json`, a test session that did not finish.
 - `--isolation none` reported every clean run as incomplete and exited 1,
   with one invented harness error in JSON output. The records of the
   capability probe that runs first were counted as extra test sessions.

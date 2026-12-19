@@ -149,9 +149,10 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
     """Return an INCOMPLETE-COVERAGE banner naming the abandoned units, or None."""
     if not summary.get("incomplete"):
         return None
-    if summary.get("unfinished"):
+    cause = summary.get("incomplete_cause")
+    if cause:
         return (
-            "INCOMPLETE COVERAGE: the run did not finish, so tests may be missing. "
+            f"INCOMPLETE COVERAGE: {cause}, so tests may be missing. "
             "This report covers only what was recorded."
         )
 
@@ -187,9 +188,9 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
     if status_only_timed_out_units:
         noun = "unit" if status_only_timed_out_units == 1 else "units"
         summary_causes.append(f"{status_only_timed_out_units} {noun} timed out")
-    cause = " + ".join(summary_causes) or "unit execution abandoned"
+    causes_text = " + ".join(summary_causes) or "unit execution abandoned"
     detail = "; ".join(abandoned) if abandoned else "see results.json units"
     return (
-        f"INCOMPLETE COVERAGE: {cause}. Affected: {detail}. "
+        f"INCOMPLETE COVERAGE: {causes_text}. Affected: {detail}. "
         "Coverage is partial; re-run to probe them."
     )
