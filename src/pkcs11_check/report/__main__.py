@@ -238,17 +238,38 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
     )
 
 
-def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
+_HARNESS_ERROR_GAP = "the run recorded a harness error"
+_BAD_FINISH_GAP = "a test session in the report log did not end normally"
+_OPEN_SESSION_GAP = "a test session in the report log did not finish"
+
+
+def _recovered_run(payload: dict[str, Any]) -> bool:
+    """Whether the results say that an isolated run completed after a crash or timeout.
+
+    Older releases do not record the isolation mode.
+    """
+    summary, run = payload.get("summary"), payload.get("run")
+    shared = isinstance(run, dict) and run.get("isolation") == "none"
+    return (
+        isinstance(summary, dict)
+        and summary.get("incomplete") is False
+        and bool(summary.get("crashed") or summary.get("timeout"))
+        and not shared
+    )
+
+
+def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
-    Returns ``(invalid, None)`` when the log holds at least one record
+    Returns ``(invalid, gap, None)`` when the log holds at least one record
     the report reader can interpret as evidence, or bookends satisfying
     the :class:`pkcs11_check.core.report_log.SessionCompletionTracker`
     completion rule -- a lone bookend proves no session completed, and a
     finish without an integer ``exitstatus`` is rejected exactly as the
     tracker rejects it -- and no modern session header is mandated for
     old logs (their well-formed ``TestReport`` records count directly) --
-    else ``(0, diagnostic)`` naming the provider and input kind.
+    else ``(0, None, diagnostic)`` naming the provider and input kind.
+    ``gap`` says why tests may be missing from the log, if they may be.
     Parsed-but-uninterpretable objects (a bare ``{}``, a ``when``-only
     fragment) satisfy nothing and are ignored beside real evidence. Only
     the bookend records reach the tracker, so headerless logs and stray
@@ -259,9 +280,12 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     state: dict[str, Any] = {
         "records": 0,
         "invalid": 0,
+        "harness_error": False,
+        "bad_finish": False,
         "open_error": None,
     }
     completion = _SessionCompletionTracker()
+    normal_exits: set[int] = set()
 
     def _on_open_error(exc: OSError) -> None:
         state["open_error"] = exc
@@ -274,15 +298,41 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
             state["records"] += 1
         if record.get("$report_type") in ("SessionStart", "SessionFinish"):
             completion.observe(record)
+            if record["$report_type"] == "SessionStart":
+                normal_exits = {0, 1, 5}
+            else:
+                # No later crash or recovery explains an extra or abnormal finish.
+                exitstatus = record.get("exitstatus")
+                if type(exitstatus) is not int or exitstatus not in normal_exits:
+                    state["bad_finish"] = True
+                normal_exits = set()
+        elif record.get("$report_type") == "TestReport":
+            normal_exits.discard(5)  # pytest uses 5 when it ran no tests
+        elif record.get("$report_type") == "HarnessError":
+            completion.invalidate()
+            state["harness_error"] = True
     exc = state["open_error"]
     if exc is not None:
-        return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
-    if state["records"] == 0 and not completion.complete:
-        return 0, (
-            f"provider {provider!r}: report-log {str(path)!r} "
-            "holds no interpretable evidence records"
+        return (
+            0,
+            None,
+            f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})",
         )
-    return state["invalid"], None
+    if state["records"] == 0 and not completion.complete:
+        return (
+            0,
+            None,
+            f"provider {provider!r}: report-log {str(path)!r} "
+            "holds no interpretable evidence records",
+        )
+    gap = None
+    if state["harness_error"]:
+        gap = _HARNESS_ERROR_GAP
+    elif state["bad_finish"]:
+        gap = _BAD_FINISH_GAP
+    elif completion.starts + completion.finishes > 0 and not completion.complete:
+        gap = _OPEN_SESSION_GAP
+    return state["invalid"], gap, None
 
 
 def _quality_for(results_json: Path | None) -> dict[str, Any]:
@@ -475,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     payloads: dict[str, dict[str, Any]] = {}
     skipped_lines: dict[str, int] = {}
     for provider, report_path in report_logs.items():
-        invalid, error = _check_report_log(provider, report_path)
+        invalid, gap, error = _check_report_log(provider, report_path)
         if error is not None:
             print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
             return 2
@@ -487,6 +537,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
                 return 2
             payloads[provider] = payload
+            if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
+                # The crash left its session open, and the run then recovered.
+                gap = None
+        summary = payloads.get(provider, {}).get("summary") or {}
+        if gap is not None and not summary.get("incomplete"):
+            payloads[provider] = {
+                **payloads.get(provider, {}),
+                "summary": {**summary, "incomplete": True, "incomplete_cause": gap},
+            }
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: {gap},"
+                " so tests may be missing",
+                file=sys.stderr,
+            )
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -122,6 +122,7 @@ from pkcs11_check.core.file_runner import (
     _reset_fresh_run_artifacts,
     _resume_exit_code,
     _run_artifact_guard_paths,
+    append_junit_incomplete_case,
     discover_auto_isolation_units,
     discover_pytest_units,
     extract_call_counters_from_jsonl,
@@ -6680,6 +6681,14 @@ def test_command(
             with suppress(Exception):
                 deselect_path.unlink(missing_ok=True)
         assert jsonl_path is not None
+        # Check the test session alone: the preflight evidence added below has
+        # sessions of its own.
+        completion_verified = _ensure_nonisolated_completion_record(
+            jsonl_path,
+            returncode=int(exit_code),
+            stdout="",
+            stderr="",
+        )
         if preflight_evidence_path is not None:
             try:
                 splice_preflight_evidence(jsonl_path, preflight_evidence_path)
@@ -6687,12 +6696,6 @@ def test_command(
                 console.print(
                     f"[yellow]Warning:[/yellow] preflight counter evidence not folded: {exc}"
                 )
-        completion_verified = _ensure_nonisolated_completion_record(
-            jsonl_path,
-            returncode=int(exit_code),
-            stdout="",
-            stderr="",
-        )
         assembled_payload: dict[str, Any] | None = None
         # Bound with none_scan in the non-json arm below; the use sites guard
         # on none_scan/assembled_payload, and the assert pins the correlation
@@ -6746,12 +6749,25 @@ def test_command(
             )
             none_scan = (file_counts, markers_by_target, completion)
             jsonl_path.unlink(missing_ok=True)
-            if not completion_verified and output == "rich":
-                console.print(
-                    f"[red]INCOMPLETE[/red] non-isolated pytest run: report log completion "
-                    f"could not be verified for raw exit code {exit_code}"
+            # Damaged preflight evidence also makes the run incomplete.
+            evidence_complete = completion_verified and completion.complete
+            incomplete_cause = (
+                "the records of the capability check that ran before the tests are damaged"
+                if completion_verified
+                else f"report log completion could not be verified for raw exit code {exit_code}"
+            )
+            if not evidence_complete and output == "rich":
+                console.print(f"[red]INCOMPLETE[/red] non-isolated pytest run: {incomplete_cause}")
+            junit_path = Path(output_file or "pkcs11-check-results.xml")
+            if (
+                not evidence_complete
+                and output == "junit"
+                # The test session itself is sound, so keep its named cases.
+                and not (
+                    completion_verified
+                    and append_junit_incomplete_case(junit_path, incomplete_cause)
                 )
-            if not completion_verified and output == "junit":
+            ):
                 report_target = "<non-isolated>"
                 report_detail = detail or {"counts": {}, "tests": []}
                 counts = report_detail.get("counts", {})
@@ -6777,7 +6793,7 @@ def test_command(
                     ],
                 )
                 write_isolated_junit_report(
-                    Path(output_file or "pkcs11-check-results.xml"),
+                    junit_path,
                     report_state,
                     per_unit_details={report_target: report_detail},
                 )
@@ -6808,7 +6824,7 @@ def test_command(
             none_incomplete = bool(none_summary.get("incomplete", False))
         if public_exit_code == 0 and none_incomplete:
             public_exit_code = 1
-            if output == "rich":
+            if output == "rich" and evidence_complete:
                 console.print(
                     "[red]INCOMPLETE[/red] non-isolated pytest run: reported units are incomplete"
                 )

@@ -1499,6 +1499,32 @@ _JUNIT_ERROR_OUTCOMES = frozenset({"error", "crashed", "timeout", "crash_limited
 _JUNIT_SKIPPED_OUTCOMES = frozenset({"skipped", "xfailed"})
 
 
+def append_junit_incomplete_case(path: Path, message: str) -> bool:
+    """Add an ``incomplete`` error to a finished JUnit file and keep its test cases.
+
+    Returns ``False``, leaving the file alone, when it cannot be read as JUnit.
+    """
+    try:
+        tree = ET.parse(path)  # nosec B314 - written by pytest in this run
+    except (OSError, ET.ParseError):
+        return False
+    suite = next(tree.getroot().iter("testsuite"), None)
+    if suite is None:
+        return False
+    try:
+        totals = {name: int(suite.get(name) or 0) + 1 for name in ("tests", "errors")}
+    except ValueError:
+        return False
+    case = ET.SubElement(
+        suite, "testcase", {"classname": "pkcs11-check", "name": "<run>", "time": "0.000"}
+    )
+    ET.SubElement(case, "error", {"type": "incomplete", "message": message})
+    for name, total in totals.items():
+        suite.set(name, str(total))
+    tree.write(path, encoding="utf-8", xml_declaration=True)
+    return True
+
+
 def _junit_detail_text(record: Mapping[str, Any]) -> str:
     """Failure/skip detail for one test record (reason first, then longrepr)."""
     longrepr = record.get("longrepr")

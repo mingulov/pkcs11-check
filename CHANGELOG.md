@@ -97,6 +97,19 @@ These can move verdicts in an existing report.
 - With `--destructive`, the check that finalizes while threads are alive
   could run on a separately provisioned token instead of the module under
   test. It now always uses the module under test.
+- `pkcs11-check-report` did not say so when a run broke off after some
+  tests had finished. It now prints a warning and marks the report as
+  incomplete when the log has a harness error or a test session that
+  did not finish or did not end normally. A `results.json` from an
+  isolated run that recovered from a provider crash still counts as
+  complete.
+- `--isolation none` reported every clean run as incomplete and exited 1,
+  with one invented harness error in JSON output. The records of the
+  capability probe that runs first were counted as extra test sessions.
+- `pkcs11-check-report` could present a run as finished although its own
+  test session was missing. A recorded harness error now counts: the
+  report is refused when it holds no test evidence, and `profile` marks
+  its source as incomplete.
 - The disposable Profile treated a refused read of the generated EC
   public point as a successful key generation. It now records the
   refusal and the module's return code.
