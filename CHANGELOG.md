@@ -71,10 +71,10 @@ These can move verdicts in an existing report.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
-  are skipped or reported as not checked. On SoftHSM2, two known-answer
-  signing cases moved from pass to skip: ECDSA, which has no vectors in
-  this check, and EdDSA, which signs its inputs but has no reference
-  comparison.
+  are skipped or reported as not checked. Known-answer signing cases moved
+  from pass to skip on every provider tried: ECDSA, which has no vectors
+  in this check, and, where the module offers them, ECDSA with a hash and
+  EdDSA, which sign their inputs but have no reference comparison.
 
 ### Fixed
 
@@ -158,8 +158,9 @@ These can move verdicts in an existing report.
 - With many workers on a cold plan, the placement can be uneven.
 - A crash and its confirmation attempt are counted separately, so the
   merged total can exceed the number of tests.
-- No full provider round has been run for this release. Only SoftHSM2
-  was tested; results against your module may differ.
+- Full runs were compared with 0.3.5 on SoftHSM2 2.7.0, Kryoptic, NSS
+  3.129, openCryptoki 3.27 and FreeHSM: every case 0.3.5 recorded is
+  still recorded. Other modules, and real hardware, were not tried.
 
 ## [0.3.17] - 2026-12-16
 

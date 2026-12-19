@@ -68,6 +68,27 @@ the tool verifies digest equality only -- asserting that the
 evidence actually covers equivalence is the caller's job. Decimal
 `slot` selectors are not equivalence evidence.
 
+## What speed to expect
+
+More shards help until the largest file that cannot be split decides the
+total time. One measured example, FreeHSM with 107,447 known-answer
+cases, all shards on one machine and each with its own token:
+
+| Shards | Longest worker | Speedup |
+|---|---|---|
+| 1 | 43 min | 1 |
+| 6 | 17 min | 2.6 |
+| 12 | 12 min | 3.7 |
+
+Every case ran in exactly one shard and had the same outcome as in the
+unsharded run. With 12 shards, one file took almost 10 of the 12
+minutes: the Wycheproof ECDSA file, with 28,916 cases, is not declared
+independent and stays on one shard. Adding more shards cannot make that
+run faster. Times on your module will differ.
+
+Planning also takes time, here about two and a half minutes. For a short
+run, one job can be the faster choice.
+
 ## Splitting an independent vector file
 
 The planner needs **no calibration run**. If the admitted roster contains
