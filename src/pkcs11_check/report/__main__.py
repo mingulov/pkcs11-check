@@ -238,17 +238,18 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
     )
 
 
-def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
+def _check_report_log(provider: str, path: Path) -> tuple[int, bool, str | None]:
     """Stream one explicit report log, counting skipped lines.
 
-    Returns ``(invalid, None)`` when the log holds at least one record
+    Returns ``(invalid, unfinished, None)`` when the log holds at least one record
     the report reader can interpret as evidence, or bookends satisfying
     the :class:`pkcs11_check.core.report_log.SessionCompletionTracker`
     completion rule -- a lone bookend proves no session completed, and a
     finish without an integer ``exitstatus`` is rejected exactly as the
     tracker rejects it -- and no modern session header is mandated for
     old logs (their well-formed ``TestReport`` records count directly) --
-    else ``(0, diagnostic)`` naming the provider and input kind.
+    else ``(0, False, diagnostic)`` naming the provider and input kind.
+    ``unfinished`` is set when the run recorded that it did not complete.
     Parsed-but-uninterpretable objects (a bare ``{}``, a ``when``-only
     fragment) satisfy nothing and are ignored beside real evidence. Only
     the bookend records reach the tracker, so headerless logs and stray
@@ -259,6 +260,7 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
     state: dict[str, Any] = {
         "records": 0,
         "invalid": 0,
+        "unfinished": False,
         "open_error": None,
     }
     completion = _SessionCompletionTracker()
@@ -276,15 +278,22 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None]:
             completion.observe(record)
         elif record.get("$report_type") == "HarnessError":
             completion.invalidate()
+            state["unfinished"] = True
     exc = state["open_error"]
     if exc is not None:
-        return 0, f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})"
-    if state["records"] == 0 and not completion.complete:
-        return 0, (
-            f"provider {provider!r}: report-log {str(path)!r} "
-            "holds no interpretable evidence records"
+        return (
+            0,
+            False,
+            f"provider {provider!r}: report-log {str(path)!r} unreadable ({exc})",
         )
-    return state["invalid"], None
+    if state["records"] == 0 and not completion.complete:
+        return (
+            0,
+            False,
+            f"provider {provider!r}: report-log {str(path)!r} "
+            "holds no interpretable evidence records",
+        )
+    return state["invalid"], state["unfinished"], None
 
 
 def _quality_for(results_json: Path | None) -> dict[str, Any]:
@@ -477,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     payloads: dict[str, dict[str, Any]] = {}
     skipped_lines: dict[str, int] = {}
     for provider, report_path in report_logs.items():
-        invalid, error = _check_report_log(provider, report_path)
+        invalid, unfinished, error = _check_report_log(provider, report_path)
         if error is not None:
             print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
             return 2
@@ -489,6 +498,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
                 return 2
             payloads[provider] = payload
+        elif unfinished:
+            # Without a summary the log is the only witness. A summary decides
+            # for itself, since a resumed run can finish what the log began.
+            payloads[provider] = {"summary": {"incomplete": True, "unfinished": True}}
+            print(
+                f"pkcs11-check-report: warning: provider {provider!r}: the run did not finish;"
+                " the report covers only what was recorded",
+                file=sys.stderr,
+            )
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

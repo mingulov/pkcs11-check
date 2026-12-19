@@ -34,8 +34,8 @@ _HARNESS_ERROR = {
     "longrepr": "no complete session",
 }
 _GREEN_JUNIT = (
-    '<testsuite tests="1" failures="0" errors="0">'
-    '<testcase classname="test_demo" name="test_ok"/></testsuite>'
+    '<testsuites name="pytest tests"><testsuite tests="1" failures="0" errors="0">'
+    '<testcase classname="test_demo" name="test_ok"/></testsuite></testsuites>'
 )
 
 
@@ -133,9 +133,26 @@ def test_damaged_probe_records_make_the_run_incomplete(
         summary = json.loads(results.read_text(encoding="utf-8"))["summary"]
         assert summary["incomplete"] is True
     if output == "junit":
-        assert ElementTree.parse(results).getroot().get("errors") == "1"
+        root = ElementTree.parse(results).getroot()
+        suite = next(root.iter("testsuite"))
+        assert (suite.get("tests"), suite.get("errors")) == ("2", "1")
+        cases = {case.get("name"): case.find("error") for case in suite.iter("testcase")}
+        assert cases.pop("test_ok") is None
+        ((_name, error),) = cases.items()
+        assert error is not None
+        assert error.get("type") == "incomplete"
+        assert "capability check" in str(error.get("message"))
     if output == "rich":
-        assert "INCOMPLETE" in result.output
+        assert result.output.count("INCOMPLETE") == 1
+
+
+def test_unreadable_junit_file_still_reports_the_incomplete_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(f"{__name__}._GREEN_JUNIT", "<testsuite")
+    result, results = _run(tmp_path, monkeypatch, "junit", [_START, _TEST, _FINISH], (_START,))
+    assert result.exit_code == 1, result.output
+    assert ElementTree.parse(results).getroot().get("errors") == "1"
 
 
 def _unfinished_report(tmp_path: Path) -> Path:
@@ -157,3 +174,35 @@ def test_profile_source_is_incomplete_without_its_test_session(tmp_path: Path) -
     source = profile_report(_unfinished_report(tmp_path))["source"]
     assert source["lifecycle_records"] == {"HarnessError": 1}
     assert source["session_complete"] is False
+
+
+@pytest.mark.parametrize(
+    ("rows", "summary", "banner"),
+    [
+        ([_START, _TEST, _HARNESS_ERROR, _START, _FINISH], None, True),
+        ([_START, _TEST, _FINISH, _START, _FINISH], None, False),
+        ([_TEST], None, False),
+        ([_TEST, _HARNESS_ERROR], {"passed": 1, "incomplete": False}, False),
+        ([_TEST, _FINISH], {"passed": 1, "incomplete": True}, True),
+    ],
+    ids=["cut-off", "complete", "old-log", "summary-says-complete", "summary-says-incomplete"],
+)
+def test_report_says_when_the_run_did_not_finish(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    rows: list[dict[str, Any]],
+    summary: dict[str, Any] | None,
+    banner: bool,
+) -> None:
+    """The summary decides when it is given; otherwise the report log does."""
+    report = tmp_path / "report.jsonl"
+    report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    args = ["--report-log", f"demo={report}", "--out", str(tmp_path / "out")]
+    if summary is not None:
+        results = tmp_path / "results.json"
+        results.write_text(json.dumps({"summary": summary, "units": []}), encoding="utf-8")
+        args += ["--results-json", f"demo={results}"]
+    assert report_main(args) == 0
+    rendered = (tmp_path / "out" / "demo.md").read_text(encoding="utf-8")
+    assert ("INCOMPLETE COVERAGE" in rendered) is banner
+    assert ("did not finish" in capsys.readouterr().err) is (banner and summary is None)
