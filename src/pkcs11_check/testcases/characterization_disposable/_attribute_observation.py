@@ -6,7 +6,11 @@ from typing import Any
 from pkcs11_check.raw.extensions import lookup_symbol_name
 from pkcs11_check.raw.recipes import AttrRefusal
 from pkcs11_check.raw.rv import ckr_name
-from pkcs11_check.testcases._attribute_values import delivery_unproved, refusal_for
+from pkcs11_check.testcases._attribute_values import (
+    delivery_unproved,
+    refusal_for,
+    sentinel_without_ckr,
+)
 
 
 def profile_attr_is_delivered(attrs: Mapping[Any, Any], attr: int) -> bool:
@@ -16,7 +20,12 @@ def profile_attr_is_delivered(attrs: Mapping[Any, Any], attr: int) -> bool:
     absent, contradicted or unproved value belongs to the caller's Profile
     receipt, not a conformance verdict. This carries no provider bytes.
     """
-    return attr in attrs and not delivery_unproved(attrs, attr) and refusal_for(attrs, attr) is None
+    return (
+        attr in attrs
+        and not delivery_unproved(attrs, attr)
+        and not sentinel_without_ckr(attrs, attr)
+        and refusal_for(attrs, attr) is None
+    )
 
 
 # (attribute, refusal_for(...), delivery_unproved(...), sentinel_without_ckr(...)) for one
@@ -36,13 +45,14 @@ def clean_refusal_ckr(observed: Iterable[DeliveryRow]) -> int | None:
     rows = list(observed)
     clean = [
         refusal.ckr
-        for _attr, refusal, unproved, _sentinel in rows
+        for _attr, refusal, unproved, sentinel in rows
         if refusal is not None
         and refusal.capacity is None
         and refusal.paired_ckr is None
         and not refusal.malformed
         and refusal.leaked_len is None
         and not unproved
+        and not sentinel
     ]
     if rows and len(clean) == len(rows) and len(set(clean)) == 1:
         return clean[0]
@@ -67,6 +77,12 @@ def _delivery_bits(refusal: AttrRefusal | None, unproved: bool, sentinel: bool) 
     if sentinel:
         bits.append("unavailable length on success")
     if refusal is not None:
+        if (
+            refusal.capacity is not None
+            and refusal.reported_len is not None
+            and refusal.reported_len > refusal.capacity
+        ):
+            bits.append("reported length exceeds capacity")
         if refusal.leaked_len is not None:
             bits.append("leaked length")
         if refusal.malformed:

@@ -66,7 +66,9 @@ from pkcs11_check.testcases.characterization_disposable import (
     probe_sign,
 )
 from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    clean_refusal_ckr,
     describe_delivery_failure,
+    profile_attr_is_delivered,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 
@@ -440,7 +442,7 @@ _DELIVERY_SHAPES: dict[str, tuple[Any, bool, Any]] = {
     "aggregate_overrun": (
         lambda k: AttrRefusal(k, malformed=True, reported_len=12, capacity=8),
         False,
-        lambda k: f"{_aggregate(k)} [malformed length]",
+        lambda k: f"{_aggregate(k)} [reported length exceeds capacity, malformed length]",
     ),
     "aggregate_paired_leak_unproved": (
         lambda k: AttrRefusal(k, leaked_len=4, malformed=True, reported_len=4, capacity=4),
@@ -707,7 +709,10 @@ def test_keypair_point_refusal_outside_accepted_codes_keeps_raising(
     [value] = values
     assert isinstance(error, RuntimeError)
     assert "sign_init" not in raw.operations
-    assert "CKA_EC_POINT: CKR_TEMPLATE_INCONSISTENT [refused]" in str(error)
+    assert str(error) == (
+        "Could not obtain the fresh public EC point for verification "
+        "(CKA_EC_POINT: CKR_TEMPLATE_INCONSISTENT [refused])"
+    )
     # Same as the AES readback: the record still describes the generate call.
     assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
     assert value["oracle"]["comparison"] == "not_applicable"
@@ -734,7 +739,10 @@ def test_keygen_metadata_refusal_outside_accepted_codes_keeps_raising(
     finally:
         objects.close()
     [value] = values
-    assert "CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT [refused]" in str(caught.value)
+    assert str(caught.value) == (
+        "Could not verify required AES key metadata delivery "
+        "(CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT [refused])"
+    )
     assert value["context"]["returned_stage"] == "C_GenerateKey"
     assert value["oracle"]["comparison"] == "not_applicable"
 
@@ -800,6 +808,36 @@ _FORMATTER_TABLE = [
         True,
         "aggregate RV CKR_ATTRIBUTE_TYPE_INVALID, unattributed "
         "[leaked length, malformed length, unproved delivery]",
+    ),
+    # a reported length beyond the buffer is explicit; fit and shortfall are not overruns
+    (
+        AttrRefusal(_S, malformed=True, reported_len=12, capacity=8),
+        False,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed "
+        "[reported length exceeds capacity, malformed length]",
+    ),
+    (
+        AttrRefusal(_S, leaked_len=9, malformed=True, reported_len=9, capacity=8),
+        True,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed "
+        "[reported length exceeds capacity, leaked length, malformed length, "
+        "unproved delivery]",
+    ),
+    (
+        AttrRefusal(_S, malformed=True, reported_len=8, capacity=8),
+        False,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed [malformed length]",
+    ),
+    (
+        AttrRefusal(_S, malformed=True, reported_len=3, capacity=8),
+        False,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed [malformed length]",
+    ),
+    # no capacity, no overrun claim, whatever the reported length
+    (
+        AttrRefusal(_S, malformed=True, reported_len=99),
+        False,
+        "CKR_ATTRIBUTE_SENSITIVE [malformed length]",
     ),
     # paired-only leak: both calls named with their roles
     (
@@ -977,14 +1015,79 @@ def test_keygen_aggregate_refusal_derived_by_the_real_reader_keeps_its_provenanc
             )
     finally:
         objects.close()
-    text = str(e.value)
-    for attr, refusal in refusals.items():
-        fragment = describe_delivery_failure(
-            [(attr, refusal, attr in real.unproved_delivery, False)]
-        )
-        assert fragment in text
-    assert "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed" in text
-    assert "leaked length" in text and "malformed length" in text
-    assert "sek" not in text
+    plain = (
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed [malformed length, unproved delivery]"
+    )
+    assert str(e.value) == (
+        "Could not verify required AES key metadata delivery ("
+        f"CKA_KEY_TYPE: {plain}; "
+        "CKA_VALUE_LEN: aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed "
+        "[leaked length, malformed length, unproved delivery]; "
+        f"CKA_TOKEN: {plain}; CKA_SENSITIVE: {plain}; CKA_EXTRACTABLE: {plain})"
+    )
     assert values[0]["oracle"]["comparison"] == "not_applicable"
     assert values[0]["ckr"] == int(CKR_OK)
+
+
+def test_keygen_aggregate_overrun_derived_by_the_real_reader_is_explicit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One attribute reports 12 bytes against an 8-byte buffer under an aggregate refusal."""
+
+    def get_attribute(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = 8
+        elif count > 1:
+            tmpl[1].ulValueLen = 12
+        return int(CKR_ATTRIBUTE_SENSITIVE) if count > 1 else int(CKR_OK)
+
+    real = read_attributes(
+        SimpleNamespace(C_GetAttributeValue=get_attribute),
+        1,
+        1,
+        list(_AES_METADATA),
+        verify_delivery=True,
+    )
+    overrun = real.refusals[CKA_VALUE_LEN]
+    assert (overrun.reported_len, overrun.capacity) == (12, 8)
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(probe_key_workflows, "read_attributes", lambda *_a, **_k: real)
+    values: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
+    finally:
+        objects.close()
+    bounded = (
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed [malformed length, unproved delivery]"
+    )
+    assert str(caught.value) == (
+        "Could not verify required AES key metadata delivery ("
+        f"CKA_KEY_TYPE: {bounded}; "
+        "CKA_VALUE_LEN: aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed "
+        "[reported length exceeds capacity, malformed length]; "
+        f"CKA_TOKEN: {bounded}; CKA_SENSITIVE: {bounded}; CKA_EXTRACTABLE: {bounded})"
+    )
+    assert values[0]["oracle"]["comparison"] == "not_applicable"
+
+
+def test_clean_refusal_selection_rejects_a_sentinel_marked_row() -> None:
+    clean = (CKA_TOKEN, AttrRefusal(_S), False, False)
+    assert clean_refusal_ckr([clean]) == _S
+    assert clean_refusal_ckr([(CKA_TOKEN, AttrRefusal(_S), False, True)]) is None
+    assert clean_refusal_ckr([clean, (CKA_SENSITIVE, AttrRefusal(_S), False, True)]) is None
+
+
+def test_profile_delivery_predicate_rejects_a_sentinel_marked_value() -> None:
+    delivered = AttrReadResult()
+    delivered[CKA_TOKEN] = 0
+    assert profile_attr_is_delivered(delivered, CKA_TOKEN)
+    delivered.unavailable_without_ckr.add(CKA_TOKEN)
+    assert not profile_attr_is_delivered(delivered, CKA_TOKEN)
+    refused = AttrReadResult()
+    refused.unavailable_without_ckr.add(CKA_TOKEN)
+    assert not profile_attr_is_delivered(refused, CKA_TOKEN)
