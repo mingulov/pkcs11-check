@@ -33,13 +33,43 @@ _INTEGER_FIELDS = {
     "key_bits",
     "target_key_bits",
     "iv_length",
+    "iv_capacity",
+    "iv_bits",
+    "input_length",
+    "output_capacity",
     "tag_bits",
     "aad_length",
     "session_state",
 }
 _KEY_READBACK_UINT64_FIELDS = {"observed_key_bits", "observed_key_type"}
 _KEY_READBACK_BOOL_FIELDS = {"observed_token", "observed_sensitive", "observed_extractable"}
+_BUFFER_BOOL_FIELDS = {
+    "iv_changed_at_init",
+    "iv_changed_at_query",
+    "iv_changed_on_data",
+    "iv_changed_after_data",
+    "iv_pointer_same",
+    "output_pointer_present",
+}
+_BUFFER_UINT_FIELDS = {
+    "cleanup_capacity",
+    "cleanup_ckr",
+    "cleanup_length",
+    "init_ckr",
+    "query_ckr",
+    "query_length",
+    "returned_length",
+    "iv_length_at_init",
+    "iv_bits_at_init",
+    "iv_length_at_query",
+    "iv_bits_at_query",
+    "iv_length_after_data",
+    "iv_bits_after_data",
+}
 _BOOLEAN_FIELDS = {
+    *_BUFFER_BOOL_FIELDS,
+    "iv_pointer_present",
+    "aad_pointer_present",
     *_KEY_READBACK_BOOL_FIELDS,
     "advertised",
     "requested_serial",
@@ -50,6 +80,8 @@ _BOOLEAN_FIELDS = {
     "user_authenticated",
 }
 _SYMBOL_FIELDS = {
+    "iv_form",
+    "tag_layout",
     "profile",
     "fixture",
     "call_shape",
@@ -73,6 +105,7 @@ _LENGTH_LIST_FIELDS = {"chunk_lengths", "tag_lengths", "cts_lengths"}
 _CTS_MASK_FIELDS = {"cts_aligned_mask", "cts_unaligned_mask"}
 _CTS_VARIANTS = {"CS1", "CS2", "CS3", "unknown"}
 _UINT64_FIELDS = {
+    *_BUFFER_UINT_FIELDS,
     *_KEY_READBACK_UINT64_FIELDS,
     "mechanism_id",
     "mechanism_count",
@@ -107,6 +140,8 @@ OBSERVED_CONTEXT_FIELDS = frozenset(
         "cts_variant",
         "completed_steps",
         *_CTS_MASK_FIELDS,
+        *_BUFFER_BOOL_FIELDS,
+        "iv_check",
         *_KEY_READBACK_BOOL_FIELDS,
         *_UINT64_FIELDS,
     }
@@ -121,13 +156,15 @@ def _integer(value: object, maximum: int) -> bool:
     return type(value) is int and 0 <= value <= maximum
 
 
-def _public_metadata(value: object) -> bool:
-    if not isinstance(value, dict) or len(value) > 24:
+def _public_metadata(value: object, *, limit: int) -> bool:
+    if not isinstance(value, dict) or len(value) > limit:
         return False
     for key, item in value.items():
         if key == "mechanism_parameters" and item in ("null", "explicit"):
             continue
         if key in _CTS_MASK_FIELDS and _integer(item, 7):
+            continue
+        if key == "iv_check" and item in ("unresolved", "changed_buffer", "unchanged_buffer"):
             continue
         if key == "cts_variant" and isinstance(item, str) and item in _CTS_VARIANTS:
             continue
@@ -176,9 +213,18 @@ def valid_observation(value: object) -> bool:
         return False
     if not isinstance(behavior, str) or behavior not in _BEHAVIORS or not _integer(ckr, 2**64 - 1):
         return False
-    if not _public_metadata(value["parameters"]) or not _public_metadata(value["context"]):
+    # An authenticated GCM query, data refusal and cleanup use 26 context fields.
+    if not _public_metadata(value["parameters"], limit=24) or not _public_metadata(
+        value["context"], limit=26
+    ):
         return False
-    observed_only = _KEY_READBACK_UINT64_FIELDS | _KEY_READBACK_BOOL_FIELDS | {"mechanism_id"}
+    observed_only = (
+        _KEY_READBACK_UINT64_FIELDS
+        | _KEY_READBACK_BOOL_FIELDS
+        | {"mechanism_id", "iv_check"}
+        | _BUFFER_BOOL_FIELDS
+        | _BUFFER_UINT_FIELDS
+    )
     if observed_only.intersection(value["parameters"]):
         return False
     if "mechanism_id" in value["context"]:
