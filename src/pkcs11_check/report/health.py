@@ -149,6 +149,11 @@ def incomplete_banner(summary: dict[str, Any], units: list[dict[str, Any]]) -> s
     """Return an INCOMPLETE-COVERAGE banner naming the abandoned units, or None."""
     if not summary.get("incomplete"):
         return None
+    if summary.get("unfinished"):
+        return (
+            "INCOMPLETE COVERAGE: the run did not finish, so tests may be missing. "
+            "This report covers only what was recorded."
+        )
 
     abandoned: list[str] = []
     for unit in units:
