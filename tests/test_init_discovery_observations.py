@@ -8,6 +8,7 @@ for the function-list query) cannot pass.
 from __future__ import annotations
 
 import ctypes
+import json
 from collections import Counter, defaultdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -460,3 +461,27 @@ def test_ordinary_call_is_still_recorded_exactly_once() -> None:
     assert raw.call_log["C_GetInfo"] == 1
     assert raw.call_log_ok["C_GetInfo"] == 1
     assert [(e["fn"], e["rv"]) for e in raw.rv_trace] == [("C_GetInfo", 0)]
+
+
+def test_query_function_list_instruments_journal_and_central_counters(tmp_path: Path) -> None:
+    from pkcs11_check.core import call_counters
+    from pkcs11_check.raw.api import _RvTraceJournal
+
+    call_counters.reset_for_tests()
+    try:
+        raw = _bare_raw(SimpleNamespace(C_GetFunctionList=_GetFunctionListSymbol()))
+        journal = tmp_path / "rv.jsonl"
+        raw._journal = _RvTraceJournal(str(journal))
+
+        raw.query_function_list()
+
+        rows = [r for r in call_counters.flatten_current() if r[1] == "C_GetFunctionList"]
+        assert [r[:4] for r in rows] == [["fake", "C_GetFunctionList", 0, 1]]
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        assert [(e["ev"], e.get("fn")) for e in events] == [
+            ("call", "C_GetFunctionList"),
+            ("ret", None),
+        ]
+        assert events[1]["rv"] == 0
+    finally:
+        call_counters.reset_for_tests()

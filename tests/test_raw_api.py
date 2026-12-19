@@ -207,6 +207,7 @@ def test_from_lib_explicit_v31_requests_exact_table_and_retains_provenance() -> 
 
     assert fake_get_interface.calls == [(3, 1)]
     assert raw.interface_version == "3.1"
+    assert raw.function_table_source == "C_GetInterface"
 
 
 def test_from_lib_explicit_v31_does_not_fallback_to_legacy_function_list() -> None:
@@ -236,6 +237,38 @@ def test_from_lib_explicit_v31_does_not_fallback_to_legacy_function_list() -> No
         pytest.raises(RuntimeError, match="3.1"),
     ):
         RawPKCS11._load_from_lib(raw, "/tmp/libpkcs11.so", interface="3.1")
+
+
+def test_from_lib_explicit_v240_records_legacy_table_source() -> None:
+    from pkcs11_check.raw.api import RawPKCS11
+    from pkcs11_check.raw.types_std import CK_FUNCTION_LIST_PTR, CK_VERSION, CKR_OK
+
+    class FakeFunctionList(ctypes.Structure):
+        _fields_ = [("version", CK_VERSION), ("reserved", ctypes.c_void_p)]
+
+    function_list = FakeFunctionList()
+    function_list.version.major = 2
+    function_list.version.minor = 40
+    function_list_ptr = ctypes.pointer(function_list)
+
+    class FakeGetFunctionList:
+        def __call__(self, output: object) -> int:
+            ctypes.cast(output, ctypes.POINTER(CK_FUNCTION_LIST_PTR))[0] = ctypes.cast(
+                function_list_ptr, CK_FUNCTION_LIST_PTR
+            )
+            return CKR_OK
+
+    fake_lib = type("FakeLib", (), {"C_GetFunctionList": FakeGetFunctionList()})()
+    raw = object.__new__(RawPKCS11)
+    raw._funcs = {}
+    raw._lib = None
+    raw._dll_dir_handles = []
+    raw._load_from_ptr = Mock()
+
+    with patch("pkcs11_check.raw.api.ctypes.CDLL", return_value=fake_lib):
+        RawPKCS11._load_from_lib(raw, "/tmp/libpkcs11.so", interface="2.40")
+
+    assert raw.function_table_source == "C_GetFunctionList"
 
 
 def test_from_lib_explicit_v240_rejects_non_240_function_table() -> None:
