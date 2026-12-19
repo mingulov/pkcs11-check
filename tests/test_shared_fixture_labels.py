@@ -204,7 +204,12 @@ def test_extra_session_closes_when_preparation_stops(
     """Every successfully opened synthetic session must get a teardown attempt."""
     opened: list[int] = []
     closed: list[int] = []
-    rs = SimpleNamespace(raw=object(), slot_id=1)
+
+    def close(session: int) -> int:
+        closed.append(session)
+        return 0
+
+    rs = SimpleNamespace(raw=SimpleNamespace(C_CloseSession=close), slot_id=1)
 
     def begin(*args: Any) -> int:
         opened.append(10 + len(opened))

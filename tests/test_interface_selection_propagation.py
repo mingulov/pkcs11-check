@@ -108,7 +108,7 @@ def test_reinitialize_forwards_exact_interface(monkeypatch) -> None:
     monkeypatch.setattr(test_reinitialize.RawPKCS11, "from_lib", load_raw)
     monkeypatch.setattr(test_reinitialize, "get_slot_ids", lambda _raw: [9])
     monkeypatch.setattr(test_reinitialize, "raw_open_session", lambda *_args: 7)
-    monkeypatch.setattr(test_reinitialize, "gen_aes_key", lambda *_args: 11)
+    monkeypatch.setattr(test_reinitialize, "gen_aes_key", lambda *_args, **_kwargs: 11)
     monkeypatch.setattr(test_reinitialize, "destroy_quietly", lambda *_args: None)
     monkeypatch.setattr(test_reinitialize, "close_session_quietly", lambda *_args: None)
 
