@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from pkcs11_check.classification import fail_as, xfail_as
+from pkcs11_check.raw.api import MissingExportError
 from pkcs11_check.raw.recipes import (
     create_object,
     destroy_quietly,
@@ -17,7 +18,12 @@ from pkcs11_check.raw.recipes import (
     gen_rsa_keypair,
     generate_random,
 )
-from pkcs11_check.raw.rv import CkrAssertionError, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CKA_CLASS,
     CKA_ENCAPSULATE,
@@ -160,8 +166,29 @@ class TestSpecAmbiguousCalls:
         """C_GetFunctionList returns CKR_OK and a table with the entries the suite relies on."""
         from pkcs11_check.raw.bootstrap import null_function_list_entries
 
-        rv, address = p11_raw_session.raw.query_function_list()
+        try:
+            rv, address = p11_raw_session.raw.query_function_list()
+        except MissingExportError:
+            fail_as(
+                "wrong_result",
+                label="C_GetFunctionList",
+                operation="C_GetFunctionList",
+                expected="exported C_GetFunctionList entry point",
+                actual="symbol not exported",
+                summary="the module does not export C_GetFunctionList",
+            )
         if rv != CKR_OK:
+            if not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv)):
+                fail_as(
+                    "self_contradiction",
+                    kind="metadata",
+                    label="C_GetFunctionList",
+                    operation="C_GetFunctionList",
+                    expected=CKR_OK,
+                    actual=rv,
+                    detail={"ckr_validity": "undefined"},
+                    summary=f"C_GetFunctionList returned undefined CK_RV {ckr_name(rv)}",
+                )
             xfail_as(
                 "not_operational",
                 label="C_GetFunctionList",

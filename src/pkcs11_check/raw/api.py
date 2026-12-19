@@ -379,6 +379,14 @@ class InterfaceLookupError(RuntimeError):
         )
 
 
+class MissingExportError(RuntimeError):
+    """The module does not export a required ``C_*`` symbol."""
+
+    def __init__(self, symbol: str) -> None:
+        super().__init__(f"{symbol} is not exported by the module")
+        self.symbol = symbol
+
+
 class RawPKCS11:
     """Raw ctypes access to PKCS#11 C_* functions."""
 
@@ -389,6 +397,9 @@ class RawPKCS11:
     # Class-default module id for the same partial doubles: calls through a
     # handle that never bound an id count under the "" unknown module.
     _module_id: str = ""
+    # The API that produced this handle's function table: "C_GetInterface" or
+    # "C_GetFunctionList" (None for handles built from a bare pointer).
+    function_table_source: str | None = None
 
     def __init__(
         self,
@@ -570,26 +581,35 @@ class RawPKCS11:
             if strict:
                 raise InterfaceLookupError(requested_interface, reason="null_function_list", rv=rv)
             return None
+        self.function_table_source = "C_GetInterface"
         return int(function_list_ptr)
 
     def query_function_list(self) -> tuple[int, int | None]:
         """Call the module's exported ``C_GetFunctionList`` and return ``(rv, table_address)``.
 
         An observation helper: it does not alter the function table this handle
-        already loaded. ``table_address`` is ``None`` when the module returned a
-        NULL table pointer. Raises ``RuntimeError`` for handles built from a bare
-        function-list pointer (no library to query).
+        already loaded, and it is recorded exactly like any other call (call log,
+        RV trace, journal, central counters). ``table_address`` is ``None`` when
+        the module returned a NULL table pointer.
+
+        :raises RuntimeError: for handles built from a bare function-list pointer.
+        :raises MissingExportError: when the library does not export the symbol.
         """
         if self._lib is None:
             raise RuntimeError("query_function_list requires a handle loaded from a library")
-        get_function_list = self._lib.C_GetFunctionList
+        try:
+            get_function_list = self._lib.C_GetFunctionList
+        except AttributeError:
+            raise MissingExportError("C_GetFunctionList") from None
         get_function_list.restype = CK_RV
         get_function_list.argtypes = [CK_FUNCTION_LIST_PTR_PTR]
         table = CK_FUNCTION_LIST_PTR()
-        bucket = current_bucket()
-        record_call("C_GetFunctionList", bucket=bucket, module=self._module_id)
-        rv = int(get_function_list(byref(table)))
-        record_return("C_GetFunctionList", rv, bucket=bucket, module=self._module_id)
+        tracing = self._rv_trace is not None or self._journal is not None
+        rv = int(
+            self._invoke(
+                "C_GetFunctionList", get_function_list, (byref(table),), None, None, tracing
+            )
+        )
         address = cast(table, c_void_p).value if bool(table) else None
         return rv, address
 
@@ -681,6 +701,7 @@ class RawPKCS11:
         base_ptr = cast(fn_list_ptr, c_void_p).value
         if base_ptr is None:
             raise RuntimeError("C_GetFunctionList returned NULL pointer")
+        self.function_table_source = "C_GetFunctionList"
         actual = self._function_list_version(base_ptr)
         if interface == "2.40" and actual != (2, 40):
             raise RuntimeError(
@@ -793,6 +814,23 @@ class RawPKCS11:
         func = self._funcs.get(name)
         if func is None:
             raise AttributeError(f"{name} not available in this module")
+        return self._invoke(name, func, args, mech_id, mech_params, tracing)
+
+    def _invoke(
+        self,
+        name: str,
+        func: Any,
+        args: tuple[Any, ...],
+        mech_id: int | None,
+        mech_params: dict[str, int] | None,
+        tracing: bool,
+    ) -> CKR:
+        """Invoke an already-resolved callable with the full per-handle instrumentation.
+
+        Shared by every ``C_*`` call (table functions via ``_call`` and exported
+        symbols such as ``C_GetFunctionList``) so call_log, call_log_ok, the
+        RV trace, the crash journal and the central counters never diverge.
+        """
         # Invocation is recorded only at the entry boundary, once the
         # callback exists: a missing function is a request, never an
         # invocation, while an entered refusal still counts.

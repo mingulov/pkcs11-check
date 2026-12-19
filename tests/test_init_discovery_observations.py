@@ -8,6 +8,7 @@ for the function-list query) cannot pass.
 from __future__ import annotations
 
 import ctypes
+from collections import Counter, defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,8 +17,9 @@ import pytest
 
 from pkcs11_check.classification import clear, get_records
 from pkcs11_check.raw import bootstrap
-from pkcs11_check.raw.api import RawPKCS11, function_list_header_size
+from pkcs11_check.raw.api import MissingExportError, RawPKCS11, function_list_header_size
 from pkcs11_check.raw.metadata_std import FUNCTION_INDICES
+from pkcs11_check.raw.rv import is_standard_ckr, is_vendor_defined_ckr
 from pkcs11_check.raw.types_std import CKR_FUNCTION_FAILED, CKR_OK
 from pkcs11_check.testcases import test_init as t_init
 from pkcs11_check.testcases import test_interface as t_interface
@@ -35,6 +37,8 @@ def _clean_records() -> None:
 
 
 class _FakeRaw:
+    function_table_source: str | None = None
+
     def __init__(self, names: set[str], version: str = "3.0") -> None:
         self._names = names
         self.interface_version = version
@@ -121,71 +125,129 @@ def test_multiple_lib_loads_real_load_failure_is_not_swallowed(
 # --- test_slot_has_token_info --------------------------------------------------
 
 
-class _RecordingToken:
+def _fill(buf: Any, value: bytes) -> None:
+    ctypes.memmove(ctypes.addressof(buf), value.ljust(ctypes.sizeof(buf), b" "), ctypes.sizeof(buf))
+
+
+class _TokenRaw:
+    """Recording C_GetTokenInfo double that writes into the caller's CK_TOKEN_INFO."""
+
     def __init__(
-        self, label: str = "tok", model: str = "m", mfr: str = "v", flags: int = 1
+        self,
+        rv: int = int(CKR_OK),
+        label: bytes = b"tok",
+        model: bytes = b"m",
+        mfr: bytes = b"v",
+        flags: int = 1,
     ) -> None:
-        self.reads: list[str] = []
-        self._v = {"label": label, "model": model, "manufacturer_id": mfr, "flags": flags}
+        self.rv = rv
+        self.fields = (label, model, mfr)
+        self.flags = flags
+        self.calls: list[int] = []
 
-    def _read(self, name: str) -> Any:
-        self.reads.append(name)
-        return self._v[name]
-
-    label = property(lambda s: s._read("label"))
-    model = property(lambda s: s._read("model"))
-    manufacturer_id = property(lambda s: s._read("manufacturer_id"))
-    flags = property(lambda s: s._read("flags"))
+    def C_GetTokenInfo(self, slot_id: int, ref: Any) -> int:  # noqa: N802
+        self.calls.append(slot_id)
+        info = ref._obj
+        if self.rv == int(CKR_OK):
+            _fill(info.label, self.fields[0])
+            _fill(info.model, self.fields[1])
+            _fill(info.manufacturerID, self.fields[2])
+            info.flags = self.flags
+        return self.rv
 
 
 class _TokenSlot:
-    def __init__(self, token: _RecordingToken) -> None:
-        self.token = token
-        self.get_token_calls = 0
+    def __init__(self, slot_id: int = 7) -> None:
+        self.slot_id = slot_id
 
-    def get_token(self) -> _RecordingToken:
-        self.get_token_calls += 1
-        return self.token
+    def get_token(self) -> Any:
+        raise AssertionError("the case must read CK_TOKEN_INFO through the raw call")
 
 
 class _SlotModule:
-    def __init__(self, slots: list[Any]) -> None:
+    def __init__(self, slots: list[Any], raw: Any = None) -> None:
         self._slots = slots
+        self.raw = raw
 
     def get_slots(self, token_present: bool = False) -> list[Any]:
         return self._slots
 
 
-def test_slot_has_token_info_reads_token_properties(capsys: pytest.CaptureFixture[str]) -> None:
-    token = _RecordingToken(label="SECRET-LABEL", model="SECRET-MODEL", mfr="SECRET-MFR")
-    slot = _TokenSlot(token)
-    t_interface.TestSlotEnumeration().test_slot_has_token_info(_SlotModule([slot]))
-    assert slot.get_token_calls == 1
-    assert {"label", "model", "manufacturer_id", "flags"} <= set(token.reads)
+def _run_token(raw: _TokenRaw, slots: list[Any] | None = None) -> None:
+    mod = _SlotModule([_TokenSlot()] if slots is None else slots, raw)
+    t_interface.TestSlotEnumeration().test_slot_has_token_info(mod)
+
+
+def test_slot_has_token_info_reads_token_info_without_printing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    raw = _TokenRaw(label=b"SECRET-LABEL", model=b"SECRET-MODEL", mfr=b"SECRET-MFR")
+    _run_token(raw)
+    assert raw.calls == [7]
     out = capsys.readouterr()
     assert "SECRET" not in out.out + out.err
+    assert get_records() == []
 
 
-def test_slot_has_token_info_structural_violation_fails() -> None:
-    token = _RecordingToken(label="x" * 40)
+def test_slot_has_token_info_nul_padding_is_tolerated() -> None:
+    # Trailing NUL/blank padding is judged acceptable elsewhere in the repo.
+    _run_token(_TokenRaw(label=b"tok" + b"\x00" * 29, model=b"m" + b"\x00" * 15))
+
+
+@pytest.mark.parametrize(
+    ("kw", "field"),
+    [
+        ({"label": b"a\x00LEAK"}, "label"),
+        ({"model": b"LEAK\xff"}, "model"),
+        ({"mfr": b"ok\x00LEAK"}, "manufacturerID"),
+    ],
+)
+def test_slot_has_token_info_malformed_field_fails_without_token_bytes(
+    kw: dict[str, bytes], field: str
+) -> None:
     with pytest.raises(pytest.fail.Exception):
-        t_interface.TestSlotEnumeration().test_slot_has_token_info(_SlotModule([_TokenSlot(token)]))
-    assert [r.reason for r in get_records()] == ["wrong_result"]
+        _run_token(_TokenRaw(**kw))
+    (rec,) = get_records()
+    assert (rec.reason, rec.operation) == ("wrong_result", "C_GetTokenInfo")
+    assert field in rec.summary
+    assert "LEAK" not in repr(rec)
 
 
 def test_slot_has_token_info_no_token_is_capability_skip() -> None:
     with pytest.raises(pytest.skip.Exception, match="token"):
-        t_interface.TestSlotEnumeration().test_slot_has_token_info(_SlotModule([]))
+        _run_token(_TokenRaw(), slots=[])
 
 
-def test_slot_has_token_info_read_failure_propagates() -> None:
-    class _Broken(_RecordingToken):
-        label = property(lambda s: (_ for _ in ()).throw(RuntimeError("C_GetTokenInfo failed")))
+def test_slot_has_token_info_defined_refusal_is_at_source_xfail() -> None:
+    with pytest.raises(pytest.xfail.Exception):
+        _run_token(_TokenRaw(rv=int(CKR_FUNCTION_FAILED)))
+    (rec,) = get_records()
+    assert (rec.outcome, rec.reason, rec.operation) == (
+        "xfail",
+        "not_operational",
+        "C_GetTokenInfo",
+    )
+    assert rec.actual_ckr == "CKR_FUNCTION_FAILED"
 
-    with pytest.raises(RuntimeError, match="C_GetTokenInfo failed"):
-        t_interface.TestSlotEnumeration().test_slot_has_token_info(
-            _SlotModule([_TokenSlot(_Broken())])
-        )
+
+def test_slot_has_token_info_undefined_rv_is_metadata_failure() -> None:
+    rv = 0x0000000F
+    assert not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    with pytest.raises(pytest.fail.Exception):
+        _run_token(_TokenRaw(rv=rv))
+    (rec,) = get_records()
+    assert (rec.outcome, rec.reason, rec.kind) == ("fail", "self_contradiction", "metadata")
+    assert rec.operation == "C_GetTokenInfo"
+    assert rec.detail == {"ckr_validity": "undefined"}
+
+
+def test_slot_has_token_info_enumeration_error_stays_visible() -> None:
+    class _Boom(_SlotModule):
+        def get_slots(self, token_present: bool = False) -> list[Any]:
+            raise RuntimeError("C_GetSlotList failed")
+
+    with pytest.raises(RuntimeError, match="C_GetSlotList failed"):
+        t_interface.TestSlotEnumeration().test_slot_has_token_info(_Boom([], _TokenRaw()))
 
 
 # --- test_get_function_list_always_works --------------------------------------
@@ -245,6 +307,7 @@ def test_function_list_case_queries_function_list_not_slot_list(
     _run_function_list(raw)
     assert raw.queries == 1
     assert raw.slot_list_calls == 0
+    assert slot_ids_calls == []
 
 
 def test_function_list_clean_error_is_xfail() -> None:
@@ -277,3 +340,123 @@ def test_null_entry_helper_reports_missing_names() -> None:
     assert bootstrap.null_function_list_entries(ctypes.addressof(buf), _RELIED_ON) == [
         "C_OpenSession"
     ]
+
+
+def test_function_list_undefined_rv_is_metadata_failure() -> None:
+    rv = 0x0000000F
+    assert not (is_standard_ckr(rv) or is_vendor_defined_ckr(rv))
+    with pytest.raises(pytest.fail.Exception):
+        _run_function_list(_FunctionListRaw(rv, None))
+    (rec,) = get_records()
+    assert (rec.outcome, rec.reason, rec.kind) == ("fail", "self_contradiction", "metadata")
+    assert rec.operation == "C_GetFunctionList"
+    assert rec.actual_ckr == "0x0000000f"
+    assert rec.detail == {"ckr_validity": "undefined"}
+
+
+def test_function_list_missing_export_is_classified_at_source() -> None:
+    class _NoExport:
+        def query_function_list(self) -> Any:
+            raise MissingExportError("C_GetFunctionList")
+
+    with pytest.raises(pytest.fail.Exception):
+        t_edge.TestSpecAmbiguousCalls().test_get_function_list_always_works(
+            SimpleNamespace(raw=_NoExport())
+        )
+    (rec,) = get_records()
+    assert (rec.reason, rec.operation) == ("wrong_result", "C_GetFunctionList")
+
+
+# --- table-source attribution + query instrumentation -------------------------
+
+
+def test_multiple_lib_loads_v3_mismatch_attributes_to_get_interface(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first = _FakeRaw({"C_GetSlotList", "C_GetTokenInfo"})
+    first.function_table_source = "C_GetInterface"
+    second = _FakeRaw({"C_GetSlotList"})
+    second.function_table_source = "C_GetInterface"
+    _patch_second_load(monkeypatch, second)
+    with pytest.raises(pytest.fail.Exception):
+        _run_multiple_loads(_FakeModule(first, tmp_path / "lib.so"))
+    (rec,) = get_records()
+    assert rec.operation == "C_GetInterface"
+    assert rec.detail == {
+        "first_table_api": "C_GetInterface",
+        "second_table_api": "C_GetInterface",
+    }
+
+
+def test_multiple_lib_loads_mixed_sources_name_no_single_operation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first = _FakeRaw({"C_GetSlotList", "C_GetTokenInfo"})
+    first.function_table_source = "C_GetInterface"
+    second = _FakeRaw({"C_GetSlotList"})
+    second.function_table_source = "C_GetFunctionList"
+    _patch_second_load(monkeypatch, second)
+    with pytest.raises(pytest.fail.Exception):
+        _run_multiple_loads(_FakeModule(first, tmp_path / "lib.so"))
+    (rec,) = get_records()
+    assert rec.operation is None
+    assert rec.detail == {
+        "first_table_api": "C_GetInterface",
+        "second_table_api": "C_GetFunctionList",
+    }
+
+
+class _GetFunctionListSymbol:
+    restype = None
+    argtypes = None
+
+    def __init__(self, rv: int = 0) -> None:
+        self.rv = rv
+
+    def __call__(self, _out: object) -> int:
+        return self.rv
+
+
+def _bare_raw(lib: Any) -> RawPKCS11:
+    raw = object.__new__(RawPKCS11)
+    raw._lib = lib
+    raw._module_id = "fake"
+    raw._call_log = defaultdict(int)
+    raw._call_log_ok = defaultdict(int)
+    raw._used_mechanisms = set()
+    raw._mechanism_counts = Counter()
+    raw._mechanism_rv_counts = defaultdict(Counter)
+    raw._rv_trace = None
+    raw._rv_trace_total = 0
+    raw._journal = None
+    raw._funcs = {}
+    return raw
+
+
+def test_query_function_list_uses_per_handle_instrumentation() -> None:
+    raw = _bare_raw(SimpleNamespace(C_GetFunctionList=_GetFunctionListSymbol()))
+    raw.enable_rv_trace()
+    rv, _address = raw.query_function_list()
+    assert rv == 0
+    assert raw.call_log["C_GetFunctionList"] == 1
+    assert raw.call_log_ok["C_GetFunctionList"] == 1
+    assert [(e["fn"], e["rv"]) for e in raw.rv_trace] == [("C_GetFunctionList", 0)]
+
+
+def test_query_function_list_missing_export_raises_typed_error() -> None:
+    raw = _bare_raw(SimpleNamespace())
+    with pytest.raises(MissingExportError):
+        raw.query_function_list()
+    assert raw.call_log.get("C_GetFunctionList", 0) == 0
+
+
+def test_ordinary_call_is_still_recorded_exactly_once() -> None:
+    raw = _bare_raw(SimpleNamespace())
+    seen: list[tuple[Any, ...]] = []
+    raw._funcs["C_GetInfo"] = lambda *a: seen.append(a) or 0
+    raw.enable_rv_trace()
+    assert int(raw.C_GetInfo(None)) == 0
+    assert seen == [(None,)]
+    assert raw.call_log["C_GetInfo"] == 1
+    assert raw.call_log_ok["C_GetInfo"] == 1
+    assert [(e["fn"], e["rv"]) for e in raw.rv_trace] == [("C_GetInfo", 0)]
