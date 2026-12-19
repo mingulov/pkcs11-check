@@ -567,6 +567,7 @@ class _CallingLibrary:
     def __init__(self, create: int, lock: int) -> None:
         self.create, self.lock = create, lock
         self.args: Any = None
+        self.handles: list[int | None] = []
         self.C_Initialize = _Function(self._initialize)
         self.C_GetInfo = _Function(self._get_info)
         self.C_Finalize = _Function(lambda _reserved: 0)
@@ -576,7 +577,7 @@ class _CallingLibrary:
         handle = ctypes.c_void_p()
         for _ in range(self.create):
             self.args.CreateMutex(ctypes.pointer(handle))
-        self.handle = handle.value
+            self.handles.append(handle.value)
         return 0
 
     def _get_info(self, _info: Any) -> int:
@@ -599,7 +600,33 @@ def test_probe_counts_real_callback_calls(capsys: pytest.CaptureFixture[str], ca
     assert f"CALLED=C_Initialize:{calls}\n" in capsys.readouterr().out
     library = _CallingLibrary(1, calls)
     probe._lock_returns_general_error(library)
-    assert library.handle, "a successful CreateMutex must store a mutex"
+    assert all(library.handles), "a successful CreateMutex must store a mutex"
     out = capsys.readouterr().out
     assert "CALLED=C_Initialize:0\n" in out
     assert f"CALLED=C_GetInfo:{calls}\n" in out
+
+
+@pytest.mark.parametrize(
+    ("call_rv", "outcome", "reasons"),
+    [
+        (int(CKR_FUNCTION_FAILED), pytest.xfail.Exception, ["honest_deviation"]),
+        (0x7FFFFFFF, pytest.fail.Exception, ["honest_deviation", "self_contradiction"]),
+    ],
+)
+def test_a_later_error_does_not_hide_an_ignored_callback(
+    monkeypatch: pytest.MonkeyPatch, call_rv: int, outcome: Any, reasons: list[str]
+) -> None:
+    stdout = (
+        f"INIT_RV=0x00000000\nCALL_RV=0x{call_rv:08x}\nCALLED=C_Initialize:1\nCALLED=C_GetInfo:1\n"
+    )
+    with pytest.raises(outcome):
+        _run_check(monkeypatch, _LOCK, stdout)
+    records = get_records()
+    assert [r.reason for r in records] == reasons
+    assert records[0].operation == "C_Initialize"
+
+
+def test_probe_gives_every_mutex_its_own_handle() -> None:
+    library = _CallingLibrary(2, 0)
+    probe._lock_returns_general_error(library)
+    assert len(set(library.handles)) == 2 and all(library.handles)

@@ -94,13 +94,13 @@ _TESTCASES_ROOT = Path(__file__).resolve().parents[1] / "src/pkcs11_check/testca
 # The re-initialize checks add three typed C_GetSlotList sites (one xfail_as, two fail_as),
 # and five return-value or stale-session sites that the census leaves unresolved.
 _PINNED = CensusDigest(
-    total=2540,
+    total=2541,
     candidate_total=1996,
     file_total=281,
     statuses=(
         ("explicit_mechanism_grouping", 795),
         ("explicit_mechanism_readback", 58),
-        ("non_readback", 544),
+        ("non_readback", 545),
         ("safe_mechanism_free_readback", 313),
         ("unresolved", 830),
         ("unsafe_inherited_readback", 0),
@@ -108,19 +108,19 @@ _PINNED = CensusDigest(
     state_statuses=(
         ("explicit_mechanism_grouping", 2154),
         ("explicit_mechanism_readback", 326),
-        ("non_readback", 1754),
+        ("non_readback", 1761),
         ("safe_mechanism_free_readback", 3380),
         ("unresolved", 2589),
         ("unsafe_inherited_readback", 22),
     ),
     mixed_unsafe_states=22,
-    digest="3cfb5e6c333917c7a6381377403573dd76b90e3a5ae486555895826f5bcb8e12",
-    candidate_digest="cf2393ac3fd123efc3b976fd730794bf5027e603b74bf60cb59525bfc1d8bf99",
+    digest="748d1f0bbdd3bb164ef29da67fd1f954ceba8e0300b8517e840158d818553733",
+    candidate_digest="4a6afe0caf1c910795b1e0238ee4661fbb30b41002323e4b80e45ae34344eb9b",
     direct_emitter_census=(
         ("assert_correct", 297),
         ("classify", 588),
         ("fail_as", 506),
-        ("record_as", 489),
+        ("record_as", 490),
         ("xfail_as", 410),
     ),
 )

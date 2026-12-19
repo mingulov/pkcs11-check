@@ -233,18 +233,20 @@ def _open_session_on(
     *,
     key: int | None = None,
     pin: bytes | None = None,
+    opened: Any = lambda *_a: 9,
+    slot: int = 0,
 ) -> list[int]:
     destroyed: list[int] = []
     monkeypatch.setattr(
         "pkcs11_check.fixtures.RawSession.has_mechanism", lambda *_a: key is not None
     )
     monkeypatch.setattr(subject, "get_slot_ids", lambda _raw: [3])
-    monkeypatch.setattr(subject, "raw_open_session", lambda *_a: 9)
+    monkeypatch.setattr(subject, "raw_open_session", opened)
     monkeypatch.setattr(subject, "login_user", lambda *_a: None)
     monkeypatch.setattr(subject, "get_pin_bytes", lambda _config: pin)
     monkeypatch.setattr(subject, "gen_aes_key_or_xfail", lambda *_a, **_k: key)
     monkeypatch.setattr(subject, "destroy_quietly", lambda _r, _s, key: destroyed.append(key))
-    assert subject._open_working_session(module, SimpleNamespace(slot=0)) == 9
+    assert subject._open_working_session(module, SimpleNamespace(slot=slot)) == 9
     return destroyed
 
 
@@ -315,3 +317,45 @@ def test_first_initialize_accepts_an_initialized_library() -> None:
     subject._initialize(_Module(initialized=True, finalized_rv=0), or_already=True)
     with pytest.raises(pytest.xfail.Exception):
         subject._initialize(_Module(initialized=True, finalized_rv=0))
+
+
+def _refuse(rv: int) -> Any:
+    def opened(*_a: Any) -> int:
+        raise CkrAssertionError("refused", rv=rv)
+
+    return opened
+
+
+@pytest.mark.parametrize(
+    ("opened", "outcome", "reason"),
+    [
+        (lambda *_a: 0, pytest.fail.Exception, "self_contradiction"),
+        (_refuse(int(CKR_FUNCTION_FAILED)), pytest.xfail.Exception, "not_operational"),
+        (_refuse(0xFFFF), pytest.fail.Exception, "self_contradiction"),
+    ],
+    ids=["handle-0", "refused", "undefined"],
+)
+def test_unusable_session_is_classified(
+    monkeypatch: pytest.MonkeyPatch, opened: Any, outcome: Any, reason: str
+) -> None:
+    before = len(get_records())
+    with pytest.raises(outcome):
+        _open_session_on(monkeypatch, _SessionModule(), opened=opened)
+    (record,) = get_records()[before:]
+    assert (record.reason, record.operation) == (reason, "C_OpenSession")
+
+
+def test_missing_slot_is_not_replaced_by_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(IndexError, match="slot 4 not found"):
+        _open_session_on(monkeypatch, _SessionModule(), slot=4)
+
+
+def test_repeated_initialize_deviation_survives_a_refused_finalize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(_CountingModule, "C_Finalize", lambda *_a: int(CKR_FUNCTION_FAILED))
+    before = len(get_records())
+    with pytest.raises(pytest.xfail.Exception, match="C_Finalize"):
+        _run_stress(monkeypatch, int(CKR_OK))
+    records = [(r.reason, r.operation) for r in get_records()[before:]]
+    assert records == [("honest_deviation", "C_Initialize"), ("not_operational", "C_Finalize")]

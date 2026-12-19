@@ -355,6 +355,7 @@ def _run_visibility_check(
     destroyed: list[int],
     others: tuple[int, ...] = (),
     key: int = 5,
+    ours: tuple[int, ...] = (5,),
 ) -> None:
     finds = iter([[5], [*others, 5] if survives else list(others)])
     subject = test_token_objects
@@ -366,7 +367,7 @@ def _run_visibility_check(
     monkeypatch.setattr(
         subject,
         "read_attributes",
-        lambda _raw, _sh, handle, _types: {CKA_LABEL: "ours" if handle == 5 else "theirs"},
+        lambda _raw, _sh, handle, _types: {CKA_LABEL: "ours" if handle in ours else "theirs"},
     )
     monkeypatch.setattr(subject, "find_objects", lambda *_a: next(finds))
     monkeypatch.setattr(subject, "destroy_quietly", lambda _raw, _sh, key: destroyed.append(key))
@@ -417,6 +418,7 @@ def test_visibility_check_leaves_other_objects_alone(monkeypatch: pytest.MonkeyP
             monkeypatch, close_rv=int(CKR_OK), survives=True, destroyed=destroyed, others=(98, 99)
         )
     assert destroyed == [5]
+    assert [r.reason for r in get_records()[before:]] == ["wrong_result", "self_contradiction"]
     with pytest.raises(pytest.fail.Exception, match="another label"):
         _run_visibility_check(
             monkeypatch, close_rv=int(CKR_OK), survives=False, destroyed=destroyed, others=(99,)
@@ -445,3 +447,20 @@ def test_refused_label_read_is_recorded_and_not_ours(monkeypatch: pytest.MonkeyP
     assert test_token_objects._has_label(object(), 1, 5, "ours") is False
     (record,) = get_records()[before:]
     assert (record.reason, record.operation) == ("not_operational", "C_GetAttributeValue")
+
+
+def test_visibility_check_does_not_delete_on_the_label_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An object with our label but another handle is reported, not deleted."""
+    destroyed: list[int] = []
+    with pytest.raises(pytest.fail.Exception, match="survived"):
+        _run_visibility_check(
+            monkeypatch,
+            close_rv=int(CKR_OK),
+            survives=False,
+            destroyed=destroyed,
+            others=(99,),
+            ours=(99,),
+        )
+    assert destroyed == []

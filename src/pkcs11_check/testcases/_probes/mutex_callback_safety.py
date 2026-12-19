@@ -7,10 +7,10 @@ directly off the loaded ``CDLL`` (``lib.C_Initialize`` / ``lib.C_Finalize`` /
 ``lib.C_GetInfo``), exactly as the legacy inline subprocess bodies did.
 Entry points resolve through ``ctx.lib``, which falls back to
 ``CK_FUNCTION_LIST`` slots when a module exports only discovery symbols
-(fw#115); inputs stay byte-identical either way.  Migrated verbatim from the
-legacy ``test_mutex_callback_safety.py`` child scripts (the callback bodies, including
-the deliberately buggy ``pp[0] = 0x1`` write and the exception-raising callback, are
-preserved unchanged so the module sees byte-identical inputs).
+(fw#115); inputs stay byte-identical either way.  Migrated from the
+legacy ``test_mutex_callback_safety.py`` child scripts, except that a successful
+CreateMutex now stores a mutex handle: the module must see a working CreateMutex, so
+that only the failing LockMutex is measured.
 
 Dispatch on ``extra["probe"]``:
   ``"create_returns_general_error"`` -- CreateMutex returns CKR_GENERAL_ERROR.
@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import POINTER, byref, c_void_p, cast
+from itertools import count
 from typing import Any
 
 from pkcs11_check.core.crash_codes import ctypes_access_violation_code
@@ -93,11 +94,12 @@ def _create_returns_general_error(lib: ctypes.CDLL) -> None:
 
 def _lock_returns_general_error(lib: ctypes.CDLL) -> None:
     calls = 0
+    handles = count(1)
 
     def _create(pp: Any) -> int:
         # Allocate a unique sentinel for each mutex.
         # Module passes a void** -- we write a non-NULL value.
-        cast(pp, POINTER(c_void_p))[0] = 0x1
+        cast(pp, POINTER(c_void_p))[0] = next(handles)
         return int(CKR_OK)
 
     def _destroy(p: Any) -> int:

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from pkcs11_check.classification import fail_as
+from pkcs11_check.classification import raise_for_record, record_as
 from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     login_user,
@@ -196,7 +196,7 @@ class TestTokenObjectLifecycle:
         s1 = raw_open_session(rs.raw, rs.slot_id, flags)
         try:
             login_user(rs.raw, s1, CKU_USER, pin_bytes)
-            require_key_handle(
+            key = require_key_handle(
                 gen_aes_key_or_xfail(rs, 256, attrs={CKA_LABEL: label, CKA_TOKEN: False}, sh=s1)
             )
             # Visible in same session
@@ -212,24 +212,27 @@ class TestTokenObjectLifecycle:
         try:
             login_user(rs.raw, s2, CKU_USER, pin_bytes)
             found = find_objects(rs.raw, s2, tmpl)
-            # The search may return objects that are not ours, so check before deleting.
             survivors = [handle for handle in found if _has_label(rs.raw, s2, handle, label)]
-            for survivor in survivors:
-                destroy_quietly(rs.raw, s2, survivor)
+            # The label alone does not prove that an object is ours to delete.
+            if key in survivors:
+                destroy_quietly(rs.raw, s2, key)
+            wrong_search = None
+            if len(survivors) < len(found):
+                wrong_search = record_as(
+                    "wrong_result",
+                    label="C_FindObjects by CKA_LABEL",
+                    operation="C_FindObjects",
+                    inherit_mechanism=False,
+                    summary=f"C_FindObjects returned {len(found) - len(survivors)} object(s) "
+                    "with another label or an unreadable one",
+                )
             classify_lifecycle_effect(
                 claimed_success=True,
                 effect_observed=bool(survivors),
                 label="session object survived C_CloseSession",
             )
-            if found:
-                fail_as(
-                    "wrong_result",
-                    label="C_FindObjects by CKA_LABEL",
-                    operation="C_FindObjects",
-                    inherit_mechanism=False,
-                    summary=f"C_FindObjects returned {len(found)} objects with another label "
-                    "or an unreadable one",
-                )
+            if wrong_search is not None:
+                raise_for_record(wrong_search)
         finally:
             close_session_quietly(rs.raw, s2)
 

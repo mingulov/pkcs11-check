@@ -23,10 +23,17 @@ from pkcs11_check.raw.bootstrap import (
     close_session_quietly,
     get_slot_ids,
     login_user,
+    resolve_slot_id,
 )
 from pkcs11_check.raw.bootstrap import open_session as raw_open_session
 from pkcs11_check.raw.recipes import destroy_quietly
-from pkcs11_check.raw.rv import ckr_name, expect_rv, is_standard_ckr, is_vendor_defined_ckr
+from pkcs11_check.raw.rv import (
+    CkrAssertionError,
+    ckr_name,
+    expect_rv,
+    is_standard_ckr,
+    is_vendor_defined_ckr,
+)
 from pkcs11_check.raw.types_std import (
     CK_SESSION_INFO,
     CK_ULONG,
@@ -110,17 +117,37 @@ def _check_session_info(raw: Any, session: int, slot_id: int, *, logged_in: bool
         )
 
 
+@contextmanager
+def _report_refusal(operation: str) -> Generator[None]:
+    """Report a refused setup call under its own name."""
+    try:
+        yield
+    except CkrAssertionError as exc:
+        classify_lifecycle_refusal(int(exc.rv), operation=operation)
+        raise
+
+
 def _open_working_session(raw: Any, p11_config: Any) -> int:
     """Open a session, log in when a PIN is set, and show that the session works."""
     from pkcs11_check.fixtures import RawSession
 
-    slots = get_slot_ids(raw)
-    slot_idx = p11_config.slot if p11_config.slot is not None else 0
-    slot_id = slots[slot_idx] if slot_idx < len(slots) else slots[0]
-    sh = raw_open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    with _report_refusal("C_GetSlotList"):
+        slots = get_slot_ids(raw)
+    slot_id = resolve_slot_id(slots, p11_config.slot)
+    with _report_refusal("C_OpenSession"):
+        sh = raw_open_session(raw, slot_id, CKF_SERIAL_SESSION | CKF_RW_SESSION)
+    if sh == 0:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="C_OpenSession",
+            operation="C_OpenSession",
+            summary="C_OpenSession returned CKR_OK with session handle 0, which is never valid",
+        )
     pin_bytes = get_pin_bytes(p11_config)
     if pin_bytes is not None:
-        login_user(raw, sh, CKU_USER, pin_bytes)
+        with _report_refusal("C_Login"):
+            login_user(raw, sh, CKU_USER, pin_bytes)
     _check_session_info(raw, sh, slot_id, logged_in=pin_bytes is not None)
     rs = RawSession(raw, sh, slot_id)
     if rs.has_mechanism("AES_KEY_GEN"):
@@ -278,6 +305,7 @@ class TestReinitialize:
         raw = RawPKCS11.from_lib(str(module_path), interface=p11_config.interface)
         _initialize(raw, or_already=True)
         accepted = 0
+        deviation = None
         with _then_finalize(raw):
             for i in range(1, 10000):
                 rv = int(raw.C_Initialize(None))
@@ -286,20 +314,18 @@ class TestReinitialize:
                     CKR_OK,
                     CKR_CRYPTOKI_ALREADY_INITIALIZED,
                 ), f"C_Initialize #{i} returned {ckr_name(rv)}"
-
-        # Recorded now, so that a problem after the churn cannot hide it.
-        deviation = None
-        if accepted:
-            deviation = record_as(
-                "honest_deviation",
-                kind="lifecycle",
-                label="C_Initialize while already initialized",
-                operation="C_Initialize",
-                expected=CKR_CRYPTOKI_ALREADY_INITIALIZED,
-                actual=CKR_OK,
-                summary=f"C_Initialize while already initialized returned CKR_OK "
-                f"for {accepted} of 9999 calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
-            )
+            # Recorded now, so that a later problem cannot hide it.
+            if accepted:
+                deviation = record_as(
+                    "honest_deviation",
+                    kind="lifecycle",
+                    label="C_Initialize while already initialized",
+                    operation="C_Initialize",
+                    expected=CKR_CRYPTOKI_ALREADY_INITIALIZED,
+                    actual=CKR_OK,
+                    summary=f"C_Initialize while already initialized returned CKR_OK "
+                    f"for {accepted} of 9999 calls; expected CKR_CRYPTOKI_ALREADY_INITIALIZED",
+                )
 
         # The module must still operate after the churn.
         _initialize(raw)

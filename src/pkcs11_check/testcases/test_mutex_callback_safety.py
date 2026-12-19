@@ -328,9 +328,15 @@ def _assert_normal_probe(
         assert failing_callback is not None
         operations = ("C_Initialize",) if mode == "rv" else ("C_Initialize", "C_GetInfo")
         calls = _callback_calls(lines, operations)
-        ignored_by = [name for name in reversed(operations) if calls and calls[name]]
-        if ignored_by and final_rv == CKR_OK:
-            provider_record = _ignored_callback_record(failing_callback, ignored_by[0])
+        # C_GetInfo only runs after C_Initialize returned CKR_OK.
+        succeeded = operations if final_rv == CKR_OK else operations[:-1]
+        ignored_by = [name for name in reversed(succeeded) if calls and calls[name]]
+        if ignored_by:
+            ignored = _ignored_callback_record(failing_callback, ignored_by[0])
+            if provider_record is None:
+                provider_record = ignored
+            else:
+                record(ignored)
     if provider_record is not None:
         record(provider_record)
     for error in protocol_errors:
