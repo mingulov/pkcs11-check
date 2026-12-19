@@ -70,24 +70,27 @@ evidence actually covers equivalence is the caller's job. Decimal
 
 ## What speed to expect
 
-More shards help until the largest file that cannot be split decides the
+More shards help until the slowest file that cannot be split decides the
 total time. One measured example, FreeHSM with 107,447 known-answer
-cases, all shards on one machine and each with its own token:
+cases, all shards on one machine, each with its own token in memory:
 
 | Shards | Longest worker | Speedup |
 |---|---|---|
-| 1 | 43 min | 1 |
-| 6 | 17 min | 2.6 |
-| 12 | 12 min | 3.7 |
+| 1 | 655 s | 1 |
+| 6 | 232 s | 2.8 |
+| 12 | 199 s | 3.3 |
 
-Every case ran in exactly one shard and had the same outcome as in the
-unsharded run. With 12 shards, one file took almost 10 of the 12
-minutes: the Wycheproof ECDSA file, with 28,916 cases, is not declared
-independent and stays on one shard. Adding more shards cannot make that
-run faster. Times on your module will differ.
+Every case had the same outcome in all three runs. With 12 shards, one
+file took 155 of the 199 seconds: the Wycheproof DSA file, whose 1,956
+cases are slow and stay on one shard. More shards cannot make that run
+much faster. Times on your module will differ.
 
-Planning also takes time, here about two and a half minutes. For a short
-run, one job can be the faster choice.
+Planning also takes time, here more than two minutes. For a short run,
+one job can be the faster choice.
+
+Slow token storage can cost more than sharding gains. With the token
+files on disk, the same run took 2,592 s with one shard and 703 s with
+12, because this module waits for the disk after every change.
 
 ## Splitting an independent vector file
 
