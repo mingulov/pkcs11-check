@@ -1511,12 +1511,16 @@ def append_junit_incomplete_case(path: Path, message: str) -> bool:
     suite = next(tree.getroot().iter("testsuite"), None)
     if suite is None:
         return False
+    try:
+        totals = {name: int(suite.get(name) or 0) + 1 for name in ("tests", "errors")}
+    except ValueError:
+        return False
     case = ET.SubElement(
         suite, "testcase", {"classname": "pkcs11-check", "name": "<run>", "time": "0.000"}
     )
     ET.SubElement(case, "error", {"type": "incomplete", "message": message})
-    for counter in ("tests", "errors"):
-        suite.set(counter, str(int(suite.get(counter) or 0) + 1))
+    for name, total in totals.items():
+        suite.set(name, str(total))
     tree.write(path, encoding="utf-8", xml_declaration=True)
     return True
 
