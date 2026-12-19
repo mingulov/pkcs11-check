@@ -1,0 +1,192 @@
+"""Text views over the same inventory rows and comparison indices as JSON."""
+
+from __future__ import annotations
+
+import json
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from typing import Any
+
+from pkcs11_check.core.characterization.coverage import Profiles, Records
+
+
+def _groups(entries: dict[str, str]) -> Iterator[str]:
+    groups: dict[str, list[str]] = defaultdict(list)
+    for label, result in entries.items():
+        groups[result].append(label)
+    for result, labels in groups.items():
+        yield f"  {', '.join(labels)}  {result}"
+
+
+def _inventory_text(item: dict[str, Any]) -> str:
+    location = f"inventory {item['index']} ({item['binding']}, {item['collection']})"
+    table = (
+        f"interface {item['interface']}, {item['function_table_entries']} table entries, "
+        f"{item['null_entries']} NULL, {item['available_functions']} callable"
+    )
+    if item["listed_ids"] is None:
+        return f"{location}  {table}  list {item['list_state']}, membership unknown"
+    return (
+        f"{location}  {table}  {item['listed_ids']} IDs ({item['vendor_ids']} vendor), "
+        f"{item['metadata_returned']} complete metadata rows, "
+        f"{item['measured_ids']} with an operation, {item['matched_ids']} with a match, "
+        f"{item['without_operation']} without a completed measurement. "
+        f"{item['unmeasured_flags']}/{item['known_operation_flags']} operation flags unmeasured, "
+        f"{item['unknown_flag_sets']} flag sets unknown."
+    )
+
+
+def _summary_cell(cell: dict[str, Any] | None) -> str:
+    if cell is None:
+        return "unknown"
+    entries = []
+    for outcome in cell["outcomes"]:
+        stage = outcome["observed_context"].get("returned_stage", "stage unknown")
+        result = outcome["comparison"]
+        if result in (None, "not_applicable"):
+            result = outcome["behavior"]
+        facts = "".join(
+            f" {k}={json.dumps(v, ensure_ascii=True)}"
+            for k, v in sorted(outcome["observed_context"].items())
+            if k not in {"returned_stage", "mechanism_id", "advertised"}
+        )
+        partial = outcome.get("partial", 0)
+        if partial:
+            facts += f" partial={partial}/{outcome['count']}"
+        entries.append(f"{stage} {result} CKR=0x{outcome['ckr']:x}{facts}")
+    partial = f" ({cell['partial']} partial)" if cell["partial"] else ""
+    return ", ".join(entries) + partial
+
+
+def overview(
+    profiles: Profiles,
+    summaries: dict[str, Any],
+    comparisons: dict[str, list[int]],
+    matrix: Records,
+    plans: dict[str, Any] | None,
+    *,
+    compact: bool,
+) -> Iterator[str]:
+    yield "Coverage in each supplied report"
+    for label, view in profiles.items():
+        data = summaries[label]
+        if view is None:
+            yield f"{label}  report unavailable"
+            continue
+        count = Counter(a["collection"] for a in view["attempts"])
+        counts = ", ".join(f"{k}={v}" for k, v in sorted(count.items())) or "no attempts"
+        yield (
+            f"{label}  {counts}  {data['observed_ids']} IDs measured, "
+            f"{data['matched_ids']} with a match, {data['recorded_ids']} including partial receipts"
+        )
+        if not data["inventories"]:
+            yield "  No numeric inventory snapshot. Advertisement unknown."
+        for item in data["inventories"]:
+            yield f"  {_inventory_text(item)}"
+        if compact:
+            source = view["source"]
+            if source["phase_binding"] == "call-only":
+                yield "  Unbound merge. Only self-contained call evidence is available."
+            if not source["session_complete"]:
+                yield "  Native session framing incomplete."
+            if source["malformed_records"] or source["invalid_observations"]:
+                yield (
+                    f"  Excluded {source['malformed_records']} malformed records and "
+                    f"{source['invalid_observations']} invalid properties."
+                )
+            if plans is not None and label in plans["bound_profiles"]:
+                states = Counter(row["profiles"][label]["state"] for row in plans["rows"])
+                yield "  Planned cases  " + ", ".join(f"{k}={v}" for k, v in sorted(states.items()))
+    if len(profiles) > 1:
+        yield (
+            f"Exact parameter tuples  {len(comparisons['same'])} same, "
+            f"{len(comparisons['different'])} different, "
+            f"{len(comparisons['conflicting_attempts'])} conflicting attempts, "
+            f"{len(comparisons['insufficient'])} insufficient for comparison."
+        )
+        yield f"{len(comparisons['missing'])} tuples lack complete results for at least one input."
+    if compact:
+        selected = {
+            index: kind.replace("_", " ")
+            for kind in ("missing", "different", "conflicting_attempts")
+            for index in comparisons[kind]
+        }
+        for index, row in enumerate(matrix):
+            partial = any(cell and cell["partial"] for cell in row["profiles"].values())
+            if index not in selected and not partial:
+                continue
+            kind = selected.get(index, "partial evidence")
+            yield f"{kind}  " + json.dumps(row["scope"], sort_keys=True)
+            yield from _groups(
+                {label: _summary_cell(cell) for label, cell in row["profiles"].items()}
+            )
+
+
+def membership_lines(rows: Records) -> Iterator[str]:
+    """Group IDs by the inputs listing them. Preserve conflicts and local extensions."""
+    groups: dict[tuple[str, tuple[str, ...]], list[str]] = defaultdict(list)
+    for row in rows:
+        names = row["names"]
+        name = names[0] if names else row["hex"]
+        if row["local_to"]:
+            name += f" (local to {row['local_to']})"
+        for state in ("listed", "conflict"):
+            labels = tuple(
+                label
+                for label, cell in row["profiles"].items()
+                if cell and cell["advertisement"] == state
+            )
+            if labels:
+                groups[(state, labels)].append(name)
+    if groups:
+        yield "Inventory membership by input. Unlisted inputs may lack a snapshot."
+    for (state, labels), names in groups.items():
+        yield f"  {state} in {', '.join(labels)}  {', '.join(names)}"
+
+
+def _metadata_text(item: dict[str, Any], unit: str) -> str:
+    index = item["index"]
+    info = item["metadata"]
+    if info is None:
+        state = {True: "listed, no metadata", False: "absent", None: "unknown"}[item["listed"]]
+        return f"#{index} {state}"
+    result = f"#{index} {info['status']} CKRs=" + ",".join(hex(rv) for rv in info["ckrs"])
+    if "flags" in info:
+        result += f" flags=0x{info['flags']:x} " + ",".join(info["flag_names"])
+        if info["unknown_flags"]:
+            result += f" unknown=0x{info['unknown_flags']:x}"
+        if info["unmeasured_flags"]:
+            result += " unmeasured=" + ",".join(info["unmeasured_flags"])
+    if "min_key_size" in info or "max_key_size" in info:
+        result += f" range={info.get('min_key_size', '?')}..{info.get('max_key_size', '?')} {unit}"
+    return result
+
+
+def mechanism_lines(rows: Records) -> Iterator[str]:
+    if not rows:
+        return
+    yield "\nMechanism inventory and operation receipts grouped by input"
+    yield "Rows combine separate attempts for navigation. Each snapshot keeps its own scope."
+    for row in rows:
+        names = ", ".join(row["names"]) or (
+            "vendor defined" if row["vendor_defined"] else "unknown"
+        )
+        owner = f" (local to {row['local_to']})" if row["local_to"] is not None else ""
+        yield f"{row['hex']} {names}{owner}"
+        entries = {}
+        for label, cell in row["profiles"].items():
+            if row["local_to"] and row["local_to"] != label:
+                continue
+            if cell is None:
+                entries[label] = "unknown"
+                continue
+            parts = [cell["advertisement"]]
+            parts.extend(_metadata_text(item, row["size_unit"]) for item in cell["inventories"])
+            for flag, op in sorted(cell["operations"].items()):
+                results = ",".join(f"{k}={v}" for k, v in sorted(op["recorded"].items()))
+                partial = f" ({op['partial']} partial)" if op["partial"] else ""
+                parts.append(f"{flag} {results}{partial}")
+            if not cell["operations"]:
+                parts.append("no operation receipt")
+            entries[label] = " | ".join(parts)
+        yield from _groups(entries)

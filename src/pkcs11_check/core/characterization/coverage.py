@@ -1,0 +1,248 @@
+"""Offline summaries. A supplied label is a grouping, never a cross-session proof."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Mapping
+from typing import Any
+
+from pkcs11_check.core.characterization.codec import canonical
+from pkcs11_check.core.characterization.mechanisms import (
+    OPERATIONS,
+    decoded_info,
+    local_id,
+    mechanism_id,
+    size_unit,
+    standard_names,
+)
+from pkcs11_check.core.characterization.observation import observed_label
+from pkcs11_check.raw.types_std import CKM_VENDOR_DEFINED
+
+type Profiles = Mapping[str, dict[str, Any] | None]
+type Records = list[dict[str, Any]]
+
+
+def _operations(profile: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Count only literal operation receipts. A refusal is still an observation."""
+    operations: dict[int, dict[str, Any]] = defaultdict(dict)
+    for attempt in profile["attempts"]:
+        for item in attempt["observations"]:
+            flag = OPERATIONS.get(item["operation"])
+            if flag is None:
+                continue
+            context = item["context"]
+            mid = context.get("mechanism_id")
+            if mid is None:
+                mid = mechanism_id(item["mechanism"])
+            if mid is None:
+                continue
+            op = operations[mid].setdefault(
+                flag,
+                {
+                    "recorded": Counter(),
+                    "partial": 0,
+                    "stages": set(),
+                    "call_shapes": set(),
+                    "passed": Counter(),
+                },
+            )
+            label = observed_label(item)
+            op["recorded"][label] += 1
+            if attempt["collection"] == "passed":
+                op["passed"][label] += 1
+            else:
+                op["partial"] += 1
+            for source, target in (("returned_stage", "stages"), ("call_shape", "call_shapes")):
+                if source in context:
+                    op[target].add(context[source])
+    for by_flag in operations.values():
+        for op in by_flag.values():
+            for key in ("stages", "call_shapes"):
+                op[key] = sorted(op[key])
+    return dict(operations)
+
+
+def _index_inventory(profile: dict[str, Any]) -> Records:
+    indexes = []
+    for index, entry in enumerate(profile.get("inventories", [])):
+        snapshot = entry["snapshot"]
+        ids = snapshot["mechanism_ids"]
+        indexes.append(
+            {
+                "index": index,
+                "ids": None if ids is None else set(ids),
+                "metadata": {row["id"]: row for row in snapshot["metadata"]},
+            }
+        )
+    return indexes
+
+
+def _cell(mid: int, inventories: Records, operations: dict[str, Any]) -> dict[str, Any]:
+    # Compare co-occurrence in the supplied report, not facts about another
+    # worker's token. Preserve each inventory and disagreements independently.
+    measured = {flag for flag, op in operations.items() if op["passed"]}
+    facts = []
+    for entry in inventories:
+        listed = None if entry["ids"] is None else mid in entry["ids"]
+        info = entry["metadata"].get(mid)
+        facts.append(
+            {
+                "index": entry["index"],
+                "listed": listed,
+                "metadata": None if info is None else decoded_info(info, measured),
+            }
+        )
+    known = {s["listed"] for s in facts if s["listed"] is not None}
+    if not known:
+        state = "unknown"
+    elif len(known) > 1:
+        state = "conflict"
+    else:
+        state = "listed" if True in known else "absent"
+    return {"advertisement": state, "inventories": facts, "operations": operations}
+
+
+def mechanism_matrix(profiles: Profiles) -> Records:
+    """Compare assigned standard IDs only, with one row per local extension per input."""
+    indexes = {}
+    identities: set[tuple[int, str]] = set()
+    for label, profile in profiles.items():
+        if profile is None:
+            continue
+        inventories, operations = _index_inventory(profile), _operations(profile)
+        indexes[label] = (inventories, operations)
+        ids = set(operations)
+        for entry in inventories:
+            ids.update(entry["ids"] or ())
+        identities.update((mid, label if local_id(mid) else "") for mid in ids)
+    return [
+        {
+            "id": mid,
+            "hex": f"0x{mid:08x}",
+            "names": standard_names(mid),
+            "vendor_defined": mid >= CKM_VENDOR_DEFINED,
+            "local_to": owner or None,
+            "size_unit": size_unit(mid),
+            "profiles": {
+                label: (
+                    _cell(mid, indexes[label][0], indexes[label][1].get(mid, {}))
+                    if label in indexes and (not owner or owner == label)
+                    else None
+                )
+                for label in profiles
+            },
+        }
+        for mid, owner in sorted(identities)
+    ]
+
+
+def _summary(profile: dict[str, Any], label: str, rows: Records) -> dict[str, Any]:
+    cells = {r["id"]: r["profiles"][label] for r in rows if r["profiles"][label] is not None}
+    recorded, measured, matched = set(), set(), set()
+    for mid, cell in cells.items():
+        for op in cell["operations"].values():
+            recorded.add(mid)
+            if op["passed"]:
+                measured.add(mid)
+            if op["passed"].get("match"):
+                matched.add(mid)
+    inventories = []
+    for index, item in enumerate(profile.get("inventories", [])):
+        snapshot = item["snapshot"]
+        ids = snapshot["mechanism_ids"]
+        table = snapshot["functions"]
+        info: dict[str, Any] = {
+            "index": index,
+            "collection": item["collection"],
+            "binding": item["binding"],
+            "interface": snapshot["interface"],
+            "list_state": snapshot["list_state"],
+            "function_table_entries": len(table["selected"]),
+            "null_entries": len(table["null"]),
+            "available_functions": len(table["available"]),
+            "listed_ids": None,
+            "vendor_ids": None,
+            "without_operation": None,
+            "duplicate_ids": None,
+            "matched_ids": None,
+            "measured_ids": None,
+            "metadata_returned": sum(r["status"] == "returned" for r in snapshot["metadata"]),
+            "metadata_rows": len(snapshot["metadata"]),
+            "known_operation_flags": 0,
+            "unmeasured_flags": 0,
+            "unknown_flag_sets": 0,
+        }
+        if ids is not None:
+            distinct = set(ids)
+            info.update(
+                listed_ids=len(distinct),
+                duplicate_ids=len(ids) - len(distinct),
+                vendor_ids=sum(mid >= CKM_VENDOR_DEFINED for mid in distinct),
+                measured_ids=len(distinct & measured),
+                matched_ids=len(distinct & matched),
+                without_operation=len(distinct - measured),
+            )
+            for mid in distinct:
+                meta = cells[mid]["inventories"][index]["metadata"]
+                if meta is None or "operation_flags" not in meta:
+                    info["unknown_flag_sets"] += 1
+                else:
+                    info["known_operation_flags"] += len(meta["operation_flags"])
+                    info["unmeasured_flags"] += len(meta["unmeasured_flags"])
+        inventories.append(info)
+    return {
+        "recorded_ids": len(recorded),
+        "observed_ids": len(measured),
+        "matched_ids": len(matched),
+        "inventories": inventories,
+    }
+
+
+def coverage_summary(profiles: Profiles, rows: Records) -> dict[str, Any]:
+    return {
+        label: None if profile is None else _summary(profile, label, rows)
+        for label, profile in profiles.items()
+    }
+
+
+def comparison_index(matrix: Records) -> dict[str, list[int]]:
+    """Index comparable outcome differences. Counts and partial attempts cannot decide."""
+    result: dict[str, list[int]] = {
+        "different": [],
+        "same": [],
+        "conflicting_attempts": [],
+        "insufficient": [],
+        "missing": [],
+    }
+    for index, row in enumerate(matrix):
+        facts = []
+        conflict = False
+        for cell in row["profiles"].values():
+            if not cell:
+                continue
+            outcomes = set()
+            for item in cell["outcomes"]:
+                if item["count"] == item.get("partial", 0):
+                    continue
+                outcome = {k: v for k, v in item.items() if k not in {"count", "partial"}}
+                outcome["observed_context"] = {
+                    k: v
+                    for k, v in item["observed_context"].items()
+                    if k not in {"advertised", "mechanism_id"}
+                }
+                outcomes.add(canonical(outcome))
+            conflict |= len(outcomes) > 1
+            if outcomes:
+                facts.append(outcomes)
+        if len(facts) < len(row["profiles"]):
+            result["missing"].append(index)
+        if conflict:
+            status = "conflicting_attempts"
+        elif len(facts) < 2:
+            status = "insufficient"
+        elif all(item == facts[0] for item in facts):
+            status = "same"
+        else:
+            status = "different"
+        result[status].append(index)
+    return result

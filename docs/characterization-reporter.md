@@ -71,6 +71,52 @@ unbound call to an operation observation.
   appear, with exit 2. A broken companion summary never drops valid raw call
   observations, but the reporter does not join that input's phases.
 
+## Compare advertised mechanisms and measured operations
+
+For a compact comparison, run the reporter with `--summary`. Use a separate
+label for each original report. Add each run's bound selection to count
+planned cases with no operation measurement.
+
+```sh
+pkcs11-check-report profile --summary \
+  --report A=first/report.jsonl --selection A=first/profile-selection.json \
+  --report B=second/report.jsonl --selection B=second/profile-selection.json
+```
+
+The summary counts numeric IDs with operation receipts, including measured
+refusals. A separate count requires at least one match. A match for one
+operation says nothing about other parameters or directions. The compact
+text groups identical outcomes and shows the stages, CKRs and observed facts
+behind differences. Omit `--summary` for the detailed inventory and every
+parameter tuple. Use `--json` for all evidence and comparison indexes.
+
+- `profiles[LABEL].inventories` contains independent snapshots. Each preserves
+  raw `mechanism_ids`, per-ID metadata and its `ckrs` in call order. A stable
+  list can contain a mechanism whose information request failed. Two reads
+  can establish some fields and leave others unproven.
+- `mechanism_matrix` lists each standard ID once, including all standard
+  aliases. Each unassigned or vendor ID stays local to one label. A number
+  shared by two vendor extensions cannot establish equivalent behavior.
+  `size_unit` describes the standard mechanism's unit where mapped. Bounds
+  are unchanged. `unknown` leaves the raw numbers uninterpreted.
+- Each cell preserves all snapshots by index, marks contradictory list
+  membership as `conflict`, and shows unknown flag bits. `operations`
+  summarizes receipts by operation flag, call shape and returned stage.
+  `recorded` includes partial receipts. `passed` requires a completed
+  collection. A call rejected at initialization can measure that refusal
+  while leaving the effect unchecked.
+- `coverage[LABEL]` juxtaposes the IDs and flags in each snapshot with the
+  completed operation measurements in the same supplied report. This is
+  a navigation aid across isolated sessions. It cannot certify what a
+  different worker or slot advertised. Missing metadata leaves its flags
+  unknown. Legacy names and native counters never supply numeric inventory.
+- `comparison` contains zero-based indices into `matrix`. `same` and
+  `different` compare complete results among at least two labels.
+  `conflicting_attempts` identifies multiple complete outcomes within an
+  input. `insufficient` covers the remaining tuples. The overlapping
+  `missing` index identifies tuples lacking complete results for at least
+  one input. Partial outcomes stay visible with their own counts.
+
 ## Read behavior without overstating completeness
 
 A profile is a measurement objective. A smoke selection can make the input

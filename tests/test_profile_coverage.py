@@ -1,0 +1,265 @@
+"""Mechanism and operation coverage stays scoped to the supplied evidence."""
+
+import json
+from pathlib import Path
+
+from pkcs11_check.core.characterization.native_profile import compare_profiles, profile_report
+from tests.test_characterization_native_profile import capture, observation, phase, session
+from tests.test_profile_inventory import ALIAS, SHA, VENDOR, Module, collect, listing
+
+
+def _receipt(mid, mechanism, *, operation="C_Digest", kind="match", stage=None):
+    refused = kind == "rejected"
+    item = observation(
+        "not_applicable" if refused else kind,
+        mechanism=mechanism,
+        behavior="rejected" if refused else "returned",
+        ckr=0x71 if refused else 0,
+    )
+    item["operation"] = operation
+    item["context"].update(mechanism_id=mid, returned_stage=stage or operation)
+    return item
+
+
+def _profile(path, ids, *receipts, failed=False):
+    log = []
+    if ids is not None:
+        collect(Module(*listing(*ids)), log)
+    for result in receipts:
+        log.extend(
+            session(
+                phase("setup"),
+                phase("call", facts=[result]),
+                phase("teardown", "failed" if failed else "passed"),
+            )
+        )
+    return profile_report(capture(path, log))
+
+
+def test_vendor_mechanisms_are_local_even_for_identical_hex_codes(tmp_path: Path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+
+    directive = _receipt(VENDOR, hex(VENDOR))
+    profiles = {label: _profile(tmp_path / label, [VENDOR], directive) for label in ("one", "two")}
+    exact = [r for r in compare_profiles(profiles) if r["scope"]["mechanism"]]
+    assert len(exact) == 2
+    assert {r["scope"]["local_to"] for r in exact} == set(profiles)
+    rows = mechanism_matrix(profiles)
+    assert len(rows) == 2
+    assert {r["local_to"] for r in rows} == set(profiles)
+    for row in rows:
+        local = row["local_to"]
+        assert row["id"] == VENDOR and row["vendor_defined"]
+        assert row["names"] == [] and row["size_unit"] == "unknown"
+        assert row["profiles"][local]["advertisement"] == "listed"
+        assert row["profiles"][local]["inventories"][0]["metadata"]["ckrs"] == [0x70]
+        assert row["profiles"]["one" if local == "two" else "two"] is None
+
+
+def test_numeric_aliases_do_not_multiply_capabilities_or_operations(tmp_path: Path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+
+    profiles = {
+        "A": _profile(
+            tmp_path / "a",
+            [ALIAS, ALIAS],
+            _receipt(ALIAS, "CKM_EC_KEY_PAIR_GEN", operation="C_GenerateKeyPair"),
+        ),
+        "B": _profile(
+            tmp_path / "b",
+            [ALIAS],
+            _receipt(ALIAS, "CKM_ECDSA_KEY_PAIR_GEN", operation="C_GenerateKeyPair"),
+        ),
+    }
+    [row] = mechanism_matrix(profiles)
+    assert set(row["names"]) == {"CKM_EC_KEY_PAIR_GEN", "CKM_ECDSA_KEY_PAIR_GEN"}
+    assert row["id"] == ALIAS and row["local_to"] is None
+    assert len(row["profiles"]["A"]["inventories"]) == 1
+    assert row["profiles"]["A"]["operations"]["CKF_GENERATE_KEY_PAIR"]["recorded"] == {"match": 1}
+    [compared] = [row for row in compare_profiles(profiles) if row["scope"]["mechanism"]]
+    assert all(compared["profiles"].values())
+
+
+def test_unmeasured_flags_legacy_logs_missing_labels_and_refusal(tmp_path: Path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+
+    good = _receipt(SHA, "CKM_SHA256")
+    refused = _receipt(SHA, "CKM_SHA256", kind="rejected", stage="C_DigestInit")
+    old = observation()
+    profiles = {
+        "A": _profile(tmp_path / "a", [SHA], good, refused),
+        "B": _profile(tmp_path / "b", [], good, failed=True),
+        "C": _profile(tmp_path / "c", None, old),
+        "D": _profile(
+            tmp_path / "d", [SHA], _receipt(SHA, "CKM_SHA256", operation="C_GetMechanismInfo")
+        ),
+        "E": None,
+    }
+    [row] = mechanism_matrix(profiles)
+    a, b, c, d, e = (row["profiles"][name] for name in profiles)
+    assert e is None
+    assert a["advertisement"] == "listed"
+    meta = a["inventories"][0]["metadata"]
+    assert meta["flags"] == 0x40000800 and meta["unknown_flags"] == 0x40000000
+    assert meta["flag_names"] == ["CKF_SIGN"]
+    assert meta["unmeasured_flags"] == ["CKF_SIGN"]
+    digest = a["operations"]["CKF_DIGEST"]
+    assert digest["recorded"] == {"match": 1, "rejected": 1}
+    assert digest["stages"] == ["C_Digest", "C_DigestInit"]
+    assert digest["call_shapes"] == ["single"]
+    assert digest["partial"] == 0
+    assert b["advertisement"] == "absent" and b["operations"]["CKF_DIGEST"]["partial"] == 1
+    assert c["advertisement"] == "unknown" and c["operations"]["CKF_DIGEST"]["recorded"] == {
+        "match": 1
+    }
+    assert d["operations"] == {}
+    assert d["inventories"][0]["metadata"]["unmeasured_flags"] == ["CKF_SIGN"]
+
+
+def test_retries_metadata_conflicts_and_missing_info_are_explicit(tmp_path: Path):
+    from pkcs11_check.core.characterization.coverage import mechanism_matrix
+
+    log = []
+    collect(Module(*listing(SHA)), log)
+    collect(Module(*listing()), log)
+    raw = Module(*listing(SHA))
+    raw.stop = SHA
+    import pytest
+
+    with pytest.raises(TimeoutError):
+        collect(raw, log)
+    profile = profile_report(capture(tmp_path / "native", log))
+    [row] = mechanism_matrix({"A": profile})
+    cell = row["profiles"]["A"]
+    assert cell["advertisement"] == "conflict"
+    assert [s["listed"] for s in cell["inventories"]] == [True, False, True]
+    assert cell["inventories"][2]["metadata"] is None
+    assert cell["operations"] == {}
+
+
+def test_size_units_and_summary_do_not_assume_shared_scope(tmp_path: Path):
+    from pkcs11_check.core.characterization.coverage import coverage_summary, mechanism_matrix
+    from pkcs11_check.raw.types_std import CKM_AES_GCM, CKM_RSA_PKCS
+
+    ids = [int(CKM_RSA_PKCS), int(CKM_AES_GCM), VENDOR, SHA]
+    p = _profile(tmp_path / "a", ids, _receipt(SHA, "CKM_SHA256"))
+    profiles = {"A": p}
+    rows = mechanism_matrix(profiles)
+    by_id = {r["id"]: r["size_unit"] for r in rows}
+    assert by_id == {1: "bits", int(CKM_AES_GCM): "bytes", VENDOR: "unknown", SHA: "not_applicable"}
+    summary = coverage_summary(profiles, rows)["A"]
+    assert summary["observed_ids"] == summary["matched_ids"] == 1
+    [snapshot] = summary["inventories"]
+    assert snapshot["listed_ids"] == 4 and snapshot["vendor_ids"] == 1
+    assert snapshot["metadata_returned"] == 3 and snapshot["without_operation"] == 3
+    assert snapshot["function_table_entries"] == 3 and snapshot["null_entries"] == 1
+
+
+def test_cli_summary_and_json_keep_real_parameter_differences(tmp_path: Path, capsys):
+    from pkcs11_check.report.profile import main
+
+    profiles = {"A": "match", "B": "mismatch", "C": "rejected"}
+    args = []
+    for label, kind in profiles.items():
+        path = tmp_path / label
+        _profile(path, [SHA, VENDOR], _receipt(SHA, "CKM_SHA256", kind=kind))
+        args.extend(["--report", f"{label}={path}"])
+    assert main([*args, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["mechanism_matrix"]) == 4
+    assert data["coverage"]["A"]["observed_ids"] == 1
+    assert data["comparison"]["different"] == [
+        next(i for i, row in enumerate(data["matrix"]) if row["scope"]["operation"] == "C_Digest")
+    ]
+    assert main([*args, "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert "CKM_SHA256" in text and "different" in text.lower()
+    assert "CKR=0x71" in text and "C_Digest" in text
+    assert "Exact observed parameter tuples" not in text
+
+
+def test_summary_groups_sixty_labels_by_public_values_even_with_equal_ckrs(tmp_path, capsys):
+    from pkcs11_check.report.profile import main
+
+    args = []
+    for i in range(60):
+        fact = observation(None, mechanism=None)
+        fact["operation"] = "C_GetInfo"
+        fact["context"].update(returned_stage="C_GetInfo", library_major=1 + i % 2)
+        path = capture(
+            tmp_path / str(i),
+            session(phase("setup"), phase("call", facts=[fact], duration=i), phase("teardown")),
+        )
+        args.extend(["--report", f"build{i}={path}"])
+    assert main([*args, "--summary"]) == 0
+    text = capsys.readouterr().out
+    assert text.count("CKR=0x0") == 2
+    assert "library_major=1" in text and "library_major=2" in text
+    assert "build0, build2" in text and "build1, build3" in text
+    assert len(text.splitlines()) < 200
+
+
+def test_partial_attempt_neither_decides_nor_erases_comparable_results(tmp_path):
+    from pkcs11_check.core.characterization.coverage import comparison_index
+
+    good = _receipt(SHA, "CKM_SHA256")
+    bad = _receipt(SHA, "CKM_SHA256", kind="mismatch")
+    a = _profile(tmp_path / "a", None, good)
+    a["attempts"].extend(_profile(tmp_path / "failed", None, bad, failed=True)["attempts"])
+    b = _profile(tmp_path / "b", None, bad)
+    matrix = compare_profiles({"A": a, "B": b, "C": None})
+    comparison = comparison_index(matrix)
+    assert comparison["different"] == [0] and comparison["missing"] == [0]
+    assert comparison["conflicting_attempts"] == []
+    a["attempts"].extend(b["attempts"])
+    retry = comparison_index(compare_profiles({"A": a, "B": b}))
+    assert retry["conflicting_attempts"] == [0] and retry["different"] == []
+
+
+def test_summary_retains_different_inventories_with_equal_counts_and_scoped_vendors(
+    tmp_path, capsys
+):
+    from pkcs11_check.raw.types_std import CKM_SHA512
+    from pkcs11_check.report.profile import main
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    _profile(a, [SHA, VENDOR])
+    _profile(b, [int(CKM_SHA512), VENDOR])
+    assert main(["--summary", "--report", f"A={a}", "--report", f"B={b}"]) == 0
+    text = capsys.readouterr().out
+    assert "CKM_SHA256" in text and "CKM_SHA512" in text
+    assert f"{hex(VENDOR)} (local to A)" in text and f"{hex(VENDOR)} (local to B)" in text
+
+
+def test_summary_shows_single_input_conflicts_and_locates_missing_and_partial_results(
+    tmp_path, capsys
+):
+    from pkcs11_check.report.profile import main
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    good = _receipt(SHA, "CKM_SHA256")
+    bad = _receipt(SHA, "CKM_SHA256", kind="mismatch")
+    _profile(a, None, good, bad)
+    assert main(["--summary", "--report", str(a)]) == 0
+    text = capsys.readouterr().out
+    assert "CKM_SHA256" in text and "conflicting attempts" in text
+    assert " match " in text and " mismatch " in text
+    _profile(b, [])
+    args = ["--summary", "--report", f"A={a}", "--report", f"B={b}"]
+    _profile(a, None, good)
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "CKM_SHA256" in text and "B  unknown" in text
+    _profile(b, [SHA], good)
+    a.write_bytes(
+        a.read_bytes()
+        + b"".join(
+            json.dumps(r).encode() + b"\n"
+            for r in session(
+                phase("setup"), phase("call", facts=[bad]), phase("teardown", "failed")
+            )
+        )
+    )
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "1 same" in text and " mismatch " in text and "partial=1/1" in text

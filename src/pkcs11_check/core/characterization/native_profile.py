@@ -29,6 +29,7 @@ from pkcs11_check.core.characterization.inventory import (
     inventory_node,
     valid_inventory,
 )
+from pkcs11_check.core.characterization.mechanisms import comparison_identity
 from pkcs11_check.core.characterization.observation import (
     OBSERVATION_PROPERTY,
     OBSERVED_CONTEXT_FIELDS,
@@ -540,6 +541,8 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
         for attempt in profile["attempts"]:
             for observation in attempt["observations"]:
                 scope = _comparison_scope(observation)
+                if observation["mechanism"] is not None:
+                    scope.update(comparison_identity(observation["mechanism"], name))
                 identity = canonical(scope)
                 row = data.setdefault(identity, {"scope": scope, "profiles": {}})
                 cell = row["profiles"].setdefault(
@@ -564,6 +567,7 @@ def compare_profiles(profiles: Mapping[str, dict[str, Any] | None]) -> list[dict
                 outcome["count"] += 1
                 if attempt["collection"] != "passed":
                     cell["partial"] += 1
+                    outcome["partial"] = outcome.get("partial", 0) + 1
     return [
         {
             "scope": row["scope"],
