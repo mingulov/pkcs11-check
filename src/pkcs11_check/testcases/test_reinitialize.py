@@ -80,10 +80,23 @@ def _restore_initialization(p11_module: Any) -> Generator[None]:
 
 
 def _initialize(raw: Any, *, or_already: bool = False) -> None:
-    """Initialize the library and report a refusal; ``or_already`` accepts a running one."""
+    """Initialize the library and report a refusal.
+
+    ``or_already`` accepts a library that is running. Without it, the caller has
+    just finalized the library with success, so a running one is a contradiction.
+    """
     rv = int(raw.C_Initialize(None))
-    if not (or_already and rv == CKR_CRYPTOKI_ALREADY_INITIALIZED):
+    if rv != CKR_CRYPTOKI_ALREADY_INITIALIZED:
         classify_lifecycle_refusal(rv, operation="C_Initialize")
+    elif not or_already:
+        fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="C_Finalize",
+            operation="C_Finalize",
+            summary="C_Finalize returned CKR_OK, but the library is still initialized: "
+            "the next C_Initialize returned CKR_CRYPTOKI_ALREADY_INITIALIZED",
+        )
 
 
 @contextmanager

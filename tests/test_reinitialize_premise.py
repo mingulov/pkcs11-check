@@ -313,10 +313,19 @@ def test_refused_initialize_is_classified(rv: int, outcome: Any, reason: str) ->
     assert (record.reason, record.operation) == (reason, "C_Initialize")
 
 
+def test_finalize_without_effect_fails() -> None:
+    """Success from C_Finalize is contradicted when the library is still initialized."""
+    raw = SimpleNamespace(C_Initialize=lambda _args: int(CKR_CRYPTOKI_ALREADY_INITIALIZED))
+    before = len(get_records())
+    with pytest.raises(pytest.fail.Exception, match="C_Finalize"):
+        subject._initialize(raw)
+    (record,) = get_records()[before:]
+    assert (record.reason, record.kind) == ("self_contradiction", "lifecycle")
+    assert record.operation == "C_Finalize"
+
+
 def test_first_initialize_accepts_an_initialized_library() -> None:
     subject._initialize(_Module(initialized=True, finalized_rv=0), or_already=True)
-    with pytest.raises(pytest.xfail.Exception):
-        subject._initialize(_Module(initialized=True, finalized_rv=0))
 
 
 def _refuse(rv: int) -> Any:
