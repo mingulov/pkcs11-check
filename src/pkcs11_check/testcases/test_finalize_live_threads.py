@@ -11,8 +11,8 @@ exit, never judges the no-op.
 Verdicts report finalize_rv, thread outcomes, termination, phases: WHAT
 happened, never WHY. Crash/hang outranks every other row.
 
-Marked ``destructive``: workers generate keys (token-state mutation) and a
-crash can preempt cleanup, stranding created objects.
+Runs by default: the workers only make temporary session keys, in a child
+process, so even a crash leaves nothing on the token.
 """
 
 from __future__ import annotations
@@ -36,12 +36,6 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probes.runner import ProbeResult, run_probe
 from pkcs11_check.testcases._subprocess_preamble import pin_from_config
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
-from pkcs11_check.testcases._throwaway_token import (
-    admin_session,
-    throwaway_capability,
-)
-
-pytestmark = [pytest.mark.destructive]
 
 #: Outer run_probe budget: setup + workload + finalize + join bound (Task 0 pin).
 OUTER_BUDGET_SECONDS = 120
@@ -488,27 +482,7 @@ def _run_finalize_case(
     join_first: bool,
     context: str,
 ) -> None:
-    """Run one #116 leg: throwaway-or-configured child, crash gate, verdict."""
-    cap = throwaway_capability()
-    if cap is not None:
-        with admin_session(cap, prefix="finalize-live-threads") as minted:
-            result = run_probe(
-                "finalize_live_threads",
-                {
-                    "module_path": minted.module_path,
-                    "slot_id": p11_config.slot,
-                    "workers": workers,
-                    "join_first": join_first,
-                    "throwaway": True,
-                },
-                timeout=OUTER_BUDGET_SECONDS,
-                coverage="session",
-                interface=getattr(p11_config, "interface", "auto"),
-            )
-            _verdict_from_result(
-                result, workers=workers, join_first=join_first, throwaway=True, context=context
-            )
-            return
+    """Run one leg on the configured module: child, crash gate, verdict."""
     result = run_probe(
         "finalize_live_threads",
         {

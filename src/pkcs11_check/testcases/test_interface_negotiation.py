@@ -13,9 +13,10 @@ import pytest
 from pkcs11_check.classification import xfail_as
 from pkcs11_check.raw import metadata_std
 from pkcs11_check.raw.api import RawPKCS11
-from pkcs11_check.raw.recipes import destroy_quietly, gen_aes_key
+from pkcs11_check.raw.recipes import destroy_quietly
 from pkcs11_check.raw.rv import expect_rv
-from pkcs11_check.raw.types_std import CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
+from pkcs11_check.raw.types_std import CKA_TOKEN, CKR_CRYPTOKI_ALREADY_INITIALIZED, CKR_OK
+from pkcs11_check.testcases.conftest import gen_aes_key_or_xfail
 
 pytestmark = pytest.mark.smoke
 
@@ -61,7 +62,6 @@ class TestInterfaceVersion:
             summary=f"selected function table contains NULL {name}",
         )
 
-    @pytest.mark.destructive  # loads module independently
     def test_auto_negotiation(self, p11_config: Any) -> None:
         """Check the actual auto-selected label and balance our own initialization."""
         module_path = p11_config.module
@@ -86,7 +86,6 @@ class TestInterfaceVersion:
                 operation="C_Finalize",
             )
 
-    @pytest.mark.destructive
     def test_v240_only_has_standard_functions(self, p11_raw_session: Any) -> None:
         """Check the 2.40 slot layout, not pointer presence or optional exports."""
         raw = p11_raw_session.raw
@@ -102,11 +101,10 @@ class TestInterfaceVersion:
             f"unexpected slots {sorted(selected - expected)}"
         )
 
-    @pytest.mark.destructive  # loads module independently
     def test_module_functional_after_negotiation(self, p11_raw_session: Any) -> None:
         """Module works after interface negotiation - can generate keys."""
         rs = p11_raw_session
-        key = gen_aes_key(rs.raw, rs.sh, 256)
+        key = gen_aes_key_or_xfail(rs, 256, attrs={CKA_TOKEN: False})
         assert key != 0, "gen_aes_key returned 0 after negotiation"
         destroy_quietly(rs.raw, rs.sh, key)
 

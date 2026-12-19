@@ -26,7 +26,7 @@ All tests run in subprocesses because each calls `C_Initialize` /
 `C_Finalize` independently — running in the parent process would
 collide with the shared session managed by `p11_raw_session`.
 
-Marked `@pytest.mark.destructive` because of the Init/Finalize cycles.
+Nothing here logs in or touches the token, so the tests run by default.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ from pkcs11_check.raw.types_std import (
 from pkcs11_check.testcases._probes.runner import run_probe
 from pkcs11_check.testcases._subprocess_result import assert_subprocess_completed
 
-pytestmark = [pytest.mark.destructive, pytest.mark.access]
+pytestmark = [pytest.mark.access]
 
 _SETUP_REFUSAL_RE = re.compile(r"SETUP_XFAIL:C_Initialize refused with 0x([0-9a-f]{8,16})")
 _RV_MARKER_RE = re.compile(r"RV=0x[0-9a-f]{8,16}")
@@ -75,7 +75,8 @@ def _run_init_args_probe(p11_config: Any, probe: str, timeout: int = 15) -> tupl
         timeout=timeout,
         coverage="raw",
     )
-    return result.returncode, result.stdout.strip(), result.stderr.strip()
+    # Unchanged, so that the marker parser sees exactly what the child printed.
+    return result.returncode, result.stdout, result.stderr
 
 
 def _parse_rv(stdout: str) -> int | None:
@@ -109,6 +110,7 @@ def _negative_result_factory(
     expected: tuple[int, ...],
     label: str,
     accepted: Callable[[int], Classification | None],
+    operation: str = "C_Initialize",
 ) -> Callable[[int], Classification | None]:
     """Build a non-terminating three-way classifier for an emitted provider RV."""
 
@@ -126,7 +128,7 @@ def _negative_result_factory(
             severity=severity,
             kind=kind,
             label=label,
-            operation="C_Initialize",
+            operation=operation,
             expected_ckr=[ckr_name(code) for code in expected],
             actual_ckr=ckr_name(rv),
             summary=(
@@ -414,6 +416,7 @@ _finalize_reserved_result = _negative_result_factory(
     expected=(CKR_ARGUMENTS_BAD,),
     label="C_Finalize with a non-NULL pReserved field (spec §11.4)",
     accepted=_accepted_finalize_reserved,
+    operation="C_Finalize",
 )
 
 
@@ -487,10 +490,9 @@ class TestInitArgsMatrix:
     def test_init_app_mutex_callbacks(self, p11_config: Any) -> None:
         """Mode D: all 4 mutex callbacks set, no CKF_OS_LOCKING_OK.
 
-        Module is required to call into the supplied callbacks for any
-        synchronization.  We supply trivial no-op stubs that just return
-        CKR_OK; the module should accept them or reject with
-        CKR_CANT_LOCK if it can't use app-supplied locks.
+        The module should accept working callbacks, or reject them with
+        CKR_CANT_LOCK if it can't use app-supplied locks. This does not show
+        that the module calls them: it may not need a lock here.
         """
         rc, stdout, stderr = _run_init_args_probe(p11_config, "app_mutex_callbacks")
         rv = _normal_probe_rv(

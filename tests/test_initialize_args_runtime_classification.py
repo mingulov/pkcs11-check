@@ -27,6 +27,7 @@ from pkcs11_check.raw.types_std import (
     CKR_OK,
 )
 from pkcs11_check.testcases import test_initialize_args as tia
+from pkcs11_check.testcases._probes.runner import ProbeResult
 
 
 def _patch(monkeypatch: pytest.MonkeyPatch, rv: int) -> None:
@@ -305,3 +306,20 @@ def _config() -> Any:
     from types import SimpleNamespace
 
     return SimpleNamespace(module="x", slot=0, pin=None, token_label=None)
+
+
+def test_finalize_rejection_names_c_finalize(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, int(CKR_FUNCTION_FAILED))
+    with pytest.raises(pytest.xfail.Exception):
+        tia.TestFinalizeArgs().test_finalize_reserved_non_null(_config())
+    assert [item.operation for item in get_records()] == ["C_Finalize"]
+
+
+def test_trailing_space_in_the_child_output_is_not_a_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = ProbeResult(returncode=0, stdout="RV=0x00000000 ", stderr="")
+    monkeypatch.setattr(tia, "run_probe", lambda *_a, **_k: result)
+    with pytest.raises(pytest.fail.Exception, match="malformed RV"):
+        tia.TestInitArgsMatrix().test_init_null_args(_config())
+    assert [item.reason for item in get_records()] == ["harness_error"]

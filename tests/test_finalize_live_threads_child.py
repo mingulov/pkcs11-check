@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,9 +29,12 @@ from pkcs11_check.raw.types_std import (
     CK_SESSION_HANDLE,
     CK_TOKEN_INFO,
     CK_ULONG,
+    CKF_GENERATE,
+    CKM_AES_KEY_GEN,
     CKR_DEVICE_ERROR,
     CKR_FUNCTION_NOT_SUPPORTED,
     CKR_MECHANISM_INVALID,
+    CKR_OK,
     CKR_RANDOM_NO_RNG,
 )
 from pkcs11_check.testcases._probes import finalize_live_threads as child_probe
@@ -566,3 +570,16 @@ def test_rng_probe_ok_random_runs_legs(
     assert "OK" in lines
     assert not any(line.startswith("SKIP_NO_RNG:") for line in lines)
     assert not any(line.startswith("CLEANUP_FAILED:") for line in lines)
+
+
+@pytest.mark.parametrize("flag", [0, int(CKF_GENERATE)])
+def test_stimulus_needs_the_operation_flag(flag: int) -> None:
+    """A mechanism listed without key generation must not be used to generate a key."""
+
+    def info(_slot: int, _mechanism: int, out: Any) -> int:
+        out._obj.flags = flag
+        return int(CKR_OK)
+
+    raw: Any = SimpleNamespace(C_GetMechanismInfo=info)
+    supported = child_probe._mech_supported(raw, 0, int(CKM_AES_KEY_GEN), int(CKF_GENERATE))
+    assert supported is bool(flag)

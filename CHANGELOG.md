@@ -59,6 +59,15 @@ These can move verdicts in an existing report.
 - Three init and discovery cases (a second library load, token
   information, and the function list) now perform and check the
   operation they name instead of passing without observing anything.
+- 22 checks that only ran with `--destructive` now run by default: the
+  initialization arguments, re-initialize, mutex callback and interface
+  negotiation checks, finalizing while application threads are alive, and
+  the check that a session object disappears with its session. They make
+  at most temporary session keys and leave nothing on the token. Expect
+  new results: on the providers tried they report, for example, a crash
+  when `C_Initialize` gets a non-NULL reserved pointer (Kryoptic, NSS).
+  `--destructive` is still needed for tests that change PINs, initialize
+  a token, log in as the security officer or store objects.
 - ACVP and known-answer cases need stricter evidence: a case passes only
   with an explicit verdict or an actual comparison against the expected
   result. Cases that only ran the operation, or had no vectors to check,
@@ -69,6 +78,25 @@ These can move verdicts in an existing report.
 
 ### Fixed
 
+- The check that the suite recovers from a lost initialization stopped
+  with a Python error on a module that answers success with no slots
+  after `C_Finalize`, as NSS does. It is now an expected failure that
+  names the answer; the standard asks for
+  `CKR_CRYPTOKI_NOT_INITIALIZED`.
+- The re-initialize and session-object checks ignored a failed
+  `C_Finalize` or `C_CloseSession`, and accepted a session opened before
+  `C_Finalize` as still valid. Each is now reported.
+- The check that a session object disappears with its session deleted
+  every object the module's search returned. It now deletes only
+  the object it created.
+- The mutex callback checks no longer report a module for ignoring a
+  failure it was never told about: one that never calls the callback is
+  skipped, and success after a Python exception in our own callback
+  counts as correct. A wrong answer from `C_Finalize` with a reserved
+  pointer is no longer attributed to `C_Initialize`.
+- With `--destructive`, the check that finalizes while threads are alive
+  could run on a separately provisioned token instead of the module under
+  test. It now always uses the module under test.
 - `pkcs11-check-report` did not say so when a run broke off after some
   tests had finished. It now prints a warning and marks the report as
   incomplete when the log has a harness error or a test session that

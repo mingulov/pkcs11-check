@@ -183,7 +183,7 @@ def test_finalize_worker_digest_stimulus_is_parent_gated() -> None:
     exactly like the RSA stimulus precedent (which excludes
     CKR_MECHANISM_INVALID from capability refusals)."""
     text = (_TESTCASES / "_probes" / "finalize_live_threads.py").read_text(encoding="utf-8")
-    assert '"digest": _mech_supported(raw, slot_id, int(CKM_SHA256))' in text
+    assert '"digest": _mech_supported(raw, slot_id, int(CKM_SHA256), int(CKF_DIGEST))' in text
     assert "_DIGEST_CAPABILITY_RVS" not in text
     assert "STIMULUS_SKIPPED:digest" not in text
     assert "digest_single(raw, sh, CKM_SHA256, _DIGEST_MESSAGE)" in text

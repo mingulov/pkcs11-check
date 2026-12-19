@@ -51,6 +51,10 @@ from pkcs11_check.raw.types_std import (
     CK_C_INITIALIZE_ARGS,
     CK_MECHANISM_INFO,
     CK_TOKEN_INFO,
+    CKA_TOKEN,
+    CKF_DIGEST,
+    CKF_GENERATE,
+    CKF_GENERATE_KEY_PAIR,
     CKF_OS_LOCKING_OK,
     CKF_RNG,
     CKF_RW_SESSION,
@@ -128,10 +132,11 @@ def _say(line: str) -> None:
         print(line, flush=True)
 
 
-def _mech_supported(raw: RawPKCS11, slot_id: int, mechanism: int) -> bool:
+def _mech_supported(raw: RawPKCS11, slot_id: int, mechanism: int, flag: int) -> bool:
+    """Whether the slot lists the mechanism for the operation ``flag`` names."""
     info = CK_MECHANISM_INFO()
     rv = int(raw.C_GetMechanismInfo(slot_id, mechanism, ctypes.byref(info)))
-    return rv == int(CKR_OK)
+    return rv == int(CKR_OK) and bool(int(info.flags) & flag)
 
 
 def _worker(
@@ -157,11 +162,17 @@ def _worker(
         handles: list[int] = []
         if stimulus["aes"]:
             op = "aes_keygen"
-            handles.append(gen_aes_key(raw, sh, 256))
+            handles.append(gen_aes_key(raw, sh, 256, attrs={CKA_TOKEN: False}))
         if stimulus["rsa"]:
             op = "rsa_keygen"
             try:
-                pub, priv = gen_rsa_keypair(raw, sh, RSA_STIMULUS_BITS)
+                pub, priv = gen_rsa_keypair(
+                    raw,
+                    sh,
+                    RSA_STIMULUS_BITS,
+                    public_attrs={CKA_TOKEN: False},
+                    private_attrs={CKA_TOKEN: False},
+                )
             except CkrAssertionError as exc:
                 if exc.rv in _RSA_CAPABILITY_RVS:
                     _say(f"STIMULUS_SKIPPED:rsa:0x{exc.rv:08x}")
@@ -376,9 +387,11 @@ def _run_case(ctx: ProbeContext, extra: dict[str, Any]) -> None:
         pin = pin_env.encode() if pin_env is not None else None
 
     stimulus = {
-        "aes": _mech_supported(raw, slot_id, int(CKM_AES_KEY_GEN)),
-        "rsa": _mech_supported(raw, slot_id, int(CKM_RSA_PKCS_KEY_PAIR_GEN)),
-        "digest": _mech_supported(raw, slot_id, int(CKM_SHA256)),
+        "aes": _mech_supported(raw, slot_id, int(CKM_AES_KEY_GEN), int(CKF_GENERATE)),
+        "rsa": _mech_supported(
+            raw, slot_id, int(CKM_RSA_PKCS_KEY_PAIR_GEN), int(CKF_GENERATE_KEY_PAIR)
+        ),
+        "digest": _mech_supported(raw, slot_id, int(CKM_SHA256), int(CKF_DIGEST)),
     }
     for name, supported in stimulus.items():
         if not supported:

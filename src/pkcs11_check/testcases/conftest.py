@@ -1543,6 +1543,47 @@ def classify_policy_enforcement(*, claimed: bool, violated: bool, label: str) ->
     )
 
 
+def classify_lifecycle_refusal(rv: int, *, operation: str) -> None:
+    """Report a lifecycle call, such as ``C_Finalize``, that had to succeed but did not.
+
+    ``CKR_OK`` passes. A defined error is a clean refusal (``xfail``), and a
+    value that is not a CK_RV fails.
+    """
+    record = lifecycle_refusal_record(rv, operation=operation)
+    if record is not None:
+        _classification.raise_for_record(record)
+
+
+def lifecycle_refusal_record(rv: int, *, operation: str) -> _classification.Classification | None:
+    """Record what :func:`classify_lifecycle_refusal` reports, without ending the test."""
+    if rv == CKR_OK:
+        return None
+    defined = is_standard_ckr(rv) or is_vendor_defined_ckr(rv)
+    return _classification.record_as(
+        "not_operational" if defined else "self_contradiction",
+        kind=None if defined else "metadata",
+        label=operation,
+        operation=operation,
+        inherit_mechanism=False,
+        expected=CKR_OK,
+        actual=rv,
+        summary=f"{operation} returned {ckr_name(rv)}; expected CKR_OK",
+    )
+
+
+def require_key_handle(handle: int) -> int:
+    """Return the handle of a key that was just generated; handle 0 means there is none."""
+    if handle == 0:
+        _classification.fail_as(
+            "self_contradiction",
+            kind="lifecycle",
+            label="C_GenerateKey",
+            operation="C_GenerateKey",
+            summary="C_GenerateKey returned CKR_OK with object handle 0, which is never valid",
+        )
+    return handle
+
+
 def classify_lifecycle_effect(*, claimed_success: bool, effect_observed: bool, label: str) -> None:
     """Lifecycle/state self-contradiction classifier.
 
