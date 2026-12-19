@@ -135,7 +135,8 @@ wherever you want the files created.
 On an authorized, already configured test module, `pkcs11-check profile` writes
 native run evidence. `pkcs11-check-report profile --report report.jsonl` reads
 that evidence offline as a Provider Behavior Profile. See the [Profile
-guide](docs/profile.md) for run options and interpretation limits.
+guide](https://github.com/mingulov/pkcs11-check/blob/main/docs/profile.md)
+for run options and interpretation limits.
 
 A first run on a test token, with no PIN and a small fixed sample:
 
