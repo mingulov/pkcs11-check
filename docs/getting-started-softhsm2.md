@@ -52,6 +52,30 @@ softhsm2-util --init-token --free --label demo --pin 1234 --so-pin 5678
 - if it isn't set, SoftHSM2 falls back to its system config and won't see your
 token.
 
+### Keep test token files on a RAM disk (recommended)
+
+Many software tokens force writes to disk (`fsync` / `fdatasync`, or a database
+configured to sync), which can turn a large test run into a disk bottleneck and
+make parallel workers wait on each other. Keep the token's own files - such as
+SoftHSM2's `directories.tokendir` or Kryoptic's SQLite database path - on a RAM
+disk while leaving your `pkcs11-check` reports on normal storage:
+
+- **Linux:** point the token directory at `/dev/shm` (for example,
+  `mkdir -p /dev/shm/pk-demo-tokens`) or a `tmpfs` mount.
+- **macOS and Windows:** create a RAM disk and place the token directory there.
+- **Docker:** pass `--tmpfs` (see [docker-examples.md](docker-examples.md)).
+- **Parallel workers:** give each worker its own in-memory token directory.
+
+**Limits:**
+
+- Contents are lost on unmount, reboot, or container stop. Use this only for
+  disposable test tokens, never for keys you need to keep.
+- It uses RAM, and `tmpfs` contents may still be swapped to disk.
+- Keep reports (`--output-file`) on normal storage, or copy them out before
+  unmounting or stopping a container.
+- This does not apply to hardware tokens or network HSMs.
+- To test how a token handles power loss or a full disk, use a real disk.
+
 ## 3. Check the setup
 
 `doctor` verifies the module loads and the slot/PIN/token are usable, and tells
