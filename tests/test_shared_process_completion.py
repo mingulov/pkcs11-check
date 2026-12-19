@@ -177,24 +177,34 @@ def test_profile_source_is_incomplete_without_its_test_session(tmp_path: Path) -
     assert source["session_complete"] is False
 
 
-_COMPLETE = {"passed": 1, "incomplete": False}
+_COMPLETE = {"summary": {"passed": 1, "incomplete": False}}
+_SHARED = {**_COMPLETE, "run": {"isolation": "none"}}
+_OPEN = [_START, _TEST, _FINISH, _START]
 
 
 @pytest.mark.parametrize(
-    ("rows", "summary", "banner", "warning"),
+    ("rows", "payload", "banner", "warning"),
     [
         ([_START, _TEST, _HARNESS_ERROR, _START, _FINISH], None, True, True),
-        ([_START, _TEST, _FINISH, _START], None, True, True),
+        (_OPEN, None, True, True),
+        (_OPEN, {}, True, True),
+        (_OPEN, _SHARED, True, True),
+        ([_START, _TEST, {**_FINISH, "exitstatus": 2}], None, True, True),
+        ([_START, _TEST, {**_FINISH, "exitstatus": 3}], _COMPLETE, True, True),
         ([_START, _TEST, _FINISH, _START, _FINISH], None, False, False),
         ([_TEST], None, False, False),
         ([_TEST, _HARNESS_ERROR], _COMPLETE, True, True),
         # A provider crash ends a session early; the isolated run then recovers.
         ([_START, _TEST, _START, _TEST, _FINISH], _COMPLETE, False, False),
-        ([_TEST, _FINISH], {"passed": 1, "incomplete": True}, True, False),
+        ([_TEST, _FINISH], {"summary": {"passed": 1, "incomplete": True}}, True, False),
     ],
     ids=[
         "cut-off",
         "open-session",
+        "open-session-empty-results",
+        "open-session-shared-process",
+        "interrupted",
+        "internal-error-beats-summary",
         "complete",
         "old-log",
         "harness-error-beats-summary",
@@ -206,16 +216,16 @@ def test_report_says_when_the_run_may_be_unfinished(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     rows: list[dict[str, Any]],
-    summary: dict[str, Any] | None,
+    payload: dict[str, Any] | None,
     banner: bool,
     warning: bool,
 ) -> None:
     report = tmp_path / "report.jsonl"
     report.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     args = ["--report-log", f"demo={report}", "--out", str(tmp_path / "out")]
-    if summary is not None:
+    if payload is not None:
         results = tmp_path / "results.json"
-        results.write_text(json.dumps({"summary": summary, "units": []}), encoding="utf-8")
+        results.write_text(json.dumps(payload), encoding="utf-8")
         args += ["--results-json", f"demo={results}"]
     assert report_main(args) == 0
     rendered = (tmp_path / "out" / "demo.md").read_text(encoding="utf-8")
@@ -229,3 +239,16 @@ def test_unusable_junit_file_is_left_alone(tmp_path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
     assert append_junit_incomplete_case(path, "cause") is False
     assert path.read_text(encoding="utf-8") == text
+
+
+def test_shared_process_results_do_not_hide_an_open_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Uses the results file a real shared-process run writes."""
+    _result, results = _run(tmp_path, monkeypatch, "json", [_START, _TEST, _FINISH], ())
+    assert json.loads(results.read_text(encoding="utf-8"))["summary"]["incomplete"] is False
+    report = tmp_path / "open.jsonl"
+    report.write_text("".join(json.dumps(row) + "\n" for row in _OPEN), encoding="utf-8")
+    args = ["--report-log", f"demo={report}", "--results-json", f"demo={results}"]
+    assert report_main([*args, "--out", str(tmp_path / "out")]) == 0
+    assert "may be missing" in capsys.readouterr().err

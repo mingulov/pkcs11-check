@@ -239,7 +239,18 @@ def _is_evidence_record(record: dict[str, Any]) -> bool:
 
 
 _HARNESS_ERROR_GAP = "the run recorded a harness error"
+_STOPPED_SESSION_GAP = "pytest stopped a test session early"
 _OPEN_SESSION_GAP = "a test session in the report log did not finish"
+
+
+def _recovered_run(payload: dict[str, Any]) -> bool:
+    """Whether the results say that an isolated run completed after a provider crash.
+
+    Older releases do not record the isolation mode.
+    """
+    summary, run = payload.get("summary"), payload.get("run")
+    shared = isinstance(run, dict) and run.get("isolation") == "none"
+    return isinstance(summary, dict) and summary.get("incomplete") is False and not shared
 
 
 def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str | None]:
@@ -265,6 +276,7 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
         "records": 0,
         "invalid": 0,
         "harness_error": False,
+        "stopped": False,
         "open_error": None,
     }
     completion = _SessionCompletionTracker()
@@ -280,6 +292,9 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
             state["records"] += 1
         if record.get("$report_type") in ("SessionStart", "SessionFinish"):
             completion.observe(record)
+            # pytest uses 2, 3 and 4 for an interrupted, broken or unusable session.
+            if record.get("exitstatus") in (2, 3, 4):
+                state["stopped"] = True
         elif record.get("$report_type") == "HarnessError":
             completion.invalidate()
             state["harness_error"] = True
@@ -300,6 +315,8 @@ def _check_report_log(provider: str, path: Path) -> tuple[int, str | None, str |
     gap = None
     if state["harness_error"]:
         gap = _HARNESS_ERROR_GAP
+    elif state["stopped"]:
+        gap = _STOPPED_SESSION_GAP
     elif completion.starts + completion.finishes > 0 and not completion.complete:
         gap = _OPEN_SESSION_GAP
     return state["invalid"], gap, None
@@ -507,9 +524,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"pkcs11-check-report: error: {error}", file=sys.stderr)
                 return 2
             payloads[provider] = payload
-            if gap == _OPEN_SESSION_GAP:
-                # A provider crash leaves its session open, and the isolated run
-                # then recovers. Only the summary knows whether it did.
+            if gap == _OPEN_SESSION_GAP and _recovered_run(payload):
+                # The crash left its session open, and the run then recovered.
                 gap = None
         summary = payloads.get(provider, {}).get("summary") or {}
         if gap is not None and not summary.get("incomplete"):
