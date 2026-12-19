@@ -27,7 +27,7 @@ from pkcs11_check.core.characterization.observation import (
     observed_label,
     valid_observation,
 )
-from pkcs11_check.core.nodeids import normalize_nodeid
+from pkcs11_check.core.nodeids import normalize_nodeid, testcases_tail
 from pkcs11_check.core.report_log import (
     SessionCompletionTracker,
     map_report_record_outcome,
@@ -61,6 +61,12 @@ def is_dedicated_node(node: str) -> bool:
 def _cleanup_facts(record: dict[str, Any], node: str) -> list[dict[str, Any]]:
     """Project exact native fixture cleanup facts; omit foreign/orphaned rows."""
     cleaned: list[dict[str, Any]] = []
+    disposable = (
+        testcases_tail(node).removeprefix("testcases/").startswith("characterization_disposable/")
+    )
+    session_fixture = (
+        "p11_characterization_disposable_session" if disposable else "p11_public_raw_session"
+    )
     for value in user_property_values(record, "pkcs11_process_observations"):
         if not isinstance(value, list):
             continue
@@ -75,8 +81,13 @@ def _cleanup_facts(record: dict[str, Any], node: str) -> list[dict[str, Any]]:
                 or event.get("orphaned", False) is not False
                 or not isinstance(owner, str)
                 or normalize_nodeid(owner) != node
-                or operation not in ("close_session", "logout")
             ):
+                continue
+            fixture = event.get("fixture")
+            if operation == "destroy_object":
+                if not disposable or fixture != "disposable_objects":
+                    continue
+            elif operation not in ("close_session", "logout") or fixture != session_fixture:
                 continue
             rv, outcome = event.get("rv"), event.get("outcome")
             if type(rv) is not int or not 0 <= rv < 2**64:

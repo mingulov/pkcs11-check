@@ -33,7 +33,10 @@ counters cannot change the call evidence of the associated label.
 - The profile keeps native phase outcomes, exact source SHA-256 and phase line
   numbers. It retains a written passed-call observation when teardown is absent
   or failed. Exact native cleanup receipts that the teardown attributes to the
-  same case are shown separately. No cleanup receipt does not prove cleanup.
+  same case are shown separately. Each recorded attempt to destroy an owned
+  disposable session object has its own entry, alongside logout and session
+  close. Missing or non-OK receipts leave cleanup unconfirmed. A process
+  can die before the fixture flushes its buffered events at teardown.
   An unwrapped failed call can retain a valid property first present in that
   call, when its setup and call share an exact recorded scope. That is a
   partial literal observation, not a passed collection or an explanation for

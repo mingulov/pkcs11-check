@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -132,10 +133,12 @@ def test_mldsa65_output_must_match_origin_message_and_context(
     raw = MlDsaSignDouble(mode)
     objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
     values: list[dict[str, Any]] = []
+    import_failed = mode == "seed-refused"
     try:
-        probe_sign.test_mldsa65_sign_with_context_checked_by_host(
-            objects, lambda _name, receipt: values.append(receipt)
-        )
+        with pytest.raises(pytest.skip.Exception) if import_failed else nullcontext():
+            probe_sign.test_mldsa65_sign_with_context_checked_by_host(
+                objects, lambda _name, receipt: values.append(receipt)
+            )
     finally:
         objects.close()
     assert raw.operations == operations and not raw.objects
@@ -157,12 +160,16 @@ def test_mldsa65_output_must_match_origin_message_and_context(
             tmp_path / "report.jsonl",
             session(
                 phase("setup", node=_NODE),
-                phase("call", node=_NODE, facts=[receipt]),
+                phase(
+                    "call", "skipped" if import_failed else "passed", node=_NODE, facts=[receipt]
+                ),
                 phase("teardown", node=_NODE, facts=[receipt]),
             ),
         )
     )
+    assert report["attempts"][0]["collection"] == ("skipped" if import_failed else "passed")
     [row] = compare_profiles({"profile": report})
+    assert row["profiles"]["profile"]["partial"] == int(import_failed)
     assert row["profiles"]["profile"]["recorded"] == {
         "rejected" if stage in {"C_CreateObject", "C_SignInit"} else result: 1
     }

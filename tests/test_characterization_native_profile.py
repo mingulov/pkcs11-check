@@ -1264,3 +1264,61 @@ def test_multi_scope_summary_counts_mechanisms_not_reasons(tmp_path: Path):
     assert run.returncode == 0, run.stderr
     assert "1 distinct mechanism(s) across 2 session scopes" in run.stdout
     assert "function_entry_point_unavailable=1, mechanism_not_advertised=1" in run.stdout
+
+
+def test_owned_cleanup_keeps_each_destroy_and_failure_on_its_teardown(tmp_path: Path):
+    node = "testcases/characterization_disposable/probe_aes.py::test_aes_public_known_answer"
+    destroy = {
+        "kind": "fixture_cleanup",
+        "fixture": "disposable_objects",
+        "operation": "destroy_object",
+        "phase": "teardown",
+        "parent_nodeid": node,
+        "rv": 0,
+        "outcome": "ok",
+    }
+    events = [
+        destroy,
+        {**destroy, "orphaned": True},
+        {**destroy, "parent_nodeid": SECOND},
+        {**destroy, "phase": "call"},
+        {**destroy, "fixture": "other_objects"},
+        {**destroy, "operation": "logout", "fixture": "p11_public_raw_session"},
+        {**destroy, "operation": "close_session", "fixture": "p11_raw_session"},
+        {**destroy, "rv": 48, "outcome": "error", "error": "private text"},
+        {
+            **destroy,
+            "operation": "close_session",
+            "fixture": "p11_characterization_disposable_session",
+        },
+    ]
+    end = phase("teardown", "failed", node=node)
+    end["user_properties"].append(["pkcs11_process_observations", events])
+    path = capture(
+        tmp_path / "report.jsonl",
+        session(phase("setup", node=node), phase("call", node=node, facts=[observation()]), end),
+    )
+    actual = profile_report(path)
+    [attempt] = actual["attempts"]
+    assert attempt["collection"] == "failed"
+    assert attempt["cleanup"] == [
+        {"operation": "destroy_object", "ckr": 0, "outcome": "ok"},
+        {"operation": "destroy_object", "ckr": 48, "outcome": "error"},
+        {"operation": "close_session", "ckr": 0, "outcome": "ok"},
+    ]
+    assert compare_profiles({"A": actual})[0]["profiles"]["A"]["partial"] == 1
+    assert "private text" not in json.dumps(actual)
+    assert "cleanup alert" in "\n".join(format_profile(actual))
+    assert profile_report(path, merged_unbound=True)["attempts"][0]["cleanup"] == []
+
+    # A same-node tag alone cannot turn a read-only probe into an object owner.
+    for event in events:
+        event["parent_nodeid"] = CASE
+    end["nodeid"] = CASE
+    public = capture(
+        tmp_path / "public.jsonl",
+        session(phase("setup"), phase("call", facts=[observation()]), end),
+    )
+    assert profile_report(public)["attempts"][0]["cleanup"] == [
+        {"operation": "logout", "ckr": 0, "outcome": "ok"}
+    ]
