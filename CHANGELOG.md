@@ -1,17 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Added
-
-- The Provider Behavior Profile report now says why a digest was never
-  attempted. When the selected slot's mechanism list was read successfully and
-  does not include SHA-256 (or another digest mechanism), the report says it is
-  not advertised, that the inventory check completed, that the digest was not
-  attempted and that runtime support is unknown. A failed or incomplete mechanism
-  list is still reported as an error, and reports without the new record are
-  unchanged.
-
 ## [0.3.17] - 2026-12-16
 
 Sharding release. A test run can now be split across independent CI

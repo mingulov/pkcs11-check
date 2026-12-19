@@ -387,11 +387,11 @@ _DIGEST_KEY_CHILD = r"""
 import json
 import sys
 from pathlib import Path
-from types import SimpleNamespace
-
 import pytest
 
 from pkcs11_check import plugin
+from pkcs11_check.fixtures import RawSession
+from pkcs11_check.raw.types_std import CKM_AES_ECB, CKM_SHA256, CKR_DEVICE_ERROR
 
 case, log, config, counts_path = sys.argv[1:]
 temp = Path(config).parent
@@ -406,16 +406,29 @@ counts = {"create_object": 0, "digest_init": 0, "digest_key": 0}
 class SyntheticRaw:
     call_log = {}
     call_log_ok = {}
+    list_calls = 0
 
     def available_function_names(self):
-        return set() if case == "entry-missing" else {"C_DigestKey"}
+        return {"C_DigestKey"} if case == "absent-entry-present" else set()
 
     def C_GetMechanismList(self, slot, arr, count_ref):
-        if arr is None:
+        self.list_calls += 1
+        if case == "entry-missing-refused" and self.list_calls > 2:
+            return int(CKR_DEVICE_ERROR)  # the strict read, after the cached inventory
+        mechs = [int(CKM_AES_ECB)] if case == "absent" else [int(CKM_AES_ECB), int(CKM_SHA256)]
+        if case == "entry-missing-shrinks":
+            if arr is None:
+                count_ref._obj.value = 2
+                return 0
+            arr[0] = int(CKM_SHA256)
             count_ref._obj.value = 1
             return 0
-        arr[0] = 0x1082  # CKM_AES_ECB; never CKM_SHA256
-        count_ref._obj.value = 1
+        if arr is None:
+            count_ref._obj.value = len(mechs)
+            return 0
+        for i, mech in enumerate(mechs):
+            arr[i] = mech
+        count_ref._obj.value = len(mechs)
         return 0
 
     def C_CreateObject(self, *args):
@@ -436,9 +449,7 @@ class SyntheticRaw:
 
 @pytest.fixture
 def p11_characterization_disposable_session():
-    return SimpleNamespace(
-        raw=SyntheticRaw(), sh=3, slot_id=7, has_mechanism=lambda _: case != "absent"
-    )
+    return RawSession(SyntheticRaw(), 3, 7)  # the real, cached inventory
 
 
 plugin.p11_characterization_disposable_session = p11_characterization_disposable_session
@@ -500,3 +511,39 @@ def test_digest_key_gate_records_why_the_operation_was_not_attempted(
         "digest_init": 0,
         "digest_key": 0,
     }
+
+
+@pytest.mark.parametrize(
+    ("case", "outcome", "message"),
+    [
+        ("entry-missing-shrinks", "skipped", "C_DigestKey is unavailable"),
+        ("entry-missing-refused", "failed", "CKR_DEVICE_ERROR"),
+    ],
+)
+def test_digest_key_entry_point_record_needs_a_proven_stable_inventory(
+    tmp_path: Path, case: str, outcome: str, message: str
+) -> None:
+    log, config, counts = tmp_path / "report.jsonl", tmp_path / "pytest.ini", tmp_path / "c.json"
+    config.write_text("[pytest]\n", encoding="utf-8")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("P11TEST_", "PKCS11_CHECK_", "PYTEST_"))
+    }
+    child = subprocess.run(
+        [sys.executable, "-B", "-c", _DIGEST_KEY_CHILD, case, str(log), str(config), str(counts)],
+        env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONIOENCODING": "utf-8"},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert child.returncode == 0, child.stdout + child.stderr
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    calls = [r for r in rows if r.get("$report_type") == "TestReport" and r.get("when") == "call"]
+    assert [c["outcome"] for c in calls] == [outcome, outcome]
+    for call in calls:
+        assert not [k for k, _ in call["user_properties"] if k == "pkcs11_admission_v1"]
+        assert message in json.dumps(call["longrepr"])

@@ -22,7 +22,10 @@ from pkcs11_check.raw.types_std import (
     CKR_KEY_INDIGESTIBLE,
     CKR_OK,
 )
-from pkcs11_check.testcases.characterization._digest import _require_digest_mechanism
+from pkcs11_check.testcases.characterization._digest import (
+    _require_digest_mechanism,
+    confirm_inventory,
+)
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
     CryptoObservation,
@@ -75,12 +78,16 @@ def test_sha256_digest_session_key_public_known_answer(
         session, CKM_SHA256, record_property=record_property, operation="C_DigestKey"
     )
     if "C_DigestKey" not in session.raw.available_function_names():
-        record_admission(
-            record_property,
-            function="C_DigestKey",
-            ckm=str(CKM_SHA256),
-            reason=REASON_ENTRY_POINT,
-        )
+        # The entry-point fact is only recorded beside a freshly proven, stable inventory
+        # that lists the mechanism; refusals raise, a changed size records nothing.
+        state = confirm_inventory(session, CKM_SHA256)
+        if state.present and state.stable:
+            record_admission(
+                record_property,
+                operation="C_DigestKey",
+                mechanism=str(CKM_SHA256),
+                reason=REASON_ENTRY_POINT,
+            )
         pytest.skip("C_DigestKey is unavailable; session-key digest not attempted")
     key = obs.import_handle(
         disposable_objects,

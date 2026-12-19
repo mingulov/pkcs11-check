@@ -122,7 +122,7 @@ separate fact, and the report explains it:
 
 ```text
 CKM_SHA256 (C_Digest): Not advertised by the selected slot. Inventory check completed. Digest not attempted. Runtime support unknown.
-  2 explained non-attempt(s) (mechanism_not_advertised=2) by case; 0 attempted digest(s); 0 match(es); 1 distinct mechanism inventory finding(s).
+  2 explained non-attempt(s) (mechanism_not_advertised=2) by case; 0 recorded digest result(s); 0 match(es); 1 distinct mechanism inventory finding(s).
 ```
 
 The same section appears under `--json` as an `admission` object on each
@@ -131,16 +131,21 @@ point is reported as advertised and not attempted, with its own reason.
 
 Limits that keep this honest:
 
-- It is recorded only after the mechanism list returned successfully; an empty
-  list counts. A failed, refused or truncated list is an error with its
-  original return code and produces no explanation.
+- It is recorded only after the mechanism list was read twice, strictly, with the
+  same count both times; an empty list counts. A refused call is an error with its
+  original return code, and a reply that cannot be a list (absurd or inflated
+  count, no slot identity) is an error too; neither produces an explanation. A list
+  whose size changed between calls proves nothing: the case is skipped with a
+  message saying absence is unconfirmed, and no record is written. If the fresh
+  read lists the mechanism, the case simply runs.
 - It says the operation was not attempted and the mechanism was absent from
   that list. It does not say the provider cannot perform the operation, and
   it is never counted as a measurement, a match, a refusal or a pass.
 - A record is accepted only from the skipped call of the exact attempt, never
   from setup, teardown, a passed or failed call, or an expected failure, and
-  never next to a digest measurement or when the same report's recorded
-  mechanism inventory contradicts it. Rejected records are counted as invalid
+  never next to a digest measurement or when a mechanism inventory recorded in
+  the same session scope of the report contradicts it. An inventory from another
+  shard or session is ignored. Rejected records are counted as invalid
   observation property values.
 - A report without the record (an older report, another kind of skip, a
   filtered, unscheduled or budget-limited case) keeps its original reason and

@@ -1,14 +1,17 @@
 """Coverage building blocks for safe, public digest measurements."""
 
 from collections.abc import Callable
-from typing import Literal
+from ctypes import byref
+from typing import Literal, NamedTuple
 
 import pytest
 
 from pkcs11_check.core.characterization.admission import REASON_NOT_ADVERTISED, record_admission
 from pkcs11_check.fixtures import RawSession
-from pkcs11_check.raw.rv import CkrAssertionError
+from pkcs11_check.raw.rv import CkrAssertionError, expect_rv
 from pkcs11_check.raw.types_std import (
+    CK_MECHANISM_TYPE,
+    CK_ULONG,
     CKM,
     CKR_DATA_LEN_RANGE,
     CKR_MECHANISM_INVALID,
@@ -31,24 +34,51 @@ _EXPLICIT_REJECTIONS = frozenset(
 type DigestOperation = Literal["C_Digest", "C_DigestFinal", "C_DigestKey"]
 
 
-def _inventory_unproven(session: RawSession, mechanism: CKM) -> bool:
-    """True unless a second, strict read of the list also proves the mechanism absent.
+class Inventory(NamedTuple):
+    """What one strict list read shows: the mechanism listed, and the size stayed the same."""
 
-    The cached inventory trusts the count of the second ``C_GetMechanismList`` call. A
-    module whose count changes between calls, or whose reply cannot be read as a
-    complete list, leaves absence unproven, so no explanation is recorded.
+    present: bool
+    stable: bool
+
+
+# Bound one untrusted announced count before allocating for it.
+_MAX_INVENTORY = 100_000
+
+
+def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
+    """Read the slot's mechanism list once, strictly, and say what it proves.
+
+    A refused call raises the exact CKR; a missing slot identity or a reply that
+    cannot be a list (absurd announcement, more entries than announced) raises.
+    Absence is proven only by the same count in both calls, zero included. A smaller
+    count on the second call is legal (a length query may over-report), so it is
+    reported as not stable and proves nothing.
     """
-    from pkcs11_check.testcases._probes.session import ProbeContext, mechanism_advertised
+    slot_id = getattr(session, "slot_id", None)
+    if type(slot_id) is not int:
+        raise AssertionError("mechanism inventory needs the selected slot identity")
+    raw = session.raw
+    count = CK_ULONG(0)
+    expect_rv(raw.C_GetMechanismList(slot_id, None, byref(count)), CKR_OK)
+    announced = count.value
+    if announced > _MAX_INVENTORY:
+        raise AssertionError(f"mechanism inventory announced an implausible count ({announced})")
+    if announced == 0:
+        return Inventory(present=False, stable=True)
+    listing = (CK_MECHANISM_TYPE * announced)()
+    expect_rv(raw.C_GetMechanismList(slot_id, listing, byref(count)), CKR_OK)
+    if count.value > announced:
+        raise AssertionError(
+            f"mechanism inventory returned {count.value} entries, "
+            f"more than the {announced} announced"
+        )
+    listed = any(int(listing[i]) == int(mechanism) for i in range(count.value))
+    return Inventory(present=listed, stable=count.value == announced)
 
-    # A session that cannot name its slot cannot prove anything about it.
-    context = ProbeContext(
-        session.raw,
-        getattr(session, "sh", None),
-        getattr(session, "slot_id", None),
-        cleanup=lambda: None,
-        module_path="",
-    )
-    return mechanism_advertised(context, int(mechanism))
+
+def confirm_inventory(session: RawSession, mechanism: CKM) -> Inventory:
+    """One strict list read, for callers that already consulted the cached inventory."""
+    return _strict_inventory(session, mechanism)
 
 
 def _require_digest_mechanism(
@@ -60,8 +90,11 @@ def _require_digest_mechanism(
 ) -> None:
     """Skip when the slot's inventory lacks the mechanism, recording why first.
 
-    ``has_mechanism`` raises when the inventory query fails, so absence is only
-    ever recorded after a completed inventory (including a confirmed empty one).
+    The cached inventory settles the advertised path with no further provider call.
+    Only when it lacks the mechanism does one strict read decide: a refusal or an
+    impossible reply raises, a fresh proof of presence proceeds to the attempt, a
+    list whose size changed between calls skips without claiming anything, and a
+    stable complete list without the mechanism records absence before the skip.
     """
     name = str(mechanism)
     if session.has_mechanism(name):
@@ -69,12 +102,18 @@ def _require_digest_mechanism(
     ids = getattr(session, "_mechanism_ids", None)
     if isinstance(ids, frozenset) and int(mechanism) in ids:
         return  # advertised by id under a name no table resolves; never claim absence
-    if _inventory_unproven(session, mechanism):
-        pytest.skip(f"{name} not advertised for this slot; operation not attempted")
+    state = confirm_inventory(session, mechanism)
+    if state.present:
+        return
+    if not state.stable:
+        pytest.skip(
+            f"{name} not found in an inventory whose size changed between calls; "
+            "absence unconfirmed; operation not attempted"
+        )
     record_admission(
         record_property,
-        function=operation,
-        ckm=name,
+        operation=operation,
+        mechanism=name,
         reason=REASON_NOT_ADVERTISED,
     )
     pytest.skip(f"{name} not advertised for this slot; operation not attempted")

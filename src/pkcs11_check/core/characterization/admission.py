@@ -50,8 +50,8 @@ def admission_record(*, operation: str, mechanism: str, reason: str) -> dict[str
 def record_admission(
     record_property: Callable[[str, object], None],
     *,
-    function: str,
-    ckm: str,
+    operation: str,
+    mechanism: str,
     reason: str,
 ) -> None:
     """Attach the record to the native call report, immediately before the skip.
@@ -61,7 +61,7 @@ def record_admission(
     """
     record_property(
         ADMISSION_PROPERTY,
-        admission_record(operation=function, mechanism=ckm, reason=reason),
+        admission_record(operation=operation, mechanism=mechanism, reason=reason),
     )
 
 

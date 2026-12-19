@@ -200,5 +200,5 @@ is not an observation: it never enters the comparison matrix or any match,
 refusal or pass count. A failed mechanism list is never recorded as absence. The reader
 binds a record to the skipped call of one attempt and counts anything else
 (malformed, duplicated with a different content, copied from setup, on an
-executed call, beside a digest observation, or contradicted by the report's own
-inventory) as an invalid property value. Reports without the record stay unknown.
+executed call, beside a digest observation, or contradicted by an inventory recorded in the
+same session scope) as an invalid property value. Reports without the record stay unknown.
