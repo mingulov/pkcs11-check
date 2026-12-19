@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from pkcs11_check.core._unit_discovery import discover_pytest_units
 from pkcs11_check.core.test_selection import get_testcases_root
-from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal
+from pkcs11_check.raw.recipes import AttrReadResult, AttrRefusal, read_attributes
 from pkcs11_check.raw.types_std import (
     CK_ECDH1_DERIVE_PARAMS,
     CK_UNAVAILABLE_INFORMATION,
@@ -64,6 +64,9 @@ from pkcs11_check.testcases.characterization_disposable import (
     probe_key_workflows,
     probe_keypair,
     probe_sign,
+)
+from pkcs11_check.testcases.characterization_disposable._attribute_observation import (
+    describe_delivery_failure,
 )
 from pkcs11_check.testcases.characterization_disposable._crypto import OwnedObjects
 
@@ -388,37 +391,6 @@ _AES_METADATA = (CKA_KEY_TYPE, CKA_VALUE_LEN, CKA_TOKEN, CKA_SENSITIVE, CKA_EXTR
 _REFUSAL_CKRS = (int(CKR_ATTRIBUTE_SENSITIVE), int(CKR_ATTRIBUTE_TYPE_INVALID))
 
 
-def _aes_metadata_read(blocked: int, shape: str, ckr: int) -> AttrReadResult:
-    """Fully proved AES metadata with exactly one attribute degraded."""
-    result = AttrReadResult()
-    result.update(
-        {
-            CKA_KEY_TYPE: int(CKK_AES),
-            CKA_VALUE_LEN: 16,
-            CKA_TOKEN: 0,
-            CKA_SENSITIVE: 1,
-            CKA_EXTRACTABLE: 0,
-        }
-    )
-    if shape == "missing":
-        del result[blocked]
-    elif shape == "refused":
-        del result[blocked]
-        result.refusals[blocked] = AttrRefusal(ckr)
-    elif shape == "unproved":
-        result.unproved_delivery.add(blocked)
-    else:
-        del result[blocked]
-        result.refusals[blocked] = _SIDE_REFUSALS[shape](ckr)
-    return result
-
-
-_SIDE_REFUSALS: dict[str, Any] = {
-    "malformed_length": lambda ckr: AttrRefusal(ckr, malformed=True, reported_len=3),
-    "leaked_length": lambda ckr: AttrRefusal(ckr, leaked_len=4, reported_len=4),
-    "aggregate_capacity": lambda ckr: AttrRefusal(ckr, capacity=8, reported_len=4),
-    "paired_ckr": lambda ckr: AttrRefusal(ckr, paired_ckr=int(CKR_OK)),
-}
 _CKR_NAMES = {
     int(CKR_ATTRIBUTE_SENSITIVE): "CKR_ATTRIBUTE_SENSITIVE",
     int(CKR_ATTRIBUTE_TYPE_INVALID): "CKR_ATTRIBUTE_TYPE_INVALID",
@@ -431,37 +403,111 @@ _ATTR_NAMES = {
     CKA_EXTRACTABLE: "CKA_EXTRACTABLE",
     CKA_EC_POINT: "CKA_EC_POINT",
 }
-# Fixed shape words carried by the failure text for each undelivered shape.
-_SHAPE_WORDS = {
-    "missing": "no reply",
-    "unproved": "unproved delivery",
-    "malformed_length": "malformed length",
-    "leaked_length": "leaked length",
-    "aggregate_capacity": "aggregate refusal",
-    "paired_ckr": "aggregate refusal",
+
+
+def _aggregate(ckr: int) -> str:
+    return f"aggregate RV {_CKR_NAMES[ckr]}, unattributed"
+
+
+# shape -> (refusal factory | None, unproved mark, expected rendering from the CKR).
+# The composite rows mirror the AttrRefusal constructors in raw/recipes.py: the
+# bounded and overrun aggregate withholds (capacity + malformed), the paired-proof
+# upgrade of an aggregate record (+ leaked_len), and the single-call record that
+# gains the paired call's own RV (leaked_len + paired_ckr, no capacity).
+_DELIVERY_SHAPES: dict[str, tuple[Any, bool, Any]] = {
+    "missing": (None, False, lambda k: "[no reply]"),
+    "unproved": (None, True, lambda k: "[unproved delivery]"),
+    "malformed_length": (
+        lambda k: AttrRefusal(k, malformed=True, reported_len=3),
+        False,
+        lambda k: f"{_CKR_NAMES[k]} [malformed length]",
+    ),
+    "leaked_length": (
+        lambda k: AttrRefusal(k, leaked_len=4, reported_len=4),
+        False,
+        lambda k: f"{_CKR_NAMES[k]} [leaked length]",
+    ),
+    "malformed_unproved": (
+        lambda k: AttrRefusal(k, malformed=True, reported_len=3),
+        True,
+        lambda k: f"{_CKR_NAMES[k]} [malformed length, unproved delivery]",
+    ),
+    "aggregate_bounded": (
+        lambda k: AttrRefusal(k, malformed=True, reported_len=4, capacity=8),
+        False,
+        lambda k: f"{_aggregate(k)} [malformed length]",
+    ),
+    "aggregate_overrun": (
+        lambda k: AttrRefusal(k, malformed=True, reported_len=12, capacity=8),
+        False,
+        lambda k: f"{_aggregate(k)} [malformed length]",
+    ),
+    "aggregate_paired_leak_unproved": (
+        lambda k: AttrRefusal(k, leaked_len=4, malformed=True, reported_len=4, capacity=4),
+        True,
+        lambda k: f"{_aggregate(k)} [leaked length, malformed length, unproved delivery]",
+    ),
+    "single_with_paired_leak": (
+        lambda k: AttrRefusal(k, leaked_len=2, reported_len=4, paired_ckr=int(CKR_OK)),
+        True,
+        lambda k: (
+            f"single re-read {_CKR_NAMES[k]}, paired call CKR_OK [leaked length, unproved delivery]"
+        ),
+    ),
+    "single_with_paired_leak_malformed": (
+        lambda k: AttrRefusal(
+            k, leaked_len=2, malformed=True, reported_len=4, paired_ckr=int(CKR_OK)
+        ),
+        False,
+        lambda k: (
+            f"single re-read {_CKR_NAMES[k]}, paired call CKR_OK [leaked length, malformed length]"
+        ),
+    ),
 }
+# One attribute read on its own can never be an aggregate or paired record.
+_SINGLE_ATTRIBUTE_SHAPES = (
+    "missing",
+    "unproved",
+    "malformed_length",
+    "leaked_length",
+    "malformed_unproved",
+)
+
+
+def _aes_metadata_read(blocked: int, shape: str, ckr: int) -> AttrReadResult:
+    """Fully proved AES metadata with exactly one attribute degraded."""
+    result = AttrReadResult()
+    result.update(
+        {
+            CKA_KEY_TYPE: int(CKK_AES),
+            CKA_VALUE_LEN: 16,
+            CKA_TOKEN: 0,
+            CKA_SENSITIVE: 1,
+            CKA_EXTRACTABLE: 0,
+        }
+    )
+    if shape == "refused":
+        del result[blocked]
+        result.refusals[blocked] = AttrRefusal(ckr)
+        return result
+    factory, unproved, _expected = _DELIVERY_SHAPES[shape]
+    if factory is not None:
+        del result[blocked]
+        result.refusals[blocked] = factory(ckr)
+    elif shape == "missing":
+        del result[blocked]
+    if unproved:
+        result.unproved_delivery.add(blocked)
+    return result
 
 
 def _failure_fragment(attribute: int, shape: str, ckr: int) -> str:
-    """Expected failure text: attribute, exact CKR name where one was returned, shape word."""
-    returned = shape in _SIDE_REFUSALS
-    prefix = f"{_CKR_NAMES[ckr]} " if returned else ""
-    return f"{_ATTR_NAMES[attribute]}: {prefix}{_SHAPE_WORDS[shape]}"
+    """Expected failure text: attribute, CKR provenance where one was returned, shape bits."""
+    return f"{_ATTR_NAMES[attribute]}: {_DELIVERY_SHAPES[shape][2](ckr)}"
 
 
 @pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
-@pytest.mark.parametrize(
-    "shape",
-    (
-        "missing",
-        "refused",
-        "unproved",
-        "malformed_length",
-        "leaked_length",
-        "aggregate_capacity",
-        "paired_ckr",
-    ),
-)
+@pytest.mark.parametrize("shape", ("refused", *_DELIVERY_SHAPES))
 @pytest.mark.parametrize("blocked", _AES_METADATA)
 def test_keygen_metadata_credits_no_match_for_any_undelivered_attribute(
     monkeypatch: pytest.MonkeyPatch, blocked: int, shape: str, ckr: int
@@ -590,17 +636,7 @@ def test_keypair_point_with_proved_delivery_is_credited_as_a_match(
 
 
 @pytest.mark.parametrize("ckr", _REFUSAL_CKRS)
-@pytest.mark.parametrize(
-    "shape",
-    (
-        "missing",
-        "unproved",
-        "malformed_length",
-        "leaked_length",
-        "aggregate_capacity",
-        "paired_ckr",
-    ),
-)
+@pytest.mark.parametrize("shape", _SINGLE_ATTRIBUTE_SHAPES)
 def test_keypair_point_not_delivered_never_signs_or_matches(
     monkeypatch: pytest.MonkeyPatch, shape: str, ckr: int
 ) -> None:
@@ -610,9 +646,11 @@ def test_keypair_point_not_delivered_never_signs_or_matches(
         result = AttrReadResult()
         if shape == "unproved":
             result[CKA_EC_POINT] = raw.point()
+        factory, unproved, _expected = _DELIVERY_SHAPES[shape]
+        if factory is not None:
+            result.refusals[CKA_EC_POINT] = factory(ckr)
+        if unproved:
             result.unproved_delivery.add(CKA_EC_POINT)
-        elif shape in _SIDE_REFUSALS:
-            result.refusals[CKA_EC_POINT] = _SIDE_REFUSALS[shape](ckr)
         return result
 
     values, error = _run_keypair_probe(monkeypatch, raw, read)
@@ -664,7 +702,7 @@ def test_keypair_point_refusal_outside_accepted_codes_keeps_raising(
     [value] = values
     assert isinstance(error, RuntimeError)
     assert "sign_init" not in raw.operations
-    assert "CKA_EC_POINT: CKR_TEMPLATE_INCONSISTENT refused" in str(error)
+    assert "CKA_EC_POINT: CKR_TEMPLATE_INCONSISTENT [refused]" in str(error)
     # Same as the AES readback: the record still describes the generate call.
     assert value["context"]["returned_stage"] == "C_GenerateKeyPair"
     assert value["oracle"]["comparison"] == "not_applicable"
@@ -691,7 +729,7 @@ def test_keygen_metadata_refusal_outside_accepted_codes_keeps_raising(
     finally:
         objects.close()
     [value] = values
-    assert "CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT refused" in str(caught.value)
+    assert "CKA_TOKEN: CKR_TEMPLATE_INCONSISTENT [refused]" in str(caught.value)
     assert value["context"]["returned_stage"] == "C_GenerateKey"
     assert value["oracle"]["comparison"] == "not_applicable"
 
@@ -717,3 +755,135 @@ def test_keypair_delivered_but_undecodable_point_is_a_mismatch_without_signing(
     assert "sign_init" not in raw.operations
     assert value["oracle"]["comparison"] == "mismatch"
     assert value["context"]["completed_steps"] == 2
+
+
+_S = int(CKR_ATTRIBUTE_SENSITIVE)
+_I = int(CKR_ATTRIBUTE_TYPE_INVALID)
+_FORMATTER_TABLE = [
+    # no refusal: an unproved mark or nothing at all
+    (None, False, "[no reply]"),
+    (None, True, "[unproved delivery]"),
+    # plain refusal, then every orthogonal bit alone and combined
+    (AttrRefusal(_S), False, "CKR_ATTRIBUTE_SENSITIVE [refused]"),
+    (AttrRefusal(_S), True, "CKR_ATTRIBUTE_SENSITIVE [unproved delivery]"),
+    (AttrRefusal(_I, malformed=True), False, "CKR_ATTRIBUTE_TYPE_INVALID [malformed length]"),
+    (AttrRefusal(_S, leaked_len=4), False, "CKR_ATTRIBUTE_SENSITIVE [leaked length]"),
+    (
+        AttrRefusal(_S, leaked_len=4, malformed=True),
+        False,
+        "CKR_ATTRIBUTE_SENSITIVE [leaked length, malformed length]",
+    ),
+    (
+        AttrRefusal(_S, leaked_len=4, malformed=True),
+        True,
+        "CKR_ATTRIBUTE_SENSITIVE [leaked length, malformed length, unproved delivery]",
+    ),
+    (
+        AttrRefusal(_S, malformed=True),
+        True,
+        "CKR_ATTRIBUTE_SENSITIVE [malformed length, unproved delivery]",
+    ),
+    # aggregate RV: never a per-attribute cause, with or without other bits
+    (AttrRefusal(_S, capacity=8), False, "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed"),
+    (
+        AttrRefusal(_S, malformed=True, reported_len=4, capacity=8),
+        False,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed [malformed length]",
+    ),
+    (
+        AttrRefusal(_I, leaked_len=4, malformed=True, reported_len=4, capacity=4),
+        True,
+        "aggregate RV CKR_ATTRIBUTE_TYPE_INVALID, unattributed "
+        "[leaked length, malformed length, unproved delivery]",
+    ),
+    # paired-only leak: both calls named with their roles
+    (
+        AttrRefusal(_I, leaked_len=2, paired_ckr=_S),
+        False,
+        "single re-read CKR_ATTRIBUTE_TYPE_INVALID, paired call CKR_ATTRIBUTE_SENSITIVE "
+        "[leaked length]",
+    ),
+    (
+        AttrRefusal(_S, leaked_len=2, malformed=True, paired_ckr=int(CKR_OK)),
+        True,
+        "single re-read CKR_ATTRIBUTE_SENSITIVE, paired call CKR_OK "
+        "[leaked length, malformed length, unproved delivery]",
+    ),
+    # a paired CKR beside an aggregate record keeps both roles, aggregate first
+    (
+        AttrRefusal(_S, leaked_len=2, capacity=4, paired_ckr=int(CKR_OK)),
+        False,
+        "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed; paired call CKR_OK [leaked length]",
+    ),
+]
+
+
+@pytest.mark.parametrize(("refusal", "unproved", "expected"), _FORMATTER_TABLE)
+def test_delivery_failure_formatter_renders_every_applicable_bit(
+    refusal: AttrRefusal | None, unproved: bool, expected: str
+) -> None:
+    assert describe_delivery_failure([(CKA_TOKEN, refusal, unproved)]) == f"CKA_TOKEN: {expected}"
+
+
+def test_delivery_failure_formatter_joins_attributes_and_carries_no_provider_text() -> None:
+    text = describe_delivery_failure(
+        [
+            (CKA_TOKEN, AttrRefusal(_S, malformed=True, reported_len=1234567), False),
+            (CKA_SENSITIVE, None, False),
+        ]
+    )
+    assert (
+        text == "CKA_TOKEN: CKR_ATTRIBUTE_SENSITIVE [malformed length]; CKA_SENSITIVE: [no reply]"
+    )
+    assert "1234567" not in text
+
+
+def test_keygen_aggregate_refusal_derived_by_the_real_reader_keeps_its_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run the real read_attributes against a fake module; no hand-built refusal.
+
+    The aggregate call refuses and one attribute's paired buffer receives
+    non-zero bytes, so the reader emits aggregate/paired composites (the same
+    scenario the reader's own refusal tests use).
+    """
+    secret = b"sek!"
+    fields = list(_AES_METADATA)
+
+    def get_attribute(_session: int, _handle: int, tmpl: Any, count: int) -> int:
+        if tmpl[0].pValue is None:
+            for i in range(count):
+                tmpl[i].ulValueLen = len(secret)
+        elif count > 1:
+            ctypes.memmove(tmpl[1].pValue, secret, len(secret))
+            tmpl[1].ulValueLen = len(secret)
+        # Single re-reads claim success without writing anything.
+        return int(CKR_ATTRIBUTE_SENSITIVE) if count > 1 else int(CKR_OK)
+
+    fake = SimpleNamespace(C_GetAttributeValue=get_attribute)
+    real = read_attributes(fake, 1, 1, fields, verify_delivery=True)
+    refusals = real.refusals
+    assert refusals, "the reader must have produced refusal records"
+    assert all(r.capacity is not None for r in refusals.values())
+    assert any(r.leaked_len is not None for r in refusals.values())
+
+    raw = WorkflowDouble()
+    objects = OwnedObjects(SimpleNamespace(raw=raw, sh=3, has_mechanism=lambda _: True))
+    monkeypatch.setattr(probe_key_workflows, "read_attributes", lambda *_a, **_k: real)
+    values: list[dict[str, Any]] = []
+    try:
+        with pytest.raises(RuntimeError, match="Could not verify required AES key metadata") as e:
+            probe_key_workflows.test_aes_session_keygen_and_readback_public_attributes(
+                objects, lambda _, value: values.append(value), 128
+            )
+    finally:
+        objects.close()
+    text = str(e.value)
+    for attr, refusal in refusals.items():
+        fragment = describe_delivery_failure([(attr, refusal, attr in real.unproved_delivery)])
+        assert fragment in text
+    assert "aggregate RV CKR_ATTRIBUTE_SENSITIVE, unattributed" in text
+    assert "leaked length" in text and "malformed length" in text
+    assert "sek" not in text
+    assert values[0]["oracle"]["comparison"] == "not_applicable"
+    assert values[0]["ckr"] == int(CKR_OK)
