@@ -6680,6 +6680,14 @@ def test_command(
             with suppress(Exception):
                 deselect_path.unlink(missing_ok=True)
         assert jsonl_path is not None
+        # Check the test session alone: the preflight evidence added below has
+        # sessions of its own.
+        completion_verified = _ensure_nonisolated_completion_record(
+            jsonl_path,
+            returncode=int(exit_code),
+            stdout="",
+            stderr="",
+        )
         if preflight_evidence_path is not None:
             try:
                 splice_preflight_evidence(jsonl_path, preflight_evidence_path)
@@ -6687,12 +6695,6 @@ def test_command(
                 console.print(
                     f"[yellow]Warning:[/yellow] preflight counter evidence not folded: {exc}"
                 )
-        completion_verified = _ensure_nonisolated_completion_record(
-            jsonl_path,
-            returncode=int(exit_code),
-            stdout="",
-            stderr="",
-        )
         assembled_payload: dict[str, Any] | None = None
         # Bound with none_scan in the non-json arm below; the use sites guard
         # on none_scan/assembled_payload, and the assert pins the correlation
