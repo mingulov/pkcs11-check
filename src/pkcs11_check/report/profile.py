@@ -184,15 +184,16 @@ def _admission_summary(view: dict[str, Any]) -> Iterator[str]:
     matches = sum(
         1 for obs in results if obs["oracle"] is not None and obs["oracle"]["comparison"] == "match"
     )
-    findings = {(a["admission"]["mechanism"], a["admission"]["reason"]) for a in attempts}
+    mechanisms = {a["admission"]["mechanism"] for a in attempts}
     scopes = {a["segment"] for a in attempts}
     breakdown = ", ".join(f"{k}={v}" for k, v in sorted(reasons.items()))
-    # One session scope means one inventory; across scopes the inventories are not
-    # distinguished here, so only distinct mechanism/reason pairs are counted.
+    # One session scope means one inventory. Across scopes the inventories are not
+    # distinguished, so only the distinct mechanism names are counted (reasons stay
+    # in the breakdown above).
     found = (
-        f"{len(findings)} distinct mechanism inventory finding(s)"
+        f"{len(mechanisms)} distinct mechanism inventory finding(s)"
         if len(scopes) == 1
-        else f"{len(findings)} distinct mechanism(s) across {len(scopes)} session scopes"
+        else f"{len(mechanisms)} distinct mechanism(s) across {len(scopes)} session scopes"
     )
     yield (
         f"  {len(attempts)} explained non-attempt(s) ({breakdown}) by {scope}; "

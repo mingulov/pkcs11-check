@@ -1029,6 +1029,7 @@ LISTS = {
     "list_failed": [int(CKM_AES_ECB)],
     "list_truncated": [int(CKM_AES_ECB)],
     "list_shrinks": [int(CKM_AES_ECB), int(CKM_SHA256)],
+    "list_short_fill": [int(CKM_AES_ECB), int(CKM_SHA256)],
 }
 
 
@@ -1044,6 +1045,14 @@ class Raw:
         mechs = LISTS.get(case, [int(CKM_AES_ECB), int(CKM_SHA256)])
         if case == "list_failed":
             return int(CKR_DEVICE_ERROR)
+        if case == "list_short_fill":
+            # Reports two entries both times but writes only one of them.
+            if arr is None:
+                count_ref._obj.value = 2
+                return 0
+            arr[0] = mechs[0]
+            count_ref._obj.value = 2
+            return 0
         if case == "list_shrinks":
             # Announces two entries, then delivers one: the answer is incomplete.
             if arr is None:
@@ -1181,8 +1190,8 @@ def test_real_probes_record_confirmed_absence_before_the_native_skip(tmp_path: P
         assert [v for k, v in props if k == ADMISSION] == [expected[name]]
         assert not [v for k, v in props if k == PROPERTY]
     assert counts["digest_calls"] == counts["digest_init"] == counts["create_object"] == 0
-    # Cached inventory (count query, fill unless empty), then one strict read per skip.
-    assert counts["list_calls"] == (3 if case == "empty" else 6)
+    # Cached inventory (query, fill unless empty), then one strict read per skip (query + 2 fills).
+    assert counts["list_calls"] == (7 if case == "empty" else 8)
     profile = profile_report(log)
     assert [a["collection"] for a in profile["attempts"]] == ["skipped", "skipped"]
     assert {a["node"]: a["admission"] for a in profile["attempts"]} == {
@@ -1204,15 +1213,16 @@ def test_failed_or_truncated_inventory_is_an_error_without_an_admission(tmp_path
     assert all(a["admission"] is None for a in profile_report(log)["attempts"])
 
 
-def test_inventory_that_shrinks_between_calls_proves_nothing(tmp_path: Path):
-    """The skip stays native, but an incomplete list is never read as absence."""
-    log, counts = run_absent_fixture(tmp_path, "list_shrinks")
+@pytest.mark.parametrize("case", ["list_shrinks", "list_short_fill"])
+def test_inventory_that_shrinks_or_short_fills_proves_nothing(tmp_path: Path, case: str):
+    """The skip stays native, but an unproven list is read as neither absence nor presence."""
+    log, counts = run_absent_fixture(tmp_path, case)
     calls = call_rows(log)
     assert {r["outcome"] for r in calls.values()} == {"skipped"}
     for row in calls.values():
         assert not [v for k, v in row["user_properties"] if k == ADMISSION]
         text = json.dumps(row["longrepr"])
-        assert "absence unconfirmed" in text and "not advertised" not in text
+        assert "unproven" in text and "not advertised" not in text
     assert counts["digest_calls"] == counts["create_object"] == 0
     assert all(a["admission"] is None for a in profile_report(log)["attempts"])
 
@@ -1238,3 +1248,19 @@ def test_advertised_digest_is_attempted_and_never_gets_an_admission(
     if case == "advertised_loss":
         for row in calls.values():
             assert "CkrAssertionError: synthetic session loss" in json.dumps(row["longrepr"])
+
+
+def test_multi_scope_summary_counts_mechanisms_not_reasons(tmp_path: Path):
+    from tests.test_provider_profile_report import _cli
+
+    report = capture(
+        tmp_path / "report.jsonl",
+        [
+            *session(phase("setup"), skipped_call(admission()), phase("teardown")),
+            *session(phase("setup"), skipped_call(entry_point_missing()), phase("teardown")),
+        ],
+    )
+    run = _cli(tmp_path, "profile", "--report", f"fixture={report}")
+    assert run.returncode == 0, run.stderr
+    assert "1 distinct mechanism(s) across 2 session scopes" in run.stdout
+    assert "function_entry_point_unavailable=1, mechanism_not_advertised=1" in run.stdout

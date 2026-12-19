@@ -24,7 +24,7 @@ from pkcs11_check.raw.types_std import (
 )
 from pkcs11_check.testcases.characterization._digest import (
     _require_digest_mechanism,
-    confirm_inventory,
+    _strict_inventory,
 )
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -79,9 +79,8 @@ def test_sha256_digest_session_key_public_known_answer(
     )
     if "C_DigestKey" not in session.raw.available_function_names():
         # The entry-point fact is only recorded beside a freshly proven, stable inventory
-        # that lists the mechanism; refusals raise, a changed size records nothing.
-        state = confirm_inventory(session, CKM_SHA256)
-        if state.present and state.stable:
+        # that lists the mechanism; refusals raise, an unproven list records nothing.
+        if _strict_inventory(session, CKM_SHA256) == "present":
             record_admission(
                 record_property,
                 operation="C_DigestKey",

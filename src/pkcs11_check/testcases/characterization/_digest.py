@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from ctypes import byref
-from typing import Literal, NamedTuple
+from typing import Literal
 
 import pytest
 
@@ -34,25 +34,26 @@ _EXPLICIT_REJECTIONS = frozenset(
 type DigestOperation = Literal["C_Digest", "C_DigestFinal", "C_DigestKey"]
 
 
-class Inventory(NamedTuple):
-    """What one strict list read shows: the mechanism listed, and the size stayed the same."""
-
-    present: bool
-    stable: bool
-
+type Inventory = Literal["present", "absent", "unproven"]
 
 # Bound one untrusted announced count before allocating for it.
 _MAX_INVENTORY = 100_000
+# A second prefill that differs from any queried mechanism, so an entry the module
+# never wrote shows up as a difference between the two reads.
+_OTHER_PREFILL = 0xFFFFFFF1
 
 
 def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
-    """Read the slot's mechanism list once, strictly, and say what it proves.
+    """Read the slot's mechanism list into two differently prefilled buffers.
 
-    A refused call raises the exact CKR; a missing slot identity or a reply that
-    cannot be a list (absurd announcement, more entries than announced) raises.
-    Absence is proven only by the same count in both calls, zero included. A smaller
-    count on the second call is legal (a length query may over-report), so it is
-    reported as not stable and proves nothing.
+    A refused call (including ``CKR_BUFFER_TOO_SMALL``) raises the exact CKR; a missing
+    slot identity or a reply that cannot be a list (absurd announcement, more entries
+    than the announced capacity) raises. The list is proven only when both fills report
+    the announced count and hold the same entries: identical entries under different
+    prefills mean the module wrote every one of them. Entries are compared as multisets
+    because PKCS #11 does not promise an order. A zero announcement is read into a real
+    one-element buffer and must report zero both times. Anything else is ``unproven``
+    and says nothing about presence or absence.
     """
     slot_id = getattr(session, "slot_id", None)
     if type(slot_id) is not int:
@@ -63,22 +64,22 @@ def _strict_inventory(session: RawSession, mechanism: CKM) -> Inventory:
     announced = count.value
     if announced > _MAX_INVENTORY:
         raise AssertionError(f"mechanism inventory announced an implausible count ({announced})")
-    if announced == 0:
-        return Inventory(present=False, stable=True)
-    listing = (CK_MECHANISM_TYPE * announced)()
-    expect_rv(raw.C_GetMechanismList(slot_id, listing, byref(count)), CKR_OK)
-    if count.value > announced:
-        raise AssertionError(
-            f"mechanism inventory returned {count.value} entries, "
-            f"more than the {announced} announced"
-        )
-    listed = any(int(listing[i]) == int(mechanism) for i in range(count.value))
-    return Inventory(present=listed, stable=count.value == announced)
-
-
-def confirm_inventory(session: RawSession, mechanism: CKM) -> Inventory:
-    """One strict list read, for callers that already consulted the cached inventory."""
-    return _strict_inventory(session, mechanism)
+    capacity = max(announced, 1)  # never hand the module a NULL buffer after a query
+    reads: list[tuple[int, list[int]]] = []
+    for prefill in (int(mechanism), _OTHER_PREFILL):
+        buffer = (CK_MECHANISM_TYPE * capacity)(*([prefill] * capacity))
+        count = CK_ULONG(announced)
+        expect_rv(raw.C_GetMechanismList(slot_id, buffer, byref(count)), CKR_OK)
+        if count.value > announced:
+            raise AssertionError(
+                f"mechanism inventory returned {count.value} entries, "
+                f"more than the {announced} announced"
+            )
+        reads.append((count.value, sorted(int(buffer[i]) for i in range(count.value))))
+    (first_count, first), (second_count, second) = reads
+    if first_count != announced or second_count != announced or first != second:
+        return "unproven"
+    return "present" if int(mechanism) in first else "absent"
 
 
 def _require_digest_mechanism(
@@ -92,9 +93,9 @@ def _require_digest_mechanism(
 
     The cached inventory settles the advertised path with no further provider call.
     Only when it lacks the mechanism does one strict read decide: a refusal or an
-    impossible reply raises, a fresh proof of presence proceeds to the attempt, a
-    list whose size changed between calls skips without claiming anything, and a
-    stable complete list without the mechanism records absence before the skip.
+    impossible reply raises, an unproven list skips without claiming anything, a
+    proven list holding the mechanism proceeds to the attempt, and a proven list
+    without it records absence before the skip.
     """
     name = str(mechanism)
     if session.has_mechanism(name):
@@ -102,14 +103,14 @@ def _require_digest_mechanism(
     ids = getattr(session, "_mechanism_ids", None)
     if isinstance(ids, frozenset) and int(mechanism) in ids:
         return  # advertised by id under a name no table resolves; never claim absence
-    state = confirm_inventory(session, mechanism)
-    if state.present:
-        return
-    if not state.stable:
+    state = _strict_inventory(session, mechanism)
+    if state == "unproven":
         pytest.skip(
-            f"{name} not found in an inventory whose size changed between calls; "
-            "absence unconfirmed; operation not attempted"
+            f"{name}: mechanism inventory unproven (size or contents differed between "
+            "reads); neither absence nor presence established; operation not attempted"
         )
+    if state == "present":
+        return
     record_admission(
         record_property,
         operation=operation,
