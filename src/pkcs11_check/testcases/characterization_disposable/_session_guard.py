@@ -44,6 +44,7 @@ from pkcs11_check.raw.types_std import (
     CKO_SECRET_KEY,
     CKR_OK,
 )
+from pkcs11_check.testcases._x942_positive_fixture import X942_APPENDIX_A3_BOB
 
 # The clauses below are a case safety invariant, not an untrusted provider
 # sandbox. The operator still supplies an authorized disposable environment.
@@ -173,6 +174,7 @@ _DERIVATIONS = {
     CKM_ECDH1_DERIVE,
     ck.CKM_ECDH1_COFACTOR_DERIVE,
     ck.CKM_DH_PKCS_DERIVE,
+    ck.CKM_X9_42_DH_DERIVE,
     CKM_SP800_108_COUNTER_KDF,
     CKM_SHAKE_128_KEY_DERIVATION,
     CKM_SHAKE_256_KEY_DERIVATION,
@@ -505,7 +507,9 @@ def _validate_tls_dh_master(mechanism: CK_MECHANISM) -> None:
         )
 
 
-def _validate_tls_dh_template(ptr: Any, count: int, *, exporter: bool = False) -> None:
+def _validate_owned_derive_template(
+    ptr: Any, count: int, *, key_type: ck.CKK, width: int, usage: int
+) -> None:
     entries = _attrs(ptr, count)
     expected = {
         ck.CKA_TOKEN: False,
@@ -513,12 +517,12 @@ def _validate_tls_dh_template(ptr: Any, count: int, *, exporter: bool = False) -
         ck.CKA_SENSITIVE: True,
         ck.CKA_EXTRACTABLE: False,
         ck.CKA_CLASS: ck.CKO_SECRET_KEY,
-        ck.CKA_KEY_TYPE: ck.CKK_AES if exporter else ck.CKK_GENERIC_SECRET,
-        ck.CKA_VALUE_LEN: 16 if exporter else 48,
-        ck.CKA_ENCRYPT if exporter else ck.CKA_DERIVE: True,
+        ck.CKA_KEY_TYPE: key_type,
+        ck.CKA_VALUE_LEN: width,
+        usage: True,
     }
     if count != len(expected) or {a.type for a in entries} != expected.keys():
-        raise AdmissionError("Disposable TLS DH chain requires an exact session secret template.")
+        raise AdmissionError("Disposable derive requires an exact session secret template.")
     for entry in entries:
         value = expected[entry.type]
         kind = CK_BBOOL if type(value) is bool else ck.CK_ULONG
@@ -527,7 +531,7 @@ def _validate_tls_dh_template(ptr: Any, count: int, *, exporter: bool = False) -
             or entry.ulValueLen != ctypes.sizeof(kind)
             or kind.from_address(entry.pValue).value != value
         ):
-            raise AdmissionError("Unexpected disposable TLS DH template input.")
+            raise AdmissionError("Unexpected disposable derive template input.")
 
 
 def _validate_tls_dh_exporter(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
@@ -544,7 +548,27 @@ def _validate_tls_dh_exporter(mechanism: CK_MECHANISM, ptr: Any, count: int) -> 
         or ctypes.string_at(tls.pLabel, tls.ulLabelLength) != _TLS_PROFILE_EXPORTER_LABEL
     ):
         raise AdmissionError("A disposable TLS DH master requires the fixed no-context exporter.")
-    _validate_tls_dh_template(ptr, count, exporter=True)
+    _validate_owned_derive_template(ptr, count, key_type=ck.CKK_AES, width=16, usage=ck.CKA_ENCRYPT)
+
+
+def _validate_x942_positive_agreement(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
+    if not mechanism.pParameter or mechanism.ulParameterLen != ctypes.sizeof(
+        ck.CK_X9_42_DH1_DERIVE_PARAMS
+    ):
+        raise AdmissionError("Disposable X9.42 derive requires the exact DH1 ABI.")
+    params = ck.CK_X9_42_DH1_DERIVE_PARAMS.from_address(mechanism.pParameter)
+    if (
+        params.kdf != ck.CKD_NULL
+        or params.pOtherInfo
+        or params.ulOtherInfoLen
+        or not params.pPublicData
+        or params.ulPublicDataLen != len(X942_APPENDIX_A3_BOB)
+        or ctypes.string_at(params.pPublicData, params.ulPublicDataLen) != X942_APPENDIX_A3_BOB
+    ):
+        raise AdmissionError(
+            "Disposable X9.42 derive requires the fixed positive peer and NULL KDF."
+        )
+    _validate_owned_derive_template(ptr, count, key_type=ck.CKK_AES, width=32, usage=ck.CKA_ENCRYPT)
 
 
 def _validate_ikev2_data_only(mechanism: CK_MECHANISM, ptr: Any, count: int) -> None:
@@ -919,7 +943,15 @@ class SessionObjectGuard:
                 _validate_tls_dh_exporter(mechanism, args[3], _int(args[4]))
             tls_master_output = mechanism.mechanism in _TLS_DH_MASTER_DERIVATIONS
             if tls_master_output:
-                _validate_tls_dh_template(args[3], _int(args[4]))
+                _validate_owned_derive_template(
+                    args[3],
+                    _int(args[4]),
+                    key_type=ck.CKK_GENERIC_SECRET,
+                    width=48,
+                    usage=ck.CKA_DERIVE,
+                )
+            if mechanism.mechanism == ck.CKM_X9_42_DH_DERIVE:
+                _validate_x942_positive_agreement(mechanism, args[3], _int(args[4]))
             if mechanism.mechanism in _IKEV2_DATA_ONLY_DERIVATIONS:
                 _validate_ikev2_data_only(mechanism, args[3], _int(args[4]))
             if mechanism.mechanism == ck.CKM_IKE1_EXTENDED_DERIVE:

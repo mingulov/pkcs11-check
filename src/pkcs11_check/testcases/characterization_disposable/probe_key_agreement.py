@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, x448, x25519
 
 from pkcs11_check.raw import types_std as ck
 from pkcs11_check.raw.ec import encode_named_curve_parameters
-from pkcs11_check.raw.pack import mech_bytes, mech_ecdh
+from pkcs11_check.raw.pack import PackedMechanism, _mech_struct, _pack_bytes, mech_bytes, mech_ecdh
 from pkcs11_check.raw.recipes import create_object, derive_key, import_ec_private_key
 from pkcs11_check.raw.rv import CkrAssertionError
 from pkcs11_check.testcases._dh_fixture import (
@@ -18,6 +18,14 @@ from pkcs11_check.testcases._dh_fixture import (
     GROUP14_ALICE_PRIVATE,
     GROUP14_BOB_PUBLIC,
     GROUP14_EXPECTED_SECRET_32,
+)
+from pkcs11_check.testcases._x942_positive_fixture import (
+    X942_APPENDIX_A3_ALICE,
+    X942_APPENDIX_A3_BOB,
+    X942_APPENDIX_A3_TRAILING_32,
+    X942_GEN,
+    X942_PRIME_2048,
+    X942_SUBPRIME,
 )
 from pkcs11_check.testcases.characterization._measure import RecordProperty
 from pkcs11_check.testcases.characterization_disposable._crypto import (
@@ -29,6 +37,9 @@ from pkcs11_check.testcases.characterization_disposable._crypto import (
 )
 from pkcs11_check.testcases.characterization_disposable._key_effect import (
     measure_produced_aes_effect,
+)
+from pkcs11_check.testcases.characterization_disposable.probe_derivation_workflows import (
+    _derive_aes,
 )
 from pkcs11_check.testcases.characterization_disposable.probe_key_workflows import (
     _AES_EFFECT,
@@ -207,3 +218,68 @@ def test_dh_agreement_public_effect(
             raise
         return
     measure_produced_aes_effect(disposable_objects, obs, derived, GROUP14_EXPECTED_SECRET_32)
+
+
+def _x942_mechanism(peer: bytes) -> PackedMechanism:
+    keepalive: list[object] = []
+    params = ck.CK_X9_42_DH1_DERIVE_PARAMS()
+    params.kdf = ck.CKD_NULL
+    params.pPublicData, params.ulPublicDataLen = _pack_bytes(peer, keepalive)
+    return _mech_struct(ck.CKM_X9_42_DH_DERIVE, params, "mech_x942_dh1_derive", keepalive)
+
+
+def test_x942_dh_public_effect(
+    disposable_objects: OwnedObjects,
+    record_property: RecordProperty,
+) -> None:
+    """Check Appendix A.3 known-answer agreement without reading any key value."""
+    obs = CryptoObservation(
+        operation="C_DeriveKey",
+        mechanism=ck.CKM_X9_42_DH_DERIVE,
+        parameters={
+            "key_bits": 2048,
+            "key_usage": "derive",
+            "key_encoding": "x9.42-dh",
+            "point_encoding": "big-endian-fixed",
+            "target_key_bits": 256,
+            "input_length": len(X942_APPENDIX_A3_BOB),
+            "mechanism_parameters": "explicit",
+            "mode": "ckd-null",
+            "effect": "aes-ecb-known-answer",
+        },
+        oracle_id="rfc5114-a3-x9.42-ckd-null-trailing-32-aes256-effect",
+        record_property=record_property,
+        call_shape="sequence",
+    )
+    s = disposable_objects.session
+    obs.no_operation_if_unadvertised(s)
+    obs.require_functions(
+        s, "C_GetMechanismInfo", "C_CreateObject", "C_DestroyObject", "C_DeriveKey", check_flag=True
+    )
+    base = obs.import_handle(
+        disposable_objects,
+        lambda: create_object(
+            s.raw,
+            s.sh,
+            {
+                **{int(kind): value for kind, value in _OWNED.items()},
+                ck.CKA_CLASS: ck.CKO_PRIVATE_KEY,
+                ck.CKA_KEY_TYPE: ck.CKK_X9_42_DH,
+                ck.CKA_PRIME: X942_PRIME_2048,
+                ck.CKA_BASE: X942_GEN,
+                ck.CKA_SUBPRIME: X942_SUBPRIME,
+                ck.CKA_VALUE: X942_APPENDIX_A3_ALICE,
+                ck.CKA_DERIVE: True,
+            },
+        ),
+    )
+    # PKCS #11 v3.2 §6.4.14 removes the leading octets when the requested
+    # key is shorter than the CKD_NULL result. The Appendix A.3 suffix is public.
+    _derive_aes(
+        disposable_objects,
+        obs,
+        base,
+        X942_APPENDIX_A3_TRAILING_32,
+        _x942_mechanism(X942_APPENDIX_A3_BOB),
+        check_method="known_answer",
+    )
