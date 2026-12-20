@@ -30,6 +30,22 @@ def _check(condition: bool, message: str) -> None:
         raise SystemExit(message)
 
 
+def check_public_vectors(source: Path, installed: Path) -> None:
+    """Listing alone would pass if a packaged known-answer file disappeared."""
+    expected = {p.name for p in source.glob("public_*.json") if p.is_file()}
+    actual = {p.name for p in installed.glob("public_*.json") if p.is_file()}
+    _check(bool(expected), "No public Profile vectors in the source checkout.")
+    _check(
+        actual == expected,
+        f"Installed public Profile vector set differs: {sorted(actual ^ expected)}",
+    )
+    for name in sorted(expected):
+        _check(
+            (source / name).read_bytes() == (installed / name).read_bytes(),
+            f"Installed public Profile vector changed: {name}",
+        )
+
+
 def main() -> None:
     dist = distribution("pkcs11-check")
     direct_url = next(
@@ -137,6 +153,8 @@ def main() -> None:
             "A dedicated Profile file leaked into ordinary native discovery.",
         )
         underlying = package / "testcases" / "characterization_disposable"
+        checkout = Path(__file__).resolve().parents[1] / "src" / "pkcs11_check"
+        check_public_vectors(checkout / "testcases" / "characterization_disposable", underlying)
         direct = run(
             sys.executable,
             "-m",
